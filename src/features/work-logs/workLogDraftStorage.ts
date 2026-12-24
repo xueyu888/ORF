@@ -1,6 +1,13 @@
 import { objectiveFlowStatuses } from "../../domain/orfLifecycle";
 import type { WorkLogObjectiveOption } from "../../types/orf";
 import {
+  isClientStorageAvailable,
+  readStorage,
+  removeStorage,
+  resolveClientStorageKey,
+  writeStorage,
+} from "../../utils/clientStorage";
+import {
   blankWorkLogEditorDraft,
   workLogEditorDraftHasContent,
   type WorkLogEditorDraft,
@@ -13,7 +20,6 @@ export type StoredWorkLogEditorDraft = {
 };
 
 const workLogEditorDraftStorageVersion = 1;
-const workLogEditorDraftStoragePrefix = "orf.workLogs.editorDraft.v1";
 const objectiveFlowStatusSet = new Set<string>(objectiveFlowStatuses);
 
 export type WorkLogEditorDraftMoveResult = "moved" | "targetOccupied" | "unavailable";
@@ -96,8 +102,12 @@ function parseStoredObjective(value: unknown): WorkLogObjectiveOption | null {
   };
 }
 
+function workLogEditorDraftStorageSuffix(input: { userId: string; workDate: string }) {
+  return `${input.userId}.${input.workDate}`;
+}
+
 export function workLogEditorDraftStorageKey(input: { userId: string; workDate: string }) {
-  return `${workLogEditorDraftStoragePrefix}.${input.userId}.${input.workDate}`;
+  return resolveClientStorageKey("workLogEditorDraft", workLogEditorDraftStorageSuffix(input));
 }
 
 export function workLogEditorDraftHasAutosaveContent(draft: WorkLogEditorDraft) {
@@ -124,12 +134,9 @@ export function parseStoredWorkLogEditorDraft(raw: string | null): StoredWorkLog
 }
 
 export function readStoredWorkLogEditorDraft(input: { userId: string; workDate: string }) {
-  if (typeof window === "undefined") return null;
-  try {
-    return parseStoredWorkLogEditorDraft(window.localStorage.getItem(workLogEditorDraftStorageKey(input)));
-  } catch {
-    return null;
-  }
+  return parseStoredWorkLogEditorDraft(
+    readStorage("workLogEditorDraft", { suffix: workLogEditorDraftStorageSuffix(input) }),
+  );
 }
 
 export function writeStoredWorkLogEditorDraft(input: {
@@ -138,20 +145,16 @@ export function writeStoredWorkLogEditorDraft(input: {
   userId: string;
   workDate: string;
 }) {
-  if (typeof window === "undefined") return;
-  const key = workLogEditorDraftStorageKey(input);
-  try {
-    if (!workLogEditorDraftHasAutosaveContent(input.draft)) {
-      window.localStorage.removeItem(key);
-      return;
-    }
-    window.localStorage.setItem(
-      key,
-      serializeStoredWorkLogEditorDraft(input.draft, input.selectedObjective),
-    );
-  } catch {
-    // Local draft recovery is best-effort and must never block the editor.
+  const suffix = workLogEditorDraftStorageSuffix(input);
+  if (!workLogEditorDraftHasAutosaveContent(input.draft)) {
+    removeStorage("workLogEditorDraft", { suffix });
+    return;
   }
+  writeStorage(
+    "workLogEditorDraft",
+    serializeStoredWorkLogEditorDraft(input.draft, input.selectedObjective),
+    { suffix },
+  );
 }
 
 function serializeStoredWorkLogEditorDraft(
@@ -173,33 +176,28 @@ export function moveStoredWorkLogEditorDraft(input: {
   toWorkDate: string;
   userId: string;
 }): WorkLogEditorDraftMoveResult {
-  if (typeof window === "undefined") return "unavailable";
+  if (!isClientStorageAvailable("local")) return "unavailable";
   if (input.fromWorkDate === input.toWorkDate) return "moved";
-  const fromKey = workLogEditorDraftStorageKey({ userId: input.userId, workDate: input.fromWorkDate });
-  const toKey = workLogEditorDraftStorageKey({ userId: input.userId, workDate: input.toWorkDate });
-  try {
-    const targetDraft = parseStoredWorkLogEditorDraft(window.localStorage.getItem(toKey));
-    if (targetDraft) return "targetOccupied";
-    if (workLogEditorDraftHasAutosaveContent(input.draft)) {
-      window.localStorage.setItem(
-        toKey,
+  const fromSuffix = workLogEditorDraftStorageSuffix({ userId: input.userId, workDate: input.fromWorkDate });
+  const toSuffix = workLogEditorDraftStorageSuffix({ userId: input.userId, workDate: input.toWorkDate });
+  const targetDraft = parseStoredWorkLogEditorDraft(
+    readStorage("workLogEditorDraft", { suffix: toSuffix }),
+  );
+  if (targetDraft) return "targetOccupied";
+  const wroteTarget = workLogEditorDraftHasAutosaveContent(input.draft)
+    ? writeStorage(
+        "workLogEditorDraft",
         serializeStoredWorkLogEditorDraft(input.draft, input.selectedObjective),
-      );
-    } else {
-      window.localStorage.removeItem(toKey);
-    }
-    window.localStorage.removeItem(fromKey);
-    return "moved";
-  } catch {
+        { suffix: toSuffix },
+      )
+    : removeStorage("workLogEditorDraft", { suffix: toSuffix });
+  if (!wroteTarget) return "unavailable";
+  if (!removeStorage("workLogEditorDraft", { suffix: fromSuffix })) {
     return "unavailable";
   }
+  return "moved";
 }
 
 export function clearStoredWorkLogEditorDraft(input: { userId: string; workDate: string }) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.removeItem(workLogEditorDraftStorageKey(input));
-  } catch {
-    // Ignore localStorage failures in private or restricted browser contexts.
-  }
+  removeStorage("workLogEditorDraft", { suffix: workLogEditorDraftStorageSuffix(input) });
 }
