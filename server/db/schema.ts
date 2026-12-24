@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { bigint, bigserial, boolean, check, date, doublePrecision, foreignKey, index, integer, jsonb, numeric, pgEnum, pgTable, primaryKey, real, serial, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { ChatIntegrationProvider } from "../../src/domain/chatIntegrationProvider";
+import type { ChatIntegrationProvider } from "@orf/contracts/domain/chatIntegrationProvider";
 import type {
   BountySource,
   ChallengeApplication,
@@ -27,7 +27,7 @@ import type {
   WorkLogClassificationKind,
   WorkLogClassificationSuggestionKind,
   WorkLogReminderStatus,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 
 export const workStatusEnum = pgEnum("work_status", ["On Track", "At Risk", "Blocked", "Draft"]);
 export const taskStatusEnum = pgEnum("task_status", ["Backlog", "Todo", "In Progress", "In Review", "Done"]);
