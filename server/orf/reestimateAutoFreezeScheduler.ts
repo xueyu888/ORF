@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger } from "fastify";
 import { env } from "../env";
-import { freezeOverdueReestimatingObjectives } from "../repositories/orfRepository";
+import { freezeOverdueReestimatingObjectives } from "../modules/objectives";
 
 let schedulerStarted = false;
 

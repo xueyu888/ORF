@@ -35,7 +35,7 @@ import {
   updateObjectiveDetails,
   updateObjectiveProject,
   type ObjectiveMutationInvalidReason,
-} from "../repositories/orfRepository";
+} from "../modules/objectives";
 import { isDateOnlyString } from "@orf/contracts/utils/date";
 
 const lootResultClaimStatusSchema = z.enum(["completed", "falsified", "notClaimed"]);

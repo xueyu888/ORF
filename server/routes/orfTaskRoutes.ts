@@ -13,13 +13,13 @@ import {
   deleteTask,
   moveChecklistItem,
   moveTask,
+  resolveObjectiveIdForWorkItem,
   setTaskCompletion,
   updateChecklistItem,
   updateChecklistItemLabel,
   updateTaskStatus,
   updateTaskTitle,
-} from "../repositories/orfRepository";
-import { resolveObjectiveIdForWorkItem } from "../access/orfTargetAccess";
+} from "../modules/objectives";
 import { isDateOnlyString } from "@orf/contracts/utils/date";
 
 const taskStatusSchema = z.enum(["Backlog", "Todo", "In Progress", "In Review", "Done"]);

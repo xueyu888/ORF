@@ -22,7 +22,7 @@ import {
   updateResultConfidence,
   updateResultDetails,
   updateResultTitle,
-} from "../repositories/orfRepository";
+} from "../modules/objectives";
 
 const metricDirectionSchema = z.enum(["increase", "decrease"]);
 const bountySourceSchema = z.enum(["managerDefined", "memberProposed"]);
