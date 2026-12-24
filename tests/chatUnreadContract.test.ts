@@ -566,7 +566,10 @@ test("global unread target uses the shared read cursor, visibility and fixed pri
   assert.match(pageSource, /readChatLastChannelId/);
 
   const apiClientSource = readFileSync(new URL("../src/state/apiClient.ts", import.meta.url), "utf8");
-  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = [
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const routeSource = readFileSync(new URL("../server/routes/chatRoutes.ts", import.meta.url), "utf8");
   const repositorySourceForLegacy = [
     readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8"),

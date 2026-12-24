@@ -10,9 +10,9 @@ import type { AppAttentionState } from "../../interaction/appAttentionState";
 import { resolveChatFeedOpenIntent } from "./chatFeedOpenIntent";
 import {
   clearChatFeedReadingPosition,
-  type ChatFeedReadingPosition,
   readChatFeedReadingPosition,
   rememberChatLastChannel,
+  type ChatFeedReadingPosition,
 } from "./chatFeedReadingPosition";
 import {
   isChatFeedNearOldest,
@@ -26,7 +26,6 @@ import {
 import { chatFeedSessionPrefetchRequests, chatFeedSessionSnapshots } from "./chatFeedSessionCache";
 import {
   buildUnreadAnchor,
-  type ChatUnreadJumpTarget,
   chatMessagePageSize,
   createFeedSnapshot,
   isFreshFeedSnapshot,
@@ -35,9 +34,10 @@ import {
   reconcileFeedLatestWindow,
   replaceFeedMessages,
   shouldPreserveFeedWindow,
+  type ChatUnreadJumpTarget,
 } from "./chatModels";
 import { shouldRecordChatFeedReadingPosition } from "./chatScrollController";
-import { type PendingUnreadScroll, useChatFeedAnchorController } from "./useChatFeedAnchorController";
+import { useChatFeedAnchorController, type PendingUnreadScroll } from "./useChatFeedAnchorController";
 import { useChatFeedMessageMutations } from "./useChatFeedMessageMutations";
 import { useChatFeedReadObserver } from "./useChatFeedReadObserver";
 
@@ -90,10 +90,10 @@ export function useChatFeedState({
   const messagesLoadingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const olderLoadInFlightRef = useRef(false);
-  const onAfterAnchorSettleRef = useRef<() => void>(() => undefined);
   const pendingReadingPositionScrollRef = useRef<ChatFeedReadingPosition | null>(null);
   const pendingUnreadScrollRef = useRef<PendingUnreadScroll | null>(null);
   const prefetchRequestsRef = useRef(chatFeedSessionPrefetchRequests());
+  const scheduleVisibleReadReceiptRef = useRef<() => void>(() => undefined);
   const validatedRequestedMessageKeyRef = useRef<string | null>(null);
   const activeChannelId = activeChannel?.id ?? null;
   activeChannelIdRef.current = activeChannelId;
@@ -142,7 +142,7 @@ export function useChatFeedState({
     messages,
     messagesLoading,
     messagesRef,
-    onAfterAnchorSettleRef,
+    onAfterAnchorSettleRef: scheduleVisibleReadReceiptRef,
     onRequestedMessageConsumed,
     onRequestedMessageLocated,
     pendingReadingPositionScrollRef,
@@ -178,7 +178,7 @@ export function useChatFeedState({
     pendingUnreadScrollRef,
     subscribeLayoutChanges,
   });
-  onAfterAnchorSettleRef.current = scheduleVisibleReadReceipt;
+  scheduleVisibleReadReceiptRef.current = scheduleVisibleReadReceipt;
 
   const loadLatestWindowForOpen = useCallback(async (
     channelId: string,
@@ -639,8 +639,8 @@ export function useChatFeedState({
       if (target.surface === "main" && activeChannelIdRef.current === channelId) setMessagesLoading(false);
     }
   }, [
-    applySnapshotToActiveFeed,
     bumpViewportLayoutIntentRevision,
+    applySnapshotToActiveFeed,
     notify,
     onThreadTarget,
     rememberActiveFeedScroll,
