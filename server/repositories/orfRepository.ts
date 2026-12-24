@@ -160,6 +160,23 @@ import {
   type CommentTargetSnapshot,
 } from "../comments/commentTargetAdapters";
 import { registerUnitOfWork, releaseUnitOfWork } from "../db/unitOfWork";
+import {
+  canDeleteObjective,
+  canEditObjectiveResultsDuringReestimate,
+  canMutateObjectiveComment,
+  canMutateObjectiveResults,
+  canMutateResult,
+  canReadObjectiveComment,
+  type ObjectiveStateMutationAccess,
+  type ObjectiveWorkItemMutationOutcome,
+} from "../modules/objectives/authorization";
+export {
+  canDeleteObjective,
+  canEditObjectiveResultsDuringReestimate,
+  canMutateObjectiveResults,
+  canMutateResult,
+  type ObjectiveStateMutationAccess,
+};
 
 type CommentActor = {
   canManageAllComments?: boolean;
@@ -2015,81 +2032,6 @@ export async function reviewObjectiveAlignmentRequest(
   return outcome;
 }
 
-export type ObjectiveStateMutationAccess =
-  | { status: "allowed"; flowStatus: Objective["flowStatus"] }
-  | { status: "locked"; flowStatus: Objective["flowStatus"] }
-  | { status: "notFound" };
-
-export async function canMutateObjectiveResults(objectiveId: string): Promise<ObjectiveStateMutationAccess> {
-  const [objective] = await db
-    .select({ flowStatus: objectives.flowStatus })
-    .from(objectives)
-    .where(eq(objectives.id, objectiveId))
-    .limit(1);
-  if (!objective) {
-    return { status: "notFound" };
-  }
-
-  return canMutateObjectiveResultsByFlow(objective)
-    ? { status: "allowed", flowStatus: objective.flowStatus }
-    : { status: "locked", flowStatus: objective.flowStatus };
-}
-
-export async function canMutateResult(resultId: string): Promise<ObjectiveStateMutationAccess> {
-  const [row] = await db
-    .select({ flowStatus: objectives.flowStatus })
-    .from(results)
-    .innerJoin(objectives, eq(objectives.id, results.objectiveId))
-    .where(eq(results.id, resultId))
-    .limit(1);
-  if (!row) {
-    return { status: "notFound" };
-  }
-
-  return canMutateObjectiveResultsByFlow(row)
-    ? { status: "allowed", flowStatus: row.flowStatus }
-    : { status: "locked", flowStatus: row.flowStatus };
-}
-
-export async function canDeleteObjective(objectiveId: string): Promise<ObjectiveStateMutationAccess> {
-  const [objective] = await db
-    .select({ flowStatus: objectives.flowStatus })
-    .from(objectives)
-    .where(eq(objectives.id, objectiveId))
-    .limit(1);
-  if (!objective) {
-    return { status: "notFound" };
-  }
-
-  return canDeleteObjectiveByFlow(objective)
-    ? { status: "allowed", flowStatus: objective.flowStatus }
-    : { status: "locked", flowStatus: objective.flowStatus };
-}
-
-export async function canEditObjectiveResultsDuringReestimate(objectiveId: string, memberUserId: string, scope: RuntimeScope): Promise<boolean> {
-  const actorUserId = memberUserId.trim();
-  if (!actorUserId) return false;
-  const storageScopeId = runtimeScopeStorageId(scope);
-
-  const [objective] = await db
-    .select({
-      flowStatus: objectives.flowStatus,
-      challengerUserIds: objectives.challengerUserIds,
-      confirmationDueAt: objectives.confirmationDueAt,
-      teamId: objectives.teamId,
-    })
-    .from(objectives)
-    .where(eq(objectives.id, objectiveId))
-    .limit(1);
-
-  return (
-    objective &&
-    isObjectiveReestimateWindowOpen(objective) &&
-    objective.teamId === storageScopeId &&
-    isObjectiveChallenger(objective, actorUserId)
-  );
-}
-
 export async function updateResultConfidence(resultId: string, confidence: number, actorId: string): Promise<boolean> {
   const updatedResult = await db.transaction(async (tx) => {
     const [target] = await tx
@@ -2324,72 +2266,6 @@ type CommentTarget =
       adapter: CommentTargetAdapter;
       kind: "registered";
     });
-
-type ObjectiveWorkItemMutationOutcome = "allowed" | "forbidden" | "notFound";
-
-async function canMutateObjectiveComment(
-  actor: CommentActor,
-  objectiveId: string,
-): Promise<ObjectiveWorkItemMutationOutcome> {
-  const storageScopeId = actor.scope ? runtimeScopeStorageId(actor.scope) : "";
-  const [objective] = await db
-    .select({ challengerUserIds: objectives.challengerUserIds, flowStatus: objectives.flowStatus, teamId: objectives.teamId })
-    .from(objectives)
-    .where(eq(objectives.id, objectiveId))
-    .limit(1);
-  if (!objective) {
-    return "notFound";
-  }
-
-  if (storageScopeId && objective.teamId !== storageScopeId) {
-    return "notFound";
-  }
-
-  if (!canMutateObjectiveCommentsByFlow(objective)) {
-    return "forbidden";
-  }
-
-  if (actor.role === "admin" || actor.canManageAllComments === true) {
-    return "allowed";
-  }
-
-  const actorUserId = actor.id.trim();
-  return actorUserId &&
-    canMutateObjectiveCommentsAsChallengerByFlow(objective) &&
-    isObjectiveChallenger(objective, actorUserId)
-    ? "allowed"
-    : "forbidden";
-}
-
-async function canReadObjectiveComment(
-  actor: CommentActor,
-  objectiveId: string,
-): Promise<ObjectiveWorkItemMutationOutcome> {
-  const storageScopeId = actor.scope ? runtimeScopeStorageId(actor.scope) : "";
-  const [objective] = await db
-    .select({
-      assignedChallengerUserIds: objectives.assignedChallengerUserIds,
-      challengerUserIds: objectives.challengerUserIds,
-      teamId: objectives.teamId,
-    })
-    .from(objectives)
-    .where(eq(objectives.id, objectiveId))
-    .limit(1);
-  if (!objective) {
-    return "notFound";
-  }
-
-  if (storageScopeId && objective.teamId !== storageScopeId) {
-    return "notFound";
-  }
-
-  if (actor.role === "admin" || actor.canManageAllComments === true) {
-    return "allowed";
-  }
-
-  const actorUserId = actor.id.trim();
-  return actorUserId && (isObjectiveChallenger(objective, actorUserId) || isObjectiveAssignedChallenger(objective, actorUserId)) ? "allowed" : "forbidden";
-}
 
 function commentTargetActorFromHostActor(actor: CommentActor): CommentTargetActor {
   return {
