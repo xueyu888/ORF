@@ -66,4 +66,18 @@ docs/
 | [public-ip-infra.md](./project/public-ip-infra.md) | 无域名公网 IP 共享 PG/Ory/MinIO 的部署约定 |
 | [生产发布执行手册.md](./project/%E7%94%9F%E4%BA%A7%E5%8F%91%E5%B8%83%E6%89%A7%E8%A1%8C%E6%89%8B%E5%86%8C.md) | 完整发布的通用决策路径、执行步骤、验收与回滚 |
 | [code-standards.md](./project/code-standards.md) | 代码原则 |
-| [testing/README.md](./testing/README.md) | Playwright 测试脚本、配置入口和 UI 随机探索启动方式 |
+| [testing/README.md](./testing/README.md) | 单元测试、TestD 分组、运行范围和结果位置 |
+| [ORF 模块化与事实源架构.md](./project/ORF%20模块化与事实源架构.md) | 模块职责、业务状态和数据归属 |
+| [ORF 工作台导航位置与历史.md](./project/ORF%20工作台导航位置与历史.md) | 页面位置与导航历史 |
+| [原生聊天已读规则.md](./project/原生聊天已读规则.md) | 消息、话题和通知的已读判定 |
+| [ORF Markdown 富文本模型.md](./project/ORF%20Markdown%20富文本模型.md) | 富文本序列化与附件引用 |
+| [ORF 团队云盘 - 前端.md](./frontend/ORF%20团队云盘%20-%20前端.md) | 云盘页面和群聊入口 |
+| [ORF 团队云盘 - 后端.md](./backend/ORF%20团队云盘%20-%20后端.md) | 文件、版本、权限和回收站 |
+| [ORF 登录页面.md](./frontend/ORF%20登录页面.md) | 登录界面与交互 |
+| [ORF 任务树线展示规则.md](./frontend/ORF%20任务树线展示规则.md) | 任务树层级和连线 |
+| [前端显隐配置.md](./frontend/前端显隐配置.md) | 页面元素的显示条件 |
+| [ORF 自适应材质系统.md](./design/ORF%20自适应材质系统.md) | 背景与界面材质适配 |
+| [client-validation-env.md](./project/client-validation-env.md) | 客户端验证环境 |
+| [公网端口映射记录.md](./project/公网端口映射记录.md) | 公网端口映射记录 |
+| [2026-09-27-work-log-privacy.md](./testing/2026-09-27-work-log-privacy.md) | 工作日志权限验证记录 |
+| [2026-09-28-achievement-period-migration.md](./testing/2026-09-28-achievement-period-migration.md) | 成果月份迁移记录 |
