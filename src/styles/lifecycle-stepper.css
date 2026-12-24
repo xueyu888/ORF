@@ -1,0 +1,634 @@
+/* lifecycle-stepper.css: shared pure-token styles for ObjectiveLifecycleStepper,
+   Loot page progressive historical disclosures, and Challenge focused header slot.
+   Zero !important, zero nested backdrop-filter, full light/dark/high-contrast token support. */
+
+.orf-lifecycle-stepper {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--orf-border);
+  border-radius: 16px;
+  background: var(--orf-surface-panel);
+  padding: 14px 16px;
+  color: var(--orf-text-primary);
+}
+
+.orf-lifecycle-stepper[data-density="compact"] {
+  gap: 10px;
+  border-radius: 14px;
+  padding: 11px 14px;
+}
+
+.orf-lifecycle-stepper[data-revision="true"] {
+  border-color: var(--orf-warning-border);
+  background: color-mix(in srgb, var(--orf-warning-bg) 32%, var(--orf-surface-panel));
+}
+
+.orf-lifecycle-stepper[data-closed="true"] {
+  border-color: var(--orf-neutral-border);
+  background: color-mix(in srgb, var(--orf-neutral-bg) 42%, var(--orf-surface-panel));
+}
+
+.orf-lifecycle-stepper-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.orf-lifecycle-stepper-heading {
+  display: flex;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.orf-lifecycle-context-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--orf-text-primary);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orf-lifecycle-status-pill,
+.orf-lifecycle-loop-pill {
+  display: inline-flex;
+  min-height: 24px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-status-tag);
+  background: var(--orf-surface-control);
+  color: var(--orf-text-secondary);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  padding: 0 9px;
+  white-space: nowrap;
+}
+
+.orf-lifecycle-status-pill[data-tone="open"] {
+  border-color: var(--orf-info-border);
+  background: var(--orf-info-bg);
+  color: var(--orf-info-text);
+}
+
+.orf-lifecycle-status-pill[data-tone="active"] {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+}
+
+.orf-lifecycle-status-pill[data-tone="review"] {
+  border-color: var(--orf-warning-border);
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+
+.orf-lifecycle-status-pill[data-tone="done"] {
+  border-color: var(--orf-success-border);
+  background: var(--orf-success-bg);
+  color: var(--orf-success-text);
+}
+
+.orf-lifecycle-status-pill[data-closed="true"] {
+  border-color: var(--orf-neutral-border);
+  background: var(--orf-neutral-bg);
+  color: var(--orf-neutral-text);
+}
+
+.orf-lifecycle-loop-pill {
+  border-color: var(--orf-warning-border);
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+
+.orf-lifecycle-hint {
+  margin: 0;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.orf-lifecycle-head-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-lifecycle-dismiss {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--orf-border);
+  border-radius: 999px;
+  background: var(--orf-surface-control);
+  color: var(--orf-text-muted);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.orf-lifecycle-dismiss:hover,
+.orf-lifecycle-dismiss:focus-visible {
+  border-color: var(--orf-border-strong);
+  background: var(--orf-surface-control-hover);
+  color: var(--orf-text-primary);
+}
+
+.orf-lifecycle-dismiss:focus-visible {
+  outline: 2px solid var(--orf-accent-border);
+  outline-offset: 2px;
+}
+
+.orf-lifecycle-icon {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  stroke-width: 2.1;
+}
+
+.orf-lifecycle-icon-sm {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  stroke-width: 2.2;
+}
+
+/* Mobile summary trigger: hidden on desktop, shown <= 640px */
+.orf-lifecycle-mobile-toggle {
+  display: none;
+}
+
+/* 6-phase horizontal stepper track */
+.orf-lifecycle-steps {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0;
+  margin: 0;
+  padding: 2px 0 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.orf-lifecycle-step {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px;
+  text-align: center;
+}
+
+.orf-lifecycle-step::before,
+.orf-lifecycle-step::after {
+  position: absolute;
+  top: 12px;
+  height: 2px;
+  background: var(--orf-border);
+  content: "";
+}
+
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step::before,
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step::after {
+  top: 10px;
+}
+
+.orf-lifecycle-step::before {
+  right: calc(50% + 14px);
+  left: 0;
+}
+
+.orf-lifecycle-step::after {
+  right: 0;
+  left: calc(50% + 14px);
+}
+
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step::before {
+  right: calc(50% + 12px);
+}
+
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step::after {
+  left: calc(50% + 12px);
+}
+
+.orf-lifecycle-step:first-child::before,
+.orf-lifecycle-step:last-child::after {
+  display: none;
+}
+
+.orf-lifecycle-step[data-state="completed"]::before,
+.orf-lifecycle-step[data-state="completed"]::after,
+.orf-lifecycle-step[data-state="skipped"]::before,
+.orf-lifecycle-step[data-state="skipped"]::after {
+  background: var(--orf-success-border);
+}
+
+.orf-lifecycle-step[data-state="current"]::before {
+  background: var(--orf-accent-border);
+}
+
+.orf-lifecycle-step[data-state="revision"]::before {
+  background: var(--orf-warning-border);
+}
+
+.orf-lifecycle-step-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid var(--orf-border-strong);
+  border-radius: 999px;
+  background: var(--orf-surface-elevated);
+  color: var(--orf-text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step-node {
+  width: 20px;
+  height: 20px;
+  font-size: 10px;
+}
+
+.orf-lifecycle-step[data-state="completed"] .orf-lifecycle-step-node {
+  border-color: var(--orf-success-border);
+  background: var(--orf-success-bg);
+  color: var(--orf-success-text);
+}
+
+.orf-lifecycle-step[data-state="skipped"] .orf-lifecycle-step-node {
+  border-style: dashed;
+  border-color: var(--orf-border-strong);
+  background: var(--orf-surface-control);
+  color: var(--orf-text-muted);
+}
+
+.orf-lifecycle-step[data-state="current"] .orf-lifecycle-step-node {
+  border-color: var(--orf-accent);
+  background: var(--orf-accent);
+  color: var(--orf-on-accent);
+  box-shadow: 0 0 0 3px var(--orf-accent-soft);
+}
+
+.orf-lifecycle-step[data-state="revision"] .orf-lifecycle-step-node {
+  border-color: var(--orf-warning-text);
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orf-warning-bg) 75%, transparent);
+}
+
+.orf-lifecycle-step[data-state="closed"] .orf-lifecycle-step-node {
+  border-color: var(--orf-neutral-border);
+  background: var(--orf-neutral-bg);
+  color: var(--orf-neutral-text);
+}
+
+.orf-lifecycle-step-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.orf-lifecycle-step-label {
+  overflow: hidden;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step-label {
+  font-size: 11px;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+.orf-lifecycle-step[data-state="completed"] .orf-lifecycle-step-label {
+  color: var(--orf-text-secondary);
+}
+
+.orf-lifecycle-step[data-state="current"] .orf-lifecycle-step-label {
+  color: var(--orf-text-primary);
+  font-weight: 700;
+}
+
+.orf-lifecycle-step[data-state="revision"] .orf-lifecycle-step-label {
+  color: var(--orf-warning-text);
+  font-weight: 700;
+}
+
+.orf-lifecycle-step-sublabel {
+  overflow: hidden;
+  color: var(--orf-text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orf-lifecycle-step[data-state="current"] .orf-lifecycle-step-sublabel {
+  color: var(--orf-accent-text);
+}
+
+.orf-lifecycle-step[data-state="revision"] .orf-lifecycle-step-sublabel {
+  color: var(--orf-warning-text);
+}
+
+/* Loot page progressive historical disclosure (<details>) */
+.orf-lifecycle-disclosure {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--orf-border);
+  border-radius: 16px;
+  background: var(--orf-surface-panel);
+  color: var(--orf-text-primary);
+}
+
+.orf-lifecycle-disclosure-summary {
+  display: flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+  padding: 10px 16px;
+  user-select: none;
+  transition: background-color 140ms ease;
+}
+
+.orf-lifecycle-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.orf-lifecycle-disclosure-summary:hover,
+.orf-lifecycle-disclosure-summary:focus-visible {
+  background: var(--orf-surface-control);
+}
+
+.orf-lifecycle-disclosure-summary:focus-visible {
+  outline: 2px solid var(--orf-accent-border);
+  outline-offset: -2px;
+}
+
+.orf-lifecycle-disclosure-summary-main {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-lifecycle-disclosure-title {
+  color: var(--orf-text-primary);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.orf-lifecycle-disclosure-meta {
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.orf-lifecycle-disclosure-chevron {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.orf-lifecycle-disclosure-chevron svg {
+  width: 15px;
+  height: 15px;
+  transition: transform 160ms ease;
+}
+
+.orf-lifecycle-disclosure[open] > .orf-lifecycle-disclosure-summary {
+  border-bottom: 1px solid var(--orf-border);
+}
+
+.orf-lifecycle-disclosure[open] > .orf-lifecycle-disclosure-summary .orf-lifecycle-disclosure-chevron svg {
+  transform: rotate(180deg);
+}
+
+.orf-lifecycle-disclosure-body {
+  padding: 12px 14px 14px;
+  background: var(--orf-surface-panel-solid);
+}
+
+.orf-lifecycle-disclosure-body > .orf-card {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+/* Loot context header stepper spacing */
+.orf-loot-stepper-slot {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--orf-border);
+}
+
+.orf-loot-stepper-slot .orf-lifecycle-stepper {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0;
+}
+
+/* Challenge focused-objective header stepper slot */
+.orf-challenge-lifecycle-slot {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 640px) {
+  .orf-lifecycle-stepper {
+    gap: 8px;
+    padding: 10px 12px;
+  }
+
+  .orf-lifecycle-stepper-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .orf-lifecycle-stepper-heading {
+    display: none;
+  }
+
+  .orf-lifecycle-mobile-toggle {
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border: 1px solid var(--orf-border);
+    border-radius: 12px;
+    background: var(--orf-surface-control);
+    color: var(--orf-text-primary);
+    cursor: pointer;
+    font: inherit;
+    padding: 8px 12px;
+    text-align: left;
+  }
+
+  .orf-lifecycle-mobile-toggle:focus-visible {
+    outline: 2px solid var(--orf-accent-border);
+    outline-offset: 2px;
+  }
+
+  .orf-lifecycle-mobile-pill-main {
+    display: flex;
+    min-width: 0;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .orf-lifecycle-mobile-step-index {
+    color: var(--orf-text-muted);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .orf-lifecycle-mobile-step-title {
+    color: var(--orf-text-primary);
+    font-size: 13px;
+    font-weight: 650;
+  }
+
+  .orf-lifecycle-mobile-chevron {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    color: var(--orf-text-muted);
+    transition: transform 160ms ease;
+  }
+
+  .orf-lifecycle-mobile-toggle[aria-expanded="true"] .orf-lifecycle-mobile-chevron {
+    transform: rotate(180deg);
+  }
+
+  .orf-lifecycle-head-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .orf-lifecycle-head-actions .orf-action-button {
+    min-height: 44px;
+    flex: 1 1 auto;
+  }
+
+  .orf-lifecycle-dismiss {
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
+  .orf-lifecycle-steps {
+    display: none;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 6px 2px 2px;
+  }
+
+  .orf-lifecycle-steps[data-mobile-expanded="true"] {
+    display: grid;
+  }
+
+  .orf-lifecycle-step {
+    position: relative;
+    grid-template-columns: 26px minmax(0, 1fr);
+    justify-items: start;
+    align-items: center;
+    gap: 10px;
+    padding: 3px 0;
+    text-align: left;
+  }
+
+  .orf-lifecycle-step::before {
+    display: block;
+    top: -9px;
+    right: auto;
+    left: 11px;
+    width: 2px;
+    height: 12px;
+  }
+
+  .orf-lifecycle-step:first-child::before,
+  .orf-lifecycle-step::after {
+    display: none;
+  }
+
+  .orf-lifecycle-step-copy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .orf-lifecycle-step-label {
+    font-size: 13px;
+  }
+
+  .orf-lifecycle-step-sublabel {
+    font-size: 11px;
+  }
+
+  .orf-lifecycle-disclosure-summary {
+    min-height: 48px;
+    padding: 10px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orf-lifecycle-step-node,
+  .orf-lifecycle-mobile-chevron,
+  .orf-lifecycle-disclosure-chevron svg,
+  .orf-lifecycle-dismiss {
+    transition: none;
+  }
+}
