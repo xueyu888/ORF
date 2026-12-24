@@ -1,0 +1,119 @@
+import type { FastifyInstance } from "fastify";
+import {
+  feedbackIssueListRequestFromInput,
+  feedbackReferenceCardDataFromReadModel,
+} from "../../contracts";
+import type { FeedbackServerApplication } from "../application";
+import { applicationActor, contentDispositionHeader } from "./responses";
+import {
+  feedbackParamsSchema,
+  feedbackReferenceCardQuerySchema,
+  feedbackReportAttachmentContentQuerySchema,
+  feedbackReportAttachmentParamsSchema,
+  parseFeedbackReferenceQuery,
+} from "./schemas";
+
+export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: FeedbackServerApplication) {
+  app.get("/api/feedback", async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const listRequest = feedbackIssueListRequestFromInput(request.query as Record<string, string | string[] | null | undefined>);
+    return feedback.getIssueList({
+      filters: listRequest.filters,
+      pagination: listRequest.pagination,
+      scope: context.scope,
+      viewerUserId: context.user.id,
+    });
+  });
+
+  app.get("/api/feedback/assignees", async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const users = await feedback.listAssigneeOptions(context.scope);
+    return { users };
+  });
+
+  app.get("/api/feedback/references", async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const query = parseFeedbackReferenceQuery(request.query);
+    const byId = await feedback.getReferences(context.scope, query.ids);
+    const bySearch = query.q ? await feedback.searchReferences(context.scope, query.q, query.limit) : [];
+    const byRecent = query.ids.length === 0 && !query.q ? await feedback.listReferences(context.scope, query.limit) : [];
+    const seen = new Set<string>();
+    return {
+      feedback: [...byId, ...bySearch, ...byRecent].filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      }),
+    };
+  });
+
+  app.get("/api/feedback/summary", async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    return feedback.getDashboardSummary(context.scope);
+  });
+
+  app.get("/api/feedback/report-attachments/:attachmentId/content", async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const params = feedbackReportAttachmentParamsSchema.parse(request.params);
+    const query = feedbackReportAttachmentContentQuerySchema.parse(request.query);
+    const outcome = await feedback.getReportAttachmentContent(params.attachmentId, applicationActor(context), {
+      ...query,
+      rangeHeader: request.headers.range,
+    });
+    if (outcome.status === "notFound") {
+      return reply.code(404).send({ error: "Feedback report attachment not found" });
+    }
+    if (outcome.status === "forbidden") return reply.code(403).send({ error: "Forbidden" });
+    if (outcome.status === "rangeNotSatisfiable") {
+      return feedback.sendReportAttachmentRangeNotSatisfiable(reply, outcome.totalContentLength);
+    }
+    return feedback.sendReportAttachmentContent(reply, {
+      body: outcome.body,
+      cacheControl: "private, max-age=60",
+      contentDisposition: contentDispositionHeader(outcome.contentDisposition, outcome.fileName),
+      contentLength: outcome.contentLength,
+      contentType: outcome.contentType,
+      range: outcome.range,
+      totalContentLength: outcome.totalContentLength,
+      xContentTypeOptions: "nosniff",
+    });
+  });
+
+  app.get("/api/feedback/:feedbackId/reference", async (request, reply) => {
+    const params = feedbackParamsSchema.parse(request.params);
+    const query = feedbackReferenceCardQuerySchema.parse(request.query);
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const data = await feedback.getIssueDetail(params.feedbackId, { scope: context.scope, viewerUserId: context.user.id });
+    if (!data) return reply.code(404).send({ error: "Feedback not found" });
+
+    const reference = feedbackReferenceCardDataFromReadModel(data, {
+      activityId: query.activity,
+      commentMessageId: query.comment,
+      feedbackId: params.feedbackId,
+    });
+    if (!reference) return reply.code(404).send({ error: "Feedback reference not found" });
+    return { reference };
+  });
+
+  app.get("/api/feedback/:feedbackId", async (request, reply) => {
+    const params = feedbackParamsSchema.parse(request.params);
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const data = await feedback.getIssueDetail(params.feedbackId, { scope: context.scope, viewerUserId: context.user.id });
+    if (!data) return reply.code(404).send({ error: "Feedback not found" });
+    return data;
+  });
+}

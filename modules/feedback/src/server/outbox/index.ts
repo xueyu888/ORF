@@ -4,6 +4,7 @@ export * from "./recipients";
 export * from "./dispatchStore";
 export * from "./dispatchWorker";
 export * from "./dispatchPlans";
+export * from "./dispatchCoordinator";
 export * from "./presentation";
 export * from "./dailyDigest";
 export * from "./dailyDigestScheduler";

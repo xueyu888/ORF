@@ -1,0 +1,329 @@
+import type { Readable } from "node:stream";
+import type {
+  FeedbackCommandResult,
+  FeedbackImpact,
+  FeedbackPriority,
+  FeedbackRelationType,
+} from "../../contracts";
+import type {
+  FeedbackPreparedReportAttachment,
+  FeedbackScope,
+  FeedbackServerApplicationPorts,
+} from "../applicationPorts";
+import {
+  prepareFeedbackAssignedNotificationDispatch,
+  prepareFeedbackCreatedNotificationDispatch,
+} from "../outbox/dispatchCoordinator";
+import { getFeedbackCommentNotificationFacts } from "../queries/references";
+import {
+  createFeedbackDraft,
+  createFeedbackIssue,
+  updateFeedbackIssueAssignee,
+  updateFeedbackIssueMetadata,
+  updateFeedbackIssueReport,
+} from "./createAndEdit";
+
+export type FeedbackApplicationCreateAttachmentInput = {
+  readonly body: Readable;
+  readonly clientId: string;
+  readonly fileName: string;
+  readonly mimeType: string;
+};
+
+export type FeedbackApplicationCreateInput = {
+  readonly assigneeUserId?: string | null;
+  readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
+  readonly causeCategories: readonly string[];
+  readonly description: string;
+  readonly impact: FeedbackImpact;
+  readonly priority?: FeedbackPriority | null;
+  readonly projectId?: string | null;
+  readonly title: string;
+};
+
+export type FeedbackApplicationActor = {
+  readonly id: string;
+  readonly name: string;
+  readonly role: "admin" | "member";
+  readonly status: "active" | "disabled" | "pending" | "rejected";
+  readonly scope: FeedbackScope;
+};
+
+export type FeedbackApplicationCreateOutcome =
+  | { readonly status: "ok"; readonly feedbackId: string }
+  | { readonly status: "notFound" }
+  | { readonly status: "invalid" }
+  | { readonly status: "invalidAssignee" }
+  | { readonly status: "invalidProject" }
+  | { readonly status: "tooLarge" };
+
+export type FeedbackApplicationUpdateMetadataInput = {
+  readonly causeCategories?: readonly string[];
+  readonly expectedVersion: number;
+  readonly impact?: FeedbackImpact;
+  readonly priority?: FeedbackPriority | null;
+  readonly projectId?: string | null;
+  readonly title?: string;
+};
+
+export type FeedbackApplicationUpdateReportInput = {
+  readonly description: string;
+  readonly expectedVersion: number;
+};
+
+export type FeedbackApplicationUpdateAssigneeInput = {
+  readonly assigneeUserId: string | null;
+  readonly expectedVersion: number;
+};
+
+export type FeedbackApplicationRelationInput = {
+  readonly expectedVersion: number;
+  readonly targetFeedbackId: string;
+  readonly type: FeedbackRelationType;
+};
+
+export type FeedbackApplicationRemoveRelationInput = {
+  readonly expectedVersion: number;
+};
+
+export type FeedbackApplicationViewedInput = {
+  readonly seenThroughSequence: number;
+};
+
+export async function createFeedbackCommand(
+  ports: FeedbackServerApplicationPorts,
+  input: FeedbackApplicationCreateInput,
+  actor: FeedbackApplicationActor,
+): Promise<FeedbackApplicationCreateOutcome> {
+  const teamId = storageScopeIdFor(actor.scope);
+  if (!teamId) return { status: "notFound" };
+
+  const assigneeUser = input.assigneeUserId
+    ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
+    : null;
+  if (input.assigneeUserId && !assigneeUser) return { status: "invalidAssignee" };
+
+  const projectId = input.projectId?.trim() || null;
+  const project = projectId ? await ports.projectDirectory.getById(actor.scope, projectId) : null;
+  if (projectId && !project) return { status: "invalidProject" };
+
+  const draft = createFeedbackDraft();
+  const uploadMaxBytes = await ports.limits.readReportAttachmentMaxBytes();
+  const report = await ports.reportAttachments.prepareReport({
+    actorUserId: actor.id,
+    attachments: input.attachments ?? [],
+    createdAt: draft.createdAt,
+    description: input.description.trim(),
+    feedbackId: draft.id,
+    uploadMaxBytes,
+    scope: actor.scope,
+  });
+  if (report.status !== "ok") return { status: report.status };
+
+  let committed = false;
+  try {
+    const notificationDispatch = await prepareFeedbackCreatedNotificationDispatch(ports, {
+      actorName: actor.name,
+      actorUserId: actor.id,
+      assigneeName: assigneeUser?.name ?? null,
+      assigneeUserId: assigneeUser?.id ?? null,
+      feedbackId: draft.id,
+      project,
+      teamId,
+      title: input.title.trim(),
+    });
+
+    const created = await createFeedbackIssue(ports.database, {
+      assigneeUserId: assigneeUser?.id ?? null,
+      causeCategories: input.causeCategories,
+      description: report.report.description,
+      draft,
+      impact: input.impact,
+      notificationDispatch,
+      priority: input.priority ?? null,
+      projectId,
+      reportAttachments: reportAttachmentsForWrite(report.report.attachments),
+      title: input.title,
+    }, feedbackWriteActor(actor));
+    if (created.status !== "ok") {
+      await deletePreparedReportAttachments(ports, report.report.attachments);
+      return created;
+    }
+
+    committed = true;
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId: created.feedbackId,
+      scope: actor.scope,
+    });
+    return { status: "ok", feedbackId: created.feedbackId };
+  } catch (error) {
+    if (!committed) {
+      await deletePreparedReportAttachments(ports, report.report.attachments);
+    }
+    throw error;
+  }
+}
+
+export async function updateFeedbackMetadataCommand(
+  ports: FeedbackServerApplicationPorts,
+  feedbackId: string,
+  input: FeedbackApplicationUpdateMetadataInput,
+  actor: FeedbackApplicationActor,
+): Promise<FeedbackCommandResult> {
+  const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
+  if (nextProjectId && !(await ports.projectDirectory.getById(actor.scope, nextProjectId))) {
+    return { status: "invalidProject" };
+  }
+
+  const result = await updateFeedbackIssueMetadata(ports.database, {
+    causeCategories: input.causeCategories,
+    expectedVersion: input.expectedVersion,
+    feedbackId,
+    impact: input.impact,
+    priority: input.priority,
+    projectId: nextProjectId,
+    title: input.title,
+  }, feedbackWriteActor(actor), {
+    syncFeedbackTargetTitle: (database, titleInput) => ports.discussion.syncTargetTitle({
+      feedbackId: titleInput.feedbackId,
+      scope: { storageScopeId: titleInput.teamId },
+      title: titleInput.title,
+      updatedAt: titleInput.updatedAt,
+    }, database),
+  });
+
+  if (result.status === "ok" && result.changed) {
+    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+  }
+  return result;
+}
+
+export async function updateFeedbackReportCommand(
+  ports: FeedbackServerApplicationPorts,
+  feedbackId: string,
+  input: FeedbackApplicationUpdateReportInput,
+  actor: FeedbackApplicationActor,
+): Promise<FeedbackCommandResult> {
+  const result = await updateFeedbackIssueReport(ports.database, {
+    description: input.description,
+    expectedVersion: input.expectedVersion,
+    feedbackId,
+  }, feedbackWriteActor(actor));
+  if (result.status === "ok" && result.changed) {
+    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+  }
+  return result;
+}
+
+export async function updateFeedbackAssigneeCommand(
+  ports: FeedbackServerApplicationPorts,
+  feedbackId: string,
+  input: FeedbackApplicationUpdateAssigneeInput,
+  actor: FeedbackApplicationActor,
+): Promise<FeedbackCommandResult> {
+  const nextAssignee = input.assigneeUserId
+    ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
+    : null;
+  if (input.assigneeUserId && !nextAssignee) return { status: "invalidAssignee" };
+
+  const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId);
+  const previousAssignee = currentFacts?.assigneeUserId
+    ? await ports.userDirectory.getActiveMemberById(actor.scope, currentFacts.assigneeUserId)
+    : null;
+  const notificationDispatch = currentFacts && currentFacts.teamId === storageScopeIdFor(actor.scope)
+    ? await prepareFeedbackAssignedNotificationDispatch(ports, {
+        actorName: actor.name,
+        actorUserId: actor.id,
+        createdBy: currentFacts.createdBy,
+        feedbackId,
+        nextAssigneeName: nextAssignee?.name ?? null,
+        nextAssigneeUserId: nextAssignee?.id ?? null,
+        previousAssigneeName: previousAssignee?.name ?? null,
+        previousAssigneeUserId: currentFacts.assigneeUserId ?? null,
+        teamId: storageScopeIdFor(actor.scope),
+        title: currentFacts.title,
+      })
+    : null;
+
+  const result = await updateFeedbackIssueAssignee(ports.database, {
+    assigneeUserId: nextAssignee?.id ?? null,
+    expectedVersion: input.expectedVersion,
+    feedbackId,
+    notificationDispatch,
+  }, feedbackWriteActor(actor));
+
+  if (result.status !== "ok") return result;
+  if (result.changed) {
+    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+  }
+  return { status: "ok", changed: result.changed };
+}
+
+export async function publishFeedbackChangedAfterCommit(
+  ports: FeedbackServerApplicationPorts,
+  input: {
+    readonly actorUserId?: string | null;
+    readonly feedbackId?: string | null;
+    readonly scope: FeedbackScope;
+  },
+) {
+  try {
+    await ports.realtime.publishFeedbackChanged(input);
+  } catch (error) {
+    warnSafely(ports, {
+      error: applicationErrorText(error),
+      feedbackId: input.feedbackId ?? null,
+      storageScopeId: input.scope.storageScopeId,
+    }, "Failed to publish feedback read-model invalidation after commit.");
+  }
+}
+
+export function storageScopeIdFor(scope: FeedbackScope) {
+  return scope.storageScopeId.trim();
+}
+
+export function feedbackWriteActor(actor: FeedbackApplicationActor, teamId = storageScopeIdFor(actor.scope)) {
+  return {
+    id: actor.id,
+    role: actor.role,
+    status: actor.status === "active" ? "active" as const : "inactive" as const,
+    teamId,
+  };
+}
+
+async function deletePreparedReportAttachments(
+  ports: FeedbackServerApplicationPorts,
+  attachments: readonly FeedbackPreparedReportAttachment[],
+) {
+  try {
+    await ports.reportAttachments.deletePrepared(attachments);
+  } catch (error) {
+    warnSafely(ports, { error: applicationErrorText(error) }, "Failed to delete uncommitted feedback report attachments.");
+  }
+}
+
+function warnSafely(ports: FeedbackServerApplicationPorts, data: Record<string, unknown>, message: string) {
+  try {
+    ports.log.warn(data, message);
+  } catch {
+    // Logging is observational and must not change an already committed command outcome.
+  }
+}
+
+function reportAttachmentsForWrite(attachments: readonly FeedbackPreparedReportAttachment[]) {
+  return attachments.map((attachment) => ({
+    id: attachment.id,
+    objectKey: attachment.objectKey,
+    fileName: attachment.fileName,
+    mimeType: attachment.mimeType,
+    fileSize: attachment.fileSize,
+    width: attachment.width ?? null,
+    height: attachment.height ?? null,
+    sourceCommentAttachmentId: null,
+  }));
+}
+
+function applicationErrorText(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}

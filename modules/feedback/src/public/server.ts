@@ -31,7 +31,7 @@ import {
 } from "../server/application";
 import {
   registerFeedbackHttpRoutes,
-} from "../server/httpRoutes";
+} from "../server/http";
 import {
   createFeedbackCommentTargetAdapter,
 } from "../server/commentTarget";
