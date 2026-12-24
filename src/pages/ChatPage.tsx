@@ -4,28 +4,28 @@ import { clsx } from "clsx";
 import { MessageSquareText, RefreshCw } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ChatComposer } from "../features/chat/ChatComposer";
-import type { ChatPollCreateInput } from "../features/chat/chatPollModel";
+import { ChatComposer } from "../features/chat/composer/ChatComposer";
+import type { ChatPollCreateInput } from "../features/chat/polls/chatPollModel";
 import { Button } from "../components/ui";
-import { AttachmentPreview, ChannelModal, ConversationModal, DeleteMessageDialog } from "../features/chat/ChatDialogs";
-import { ChatHeader } from "../features/chat/ChatHeader";
+import { AttachmentPreview, ChannelModal, ConversationModal, DeleteMessageDialog } from "../features/chat/channels/ChatDialogs";
+import { ChatHeader } from "../features/chat/channels/ChatHeader";
 import {
   createChatAttachmentPreviewState,
   type ChatAttachmentFilePreviewState,
   type ChatAttachmentPreviewHandler,
-} from "../features/chat/chatAttachmentPreview";
-import { useChatFloatingImagePreview } from "../features/chat/ChatFloatingImagePreview";
-import { matchesChatShortcutKey } from "../features/chat/chatKeyboardShortcuts";
-import { ChatMessageFeed } from "../features/chat/ChatMessageFeed";
-import { ChatRightPanel } from "../features/chat/ChatRightPanel";
-import { ChatSidebar, type ChatSidebarCreateCommand } from "../features/chat/ChatSidebar";
-import { ChatTypingLine } from "../features/chat/ChatTypingLine";
-import type { ChatDriveResourceLinkTarget, ChatDriveResourceSelectionRequest } from "../features/chat/chatDriveResourceLinks";
-import { chatPresenceProtocolUpgradeMessage, hasChatPresenceProtocolMismatch } from "../features/chat/chatPresence";
-import { chatRealtimeReconciliationScope } from "../features/chat/chatRealtimeReconciliation";
-import { resetChatNativeNotificationViewState, setChatNativeNotificationViewState } from "../features/chat/chatNativeNotificationViewState";
-import { renderChatSystemMessageBody, renderChatSystemReferenceCard } from "../features/chat/chatSystemReferenceCards";
-import { useChatTextReferences } from "../features/chat/chatReferenceCardRegistry";
+} from "../features/chat/preview/chatAttachmentPreview";
+import { useChatFloatingImagePreview } from "../features/chat/preview/ChatFloatingImagePreview";
+import { matchesChatShortcutKey } from "../features/chat/composer/chatKeyboardShortcuts";
+import { ChatMessageFeed } from "../features/chat/feed/ChatMessageFeed";
+import { ChatRightPanel } from "../features/chat/channels/ChatRightPanel";
+import { ChatSidebar, type ChatSidebarCreateCommand } from "../features/chat/channels/ChatSidebar";
+import { ChatTypingLine } from "../features/chat/feed/ChatTypingLine";
+import type { ChatDriveResourceLinkTarget, ChatDriveResourceSelectionRequest } from "../features/chat/references/chatDriveResourceLinks";
+import { chatPresenceProtocolUpgradeMessage, hasChatPresenceProtocolMismatch } from "../features/chat/channels/chatPresence";
+import { chatRealtimeReconciliationScope } from "../features/chat/sync/chatRealtimeReconciliation";
+import { resetChatNativeNotificationViewState, setChatNativeNotificationViewState } from "../features/chat/notifications/chatNativeNotificationViewState";
+import { renderChatSystemMessageBody, renderChatSystemReferenceCard } from "../features/chat/references/chatSystemReferenceCards";
+import { useChatTextReferences } from "../features/chat/references/chatReferenceCardRegistry";
 import { requestClientUpdateCenterOpen } from "../features/client-updates/clientUpdateCenterEvents";
 import {
   chatMessageSendStatus,
@@ -46,16 +46,16 @@ import {
   sortChannels,
   storedDraftChannelIds,
   upsertChannel,
-} from "../features/chat/chatModels";
-import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../features/chat/chatMessageClipboard";
-import { useChatFeedState } from "../features/chat/useChatFeedState";
-import { useChatMobileBackGesture } from "../features/chat/useChatMobileBackGesture";
-import { useChatMobileViewport } from "../features/chat/useChatMobileViewport";
-import { useChatPanelState } from "../features/chat/useChatPanelState";
-import { useChatRealtimeEvents } from "../features/chat/useChatRealtimeEvents";
-import { useChatThreadState } from "../features/chat/useChatThreadState";
-import { useChatTypingState } from "../features/chat/useChatTypingState";
-import { readChatLastChannelId } from "../features/chat/chatFeedReadingPosition";
+} from "../features/chat/feed/chatModels";
+import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../features/chat/references/chatMessageClipboard";
+import { useChatFeedState } from "../features/chat/feed/useChatFeedState";
+import { useChatMobileBackGesture } from "../features/chat/channels/useChatMobileBackGesture";
+import { useChatMobileViewport } from "../features/chat/channels/useChatMobileViewport";
+import { useChatPanelState } from "../features/chat/channels/useChatPanelState";
+import { useChatRealtimeEvents } from "../features/chat/sync/useChatRealtimeEvents";
+import { useChatThreadState } from "../features/chat/feed/useChatThreadState";
+import { useChatTypingState } from "../features/chat/feed/useChatTypingState";
+import { readChatLastChannelId } from "../features/chat/feed/chatFeedReadingPosition";
 import { useHorizontalPanelResize } from "../hooks/useHorizontalPanelResize";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { chatMessageTargetPath } from "../domain/chatNavigation";

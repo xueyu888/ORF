@@ -228,9 +228,9 @@ test("chat feed latest prefetch skips channels whose opening target is first mai
 });
 
 test("chat latest catch-up keeps unread numbers owned by server read state", () => {
-  const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
-  const feedSource = readFileSync(new URL("../src/features/chat/ChatMessageFeed.tsx", import.meta.url), "utf8");
-  const modelSource = readFileSync(new URL("../src/features/chat/chatModels.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
+  const modelSource = readFileSync(new URL("../src/features/chat/feed/chatModels.ts", import.meta.url), "utf8");
 
   assert.doesNotMatch(modelSource, /newMessageCount|knownLatestRootMessageIdsForReconciliation|rootMessageIdSet/);
   assert.doesNotMatch(feedStateSource, /pendingNewMessageCount|setPendingNewMessageCount|newMessageCount/);
@@ -240,8 +240,8 @@ test("chat latest catch-up keeps unread numbers owned by server read state", () 
 
 test("message deep links revalidate cached feed and consume thread route intents once", () => {
   const pageSource = readFileSync(new URL("../src/pages/ChatPage.tsx", import.meta.url), "utf8");
-  const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
-  const threadStateSource = readFileSync(new URL("../src/features/chat/useChatThreadState.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const threadStateSource = readFileSync(new URL("../src/features/chat/feed/useChatThreadState.ts", import.meta.url), "utf8");
 
   assert.match(feedStateSource, /validatedRequestedMessageKeyRef/);
   assert.match(feedStateSource, /openIntent\.kind === "message"/);
@@ -558,7 +558,7 @@ test("global unread target uses the shared read cursor, visibility and fixed pri
   assert.match(pageSource, /readChatLastChannelId/);
 
   const apiClientSource = readFileSync(new URL("../src/state/apiClient.ts", import.meta.url), "utf8");
-  const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
   const routeSource = readFileSync(new URL("../server/routes/chatRoutes.ts", import.meta.url), "utf8");
   const repositorySourceForLegacy = [
     readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8"),
@@ -637,9 +637,9 @@ test("required acknowledgement is derived only from explicit reaction or thread 
 });
 
 test("main feed read receipts reschedule after message layout changes", () => {
-  const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
-  const layoutSource = readFileSync(new URL("../src/features/chat/chatViewportLayout.ts", import.meta.url), "utf8");
-  const stickinessSource = readFileSync(new URL("../src/features/chat/useChatLatestScrollStickiness.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const layoutSource = readFileSync(new URL("../src/features/chat/feed/chatViewportLayout.ts", import.meta.url), "utf8");
+  const stickinessSource = readFileSync(new URL("../src/features/chat/feed/useChatLatestScrollStickiness.ts", import.meta.url), "utf8");
   assert.match(layoutSource, /ResizeObserver/);
   assert.match(layoutSource, /MutationObserver/);
   assert.match(stickinessSource, /subscribeLayoutChanges/);
@@ -649,7 +649,7 @@ test("main feed read receipts reschedule after message layout changes", () => {
 });
 
 test("loading older chat messages restores the reading anchor through the shared layout intent", () => {
-  const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
   const loadOlderSource = feedStateSource.slice(
     feedStateSource.indexOf("const loadOlderMessages = useCallback"),
     feedStateSource.indexOf("const handleMessageScroll = useCallback"),

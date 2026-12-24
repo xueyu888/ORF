@@ -445,7 +445,7 @@ test("Windows Toast renderer uses one escaped circular sender-avatar contract", 
 
 test("Win11 unified desktop Toast uses short chat duration without forcing attention Toast duration", () => {
   const desktopToastSource = readFileSync(new URL("../clients/desktop/src/toastService.cjs", import.meta.url), "utf8");
-  const chatDeliverySource = readFileSync(new URL("../src/features/chat/chatNativeNotificationDelivery.ts", import.meta.url), "utf8");
+  const chatDeliverySource = readFileSync(new URL("../src/features/chat/notifications/chatNativeNotificationDelivery.ts", import.meta.url), "utf8");
   const desktopToastPayloadSource = desktopToastSource.match(/function desktopToastPayload\(input, clientUrl\) \{[\s\S]*?\n\}/)?.[0] ?? "";
   const windowsDesktopToastSource = desktopToastSource.match(/function windowsDesktopToastXml\(payload\) \{[\s\S]*?\n\}/)?.[0] ?? "";
 
