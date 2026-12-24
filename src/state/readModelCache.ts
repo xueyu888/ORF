@@ -1,12 +1,11 @@
 type ReadModelEntry = {
-  request: Promise<unknown> | null;
-  updatedAt: number;
-  value: unknown;
+  value?: unknown;
+  updatedAt?: number;
+  request?: Promise<unknown>;
+  queuedRefresh?: Promise<unknown>;
 };
 
 const entries = new Map<string, ReadModelEntry>();
-const queuedForceRequests = new Map<string, Promise<unknown>>();
-let cacheGeneration = 0;
 
 export type ReadModelLoadOptions = {
   force?: boolean;
@@ -18,29 +17,24 @@ export function readModelSnapshot<T>(key: string): T | undefined {
 }
 
 export function setReadModelSnapshot<T>(key: string, value: T) {
-  entries.set(key, { request: null, updatedAt: Date.now(), value });
+  entries.set(key, { value, updatedAt: Date.now() });
   return value;
 }
 
 export function invalidateReadModel(key: string) {
   const entry = entries.get(key);
-  if (entry) entry.updatedAt = 0;
+  // Keep the display value. In-flight reads and queued refreshes belong to the retired entry.
+  if (entry) entries.set(key, { value: entry.value });
 }
 
 export function invalidateReadModelPrefix(prefix: string) {
-  for (const [key, entry] of entries) {
-    if (key.startsWith(prefix)) entry.updatedAt = 0;
+  for (const key of entries.keys()) {
+    if (key.startsWith(prefix)) invalidateReadModel(key);
   }
 }
 
 export function clearReadModelCache() {
-  cacheGeneration += 1;
   entries.clear();
-  queuedForceRequests.clear();
-}
-
-export function readModelCacheGeneration() {
-  return cacheGeneration;
 }
 
 export function loadReadModel<T>(
@@ -48,51 +42,31 @@ export function loadReadModel<T>(
   loader: () => Promise<T>,
   options: ReadModelLoadOptions = {},
 ): Promise<T> {
-  const maxAgeMs = options.maxAgeMs ?? 30_000;
-  const existing = entries.get(key);
-  if (!options.force && existing && Date.now() - existing.updatedAt <= maxAgeMs) {
-    return Promise.resolve(existing.value as T);
+  const entry = entries.get(key) ?? {};
+  if (!options.force && entry.updatedAt !== undefined && Date.now() - entry.updatedAt <= (options.maxAgeMs ?? 30_000)) {
+    return Promise.resolve(entry.value as T);
   }
-  if (existing?.request) {
-    if (!options.force) return existing.request as Promise<T>;
-    const queued = queuedForceRequests.get(key) as Promise<T> | undefined;
-    if (queued) return queued;
-    const queuedGeneration = cacheGeneration;
-    let forcedRequest!: Promise<T>;
-    const startForcedRequest = (): Promise<T> => {
-      if (queuedForceRequests.get(key) === forcedRequest) queuedForceRequests.delete(key);
-      return loadReadModel(key, loader, { ...options, force: true });
-    };
-    forcedRequest = (existing.request as Promise<T>).then(
-      (value) => queuedGeneration === cacheGeneration
-        ? startForcedRequest()
-        : value,
-      (error) => queuedGeneration === cacheGeneration
-        ? startForcedRequest()
-        : Promise.reject(error),
-    ).finally(() => {
-      if (queuedForceRequests.get(key) === forcedRequest) queuedForceRequests.delete(key);
-    });
-    queuedForceRequests.set(key, forcedRequest);
-    return forcedRequest;
+  if (entry.request) {
+    if (!options.force) return entry.request as Promise<T>;
+    if (!entry.queuedRefresh) {
+      const pending = entry.request;
+      const refresh = () => {
+        entry.queuedRefresh = undefined;
+        return entries.get(key) === entry ? loadReadModel(key, loader, options) : pending;
+      };
+      entry.queuedRefresh = pending.then(refresh, refresh);
+    }
+    return entry.queuedRefresh as Promise<T>;
   }
 
-  const requestGeneration = cacheGeneration;
   const request = loader()
     .then((value) => {
-      if (requestGeneration === cacheGeneration && entries.get(key)?.request === request) {
-        setReadModelSnapshot(key, value);
-      }
+      entry.value = value;
+      entry.updatedAt = Date.now();
       return value;
     })
-    .finally(() => {
-      const current = entries.get(key);
-      if (current?.request === request) current.request = null;
-    });
-  entries.set(key, {
-    request,
-    updatedAt: existing?.updatedAt ?? 0,
-    value: existing?.value,
-  });
+    .finally(() => { entry.request = undefined; });
+  entry.request = request;
+  entries.set(key, entry);
   return request;
 }

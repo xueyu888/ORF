@@ -17,10 +17,7 @@ import {
   type DriveSearchResponse,
   type PersonalBackgroundsData,
   type ReportsPageData,
-  type WorkLogActivityResponse,
   type WorkLogDayResponse,
-  type WorkLogObjectivesResponse,
-  type WorkLogReportResponse,
   type VisualBackgroundScene,
 } from "./apiClient";
 import type { DriveContextType, WorkLogReportScope } from "../types/orf";
@@ -81,27 +78,30 @@ export const loadPersonalBackground = (userId: string, scene: VisualBackgroundSc
 export const invalidatePersonalBackground = (userId: string, scene: VisualBackgroundScene) =>
   invalidateReadModel(keys.personalBackground(userId, scene));
 
-export const workLogObjectivesSnapshot = () => readModelSnapshot<WorkLogObjectivesResponse>(keys.workLogObjectives);
-export const loadWorkLogObjectives = (options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.workLogObjectives, () => getWorkLogObjectives(), { maxAgeMs: 2 * 60_000, ...options });
-export const invalidateWorkLogObjectives = () => invalidateReadModel(keys.workLogObjectives);
+function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number) {
+  return {
+    snapshot: () => readModelSnapshot<T>(key),
+    load: () => loadReadModel(key, loader, { maxAgeMs }),
+    invalidate: () => invalidateReadModel(key),
+  };
+}
 
-export const workLogDaySnapshot = (date: string) => readModelSnapshot<WorkLogDayResponse>(keys.workLogDay(date));
-export const loadWorkLogDay = (date: string, options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.workLogDay(date), () => getMyWorkLogDay(date), { maxAgeMs: 20_000, ...options });
-export const invalidateWorkLogDay = (date: string) => invalidateReadModel(keys.workLogDay(date));
-export const setWorkLogDaySnapshot = (date: string, value: WorkLogDayResponse) => setReadModelSnapshot(keys.workLogDay(date), value);
+export const workLogObjectives = cachedQuery(keys.workLogObjectives, () => getWorkLogObjectives(), 120_000);
+export const workLogDay = (date: string) =>
+  cachedQuery(keys.workLogDay(date), () => getMyWorkLogDay(date), 20_000);
+export const workLogActivity = (limit: number) =>
+  cachedQuery(keys.workLogActivity(limit), () => getWorkLogActivity({ limit }), 30_000);
+export const workLogReport = (from: string, to: string, scope: WorkLogReportScope) =>
+  cachedQuery(keys.workLogReport(from, to, scope), () => getWorkLogReport({ from, to, scope }), 30_000);
 
-export const workLogActivitySnapshot = (limit: number) => readModelSnapshot<WorkLogActivityResponse>(keys.workLogActivity(limit));
-export const loadWorkLogActivity = (limit: number, options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.workLogActivity(limit), () => getWorkLogActivity({ limit }), { maxAgeMs: 30_000, ...options });
-export const invalidateWorkLogActivity = () => invalidateReadModelPrefix("work-logs.activity:");
+export function invalidateWorkLogSummaries() {
+  invalidateReadModelPrefix("work-logs.activity:");
+  invalidateReadModelPrefix("work-logs.report:");
+}
 
-export const workLogReportSnapshot = (from: string, to: string, scope: WorkLogReportScope) =>
-  readModelSnapshot<WorkLogReportResponse>(keys.workLogReport(from, to, scope));
-export const loadWorkLogReport = (from: string, to: string, scope: WorkLogReportScope, options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.workLogReport(from, to, scope), () => getWorkLogReport({ from, to, scope }), { maxAgeMs: 30_000, ...options });
-export const invalidateWorkLogReports = () => invalidateReadModelPrefix("work-logs.report:");
+export function setWorkLogDaySnapshot(date: string, value: WorkLogDayResponse) {
+  setReadModelSnapshot(keys.workLogDay(date), value);
+}
 
 export const reportsPageSnapshot = () => readModelSnapshot<ReportsPageData>(keys.reports);
 export const loadReportsPage = (options?: ReadModelLoadOptions) =>
@@ -120,9 +120,9 @@ export async function preloadProductionReadModels() {
     [loadBountyHall, loadChatBootstrap],
     [loadChatUsers, loadDriveBootstrap],
     [
-      loadWorkLogObjectives,
-      () => loadWorkLogDay(localToday()),
-      () => loadWorkLogActivity(workLogActivityCollapsedLimit + 1),
+      workLogObjectives.load,
+      () => workLogDay(localToday()).load(),
+      workLogActivity(workLogActivityCollapsedLimit + 1).load,
     ],
     [loadReportsPage],
   ];

@@ -92,21 +92,8 @@ import {
   suggestWorkLogClassification,
   updateMyWorkLogEntry,
 } from "../state/apiClient";
-import {
-  invalidateWorkLogDay,
-  invalidateWorkLogActivity,
-  invalidateWorkLogObjectives,
-  invalidateWorkLogReports,
-  loadWorkLogActivity,
-  loadWorkLogDay,
-  loadWorkLogObjectives,
-  loadWorkLogReport,
-  setWorkLogDaySnapshot,
-  workLogActivitySnapshot,
-  workLogDaySnapshot,
-  workLogObjectivesSnapshot,
-  workLogReportSnapshot,
-} from "../state/readModelQueries";
+import { setWorkLogDaySnapshot, workLogDay } from "../state/readModelQueries";
+import { useWorkLogReads } from "../features/work-logs/useWorkLogReads";
 import { useOrf } from "../state/OrfProvider";
 import type {
   CommentThread,
@@ -157,6 +144,10 @@ type WorkLogReportCellPopoverState = {
   };
 };
 
+const emptyActivity: WorkLogActivityItem[] = [];
+const emptyEntries: WorkLogEntry[] = [];
+const emptyCategories: WorkLogCategoryOption[] = [];
+
 const workLogViewOptions = [
   {
     icon: NotebookPen,
@@ -195,55 +186,39 @@ export function WorkLogsPage() {
     updateCommentMessage,
     uploadCommentAttachment,
   } = useOrf();
-  const [categories, setCategories] = useState<WorkLogCategoryOption[]>(() => workLogObjectivesSnapshot()?.categories ?? []);
-  const [classificationSuggestionEnabled, setClassificationSuggestionEnabled] =
-    useState(false);
   const [classificationObservation, setClassificationObservation] =
     useState<WorkLogClassificationObservation | null>(null);
   const [classificationSuggestionLoading, setClassificationSuggestionLoading] =
     useState(false);
-  const [myEntries, setMyEntries] = useState<WorkLogEntry[]>(() => workLogDaySnapshot(dateFromSearch(location.search))?.entries ?? []);
   const [editorSession, setEditorSessionState] =
     useState<WorkLogEditorSession | null>(null);
   const editorSessionRef = useRef<WorkLogEditorSession | null>(editorSession);
-  const myDayLoadRevisionRef = useRef(0);
-  const viewDateRef = useRef(viewDate);
-  viewDateRef.current = viewDate;
-  const [activityEntries, setActivityEntries] = useState<WorkLogActivityItem[]>(() =>
-    workLogActivitySnapshot(workLogActivityCollapsedLimit + 1)?.entries ?? [],
-  );
   const [linkedActivityEntry, setLinkedActivityEntry] = useState<WorkLogActivityItem | null>(null);
   const [activityExpanded, setActivityExpanded] = useState(false);
   const [reportMonth, setReportMonth] = useState(() =>
     monthFromDate(dateFromSearch(location.search)),
   );
   const [reportScope, setReportScope] = useState<WorkLogReportScope>("mine");
-  const initialReportRange = monthRange(reportMonth);
-  const [report, setReport] = useState<WorkLogReport | null>(() =>
-    workLogReportSnapshot(initialReportRange.from, initialReportRange.to, reportScope)?.report ?? null,
-  );
-  const [dayLoading, setDayLoading] = useState(
-    () => !workLogObjectivesSnapshot() || !workLogDaySnapshot(viewDate),
-  );
-  const [activityLoading, setActivityLoading] = useState(() =>
-    workLogActivitySnapshot(workLogActivityCollapsedLimit + 1) === undefined,
-  );
-  const [reportLoading, setReportLoading] = useState(() =>
-    workLogReportSnapshot(initialReportRange.from, initialReportRange.to, reportScope) === undefined,
-  );
   const [saving, setSaving] = useState(false);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [reportError, setReportError] = useState("");
   const [workLogResourceRevision, setWorkLogResourceRevision] = useState(0);
   const [commentTarget, setCommentTarget] = useState<WorkLogCommentTarget | null>(null);
   const activityEntryElementsRef = useRef(new Map<string, HTMLElement>());
-  const handledWorkLogsInvalidationKeyRef = useRef("");
   const editorDraft = editorSession?.draft ?? blankWorkLogEditorDraft();
-  const workLogsInvalidationKey = useMemo(
-    () => readModelInvalidationKey(readModelInvalidations, "workLogs"),
-    [readModelInvalidations],
-  );
+  const reportRange = monthRange(reportMonth);
+  const { objectives, day, activity, report, refreshSummaries } = useWorkLogReads({
+    date: viewDate,
+    activityLimit: activityExpanded ? workLogActivityExpandedLimit : workLogActivityCollapsedLimit + 1,
+    ...reportRange,
+    scope: reportScope,
+    invalidationKey: readModelInvalidationKey(readModelInvalidations, "workLogs"),
+  });
+  const categories = objectives.data?.categories ?? emptyCategories;
+  const classificationSuggestionEnabled = objectives.data?.classificationSuggestionEnabled ?? false;
+  const myEntries = day.data?.entries ?? emptyEntries;
+  const activityEntries = activity.data?.entries ?? emptyActivity;
+  const dayError = error || day.error || objectives.error;
   const canWrite =
     currentUser?.role === "admin" || currentUser?.role === "member";
   const currentMember = currentUser?.name ?? "User";
@@ -279,83 +254,6 @@ export function WorkLogsPage() {
     return nextSession;
   }, [commitEditorSession]);
 
-  const loadMyDay = useCallback(async (date: string, force = false) => {
-    const loadRevision = myDayLoadRevisionRef.current + 1;
-    myDayLoadRevisionRef.current = loadRevision;
-    const isCurrentLoad = () =>
-      myDayLoadRevisionRef.current === loadRevision && viewDateRef.current === date;
-    const cachedObjectives = workLogObjectivesSnapshot();
-    const cachedDay = workLogDaySnapshot(date);
-    if (isCurrentLoad()) {
-      if (cachedObjectives) {
-        setCategories(cachedObjectives.categories);
-        setClassificationSuggestionEnabled(cachedObjectives.classificationSuggestionEnabled);
-      }
-      setMyEntries(cachedDay?.entries ?? []);
-      setDayLoading(!cachedObjectives || !cachedDay);
-      setError("");
-    }
-    try {
-      const [objectiveResponse, dayResponse] = await Promise.all([
-        loadWorkLogObjectives({ force }),
-        loadWorkLogDay(date, { force }),
-      ]);
-      if (!isCurrentLoad()) return;
-      setCategories(objectiveResponse.categories);
-      setClassificationSuggestionEnabled(
-        objectiveResponse.classificationSuggestionEnabled,
-      );
-      setMyEntries(dayResponse.entries);
-    } catch (loadError) {
-      if (!isCurrentLoad()) return;
-      setError(
-        loadError instanceof Error ? loadError.message : "工作日志加载失败",
-      );
-    } finally {
-      if (isCurrentLoad()) setDayLoading(false);
-    }
-  }, []);
-
-  const loadActivity = useCallback(async (expanded: boolean, force = false) => {
-    const limit = expanded ? workLogActivityExpandedLimit : workLogActivityCollapsedLimit + 1;
-    const cached = workLogActivitySnapshot(limit);
-    setActivityEntries(cached?.entries ?? []);
-    setActivityLoading(!cached);
-    try {
-      const response = await loadWorkLogActivity(limit, { force });
-      setActivityEntries(response.entries);
-    } catch {
-      if (!cached) setActivityEntries([]);
-    } finally {
-      setActivityLoading(false);
-    }
-  }, []);
-
-  const loadReport = useCallback(
-    async (month: string, scope: WorkLogReportScope, force = false) => {
-      setReportError("");
-      try {
-        const range = monthRange(month);
-        const cached = workLogReportSnapshot(range.from, range.to, scope);
-        setReport(cached?.report ?? null);
-        setReportLoading(!cached);
-        const response = await loadWorkLogReport(range.from, range.to, scope, { force });
-        setReport(response.report);
-      } catch (loadError) {
-        const range = monthRange(month);
-        if (!workLogReportSnapshot(range.from, range.to, scope)) setReport(null);
-        setReportError(
-          loadError instanceof Error
-            ? loadError.message
-            : "工作日志报表加载失败",
-        );
-      } finally {
-        setReportLoading(false);
-      }
-    },
-    [],
-  );
-
   useEffect(() => {
     const userId = currentUser?.id;
     if (!userId) {
@@ -372,8 +270,8 @@ export function WorkLogsPage() {
       ? workLogEditorDraftEditingWorkDate(storedDraft.draft, viewDate)
       : viewDate;
     const cachedDay = isDateOnlyString(storedEditingEntryWorkDate)
-      ? workLogDaySnapshot(storedEditingEntryWorkDate)
-      : workLogDaySnapshot(viewDate);
+      ? workLogDay(storedEditingEntryWorkDate).snapshot()
+      : workLogDay(viewDate).snapshot();
     const storedDraftAvailable = Boolean(
       storedDraft &&
         (!storedEditingEntryId ||
@@ -406,8 +304,8 @@ export function WorkLogsPage() {
     }
     const editingEntryWorkDate = workLogEditorDraftEditingWorkDate(session.draft, session.workDate);
     const daySnapshot = isDateOnlyString(editingEntryWorkDate)
-      ? workLogDaySnapshot(editingEntryWorkDate)
-      : workLogDaySnapshot(viewDate);
+      ? workLogDay(editingEntryWorkDate).snapshot()
+      : workLogDay(viewDate).snapshot();
     if (!daySnapshot || daySnapshot.entries.some((entry) => entry.id === editingEntryId)) {
       return;
     }
@@ -416,9 +314,7 @@ export function WorkLogsPage() {
     setClassificationObservation(null);
   }, [currentUser?.id, editorSession?.revision, myEntries, replaceEditorSession, viewDate]);
 
-  useEffect(() => {
-    void loadMyDay(viewDate, false);
-  }, [loadMyDay, viewDate]);
+  useEffect(() => { setError(""); }, [viewDate]);
 
   useEffect(() => {
     if (!linkedWorkLogEntryId) {
@@ -443,25 +339,6 @@ export function WorkLogsPage() {
       cancelled = true;
     };
   }, [activityEntries, linkedWorkLogEntryId]);
-
-  useEffect(() => {
-    void loadActivity(activityExpanded, false);
-  }, [activityExpanded, loadActivity]);
-
-  useEffect(() => {
-    void loadReport(reportMonth, reportScope, false);
-  }, [loadReport, reportMonth, reportScope]);
-
-  useEffect(() => {
-    if (!workLogsInvalidationKey || handledWorkLogsInvalidationKeyRef.current === workLogsInvalidationKey) return;
-    handledWorkLogsInvalidationKeyRef.current = workLogsInvalidationKey;
-    invalidateWorkLogObjectives();
-    invalidateWorkLogActivity();
-    invalidateWorkLogReports();
-    void loadMyDay(viewDate, true);
-    void loadActivity(activityExpanded, true);
-    void loadReport(reportMonth, reportScope, true);
-  }, [activityExpanded, loadActivity, loadMyDay, loadReport, reportMonth, reportScope, viewDate, workLogsInvalidationKey]);
 
   const persistEditorSessionDraft = (session: WorkLogEditorSession | null) => {
     if (!session || session.userId !== currentUser?.id) return;
@@ -582,12 +459,7 @@ export function WorkLogsPage() {
 
   const editingEntryWorkDate = workLogEditorDraftEditingWorkDate(editorDraft, editorWorkDate);
   const editingEntry = editorDraft.editingEntryId
-    ? ([
-        ...(editingEntryWorkDate === viewDate ? myEntries : []),
-        ...(isDateOnlyString(editingEntryWorkDate) ? workLogDaySnapshot(editingEntryWorkDate)?.entries ?? [] : []),
-        ...(editorWorkDate === viewDate ? myEntries : workLogDaySnapshot(editorWorkDate)?.entries ?? []),
-        ...(workLogDaySnapshot(viewDate)?.entries ?? []),
-      ].find((entry) => entry.id === editorDraft.editingEntryId) ?? null)
+    ? workLogDay(editingEntryWorkDate).snapshot()?.entries.find((entry) => entry.id === editorDraft.editingEntryId) ?? null
     : null;
   const draftInput = canonicalWorkLogEditorDraft(editorDraft);
   const draftHasInput = Boolean(
@@ -677,26 +549,17 @@ export function WorkLogsPage() {
       const savedWorkDate = savedEditingEntry?.workDate ?? requestedWorkDate;
       if (submittedDraft.editingEntryId && originalEditingWorkDate !== savedWorkDate) {
         clearStoredWorkLogEditorDraft({ userId: submittedSession.userId, workDate: originalEditingWorkDate });
-        invalidateWorkLogDay(originalEditingWorkDate);
-        if (viewDateRef.current === originalEditingWorkDate) {
-          setMyEntries((current) => current.filter((entry) => entry.id !== submittedDraft.editingEntryId));
+        const previousDay = workLogDay(originalEditingWorkDate);
+        const previous = previousDay.snapshot();
+        if (previous) {
+          setWorkLogDaySnapshot(originalEditingWorkDate, {
+            entries: previous.entries.filter((entry) => entry.id !== submittedDraft.editingEntryId),
+          });
         }
+        previousDay.invalidate();
       }
       setWorkLogDaySnapshot(savedWorkDate, response);
-      if (viewDateRef.current === savedWorkDate) {
-        setMyEntries(response.entries);
-      }
-      if (submittedDraftInput.categoryName) {
-        invalidateWorkLogObjectives();
-        void loadWorkLogObjectives({ force: true })
-          .then((objectiveResponse) => {
-                  setCategories(objectiveResponse.categories);
-            setClassificationSuggestionEnabled(
-              objectiveResponse.classificationSuggestionEnabled,
-            );
-          })
-          .catch(() => undefined);
-      }
+      if (submittedDraftInput.categoryName) objectives.refresh();
       const currentSession = editorSessionRef.current;
       if (currentSession?.revision === submittedSession.revision) {
         clearStoredWorkLogEditorDraft(submittedSession);
@@ -712,17 +575,14 @@ export function WorkLogsPage() {
             workDate: savedWorkDate,
           });
         }
-                    setClassificationObservation(null);
+        setClassificationObservation(null);
       } else if (
         currentSession?.userId !== submittedSession.userId ||
         currentSession?.workDate !== submittedSession.workDate
       ) {
         clearStoredWorkLogEditorDraft(submittedSession);
       }
-      invalidateWorkLogActivity();
-      invalidateWorkLogReports();
-      void loadActivity(activityExpanded, true);
-      void loadReport(reportMonth, reportScope, true);
+      refreshSummaries();
       void refreshWorkLogReminderState().catch(() => undefined);
       systemBroadcasts
         .filter(
@@ -774,8 +634,7 @@ export function WorkLogsPage() {
     setError("");
     try {
       const response = await deleteMyWorkLogEntry(entry.id);
-      setMyEntries(response.entries);
-      setWorkLogDaySnapshot(viewDate, response);
+      setWorkLogDaySnapshot(entry.workDate, response);
       const currentSession = editorSessionRef.current;
       if (currentSession?.draft.editingEntryId === entry.id) {
         clearStoredWorkLogEditorDraft(currentSession);
@@ -783,12 +642,9 @@ export function WorkLogsPage() {
           userId: currentSession.userId,
           workDate: currentSession.workDate,
         });
-            setClassificationObservation(null);
+        setClassificationObservation(null);
       }
-      invalidateWorkLogActivity();
-      invalidateWorkLogReports();
-      void loadActivity(activityExpanded, true);
-      void loadReport(reportMonth, reportScope, true);
+      refreshSummaries();
       void refreshWorkLogReminderState().catch(() => undefined);
       notify("工作日志已删除");
     } catch (deleteError) {
@@ -882,7 +738,6 @@ export function WorkLogsPage() {
     () => Boolean(linkedWorkLogEntryId && visibleActivityEntries.some((entry) => entry.id === linkedWorkLogEntryId)),
     [linkedWorkLogEntryId, visibleActivityEntries],
   );
-  const reportRange = useMemo(() => monthRange(reportMonth), [reportMonth]);
   const openWorkLogComments = useCallback((entry: WorkLogEntry | WorkLogActivityItem) => {
     setCommentTarget(workLogCommentTargetForEntry(entry));
   }, []);
@@ -933,10 +788,11 @@ export function WorkLogsPage() {
               <IconButton
                 icon={RefreshCw}
                 label="刷新动态"
-                onClick={() => void loadActivity(activityExpanded, true)}
+                onClick={activity.refresh}
               />
             </div>
-            {activityLoading ? (
+            {activity.error && <div className="work-logs-error">{activity.error}</div>}
+            {activity.loading ? (
               <div className="work-logs-loading">
                 <Loader2 className="h-5 w-5 animate-spin" />
                 加载中
@@ -1019,7 +875,7 @@ export function WorkLogsPage() {
                 </div>
               </div>
 
-              {error && <div className="work-logs-error">{error}</div>}
+              {dayError && <div className="work-logs-error">{dayError}</div>}
               {draftValidation && (
                 <div className="work-logs-error">{draftValidation}</div>
               )}
@@ -1095,7 +951,7 @@ export function WorkLogsPage() {
             </Card>
 
             <Card className="work-logs-panel work-logs-history-panel">
-              {dayLoading ? (
+              {day.loading || objectives.loading ? (
                 <div className="work-logs-loading">
                   <Loader2 className="h-5 w-5 animate-spin" />
                   加载中
@@ -1131,13 +987,13 @@ export function WorkLogsPage() {
       {viewMode === "report" && (
         <WorkLogReportPanel
           currentUserId={currentUser?.id ?? null}
-          loading={reportLoading}
-          onRefresh={() => void loadReport(reportMonth, reportScope, true)}
+          loading={report.loading}
+          onRefresh={report.refresh}
           onScopeChange={setReportScope}
           onSelectMonth={setReportMonth}
           rangeLabel={`${reportRange.from} - ${reportRange.to}`}
-          report={report}
-          reportError={reportError}
+          report={report.data?.report ?? null}
+          reportError={report.error}
           reportMonth={reportMonth}
           scope={reportScope}
         />
