@@ -45,6 +45,8 @@ acme-http-gateway:80/443 -> ACME challenge only
 
 `docker-compose.public.yml` 还保留 `acme-http-gateway`。它只在运行证书脚本时临时发布 `80/443`，脚本结束后自动移除。
 
+公网组合中的每个容器使用 Docker `json-file` 日志，每份上限 50 MiB，最多保留 5 份（含当前文件）。改动轮转配置后需要重建对应容器。重建前先归档并校验需要保留的日志。网关对 API 和 MinIO 的代理响应禁用临时文件，避免大文件下载占用容器所在磁盘。
+
 ## 3. 初始化
 
 首次配置公网 IP 和本地密钥：

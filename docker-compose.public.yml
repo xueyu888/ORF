@@ -1,8 +1,25 @@
+x-orf-logging: &orf-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
+  kratos-migrate:
+    logging: *orf-logging
+
   kratos:
+    logging: *orf-logging
     command: serve -c /etc/config/kratos/kratos.yml
 
+  minio:
+    logging: *orf-logging
+
+  minio-init:
+    logging: *orf-logging
+
   public-gateway:
+    logging: *orf-logging
     image: ${PUBLIC_GATEWAY_IMAGE:-nginx:1.29-alpine}
     depends_on:
       kratos:
@@ -25,6 +42,7 @@ services:
     restart: unless-stopped
 
   acme-http-gateway:
+    logging: *orf-logging
     image: ${PUBLIC_GATEWAY_IMAGE:-nginx:1.29-alpine}
     profiles:
       - certbot
@@ -39,6 +57,7 @@ services:
       - ./infra/public-ip/bootstrap-certs:/etc/nginx/bootstrap-certs:ro
 
   certbot:
+    logging: *orf-logging
     image: ${CERTBOT_IMAGE:-certbot/certbot:latest}
     profiles:
       - certbot
