@@ -548,35 +548,6 @@ export const workLogClassificationDecisions = pgTable(
   }),
 );
 
-export const notifications = pgTable(
-  "notifications",
-  {
-    id: text("id").primaryKey(),
-    teamId: text("team_id")
-      .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
-    recipientUserId: uuid("recipient_user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
-    actorName: text("actor_name").notNull().default(""),
-    kind: text("kind").$type<NotificationKind>().notNull(),
-    title: text("title").notNull(),
-    body: text("body").notNull(),
-    targetType: text("target_type").$type<NotificationTargetType>().notNull(),
-    targetId: text("target_id").notNull(),
-    targetHref: text("target_href").notNull(),
-    readAt: timestamp("read_at", { mode: "string", withTimezone: true }),
-    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
-    metadata: jsonb("metadata").$type<Record<string, string>>().notNull().default({}),
-  },
-  (table) => ({
-    recipientCreatedAt: index("notifications_recipient_created_at_idx").on(table.recipientUserId, table.createdAt),
-    recipientUnread: index("notifications_recipient_unread_idx").on(table.recipientUserId, table.readAt),
-    teamCreatedAt: index("notifications_team_created_at_idx").on(table.teamId, table.createdAt),
-  }),
-);
-
 export const notificationEvents = pgTable(
   "notification_events",
   {
@@ -753,74 +724,6 @@ export const clientUpdateReceipts = pgTable(
     pk: primaryKey({ columns: [table.teamId, table.userId, table.releaseVersion, table.platform] }),
     teamRelease: index("client_update_receipts_team_release_idx").on(table.teamId, table.releaseVersion),
     teamUpdated: index("client_update_receipts_team_updated_idx").on(table.teamId, table.updatedAt),
-  }),
-);
-
-export const pushVendorDevices = pgTable(
-  "push_vendor_devices",
-  {
-    id: text("id").primaryKey(),
-    teamId: text("team_id")
-      .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    platform: text("platform").notNull(),
-    vendor: text("vendor").notNull(),
-    tokenHash: text("token_hash").notNull(),
-    token: text("token").notNull(),
-    appVersion: text("app_version"),
-    appBuild: text("app_build"),
-    deviceLabel: text("device_label"),
-    deviceManufacturer: text("device_manufacturer"),
-    deviceModel: text("device_model"),
-    osVersion: text("os_version"),
-    sdkInt: integer("sdk_int"),
-    notificationPermission: text("notification_permission"),
-    lastClientUpdateVersion: text("last_client_update_version"),
-    lastClientUpdatePushedAt: timestamp("last_client_update_pushed_at", { mode: "string", withTimezone: true }),
-    enabled: boolean("enabled").notNull().default(true),
-    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
-    updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
-    lastSeenAt: timestamp("last_seen_at", { mode: "string", withTimezone: true }).notNull(),
-    revokedAt: timestamp("revoked_at", { mode: "string", withTimezone: true }),
-  },
-  (table) => ({
-    teamUser: index("push_vendor_devices_team_user_idx").on(table.teamId, table.userId, table.vendor, table.enabled),
-    tokenUnique: uniqueIndex("push_vendor_devices_team_vendor_platform_token_unique").on(table.teamId, table.vendor, table.platform, table.tokenHash),
-    updated: index("push_vendor_devices_updated_idx").on(table.updatedAt),
-  }),
-);
-
-export const pushVendorRegistrationStatuses = pgTable(
-  "push_vendor_registration_statuses",
-  {
-    teamId: text("team_id")
-      .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
-    userId: uuid("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
-    platform: text("platform").notNull(),
-    vendor: text("vendor").notNull(),
-    status: text("status").notNull(),
-    reason: text("reason"),
-    detail: text("detail"),
-    appVersion: text("app_version"),
-    appBuild: text("app_build"),
-    deviceLabel: text("device_label"),
-    deviceManufacturer: text("device_manufacturer"),
-    deviceModel: text("device_model"),
-    osVersion: text("os_version"),
-    sdkInt: integer("sdk_int"),
-    notificationPermission: text("notification_permission"),
-    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
-    updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
-  },
-  (table) => ({
-    pk: primaryKey({ columns: [table.teamId, table.userId, table.platform, table.vendor] }),
-    teamUpdated: index("push_vendor_registration_statuses_team_updated_idx").on(table.teamId, table.updatedAt),
   }),
 );
 
@@ -1210,33 +1113,6 @@ export const chatPushDeliveries = pgTable(
   }),
 );
 
-export const chatLegacyRealtimeDeliveries = pgTable(
-  "chat_legacy_realtime_deliveries",
-  {
-    id: text("id").primaryKey(),
-    messageId: text("message_id").notNull(),
-    teamId: text("team_id").notNull(),
-    channelId: text("channel_id").notNull(),
-    recipientUserId: uuid("recipient_user_id").notNull(),
-    status: text("status").notNull().default("completed"),
-    finalReason: text("final_reason").notNull().default("legacy_realtime_retired"),
-    originalStatus: text("original_status").notNull(),
-    originalOutcome: text("original_outcome"),
-    attempts: integer("attempts").notNull().default(0),
-    targetCount: integer("target_count").notNull().default(0),
-    successCount: integer("success_count").notNull().default(0),
-    failureCount: integer("failure_count").notNull().default(0),
-    lastError: text("last_error"),
-    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
-    originalUpdatedAt: timestamp("original_updated_at", { mode: "string", withTimezone: true }).notNull(),
-    completedAt: timestamp("completed_at", { mode: "string", withTimezone: true }).notNull().defaultNow(),
-    purgeAfter: timestamp("purge_after", { mode: "string", withTimezone: true }).notNull(),
-  },
-  (table) => ({
-    purge: index("chat_legacy_realtime_deliveries_purge_idx").on(table.purgeAfter),
-  }),
-);
-
 export const notificationDeliveries = pgTable(
   "notification_deliveries",
   {
@@ -1415,28 +1291,6 @@ export const chatAttachments = pgTable(
     message: index("chat_attachments_message_idx").on(table.messageId),
     pendingByCreator: index("chat_attachments_pending_creator_idx").on(table.createdBy, table.channelId, table.expiresAt),
     teamChannel: index("chat_attachments_team_channel_idx").on(table.teamId, table.channelId),
-  }),
-);
-
-export const chatImportMappings = pgTable(
-  "chat_import_mappings",
-  {
-    teamId: text("team_id")
-      .notNull()
-      .references(() => teams.id, { onDelete: "cascade" }),
-    sourceSystem: text("source_system").notNull(),
-    sourceKind: text("source_kind").notNull(),
-    sourceId: text("source_id").notNull(),
-    targetTable: text("target_table").notNull(),
-    targetId: text("target_id").notNull(),
-    targetSecondaryId: text("target_secondary_id"),
-    metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
-    importedAt: timestamp("imported_at", { mode: "string", withTimezone: true }).notNull(),
-    updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
-  },
-  (table) => ({
-    pk: primaryKey({ columns: [table.teamId, table.sourceSystem, table.sourceKind, table.sourceId] }),
-    target: index("chat_import_mappings_target_idx").on(table.teamId, table.targetTable, table.targetId),
   }),
 );
 

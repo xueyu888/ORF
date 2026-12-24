@@ -769,17 +769,6 @@ export function validateChatPushDeliverySchema(snapshot: {
   return errors;
 }
 
-export function validateLegacyRealtimeDeliveryArchiveSchema(snapshot: { columns: RuntimeTableColumn[] }) {
-  const columns = new Map(snapshot.columns.map((column) => [column.columnName, column]));
-  const errors: string[] = [];
-  for (const columnName of ["id", "status", "final_reason", "original_status", "completed_at", "purge_after"]) {
-    const column = columns.get(columnName);
-    if (!column) errors.push(`chat_legacy_realtime_deliveries.${columnName} is missing.`);
-    else if (column.isNullable !== "NO") errors.push(`chat_legacy_realtime_deliveries.${columnName} must be NOT NULL.`);
-  }
-  return errors;
-}
-
 export function validateClientUpdateReceiptSchema(snapshot: { columns: RuntimeTableColumn[] }) {
   const columns = new Map(snapshot.columns.map((column) => [column.columnName, column]));
   const errors: string[] = [];
@@ -916,7 +905,6 @@ export async function assertRuntimeDatabaseSchema() {
     workLogClassificationDecisionColumnsResult,
     chatPushDeliveryColumnsResult,
     chatPushDeliveryConstraintsResult,
-    legacyRealtimeDeliveryArchiveColumnsResult,
     clientUpdateReceiptColumnsResult,
     chatSyncEventColumnsResult,
     chatSyncEventConstraintsResult,
@@ -1217,14 +1205,6 @@ export async function assertRuntimeDatabaseSchema() {
         select table_name as "tableName", column_name as "columnName", is_nullable as "isNullable"
         from information_schema.columns
         where table_schema = current_schema()
-          and table_name = 'chat_legacy_realtime_deliveries'
-      `,
-    ),
-    pool.query<RuntimeTableColumn>(
-      `
-        select table_name as "tableName", column_name as "columnName", is_nullable as "isNullable"
-        from information_schema.columns
-        where table_schema = current_schema()
           and table_name = 'client_update_receipts'
       `,
     ),
@@ -1339,7 +1319,6 @@ export async function assertRuntimeDatabaseSchema() {
       columns: chatPushDeliveryColumnsResult.rows,
       constraints: chatPushDeliveryConstraintsResult.rows,
     }),
-    ...validateLegacyRealtimeDeliveryArchiveSchema({ columns: legacyRealtimeDeliveryArchiveColumnsResult.rows }),
     ...validateClientUpdateReceiptSchema({
       columns: clientUpdateReceiptColumnsResult.rows,
     }),

@@ -10,7 +10,6 @@ import { env } from "./env";
 import { isObjectStorageFullError } from "./storage/objectStorage";
 import { startClientUpdatePushScheduler } from "./clientUpdates/clientUpdatePushScheduler";
 import { startChatPushDeliveryWorker } from "./chat/chatPushDeliveryWorker";
-import { startLegacyRealtimeDeliveryRetention } from "./chat/chatLegacyRealtimeDeliveryRetention";
 import { startChatSyncEventRetentionScheduler } from "./chat/chatSyncEventRetentionScheduler";
 import { registerOptionalIntegrations } from "./integrations";
 import { startNotificationDeliveryScheduler } from "./messageSystem/notificationDeliveryScheduler";
@@ -142,7 +141,6 @@ export async function buildServer(options: {
 
   const stopClientUpdatePushScheduler = startBackgroundJobs ? startClientUpdatePushScheduler(app.log) : () => undefined;
   const stopChatPushDeliveryWorker = startBackgroundJobs ? startChatPushDeliveryWorker(app.log, deliverChatPushDelivery) : async () => undefined;
-  const stopLegacyRealtimeDeliveryRetention = startBackgroundJobs ? startLegacyRealtimeDeliveryRetention(app.log) : () => undefined;
   const stopChatSyncEventRetentionScheduler = startBackgroundJobs ? startChatSyncEventRetentionScheduler(app.log) : () => undefined;
   const stopNotificationDeliveryScheduler = startBackgroundJobs ? startNotificationDeliveryScheduler(app.log) : () => undefined;
   const stopReestimateAutoFreezeScheduler = startBackgroundJobs ? startReestimateAutoFreezeScheduler(app.log) : () => undefined;
@@ -150,7 +148,6 @@ export async function buildServer(options: {
   app.addHook("onClose", async () => {
     stopClientUpdatePushScheduler();
     await stopChatPushDeliveryWorker();
-    stopLegacyRealtimeDeliveryRetention();
     stopChatSyncEventRetentionScheduler();
     stopNotificationDeliveryScheduler();
     await feedbackModule.stop();

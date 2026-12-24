@@ -10,7 +10,7 @@ import {
   type ChatPushDeliveryClaim,
 } from "../server/chat/chatPushDeliveryModel";
 import { createChatPushDeliveryWorker } from "../server/chat/chatPushDeliveryWorker";
-import { validateChatPushDeliverySchema, validateLegacyRealtimeDeliveryArchiveSchema } from "../server/db/schemaGuard";
+import { validateChatPushDeliverySchema } from "../server/db/schemaGuard";
 import { isInvalidFcmRegistrationToken, withPushProviderDeadline } from "../server/push/firebasePushClient";
 import { publishRealtimeEventToUser, subscribeRealtimeEvents } from "../server/realtime/realtimeEventBus";
 
@@ -192,16 +192,25 @@ test("schema guard rejects transport and realtime outcomes from the push queue",
   assert.ok(errors.some((error) => error.includes("sent_to_connection")));
 });
 
-test("legacy realtime diagnostics are explicit, non-pickable and expire after 30 days", () => {
-  const migration = readFileSync(new URL("../drizzle/0089_isolate_chat_push_delivery.sql", import.meta.url), "utf8");
-  assert.match(migration, /CREATE TABLE "chat_legacy_realtime_deliveries"/);
-  assert.match(migration, /'legacy_realtime_retired'/);
-  assert.match(migration, /interval '30 days'/);
-  assert.match(migration, /DELETE FROM "chat_message_deliveries" WHERE "transport" = 'realtime'/);
-  assert.match(migration, /RENAME TO "chat_push_deliveries"/);
-  assert.deepEqual(validateLegacyRealtimeDeliveryArchiveSchema({ columns: [
-    "id", "status", "final_reason", "original_status", "completed_at", "purge_after",
-  ].map((columnName) => ({ columnName, isNullable: "NO", tableName: "chat_legacy_realtime_deliveries" })) }), []);
+test("legacy realtime diagnostics and unused tables are retired via cutover drop migration", () => {
+  const archiveMigration = readFileSync(new URL("../drizzle/0089_isolate_chat_push_delivery.sql", import.meta.url), "utf8");
+  const dropMigration = readFileSync(new URL("../drizzle/0104_drop_legacy_unused_tables.sql", import.meta.url), "utf8");
+  const schema = readFileSync(new URL("../server/db/schema.ts", import.meta.url), "utf8");
+  const schemaGuard = readFileSync(new URL("../server/db/schemaGuard.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../server/app.ts", import.meta.url), "utf8");
+  assert.match(archiveMigration, /DELETE FROM "chat_message_deliveries" WHERE "transport" = 'realtime'/);
+  assert.match(archiveMigration, /RENAME TO "chat_push_deliveries"/);
+  assert.match(dropMigration, /0\.1\.43/);
+  for (const tableName of [
+    "chat_legacy_realtime_deliveries",
+    "chat_import_mappings",
+    "notifications",
+    "push_vendor_registration_statuses",
+    "push_vendor_devices",
+  ]) {
+    assert.match(dropMigration, new RegExp(`DROP TABLE IF EXISTS "${tableName}";`));
+  }
+  assert.doesNotMatch(`${schema}\n${schemaGuard}\n${app}`, /chat_legacy_realtime_deliveries|chatLegacyRealtimeDeliveryRetention/);
 });
 
 test("active chat push modules contain no realtime outbox path", () => {

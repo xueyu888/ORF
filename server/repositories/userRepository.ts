@@ -9,7 +9,6 @@ import {
   commentMessages,
   commentThreads,
   evidence,
-  notifications,
   objectiveAlignmentRequests,
   objectiveLoot,
   objectiveTrialReviews,
@@ -453,7 +452,6 @@ export async function deleteScopedUser(scope: RuntimeScope, actorUserId: string,
       await tx.delete(commentAttachments).where(inArray(commentAttachments.id, pendingAttachments.map((attachment) => attachment.id)));
     }
 
-    await tx.delete(notifications).where(and(eq(notifications.teamId, runtimeScopeStorageId(scope)), eq(notifications.recipientUserId, userId)));
     await tx.delete(users).where(eq(users.id, userId));
   });
 
