@@ -1,7 +1,7 @@
-import type { ChatChannel, ChatMessage } from "../../src/types/orf";
-import type { ChatRealtimeEventType } from "../../src/types/realtime";
-import { chatNotificationPreviewText } from "../../src/domain/chatNotificationPresentation";
-import { chatMessageTargetPath } from "../../src/domain/chatNavigation";
+import type { ChatChannel, ChatMessage } from "@orf/contracts/types/orf";
+import type { ChatRealtimeEventType } from "@orf/contracts/types/realtime";
+import { chatNotificationPreviewText } from "@orf/contracts/domain/chatNotificationPresentation";
+import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
 import { pool } from "../db/client";
 import {
   e2eNotificationActorNameSqlPattern,

@@ -1,4 +1,4 @@
-import type { ChatChannel } from "../../src/types/orf";
+import type { ChatChannel } from "@orf/contracts/types/orf";
 import {
   findNotificationProjectionEventIdForMessage,
   listReadNotificationProjectionEventIds,

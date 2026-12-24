@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { ChatIntegrationProvider } from "../../../src/domain/chatIntegrationProvider";
+import type { ChatIntegrationProvider } from "@orf/contracts/domain/chatIntegrationProvider";
 import {
   chatChannelAllowsIntegrationProvider,
   chatChannelIntegrationProvider,
   validateChatIntegrationBinding,
-} from "../../../src/domain/chatIntegrationProvider";
+} from "@orf/contracts/domain/chatIntegrationProvider";
 import { pool } from "../../db/client";
 import type { ChatActor } from "../../repositories/chatRepository";
 import { nowIso } from "../../repositories/chatRepositoryModel";

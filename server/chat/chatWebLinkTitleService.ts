@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList } from "node:net";
 import iconv from "iconv-lite";
-import { parseWebTitleUrl, webLinkTitleTimeoutMs, type ChatWebLinkTitle } from "../../src/domain/chatWebLinkTitle";
+import { parseWebTitleUrl, webLinkTitleTimeoutMs, type ChatWebLinkTitle } from "@orf/contracts/domain/chatWebLinkTitle";
 
 const maxHtmlBytes = 512 * 1024;
 const maxRedirects = 3;

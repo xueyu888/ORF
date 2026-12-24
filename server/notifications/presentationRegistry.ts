@@ -1,4 +1,4 @@
-import type { NotificationKind } from "../../src/types/orf";
+import type { NotificationKind } from "@orf/contracts/types/orf";
 import type {
   NotificationAction,
   NotificationPolicyDescriptor,

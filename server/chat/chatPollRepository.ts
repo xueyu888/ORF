@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import type { ChatPoll, ChatPollParticipant, ChatPollSelectionMode, ChatPollVisibility } from "../../src/types/orf";
+import type { ChatPoll, ChatPollParticipant, ChatPollSelectionMode, ChatPollVisibility } from "@orf/contracts/types/orf";
 import { pool } from "../db/client";
 import { readQueryBatch, type DatabaseReadClient } from "../db/queryBatch";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";

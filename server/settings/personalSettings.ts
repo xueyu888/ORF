@@ -13,18 +13,18 @@ import {
   type AppearanceMode,
   type UserDisplayPreferences,
   userDisplayPreferencesPatchSchema,
-} from "../../src/domain/settings/personalPreferences";
+} from "@orf/contracts/domain/settings/personalPreferences";
 import {
   normalizeFilterPreferenceRecord,
   normalizeFilterPreferenceKey,
   normalizeUserFilterPreferences,
   type UserFilterPreferences,
   userFilterPreferencesPatchSchema,
-} from "../../src/domain/settings/filterPreferences";
+} from "@orf/contracts/domain/settings/filterPreferences";
 import {
   visualBackgroundScenes,
   type VisualBackgroundScene as CanonicalBackgroundScene,
-} from "../../src/domain/settings/visualBackgrounds";
+} from "@orf/contracts/domain/settings/visualBackgrounds";
 import {
   backgroundStorageScenePathSchema,
   backgroundSceneSchema,

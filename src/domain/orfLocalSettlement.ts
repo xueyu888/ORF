@@ -1,1 +1,1 @@
-export const localSettlementProxyBasePath = "/api/local-settlement";
+export * from "@orf/contracts/domain/orfLocalSettlement";

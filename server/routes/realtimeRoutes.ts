@@ -4,7 +4,7 @@ import { requireUserScopeContext } from "../auth/accessPolicy";
 import { subscribeRealtimeEvents } from "../realtime/realtimeEventBus";
 import { registerRealtimeConnectionCloser } from "../realtime/realtimeConnectionRegistry";
 import { runtimeScopeStorageId } from "../repositories/runtimeScope";
-import type { RealtimeEvent } from "../../src/types/realtime";
+import type { RealtimeEvent } from "@orf/contracts/types/realtime";
 
 const HEARTBEAT_MS = 25_000;
 const realtimeQuerySchema = z.object({

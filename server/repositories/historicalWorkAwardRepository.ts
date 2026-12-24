@@ -1,8 +1,8 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { isAchievementPeriod, suggestedAchievementPeriod } from "../../src/domain/achievementPeriod";
-import { isValidObjectiveBasePoints } from "../../src/domain/orfSettlement";
-import { localDateString } from "../../src/utils/date";
+import { isAchievementPeriod, suggestedAchievementPeriod } from "@orf/contracts/domain/achievementPeriod";
+import { isValidObjectiveBasePoints } from "@orf/contracts/domain/orfSettlement";
+import { localDateString } from "@orf/contracts/utils/date";
 import { db } from "../db/client";
 import { objectives, objectiveSettlementEvents, pointLedger, projects, teamMembers, users } from "../db/schema";
 

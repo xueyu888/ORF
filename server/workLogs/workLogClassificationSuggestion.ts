@@ -1,7 +1,7 @@
 import type {
   WorkLogCategoryOption,
   WorkLogClassificationSuggestion,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import { buildOpenAiCompatibleChatClient } from "../llm/openAiCompatibleChatClient";
 
 type SuggestionInput = {

@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
-import { isObjectiveReestimateWindowOpen } from "../../src/domain/orfLifecycle";
-import { isObjectiveChallenger } from "../../src/domain/orfObjectiveParticipants";
-import { objectiveWorkItemMutationAccess } from "../../src/domain/orfWorkItems";
+import { isObjectiveReestimateWindowOpen } from "@orf/contracts/domain/orfLifecycle";
+import { isObjectiveChallenger } from "@orf/contracts/domain/orfObjectiveParticipants";
+import { objectiveWorkItemMutationAccess } from "@orf/contracts/domain/orfWorkItems";
 import { db } from "../db/client";
 import { objectives, results, taskChecklistItems, tasks } from "../db/schema";
 import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";

@@ -1,5 +1,5 @@
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
-import type { CommentAttachment, CommentTargetType } from "../../src/types/orf";
+import type { CommentAttachment, CommentTargetType } from "@orf/contracts/types/orf";
 import type { RuntimeScope } from "../repositories/runtimeScope";
 
 export type CommentTargetAccess = "allowed" | "forbidden" | "notFound";

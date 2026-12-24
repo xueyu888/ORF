@@ -1,4 +1,4 @@
-import type { NotificationKind, NotificationTargetType } from "../../src/types/orf";
+import type { NotificationKind, NotificationTargetType } from "@orf/contracts/types/orf";
 
 export const DATA_SYNC_NOTIFICATION_KIND: NotificationKind = "data.sync.conflict";
 export const DATA_SYNC_NOTIFICATION_TARGET_TYPE: NotificationTargetType = "dataSync";

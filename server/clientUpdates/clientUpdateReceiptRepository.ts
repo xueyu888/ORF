@@ -3,7 +3,7 @@ import {
   compareReleaseVersions,
   type ClientUpdateNativePlatform,
   type ClientUpdateReceiptStage,
-} from "../../src/features/client-updates/clientUpdateModel";
+} from "@orf/contracts/client-updates/clientUpdateModel";
 import { pool } from "../db/client";
 
 export const clientUpdateReceiptRetentionVersions = 20;

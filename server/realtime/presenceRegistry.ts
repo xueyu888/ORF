@@ -4,7 +4,7 @@ import type {
   ClientPresenceSource,
   ClientSystemIdleState,
   UserPresenceActivityInput,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 
 type PresenceRuntimeState = "active" | "idle" | "offline";
 

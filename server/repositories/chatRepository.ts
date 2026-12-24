@@ -27,14 +27,14 @@ import type {
   ChatUnreadSummary,
   ChatUser,
   ProjectChatChannel,
-} from "../../src/types/orf";
-import { chatMessageTargetPath } from "../../src/domain/chatNavigation";
-import { CHAT_POLL_INPUT_CONTRACT } from "../../src/domain/chatPollContract";
-import { CLIENT_CHAT_MESSAGE_ID_PATTERN, type ChatMessageSendRequest } from "../../src/domain/chatMessageSend";
-import type { PermissionKey } from "../../src/config/permissions";
-import { attachmentNativeVideoContentType, attachmentPreviewKind } from "../../src/domain/attachmentPreviewKind";
-import { addDaysToIsoDate, hasExecutableChatSearch, parseChatSearchQuery } from "../../src/features/chat/chatSearchSyntax";
-import { chatNotificationPreviewText } from "../../src/domain/chatNotificationPresentation";
+} from "@orf/contracts/types/orf";
+import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
+import { CHAT_POLL_INPUT_CONTRACT } from "@orf/contracts/domain/chatPollContract";
+import { CLIENT_CHAT_MESSAGE_ID_PATTERN, type ChatMessageSendRequest } from "@orf/contracts/domain/chatMessageSend";
+import type { PermissionKey } from "@orf/contracts/config/permissions";
+import { attachmentNativeVideoContentType, attachmentPreviewKind } from "@orf/contracts/domain/attachmentPreviewKind";
+import { addDaysToIsoDate, hasExecutableChatSearch, parseChatSearchQuery } from "@orf/contracts/chat/chatSearchSyntax";
+import { chatNotificationPreviewText } from "@orf/contracts/domain/chatNotificationPresentation";
 import { pool } from "../db/client";
 import { readQueryBatch, type DatabaseReadClient } from "../db/queryBatch";
 import {

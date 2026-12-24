@@ -2,7 +2,11 @@
   "compilerOptions": {
     "target": "ES2022",
     "useDefineForClassFields": true,
-    "lib": ["DOM", "DOM.Iterable", "ES2022"],
+    "lib": [
+      "DOM",
+      "DOM.Iterable",
+      "ES2022"
+    ],
     "allowJs": false,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -12,17 +16,156 @@
     "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
-      "@orf/rich-text": ["packages/rich-text/src/index.ts"],
-      "@orf/rich-text/tokens": ["packages/rich-text/src/tokens.ts"],
-      "@orf/rich-text/markdown": ["packages/rich-text/src/markdown.ts"],
-      "@orf/rich-text/draft": ["packages/rich-text/src/draft.ts"],
-      "@orf/rich-text/editor-model": ["packages/rich-text/src/editorModel.ts"],
-      "@orf/rich-text/clipboard": ["packages/rich-text/src/clipboard.ts"],
-      "@orf/module-protocol": ["packages/module-protocol/src/index.ts"],
-      "@orf/feedback-module/contracts": ["modules/feedback/src/public/contracts.ts"],
-      "@orf/feedback-module/server": ["modules/feedback/src/public/server.ts"],
-      "@orf/feedback-module/web": ["modules/feedback/src/public/web.ts"],
-      "@orf/feedback-module/testing": ["modules/feedback/src/public/testing.ts"]
+      "@orf/contracts": [
+        "packages/contracts/src/index.ts"
+      ],
+      "@orf/contracts/types/orf": [
+        "packages/contracts/src/types/orf.ts"
+      ],
+      "@orf/contracts/types/realtime": [
+        "packages/contracts/src/types/realtime.ts"
+      ],
+      "@orf/contracts/config/permissions": [
+        "packages/contracts/src/config/permissions.ts"
+      ],
+      "@orf/contracts/utils/date": [
+        "packages/contracts/src/utils/date.ts"
+      ],
+      "@orf/contracts/chat/chatReactions": [
+        "packages/contracts/src/chat/chatReactions.ts"
+      ],
+      "@orf/contracts/chat/chatSearchSyntax": [
+        "packages/contracts/src/chat/chatSearchSyntax.ts"
+      ],
+      "@orf/contracts/client-updates/clientUpdateModel": [
+        "packages/contracts/src/client-updates/clientUpdateModel.ts"
+      ],
+      "@orf/contracts/domain/achievementPeriod": [
+        "packages/contracts/src/domain/achievementPeriod.ts"
+      ],
+      "@orf/contracts/domain/attachmentPreviewKind": [
+        "packages/contracts/src/domain/attachmentPreviewKind.ts"
+      ],
+      "@orf/contracts/domain/authSessionPolicy": [
+        "packages/contracts/src/domain/authSessionPolicy.ts"
+      ],
+      "@orf/contracts/domain/chatConversation": [
+        "packages/contracts/src/domain/chatConversation.ts"
+      ],
+      "@orf/contracts/domain/chatIntegrationProvider": [
+        "packages/contracts/src/domain/chatIntegrationProvider.ts"
+      ],
+      "@orf/contracts/domain/chatMessageSend": [
+        "packages/contracts/src/domain/chatMessageSend.ts"
+      ],
+      "@orf/contracts/domain/chatNavigation": [
+        "packages/contracts/src/domain/chatNavigation.ts"
+      ],
+      "@orf/contracts/domain/chatNotificationPresentation": [
+        "packages/contracts/src/domain/chatNotificationPresentation.ts"
+      ],
+      "@orf/contracts/domain/chatPollContract": [
+        "packages/contracts/src/domain/chatPollContract.ts"
+      ],
+      "@orf/contracts/domain/chatSync": [
+        "packages/contracts/src/domain/chatSync.ts"
+      ],
+      "@orf/contracts/domain/chatWebLinkTitle": [
+        "packages/contracts/src/domain/chatWebLinkTitle.ts"
+      ],
+      "@orf/contracts/domain/orfAlignment": [
+        "packages/contracts/src/domain/orfAlignment/index.ts"
+      ],
+      "@orf/contracts/domain/orfChallengeEntry": [
+        "packages/contracts/src/domain/orfChallengeEntry/index.ts"
+      ],
+      "@orf/contracts/domain/orfContributionAllocation": [
+        "packages/contracts/src/domain/orfContributionAllocation/index.ts"
+      ],
+      "@orf/contracts/domain/orfDeadline": [
+        "packages/contracts/src/domain/orfDeadline/index.ts"
+      ],
+      "@orf/contracts/domain/orfLifecycle": [
+        "packages/contracts/src/domain/orfLifecycle/index.ts"
+      ],
+      "@orf/contracts/domain/orfLocalSettlement": [
+        "packages/contracts/src/domain/orfLocalSettlement.ts"
+      ],
+      "@orf/contracts/domain/orfMetricExecution": [
+        "packages/contracts/src/domain/orfMetricExecution/index.ts"
+      ],
+      "@orf/contracts/domain/orfObjectiveContent": [
+        "packages/contracts/src/domain/orfObjectiveContent/index.ts"
+      ],
+      "@orf/contracts/domain/orfObjectiveParticipants": [
+        "packages/contracts/src/domain/orfObjectiveParticipants/index.ts"
+      ],
+      "@orf/contracts/domain/orfReadModel": [
+        "packages/contracts/src/domain/orfReadModel/index.ts"
+      ],
+      "@orf/contracts/domain/orfReestimateWindow": [
+        "packages/contracts/src/domain/orfReestimateWindow/index.ts"
+      ],
+      "@orf/contracts/domain/orfSettlement": [
+        "packages/contracts/src/domain/orfSettlement/index.ts"
+      ],
+      "@orf/contracts/domain/orfWorkItems": [
+        "packages/contracts/src/domain/orfWorkItems/index.ts"
+      ],
+      "@orf/contracts/domain/orfWorkLogs": [
+        "packages/contracts/src/domain/orfWorkLogs/index.ts"
+      ],
+      "@orf/contracts/domain/reportsLeaderboard": [
+        "packages/contracts/src/domain/reportsLeaderboard/index.ts"
+      ],
+      "@orf/contracts/domain/settings/filterPreferences": [
+        "packages/contracts/src/domain/settings/filterPreferences.ts"
+      ],
+      "@orf/contracts/domain/settings/personalPreferences": [
+        "packages/contracts/src/domain/settings/personalPreferences.ts"
+      ],
+      "@orf/contracts/domain/settings/visualBackgrounds": [
+        "packages/contracts/src/domain/settings/visualBackgrounds.ts"
+      ],
+      "@orf/contracts/domain/userAccountLifecycle": [
+        "packages/contracts/src/domain/userAccountLifecycle/index.ts"
+      ],
+      "@orf/contracts/domain/userDisplayProfile": [
+        "packages/contracts/src/domain/userDisplayProfile/index.ts"
+      ],
+      "@orf/rich-text": [
+        "packages/rich-text/src/index.ts"
+      ],
+      "@orf/rich-text/tokens": [
+        "packages/rich-text/src/tokens.ts"
+      ],
+      "@orf/rich-text/markdown": [
+        "packages/rich-text/src/markdown.ts"
+      ],
+      "@orf/rich-text/draft": [
+        "packages/rich-text/src/draft.ts"
+      ],
+      "@orf/rich-text/editor-model": [
+        "packages/rich-text/src/editorModel.ts"
+      ],
+      "@orf/rich-text/clipboard": [
+        "packages/rich-text/src/clipboard.ts"
+      ],
+      "@orf/module-protocol": [
+        "packages/module-protocol/src/index.ts"
+      ],
+      "@orf/feedback-module/contracts": [
+        "modules/feedback/src/public/contracts.ts"
+      ],
+      "@orf/feedback-module/server": [
+        "modules/feedback/src/public/server.ts"
+      ],
+      "@orf/feedback-module/web": [
+        "modules/feedback/src/public/web.ts"
+      ],
+      "@orf/feedback-module/testing": [
+        "modules/feedback/src/public/testing.ts"
+      ]
     },
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -31,6 +174,13 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src", "modules", "packages", "server", "scripts", "drizzle.config.ts"],
+  "include": [
+    "src",
+    "modules",
+    "packages",
+    "server",
+    "scripts",
+    "drizzle.config.ts"
+  ],
   "references": []
 }

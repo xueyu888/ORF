@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { PermissionKey } from "../../src/config/permissions";
+import type { PermissionKey } from "@orf/contracts/config/permissions";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { env } from "../env";
 import {

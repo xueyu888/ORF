@@ -1,5 +1,5 @@
-import type { ChatPollSelectionMode, ChatPollVisibility } from "../../src/types/orf";
-import { CHAT_POLL_INPUT_CONTRACT } from "../../src/domain/chatPollContract";
+import type { ChatPollSelectionMode, ChatPollVisibility } from "@orf/contracts/types/orf";
+import { CHAT_POLL_INPUT_CONTRACT } from "@orf/contracts/domain/chatPollContract";
 
 export type NormalizedChatPollDraft = {
   options: string[];

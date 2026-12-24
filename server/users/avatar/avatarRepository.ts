@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import { and, eq, inArray } from "drizzle-orm";
-import type { OrfUser, UserRole } from "../../../src/types/orf";
+import type { OrfUser, UserRole } from "@orf/contracts/types/orf";
 import { db } from "../../db/client";
 import { teamMembers, users } from "../../db/schema";
 import { objectStorage } from "../../storage/objectStorage";

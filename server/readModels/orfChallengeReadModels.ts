@@ -1,17 +1,17 @@
 import { desc, eq, inArray } from "drizzle-orm";
-import type { BountyHallData, BountyHallItem, TaskManagementData } from "../../src/domain/orfReadModel";
-import { objectiveChallengeEntryClosed } from "../../src/domain/orfChallengeEntry";
+import type { BountyHallData, BountyHallItem, TaskManagementData } from "@orf/contracts/domain/orfReadModel";
+import { objectiveChallengeEntryClosed } from "@orf/contracts/domain/orfChallengeEntry";
 import {
   canAcceptObjectiveChallengeByFlow,
   canApplyForObjectiveChallenge,
   isObjectiveVisibleInBountyHallByFlow,
-} from "../../src/domain/orfLifecycle";
+} from "@orf/contracts/domain/orfLifecycle";
 import {
   isObjectiveAssignedChallenger,
   isObjectiveChallenger,
   uniqueParticipantNames,
-} from "../../src/domain/orfObjectiveParticipants";
-import type { Objective, PointLedgerEntry, Result, UserRole } from "../../src/types/orf";
+} from "@orf/contracts/domain/orfObjectiveParticipants";
+import type { Objective, PointLedgerEntry, Result, UserRole } from "@orf/contracts/types/orf";
 import { db } from "../db/client";
 import {
   evidence,

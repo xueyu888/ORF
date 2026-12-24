@@ -20,7 +20,7 @@ import {
   updateTaskTitle,
 } from "../repositories/orfRepository";
 import { resolveObjectiveIdForWorkItem } from "../access/orfTargetAccess";
-import { isDateOnlyString } from "../../src/utils/date";
+import { isDateOnlyString } from "@orf/contracts/utils/date";
 
 const taskStatusSchema = z.enum(["Backlog", "Todo", "In Progress", "In Review", "Done"]);
 const prioritySchema = z.enum(["Low", "Medium", "High", "Critical"]);

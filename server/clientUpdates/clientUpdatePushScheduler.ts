@@ -1,5 +1,5 @@
 import type { FastifyBaseLogger } from "fastify";
-import { compareReleaseVersions, selectClientUpdateAsset } from "../../src/features/client-updates/clientUpdateModel";
+import { compareReleaseVersions, selectClientUpdateAsset } from "@orf/contracts/client-updates/clientUpdateModel";
 import { env } from "../env";
 import { isFirebasePushConfigured } from "../push/firebasePushClient";
 import { clientUpdatePushChannelId, sendPushToDevices } from "../push/pushService";

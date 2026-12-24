@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { PermissionKey } from "../../src/config/permissions";
+import type { PermissionKey } from "@orf/contracts/config/permissions";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { listGitLabGroupProjects } from "../integrations/gitlab-orf-chat/api";
 import { readGitLabOrfChatConfig } from "../integrations/gitlab-orf-chat/config";

@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   CHAT_DIRECT_MEMBER_COUNT,
   chatConversationDisplayName,
-} from "../../src/domain/chatConversation";
-import type { ChatIntegrationProvider } from "../../src/domain/chatIntegrationProvider";
-import { attachmentPreviewKind } from "../../src/domain/attachmentPreviewKind";
+} from "@orf/contracts/domain/chatConversation";
+import type { ChatIntegrationProvider } from "@orf/contracts/domain/chatIntegrationProvider";
+import { attachmentPreviewKind } from "@orf/contracts/domain/attachmentPreviewKind";
 import type {
   ChatAttachment,
   ChatChannelMember,
@@ -16,7 +16,7 @@ import type {
   ChatUser,
   UserRole,
   UserStatus,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import {
   matchOrfMentionMarkdownTokens,
   orfMentionMarkdownTokensToPlainText,

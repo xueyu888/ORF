@@ -5,7 +5,7 @@ import type {
   NotificationReceiptAttentionLevel,
   NotificationStream,
   NotificationTargetType,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import type { ZodType } from "zod";
 
 export type NotificationReplyTarget = {

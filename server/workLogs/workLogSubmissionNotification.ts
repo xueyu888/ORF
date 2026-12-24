@@ -1,4 +1,4 @@
-import type { WorkLogClassificationKind } from "../../src/types/orf";
+import type { WorkLogClassificationKind } from "@orf/contracts/types/orf";
 import { publishNotificationEvent } from "../messageSystem/notificationPublisher";
 import { getActiveTeamNotificationRecipients } from "../repositories/notificationRepository";
 

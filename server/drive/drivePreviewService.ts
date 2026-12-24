@@ -4,7 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import iconv from "iconv-lite";
-import type { DrivePreviewKind } from "../../src/types/orf";
+import type { DrivePreviewKind } from "@orf/contracts/types/orf";
 import { env } from "../env";
 import { readImageMetadata } from "../storage/images";
 

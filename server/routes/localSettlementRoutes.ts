@@ -11,11 +11,11 @@ import {
   type LocalSettlementServiceResponse,
 } from "../localSettlement/localSettlementProxy";
 import { runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
-import { canSubmitObjectiveContributionReviewByFlow } from "../../src/domain/orfLifecycle";
-import { objectiveSettlementReviewWindow } from "../../src/domain/orfSettlement";
-import { isObjectiveChallenger, objectiveChallengerTargets, objectiveChallengerUserIds } from "../../src/domain/orfObjectiveParticipants";
-import type { ContributionReviewDraftPercentAllocation, ContributionReviewPercentAllocation } from "../../src/types/orf";
-import { localDateString } from "../../src/utils/date";
+import { canSubmitObjectiveContributionReviewByFlow } from "@orf/contracts/domain/orfLifecycle";
+import { objectiveSettlementReviewWindow } from "@orf/contracts/domain/orfSettlement";
+import { isObjectiveChallenger, objectiveChallengerTargets, objectiveChallengerUserIds } from "@orf/contracts/domain/orfObjectiveParticipants";
+import type { ContributionReviewDraftPercentAllocation, ContributionReviewPercentAllocation } from "@orf/contracts/types/orf";
+import { localDateString } from "@orf/contracts/utils/date";
 import { getUserMapsForStorageScope } from "../readModels/orfReadModelMappers";
 
 const objectiveParamsSchema = z.object({ objectiveId: z.string().min(1) });

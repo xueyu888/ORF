@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { restrictNotificationAudience } from "../notifications/notificationResourceAccess";
-import type { CommentTargetType } from "../../src/types/orf";
+import type { CommentTargetType } from "@orf/contracts/types/orf";
 import { isCommentTargetType } from "../comments/commentTargetAdapters";
 import { notificationPolicy } from "../notifications/policies/registry";
 import {

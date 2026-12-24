@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import type { ChatMessageSystemMetadata, NotificationStream } from "../../src/types/orf";
+import type { ChatMessageSystemMetadata, NotificationStream } from "@orf/contracts/types/orf";
 import { pool } from "../db/client";
 import { ensureOrfChatBotActor } from "../integrations/orf-chat-delivery";
 import {

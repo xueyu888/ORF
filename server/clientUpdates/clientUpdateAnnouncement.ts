@@ -4,7 +4,7 @@ import {
   publishRealtimeSystemBroadcast,
   realtimeConnectedUserIds,
 } from "../realtime/realtimeEventBus";
-import type { ClientUpdateAvailable, SystemBroadcast } from "../../src/types/realtime";
+import type { ClientUpdateAvailable, SystemBroadcast } from "@orf/contracts/types/realtime";
 
 type ClientUpdateRelease = ClientUpdateReleaseResponse["release"];
 

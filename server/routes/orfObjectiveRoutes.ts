@@ -1,5 +1,5 @@
-import { isAchievementPeriod } from "../../src/domain/achievementPeriod";
-import { isValidObjectiveBasePoints } from "../../src/domain/orfSettlement";
+import { isAchievementPeriod } from "@orf/contracts/domain/achievementPeriod";
+import { isValidObjectiveBasePoints } from "@orf/contracts/domain/orfSettlement";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import {
@@ -36,7 +36,7 @@ import {
   updateObjectiveProject,
   type ObjectiveMutationInvalidReason,
 } from "../repositories/orfRepository";
-import { isDateOnlyString } from "../../src/utils/date";
+import { isDateOnlyString } from "@orf/contracts/utils/date";
 
 const lootResultClaimStatusSchema = z.enum(["completed", "falsified", "notClaimed"]);
 const objectiveAcceptedResultSchema = z.enum(["completed", "falsified", "overturned", "abandoned", "overdelivered"]);

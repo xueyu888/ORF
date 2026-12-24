@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../../src/types/orf";
+import type { ChatMessage } from "@orf/contracts/types/orf";
 import { setChatReaction as setChatReactionState } from "../repositories/chatRepository";
 import { storageTeamId, type ChatActor, type Outcome } from "../repositories/chatRepositoryModel";
 import {

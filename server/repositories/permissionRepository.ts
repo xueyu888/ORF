@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
-import { hasRolePermission, normalizePermissionKeys, permissionKeys, type PermissionKey } from "../../src/config/permissions";
-import type { PermissionRule, UserRole } from "../../src/types/orf";
+import { hasRolePermission, normalizePermissionKeys, permissionKeys, type PermissionKey } from "@orf/contracts/config/permissions";
+import type { PermissionRule, UserRole } from "@orf/contracts/types/orf";
 import { db } from "../db/client";
 import { rolePermissions } from "../db/schema";
 import type { RuntimeScope } from "./runtimeScope";

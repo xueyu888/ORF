@@ -1,15 +1,15 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { PermissionKey } from "../../src/config/permissions";
-import { CHAT_POLL_INPUT_CONTRACT } from "../../src/domain/chatPollContract";
-import { CLIENT_CHAT_MESSAGE_ID_PATTERN } from "../../src/domain/chatMessageSend";
+import type { PermissionKey } from "@orf/contracts/config/permissions";
+import { CHAT_POLL_INPUT_CONTRACT } from "@orf/contracts/domain/chatPollContract";
+import { CLIENT_CHAT_MESSAGE_ID_PATTERN } from "@orf/contracts/domain/chatMessageSend";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { env } from "../env";
-import { CHAT_SYNC_PAGE_SIZE, CHAT_SYNC_PROTOCOL_VERSION, isChatSyncCursor } from "../../src/domain/chatSync";
+import { CHAT_SYNC_PAGE_SIZE, CHAT_SYNC_PROTOCOL_VERSION, isChatSyncCursor } from "@orf/contracts/domain/chatSync";
 import { getChatSync } from "../chat/chatSyncRepository";
 import { setChatReaction } from "../chat/chatReactionService";
 import { loadChatWebLinkTitle } from "../chat/chatWebLinkTitleService";
-import { webLinkTitleUrlLimit } from "../../src/domain/chatWebLinkTitle";
+import { webLinkTitleUrlLimit } from "@orf/contracts/domain/chatWebLinkTitle";
 import { markChatChannelRead, setChatChannelUnread } from "../messageSystem/chatNotificationReadCoordinator";
 import {
   byteRangeSelectionFromRequest,

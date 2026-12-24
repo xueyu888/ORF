@@ -1,7 +1,7 @@
-import type { ChatMessage } from "../../src/types/orf";
-import { chatNotificationPreviewText } from "../../src/domain/chatNotificationPresentation";
-import { chatMessageTargetPath } from "../../src/domain/chatNavigation";
-import { displayChatReactionEmoji, labelChatReactionEmoji } from "../../src/features/chat/chatReactions";
+import type { ChatMessage } from "@orf/contracts/types/orf";
+import { chatNotificationPreviewText } from "@orf/contracts/domain/chatNotificationPresentation";
+import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
+import { displayChatReactionEmoji, labelChatReactionEmoji } from "@orf/contracts/chat/chatReactions";
 import { publishNotificationEvent } from "../messageSystem/notificationPublisher";
 
 type ChatReactionNotificationMessage = Pick<

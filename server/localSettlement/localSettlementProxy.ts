@@ -1,5 +1,5 @@
 import { env } from "../env";
-export { localSettlementProxyBasePath } from "../../src/domain/orfLocalSettlement";
+export { localSettlementProxyBasePath } from "@orf/contracts/domain/orfLocalSettlement";
 
 export type LocalSettlementServiceResponse = {
   body: unknown;

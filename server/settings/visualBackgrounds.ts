@@ -15,7 +15,7 @@ import {
   visualBackgroundScopes,
   type VisualBackgroundScene as CanonicalBackgroundScene,
   type VisualBackgroundScope as CanonicalBackgroundScope,
-} from "../../src/domain/settings/visualBackgrounds";
+} from "@orf/contracts/domain/settings/visualBackgrounds";
 import { ensureSystemSettingsDirectory, readSystemSettingsFile, updateSystemSettingsFile, type RawSystemSettingsFile } from "./systemSettingsStore";
 import { ensurePrivateSettingsStorage, visualBackgroundDirectory } from "./settingsStorage";
 

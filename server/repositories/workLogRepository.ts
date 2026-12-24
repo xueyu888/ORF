@@ -12,7 +12,7 @@ import type {
   WorkLogObjectiveOption,
   WorkLogReport,
   WorkLogReportScope,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import {
   canAttachObjectiveToWorkLog,
   canShowObjectiveInDefaultWorkLogList,
@@ -27,8 +27,8 @@ import {
   workLogObjectiveSelectionCandidateFlowStatuses,
   workLogObjectiveDefaultFlowStatuses,
   type WorkLogClassificationSelection,
-} from "../../src/domain/orfWorkLogs";
-import { isObjectiveChallenger } from "../../src/domain/orfObjectiveParticipants";
+} from "@orf/contracts/domain/orfWorkLogs";
+import { isObjectiveChallenger } from "@orf/contracts/domain/orfObjectiveParticipants";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { db } from "../db/client";
 import { commentThreads, objectives, teamMembers, users, workLogCategories, workLogClassificationDecisions, workLogEntries } from "../db/schema";

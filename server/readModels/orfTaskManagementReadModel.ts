@@ -1,7 +1,7 @@
 import { workLogTargetVisibleSql } from "../workLogs/workLogAccess";
 import { sqlText } from "../access/resourceAudience";
 import { and, sql, desc, eq, inArray } from "drizzle-orm";
-import { createDefaultOrfReadModelRules, type ReportsPageData, type TaskManagementData } from "../../src/domain/orfReadModel";
+import { createDefaultOrfReadModelRules, type ReportsPageData, type TaskManagementData } from "@orf/contracts/domain/orfReadModel";
 import type {
   CommentThread,
   Evidence,
@@ -14,7 +14,7 @@ import type {
   OrfUserDisplayProfile,
   Result,
   Task,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import { db } from "../db/client";
 import {
   commentAttachments,
@@ -40,7 +40,7 @@ import { runtimeScope, runtimeScopeStorageId, type RuntimeScope } from "../repos
 import { getScopedUsers } from "../repositories/userRepository";
 import { groupCommentAttachmentsByMessage } from "../repositories/commentAttachmentRepository";
 import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
-import { uniqueParticipantUserIds } from "../../src/domain/orfObjectiveParticipants";
+import { uniqueParticipantUserIds } from "@orf/contracts/domain/orfObjectiveParticipants";
 import {
   getUserMapsForStorageScope,
   groupEvidenceIdsByResult,

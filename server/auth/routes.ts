@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { ORF_AUTH_SESSION_POLICY } from "../../src/domain/authSessionPolicy";
+import { ORF_AUTH_SESSION_POLICY } from "@orf/contracts/domain/authSessionPolicy";
 import { databaseUnavailablePayload, isDatabaseUnavailableError } from "../db/errors";
 import { env } from "../env";
 import { authServiceUnavailablePayload, isAuthServiceUnavailableError } from "./errors";

@@ -1,4 +1,4 @@
-import type { DriveContextType } from "../../src/types/orf";
+import type { DriveContextType } from "@orf/contracts/types/orf";
 
 export interface DriveContextReference {
   readonly id: string;

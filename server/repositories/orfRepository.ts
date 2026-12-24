@@ -1,4 +1,4 @@
-import { isAchievementPeriod, type AchievementPeriod } from "../../src/domain/achievementPeriod";
+import { isAchievementPeriod, type AchievementPeriod } from "@orf/contracts/domain/achievementPeriod";
 import { resolveWorkLogAccess } from "../workLogs/workLogAccess";
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
@@ -37,7 +37,7 @@ import type {
   TaskChecklistItem,
   TaskStatus,
   UserRole,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import {
   allocateSettlementPoints,
   canUseFullCompletionSettlementMultiplier,
@@ -48,14 +48,14 @@ import {
   planObjectiveSettlement,
   planObjectiveSettlementEvent,
   type SettlementMultiplierMode,
-} from "../../src/domain/orfSettlement";
+} from "@orf/contracts/domain/orfSettlement";
 import {
   calculateObjectiveReestimateDueAt,
   isObjectiveReestimateDueAtElapsed,
   resolveObjectiveReestimateWindowSync,
   validateFrozenReestimateReopenDueAt,
   type FrozenReestimateReopenBlockReason,
-} from "../../src/domain/orfReestimateWindow";
+} from "@orf/contracts/domain/orfReestimateWindow";
 import {
   isObjectiveAssignedChallenger,
   isObjectiveChallenger,
@@ -64,7 +64,7 @@ import {
   objectiveChallengerUserIds,
   objectiveHasChallengers,
   uniqueParticipantUserIds,
-} from "../../src/domain/orfObjectiveParticipants";
+} from "@orf/contracts/domain/orfObjectiveParticipants";
 import {
   canAcceptObjectiveChallengeByFlow,
   canApplyForObjectiveChallenge,
@@ -86,14 +86,14 @@ import {
   objectiveFlowStatusAfterRecruitment,
   objectiveLifecycleInitialState,
   objectiveLifecycleTransitions,
-} from "../../src/domain/orfLifecycle";
-import { objectiveMetricExecutionCompletionAccess } from "../../src/domain/orfMetricExecution";
-import { objectiveChallengeEntryClosed as objectiveClosedForChallengeEntry } from "../../src/domain/orfChallengeEntry";
+} from "@orf/contracts/domain/orfLifecycle";
+import { objectiveMetricExecutionCompletionAccess } from "@orf/contracts/domain/orfMetricExecution";
+import { objectiveChallengeEntryClosed as objectiveClosedForChallengeEntry } from "@orf/contracts/domain/orfChallengeEntry";
 import {
   objectiveAlignmentNeedsWorkFeedback,
   objectiveAlignmentReviewStatusText,
-} from "../../src/domain/orfAlignment";
-import { validateObjectiveDeadlineChange } from "../../src/domain/orfDeadline";
+} from "@orf/contracts/domain/orfAlignment";
+import { validateObjectiveDeadlineChange } from "@orf/contracts/domain/orfDeadline";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { db, pool } from "../db/client";
 import { env } from "../env";
@@ -129,12 +129,12 @@ import type { RuntimeScope } from "./runtimeScope";
 import { runtimeScope, runtimeScopeStorageId } from "./runtimeScope";
 import { getScopedUsers } from "./userRepository";
 import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
-import { addCalendarDays, isDateOnlyString, localDateString } from "../../src/utils/date";
+import { addCalendarDays, isDateOnlyString, localDateString } from "@orf/contracts/utils/date";
 import {
   matchOrfAttachmentMarkdownTokens,
   matchOrfMentionMarkdownTokens,
 } from "@orf/rich-text";
-import { attachmentNativeVideoContentType } from "../../src/domain/attachmentPreviewKind";
+import { attachmentNativeVideoContentType } from "@orf/contracts/domain/attachmentPreviewKind";
 import { publishRealtimeSystemBroadcastToUsers } from "../realtime/realtimeEventBus";
 import { publishObjectiveInvalidation, publishOrfDataInvalidation } from "../realtime/orfReadModelInvalidations";
 import { objectStorage } from "../storage/objectStorage";

@@ -6,7 +6,7 @@ import type {
   NotificationKind,
   NotificationStream,
   NotificationTargetType,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import type {
   NotificationAction,
   NotificationPresentationActionInput,

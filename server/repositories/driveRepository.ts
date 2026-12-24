@@ -28,7 +28,7 @@ import type {
   DriveSearchStatus,
   DriveSearchType,
   DriveSearchUpdatedRange,
-} from "../../src/types/orf";
+} from "@orf/contracts/types/orf";
 import { env } from "../env";
 import { pool } from "../db/client";
 import {

@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { VisualBackgroundScene as CanonicalBackgroundScene } from "../../src/domain/settings/visualBackgrounds";
+import type { VisualBackgroundScene as CanonicalBackgroundScene } from "@orf/contracts/domain/settings/visualBackgrounds";
 import type { VisualBackgroundImage } from "./visualBackgrounds";
 import { ensurePrivateSettingsStorage, privateCommunitySettingsDirectory } from "./settingsStorage";
 

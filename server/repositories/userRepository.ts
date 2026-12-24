@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import type { OrfUser, UserRole } from "../../src/types/orf";
-import { canEnableUserAccount } from "../../src/domain/userAccountLifecycle";
+import type { OrfUser, UserRole } from "@orf/contracts/types/orf";
+import { canEnableUserAccount } from "@orf/contracts/domain/userAccountLifecycle";
 import { deleteOryIdentity, resetOryIdentityPassword, updateOryIdentityEmail } from "../auth/ory";
 import { db } from "../db/client";
 import {

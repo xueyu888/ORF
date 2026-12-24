@@ -17,7 +17,7 @@ import {
 import { runtimeScopeStorageId } from "../repositories/runtimeScope";
 import { publishRealtimeReadModelInvalidation } from "../realtime/realtimeEventBus";
 import { recordRealtimePresenceActivity } from "../realtime/presenceRegistry";
-import type { UserPresenceActivityInput } from "../../src/types/orf";
+import type { UserPresenceActivityInput } from "@orf/contracts/types/orf";
 
 const userRoleSchema = z.enum(["admin", "member"]);
 const userBodySchema = z.object({

@@ -1,12 +1,12 @@
-import type { AppNotification } from "../../src/types/orf";
+import type { AppNotification } from "@orf/contracts/types/orf";
 import type {
   ChatRealtimeEvent,
   ClientUpdateAvailable,
   OrfReadModelInvalidation,
   RealtimeEvent,
   SystemBroadcast,
-} from "../../src/types/realtime";
-import type { WorkLogReminderState } from "../../src/types/orf";
+} from "@orf/contracts/types/realtime";
+import type { WorkLogReminderState } from "@orf/contracts/types/orf";
 import { connectRealtimePresence, disconnectRealtimePresence } from "./presenceRegistry";
 
 type RealtimeSubscriber = {

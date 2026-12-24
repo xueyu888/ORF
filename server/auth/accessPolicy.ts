@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { PermissionKey } from "../../src/config/permissions";
-import { canEditObjectiveContentForUser } from "../../src/domain/orfObjectiveContent";
+import type { PermissionKey } from "@orf/contracts/config/permissions";
+import { canEditObjectiveContentForUser } from "@orf/contracts/domain/orfObjectiveContent";
 import {
   authResolutionLogContext,
   authResolutionShouldLog,

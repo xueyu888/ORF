@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
-import type { WorkLogReminderState } from "../../src/types/orf";
-import { workLogFaeMemberNameList } from "../../src/domain/orfWorkLogs";
+import type { WorkLogReminderState } from "@orf/contracts/types/orf";
+import { workLogFaeMemberNameList } from "@orf/contracts/domain/orfWorkLogs";
 import { env } from "../env";
 import { db } from "../db/client";
 import { objectives, teamMembers, teams, users, workLogEntries, workLogReminderStates } from "../db/schema";

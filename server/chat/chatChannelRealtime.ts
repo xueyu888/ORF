@@ -1,4 +1,4 @@
-import type { ChatRealtimeEventType } from "../../src/types/realtime";
+import type { ChatRealtimeEventType } from "@orf/contracts/types/realtime";
 import { publishRealtimeChatEvent } from "../realtime/realtimeEventBus";
 
 type ChannelStateRealtimeEventType = Extract<

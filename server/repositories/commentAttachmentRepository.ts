@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { and, eq, gt, inArray, isNull, lt } from "drizzle-orm";
 import type { db } from "../db/client";
-import { attachmentNativeVideoContentType, attachmentPreviewKind } from "../../src/domain/attachmentPreviewKind";
-import type { CommentAttachment, CommentAttachmentPreviewKind, CommentTargetType } from "../../src/types/orf";
+import { attachmentNativeVideoContentType, attachmentPreviewKind } from "@orf/contracts/domain/attachmentPreviewKind";
+import type { CommentAttachment, CommentAttachmentPreviewKind, CommentTargetType } from "@orf/contracts/types/orf";
 import { commentAttachments } from "../db/schema";
 import {
   ObjectStorageUploadEmptyError,

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { compareReleaseVersions } from "../../src/features/client-updates/clientUpdateModel";
+import { compareReleaseVersions } from "@orf/contracts/client-updates/clientUpdateModel";
 import { pool } from "../db/client";
 
 export type PushPlatform = "android";

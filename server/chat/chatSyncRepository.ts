@@ -8,7 +8,7 @@ import {
   type ChatSyncEventType,
   type ChatSyncFallbackReason,
   type ChatSyncResponse,
-} from "../../src/domain/chatSync";
+} from "@orf/contracts/domain/chatSync";
 import {
   e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,

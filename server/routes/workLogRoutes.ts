@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { canUseWorkLogCategories } from "../../src/domain/orfWorkLogs";
-import { isDateOnlyString } from "../../src/utils/date";
+import { canUseWorkLogCategories } from "@orf/contracts/domain/orfWorkLogs";
+import { isDateOnlyString } from "@orf/contracts/utils/date";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import {
   createMyWorkLogEntry,

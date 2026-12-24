@@ -1,4 +1,4 @@
-import { chatSyncMetadataKeysByEventType, type ChatSyncEventType } from "../../src/domain/chatSync";
+import { chatSyncMetadataKeysByEventType, type ChatSyncEventType } from "@orf/contracts/domain/chatSync";
 
 type SafeMetadataValue = boolean | number | string | null;
 

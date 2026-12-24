@@ -17,7 +17,7 @@ import {
   toClientReleaseTag,
   type ClientReleaseAsset,
   type ClientReleaseInfo,
-} from "../../src/features/client-updates/clientUpdateModel";
+} from "@orf/contracts/client-updates/clientUpdateModel";
 import { env } from "../env";
 
 export type StoredClientUpdateAsset = {

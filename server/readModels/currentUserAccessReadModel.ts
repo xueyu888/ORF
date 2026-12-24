@@ -1,6 +1,6 @@
-import { hasRolePermission, permissionKeys, type PermissionKey } from "../../src/config/permissions";
-import type { CurrentUserAccessData } from "../../src/domain/orfReadModel";
-import type { OrfUser, PermissionRule } from "../../src/types/orf";
+import { hasRolePermission, permissionKeys, type PermissionKey } from "@orf/contracts/config/permissions";
+import type { CurrentUserAccessData } from "@orf/contracts/domain/orfReadModel";
+import type { OrfUser, PermissionRule } from "@orf/contracts/types/orf";
 import { getPermissionRulesForScope } from "../repositories/permissionRepository";
 import type { RuntimeScope } from "../repositories/runtimeScope";
 

@@ -4,7 +4,7 @@ import {
   normalizeReleaseVersion,
   selectClientUpdateAsset,
   toClientReleaseTag,
-} from "../../src/features/client-updates/clientUpdateModel";
+} from "@orf/contracts/client-updates/clientUpdateModel";
 import {
   buildClientUpdateAssetDownloadUrl,
   getStoredClientUpdateReleaseByVersion,

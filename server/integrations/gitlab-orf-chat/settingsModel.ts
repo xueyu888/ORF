@@ -1,5 +1,5 @@
 import type { GitLabApiProject } from "./api";
-import type { ChatIntegrationProvider } from "../../../src/domain/chatIntegrationProvider";
+import type { ChatIntegrationProvider } from "@orf/contracts/domain/chatIntegrationProvider";
 import type { GitLabOrfChatConfig } from "./config";
 import type { GitLabOrfChatEventType } from "./model";
 

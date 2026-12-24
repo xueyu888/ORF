@@ -7,7 +7,7 @@ import {
   resolveClientUpdateReceiptStage,
   selectClientUpdateAsset,
   type ClientReleaseInfo,
-} from "../../src/features/client-updates/clientUpdateModel";
+} from "@orf/contracts/client-updates/clientUpdateModel";
 import { requireAdminContext, requireUserScopeContext } from "../auth/accessPolicy";
 import { publishClientUpdateAnnouncement } from "../clientUpdates/clientUpdateAnnouncement";
 import { clearClientReleaseCache, getCachedClientReleaseByVersion, getCachedLatestClientRelease } from "../clientUpdates/clientReleaseRepository";
