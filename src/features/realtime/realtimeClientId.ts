@@ -1,4 +1,9 @@
-const realtimeClientIdStorageKey = "orf.realtime.clientId";
+import {
+  isClientStorageAvailable,
+  readStorage,
+  removeStorage,
+  writeStorage,
+} from "../../utils/clientStorage";
 
 function randomClientId() {
   const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -8,29 +13,21 @@ function randomClientId() {
 }
 
 export function getRealtimeClientId() {
-  if (typeof window === "undefined") {
+  if (!isClientStorageAvailable("local")) {
     return randomClientId();
   }
 
-  try {
-    const stored = window.localStorage.getItem(realtimeClientIdStorageKey);
-    if (stored) return stored;
+  const stored = readStorage("realtimeClientId");
+  if (stored) return stored;
 
-    const legacySessionId = window.sessionStorage.getItem(realtimeClientIdStorageKey);
-    if (legacySessionId) {
-      window.localStorage.setItem(realtimeClientIdStorageKey, legacySessionId);
-      window.sessionStorage.removeItem(realtimeClientIdStorageKey);
-      return legacySessionId;
-    }
-  } catch {
-    return randomClientId();
+  const legacySessionId = readStorage("legacyRealtimeClientIdSession");
+  if (legacySessionId) {
+    writeStorage("realtimeClientId", legacySessionId);
+    removeStorage("legacyRealtimeClientIdSession");
+    return legacySessionId;
   }
 
   const next = randomClientId();
-  try {
-    window.localStorage.setItem(realtimeClientIdStorageKey, next);
-  } catch {
-    return next;
-  }
+  writeStorage("realtimeClientId", next);
   return next;
 }

@@ -1,42 +1,27 @@
 import { applyDesignTokens } from "../../config/designTokens";
 import type { AppearanceMode } from "../../domain/settings/personalPreferences";
+import { readStorage, writeStorage } from "../../utils/clientStorage";
 
 export type { AppearanceMode } from "../../domain/settings/personalPreferences";
 export const defaultAppearanceMode: AppearanceMode = "light";
 
-const appearanceModeStorageKey = "orf.appearanceMode.v1";
-const userAppearanceModeStoragePrefix = "orf.userAppearanceMode.v1";
-
-function storedAppearanceMode(key: string): AppearanceMode | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const stored = window.localStorage.getItem(key);
-    return stored === "dark" || stored === "light" ? stored : null;
-  } catch {
-    return null;
-  }
-}
-
-function userAppearanceModeStorageKey(userId: string) {
-  return `${userAppearanceModeStoragePrefix}.${encodeURIComponent(userId)}`;
+function parseAppearanceMode(stored: string | null): AppearanceMode | null {
+  return stored === "dark" || stored === "light" ? stored : null;
 }
 
 export function readCachedAppearanceMode(): AppearanceMode {
-  return storedAppearanceMode(appearanceModeStorageKey) ?? defaultAppearanceMode;
+  return parseAppearanceMode(readStorage("appearanceMode")) ?? defaultAppearanceMode;
 }
 
 export function readCachedUserAppearanceMode(userId: string | null | undefined): AppearanceMode | null {
-  return userId ? storedAppearanceMode(userAppearanceModeStorageKey(userId)) : null;
+  if (!userId) return null;
+  return parseAppearanceMode(readStorage("userAppearanceMode", { suffix: encodeURIComponent(userId) }));
 }
 
 export function cacheConfirmedAppearanceMode(userId: string, appearanceMode: AppearanceMode) {
-  if (typeof window === "undefined" || !userId) return;
-  try {
-    window.localStorage.setItem(appearanceModeStorageKey, appearanceMode);
-    window.localStorage.setItem(userAppearanceModeStorageKey(userId), appearanceMode);
-  } catch {
-    // The server preference remains authoritative when local storage is unavailable.
-  }
+  if (!userId) return;
+  writeStorage("appearanceMode", appearanceMode);
+  writeStorage("userAppearanceMode", appearanceMode, { suffix: encodeURIComponent(userId) });
 }
 
 export function applyAppearanceModeToDocument(appearanceMode: AppearanceMode) {

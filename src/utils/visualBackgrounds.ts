@@ -5,8 +5,8 @@ import {
   type VisualMaterialPreferences,
 } from "../domain/settings/visualBackgrounds";
 import type { VisualBackgroundImage, VisualBackgroundScene, VisualBackgroundsData } from "../state/apiClient";
+import { readStorage, writeStorage } from "./clientStorage";
 
-const rotationStoragePrefix = "orf.visualBackgroundRotation";
 const preparedSelections = new Map<VisualBackgroundScene, { contract: string; imageId: string }>();
 
 export type VisualBackgroundSelection = {
@@ -16,18 +16,14 @@ export type VisualBackgroundSelection = {
   url: string;
 };
 
-function rotationStorageKey(scene: VisualBackgroundScene) {
-  return `${rotationStoragePrefix}.${scene}`;
-}
-
 function readStoredIndex(scene: VisualBackgroundScene) {
-  const rawValue = window.localStorage.getItem(rotationStorageKey(scene));
+  const rawValue = readStorage("visualBackgroundRotation", { suffix: scene });
   const parsed = rawValue ? Number.parseInt(rawValue, 10) : Number.NaN;
   return Number.isFinite(parsed) ? parsed : -1;
 }
 
 function writeStoredIndex(scene: VisualBackgroundScene, index: number) {
-  window.localStorage.setItem(rotationStorageKey(scene), String(index));
+  writeStorage("visualBackgroundRotation", String(index), { suffix: scene });
 }
 
 function fixedBackground(data: VisualBackgroundsData) {

@@ -1,4 +1,9 @@
 import {
+  isClientStorageAvailable,
+  readJsonStorage,
+  writeJsonStorage,
+} from "../../utils/clientStorage";
+import {
   createWorkbenchLocation,
   emptyWorkbenchNavigationStack,
   normalizeWorkbenchNavigationSource,
@@ -7,28 +12,15 @@ import {
   type WorkbenchViewportPosition,
 } from "./workbenchNavigationModel";
 
-const stackStoragePrefix = "orf.workbench.navigation.stack.";
-const lastLocationStoragePrefix = "orf.workbench.navigation.last.";
 const memoryStacks = new Map<string, WorkbenchNavigationStack>();
 const memoryLastLocations = new Map<string, WorkbenchLocation>();
-
-function stackStorageKey(userId: string) {
-  return `${stackStoragePrefix}${userId}`;
-}
-
-function lastLocationStorageKey(userId: string) {
-  return `${lastLocationStoragePrefix}${userId}`;
-}
 
 export function readWorkbenchNavigationStack(userId: string | null | undefined) {
   if (!userId) return emptyWorkbenchNavigationStack();
   const memory = memoryStacks.get(userId);
-  if (typeof window === "undefined") return memory ?? emptyWorkbenchNavigationStack();
-  try {
-    return normalizeWorkbenchNavigationStack(JSON.parse(window.sessionStorage.getItem(stackStorageKey(userId)) ?? "null"));
-  } catch {
-    return memory ?? emptyWorkbenchNavigationStack();
-  }
+  if (!isClientStorageAvailable("session")) return memory ?? emptyWorkbenchNavigationStack();
+  const stored = readJsonStorage<unknown>("workbenchNavigationStack", { suffix: userId });
+  return stored === null ? (memory ?? emptyWorkbenchNavigationStack()) : normalizeWorkbenchNavigationStack(stored);
 }
 
 export function writeWorkbenchNavigationStack(userId: string | null | undefined, stack: WorkbenchNavigationStack) {
@@ -36,23 +28,15 @@ export function writeWorkbenchNavigationStack(userId: string | null | undefined,
   const normalized = normalizeWorkbenchNavigationStack(stack);
   memoryStacks.set(userId, normalized);
   if (normalized.current) writeLastWorkbenchLocation(userId, normalized.current);
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(stackStorageKey(userId), JSON.stringify(normalized));
-  } catch {
-    // Workbench navigation is local UI state; storage failures degrade to memory.
-  }
+  writeJsonStorage("workbenchNavigationStack", normalized, { suffix: userId });
 }
 
 export function readLastWorkbenchLocation(userId: string | null | undefined) {
   if (!userId) return null;
   const memory = memoryLastLocations.get(userId);
-  if (typeof window === "undefined") return memory ?? null;
-  try {
-    return normalizeWorkbenchLocation(JSON.parse(window.localStorage.getItem(lastLocationStorageKey(userId)) ?? "null")) ?? memory ?? null;
-  } catch {
-    return memory ?? null;
-  }
+  if (!isClientStorageAvailable("local")) return memory ?? null;
+  const stored = readJsonStorage<unknown>("workbenchNavigationLastLocation", { suffix: userId });
+  return normalizeWorkbenchLocation(stored) ?? memory ?? null;
 }
 
 export function readLastWorkbenchLocationHref(userId: string | null | undefined) {
@@ -64,12 +48,7 @@ export function writeLastWorkbenchLocation(userId: string | null | undefined, lo
   const normalized = normalizeWorkbenchLocation(location);
   if (!normalized) return;
   memoryLastLocations.set(userId, normalized);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(lastLocationStorageKey(userId), JSON.stringify(normalized));
-  } catch {
-    // Last location is optional local UI state; persistence must not block the app.
-  }
+  writeJsonStorage("workbenchNavigationLastLocation", normalized, { suffix: userId });
 }
 
 export function clearWorkbenchNavigationMemory(userId?: string) {

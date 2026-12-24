@@ -60,6 +60,12 @@ export const clientStorageRegistry = {
     scope: "device",
     version: 1,
   },
+  legacyRealtimeClientIdSession: {
+    area: "session",
+    key: "orf.realtime.clientId",
+    scope: "device",
+    version: 1,
+  },
   legacySavedLoginAccounts: {
     area: "local",
     key: "orf.auth.savedLoginAccounts.v1",

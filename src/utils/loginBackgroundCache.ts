@@ -6,8 +6,13 @@ import {
   type VisualBackgroundCrop,
   type VisualMaterialPreferences,
 } from "../domain/settings/visualBackgrounds";
+import {
+  isClientStorageAvailable,
+  readJsonStorage,
+  removeStorage,
+  writeJsonStorage,
+} from "./clientStorage";
 
-const storageKey = "orf.loginBackgroundPreview.v1";
 const previewMaxWidth = 1800;
 const previewMaxHeight = 1200;
 
@@ -20,7 +25,7 @@ export type CachedLoginBackgroundPreview = {
 };
 
 function canUseStorage() {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  return isClientStorageAvailable("local");
 }
 
 function isCurrentCrop(input: unknown): input is VisualBackgroundCrop {
@@ -53,21 +58,15 @@ function canvasSize(image: HTMLImageElement) {
 
 export function readCachedLoginBackgroundPreview(): CachedLoginBackgroundPreview | null {
   if (!canUseStorage()) return null;
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CachedLoginBackgroundPreview>;
-    if (!parsed.userId || !parsed.dataUrl || !parsed.updatedAt || !isCurrentCrop(parsed.crop)) return null;
-    return {
-      userId: parsed.userId,
-      dataUrl: parsed.dataUrl,
-      material: normalizeVisualMaterialPreferences(parsed.material ?? defaultVisualMaterialPreferences),
-      updatedAt: parsed.updatedAt,
-      crop: normalizeVisualBackgroundCrop(parsed.crop ?? defaultVisualBackgroundCrop),
-    };
-  } catch {
-    return null;
-  }
+  const parsed = readJsonStorage<Partial<CachedLoginBackgroundPreview>>("loginBackgroundPreview");
+  if (!parsed || !parsed.userId || !parsed.dataUrl || !parsed.updatedAt || !isCurrentCrop(parsed.crop)) return null;
+  return {
+    userId: parsed.userId,
+    dataUrl: parsed.dataUrl,
+    material: normalizeVisualMaterialPreferences(parsed.material ?? defaultVisualMaterialPreferences),
+    updatedAt: parsed.updatedAt,
+    crop: normalizeVisualBackgroundCrop(parsed.crop ?? defaultVisualBackgroundCrop),
+  };
 }
 
 export async function cacheLoginBackgroundPreview(input: {
@@ -92,13 +91,13 @@ export async function cacheLoginBackgroundPreview(input: {
     updatedAt: new Date().toISOString(),
     crop: normalizeVisualBackgroundCrop(input.crop),
   };
-  window.localStorage.setItem(storageKey, JSON.stringify(preview));
+  writeJsonStorage("loginBackgroundPreview", preview);
 }
 
 export function clearCachedLoginBackgroundPreview(userId?: string | null) {
   if (!canUseStorage()) return;
   const current = readCachedLoginBackgroundPreview();
   if (!userId || current?.userId === userId) {
-    window.localStorage.removeItem(storageKey);
+    removeStorage("loginBackgroundPreview");
   }
 }

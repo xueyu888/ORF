@@ -5,10 +5,16 @@ import {
   type VisualBackgroundScene,
 } from "../../../domain/settings/visualBackgrounds";
 import type { VisualBackgroundImage } from "../../../state/apiClient";
+import {
+  isClientStorageAvailable,
+  readStorage,
+  removeStorage,
+  resolveClientStorageKey,
+  writeJsonStorage,
+} from "../../../utils/clientStorage";
 import type { VisualBackgroundSelection } from "../../../utils/visualBackgrounds";
 
 const cacheName = "orf-visual-background-images-v1";
-const manifestStoragePrefix = "orf.visualBackgroundImageCache.v1";
 const cacheRoutePrefix = "/__orf-local-background-cache__/v1";
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
 
@@ -33,15 +39,19 @@ function canUsePersistentBackgroundCache() {
   try {
     return typeof window !== "undefined"
       && typeof window.caches !== "undefined"
-      && typeof window.localStorage !== "undefined"
+      && isClientStorageAvailable("local")
       && typeof window.URL?.createObjectURL === "function";
   } catch {
     return false;
   }
 }
 
+function manifestStorageSuffix(userId: string, scene: VisualBackgroundScene) {
+  return `${encodeURIComponent(userId)}.${scene}`;
+}
+
 function manifestStorageKey(userId: string, scene: VisualBackgroundScene) {
-  return `${manifestStoragePrefix}.${encodeURIComponent(userId)}.${scene}`;
+  return resolveClientStorageKey("visualBackgroundImageCache", manifestStorageSuffix(userId, scene));
 }
 
 function cacheUrl(userId: string, scene: VisualBackgroundScene, imageId: string) {
@@ -93,8 +103,9 @@ function normalizedCachedImage(input: unknown, fallbackScene: VisualBackgroundSc
 
 function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisualBackgroundManifest | null {
   if (!canUsePersistentBackgroundCache()) return null;
+  const suffix = manifestStorageSuffix(userId, scene);
   try {
-    const raw = window.localStorage.getItem(manifestStorageKey(userId, scene));
+    const raw = readStorage("visualBackgroundImageCache", { suffix });
     if (!raw) return null;
     const parsed = recordValue(JSON.parse(raw));
     const image = normalizedCachedImage(parsed.image, scene);
@@ -109,7 +120,7 @@ function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisua
       || parsed.cacheUrl !== cacheUrl(userId, scene, image.id)
       || parsed.sourceUrl !== image.url
     ) {
-      window.localStorage.removeItem(manifestStorageKey(userId, scene));
+      removeStorage("visualBackgroundImageCache", { suffix });
       return null;
     }
     return {
@@ -124,11 +135,7 @@ function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisua
       material: normalizeVisualMaterialPreferences(recordValue(parsed.material)),
     };
   } catch {
-    try {
-      window.localStorage.removeItem(manifestStorageKey(userId, scene));
-    } catch {
-      // The cache is optional; storage failures fall back to the network path.
-    }
+    removeStorage("visualBackgroundImageCache", { suffix });
     return null;
   }
 }
@@ -137,7 +144,7 @@ async function clearPersistedVisualBackgroundSelection(userId: string, scene: Vi
   if (!canUsePersistentBackgroundCache()) return false;
   try {
     const manifest = readManifest(userId, scene);
-    window.localStorage.removeItem(manifestStorageKey(userId, scene));
+    removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
     const cache = await window.caches.open(cacheName);
     if (manifest) await cache.delete(manifest.cacheUrl);
     await removeSceneCacheEntries(cache, userId, scene);
@@ -238,7 +245,9 @@ async function persistVisualBackgroundSelection(input: {
       cacheUrl: targetUrl,
       cachedAt: new Date().toISOString(),
     };
-    window.localStorage.setItem(manifestStorageKey(input.userId, input.scene), JSON.stringify(manifest));
+    if (!writeJsonStorage("visualBackgroundImageCache", manifest, { suffix: manifestStorageSuffix(input.userId, input.scene) })) {
+      return false;
+    }
     if (!previousManifest || previousManifest.cacheUrl !== targetUrl) {
       await removeSceneCacheEntries(cache, input.userId, input.scene, targetUrl);
     }
