@@ -1,135 +1,47 @@
-import type { AttentionLevel } from "../attention/attentionTypes";
+import {
+  getPlatformAdapter,
+  type PlatformAttentionLevel,
+  type PlatformDesktopAppearanceModeResult,
+  type PlatformDesktopAttentionPayload,
+  type PlatformDesktopAttentionResult,
+  type PlatformDesktopLaunchAtLoginState,
+  type PlatformDesktopShellLaunchAtLoginResult,
+  type PlatformDesktopShellUnreadResult,
+  type PlatformDesktopShellWindowResult,
+  type PlatformDesktopSystemIdleResult,
+  type PlatformDesktopSystemIdleSnapshot,
+  type PlatformDesktopToastDuration,
+  type PlatformDesktopToastIntent,
+  type PlatformDesktopToastResult,
+  type PlatformDesktopToastSource,
+  type PlatformDesktopWindowState,
+  type PlatformDesktopWorkbenchZoomResult,
+} from "../../platform/orfPlatformAdapter";
 
-export type DesktopShellUnreadResult = {
-  data?: number;
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopToastSource = "chat" | "notification" | "worklog";
-
-export type DesktopToastDuration = "long" | "short";
-
-export type DesktopToastIntent = {
-  avatarDataUrl?: string | null;
-  body: string;
-  duration?: DesktopToastDuration;
-  eventId: string;
-  sender?: {
-    avatarUrl?: string | null;
-    name: string;
-    userId?: string | null;
-  };
-  level?: AttentionLevel;
-  source: DesktopToastSource;
-  targetPath: string;
-  title: string;
-};
-
-export type DesktopAttentionPayload = {
-  badgeCount?: number;
-  body: string;
-  count: number;
-  latestEventId?: string | null;
-  latestTargetPath?: string | null;
-  level: AttentionLevel;
-  reason?: string | null;
-  title: string;
-  workItemCount?: number;
-};
-
-export type DesktopAttentionResult = {
-  data?: DesktopAttentionPayload;
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopToastResult = {
-  data?: DesktopToastIntent;
-  reason?: string;
-  status: "error" | "not_sent" | "success" | "unsupported";
-};
-
-export type DesktopLaunchAtLoginState = {
-  enabled: boolean;
-  promptSeen?: boolean;
-  supported: boolean;
-};
-
-export type DesktopShellLaunchAtLoginResult = {
-  data?: DesktopLaunchAtLoginState;
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopWindowState = {
-  isFocused?: boolean;
-  isFullScreen?: boolean;
-  isMaximized: boolean;
-  isMinimized?: boolean;
-  isVisible?: boolean;
-};
-
-export type DesktopSystemIdleSnapshot = {
-  idleSeconds: number | null;
-  state: "active" | "idle" | "locked" | "unknown";
-  supported: boolean;
-};
-
-export type DesktopShellWindowResult = {
-  data?: DesktopWindowState;
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopSystemIdleResult = {
-  data?: DesktopSystemIdleSnapshot;
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopWorkbenchZoomResult = {
-  data?: { level: number };
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-export type DesktopAppearanceModeResult = {
-  data?: { appearanceMode: "dark" | "light"; backgroundColor: string };
-  reason?: string;
-  status: "error" | "success" | "unsupported";
-};
-
-type DesktopShellBridge = {
-  closeWindow?: () => Promise<DesktopShellWindowResult>;
-  getLaunchAtLoginState?: () => Promise<DesktopShellLaunchAtLoginResult>;
-  getSystemIdleSnapshot?: () => Promise<DesktopSystemIdleResult>;
-  getWindowState?: () => Promise<DesktopShellWindowResult>;
-  minimizeWindow?: () => Promise<DesktopShellWindowResult>;
-  onOpenTarget?: (handler: (targetPath: string) => void) => (() => void);
-  onWindowStateChange?: (handler: (state: DesktopWindowState) => void) => (() => void);
-  setAppearanceMode?: (payload: { appearanceMode: "dark" | "light" }) => Promise<DesktopAppearanceModeResult>;
-  setAttentionState?: (payload: DesktopAttentionPayload) => Promise<DesktopAttentionResult>;
-  setChatUnreadCount?: (payload: { count: number }) => Promise<DesktopShellUnreadResult>;
-  setLaunchAtLoginEnabled?: (payload: { enabled: boolean }) => Promise<DesktopShellLaunchAtLoginResult>;
-  setWorkbenchZoomLevel?: (payload: { level: number }) => Promise<DesktopWorkbenchZoomResult>;
-  showToastIntent?: (payload: DesktopToastIntent) => Promise<DesktopToastResult>;
-  toggleMaximizeWindow?: () => Promise<DesktopShellWindowResult>;
-};
-
-declare global {
-  interface Window {
-    orfDesktopShell?: DesktopShellBridge;
-  }
-}
+export type DesktopShellUnreadResult = PlatformDesktopShellUnreadResult;
+export type DesktopToastSource = PlatformDesktopToastSource;
+export type DesktopToastDuration = PlatformDesktopToastDuration;
+export type DesktopToastIntent = PlatformDesktopToastIntent;
+export type DesktopAttentionPayload = PlatformDesktopAttentionPayload;
+export type DesktopAttentionResult = PlatformDesktopAttentionResult;
+export type DesktopToastResult = PlatformDesktopToastResult;
+export type DesktopLaunchAtLoginState = PlatformDesktopLaunchAtLoginState;
+export type DesktopShellLaunchAtLoginResult = PlatformDesktopShellLaunchAtLoginResult;
+export type DesktopWindowState = PlatformDesktopWindowState;
+export type DesktopSystemIdleSnapshot = PlatformDesktopSystemIdleSnapshot;
+export type DesktopShellWindowResult = PlatformDesktopShellWindowResult;
+export type DesktopSystemIdleResult = PlatformDesktopSystemIdleResult;
+export type DesktopWorkbenchZoomResult = PlatformDesktopWorkbenchZoomResult;
+export type DesktopAppearanceModeResult = PlatformDesktopAppearanceModeResult;
 
 export async function syncDesktopChatUnreadCount(count: number): Promise<DesktopShellUnreadResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.setChatUnreadCount) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.setChatUnreadCount) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   const normalizedCount = normalizeUnreadCount(count);
   try {
-    const result = await window.orfDesktopShell.setChatUnreadCount({ count: normalizedCount });
+    const result = await desktopShell.setChatUnreadCount({ count: normalizedCount });
     return result?.status ? result : { data: normalizedCount, status: "success" };
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
@@ -138,18 +50,19 @@ export async function syncDesktopChatUnreadCount(count: number): Promise<Desktop
 
 export async function syncDesktopAttentionState(payload: DesktopAttentionPayload): Promise<DesktopAttentionResult> {
   const normalizedPayload = normalizeDesktopAttentionPayload(payload);
-  if (typeof window === "undefined" || !window.orfDesktopShell) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
-  if (window.orfDesktopShell.setAttentionState) {
+  if (desktopShell.setAttentionState) {
     try {
-      const result = await window.orfDesktopShell.setAttentionState(normalizedPayload);
+      const result = await desktopShell.setAttentionState(normalizedPayload);
       return result?.status ? result : { data: normalizedPayload, status: "success" };
     } catch {
       return { status: "error", reason: "desktop_shell_bridge_failed" };
     }
   }
-  if (window.orfDesktopShell.setChatUnreadCount) {
+  if (desktopShell.setChatUnreadCount) {
     const result = await syncDesktopChatUnreadCount(normalizedPayload.count);
     return result.status === "success"
       ? { data: normalizedPayload, status: "success" }
@@ -163,11 +76,12 @@ export async function showDesktopToastIntent(intent: DesktopToastIntent): Promis
   if (!normalizedIntent) {
     return { status: "not_sent", reason: "invalid_payload" };
   }
-  if (typeof window === "undefined" || !window.orfDesktopShell?.showToastIntent) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.showToastIntent) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    const result = await window.orfDesktopShell.showToastIntent(normalizedIntent);
+    const result = await desktopShell.showToastIntent(normalizedIntent);
     return result?.status ? result : { data: normalizedIntent, status: "success" };
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
@@ -175,15 +89,16 @@ export async function showDesktopToastIntent(intent: DesktopToastIntent): Promis
 }
 
 export function isDesktopShellAvailable() {
-  return typeof window !== "undefined" && Boolean(window.orfDesktopShell);
+  return getPlatformAdapter().isDesktopShellAvailable();
 }
 
 export async function syncDesktopAppearanceMode(appearanceMode: "dark" | "light"): Promise<DesktopAppearanceModeResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.setAppearanceMode) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.setAppearanceMode) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    const result = await window.orfDesktopShell.setAppearanceMode({ appearanceMode });
+    const result = await desktopShell.setAppearanceMode({ appearanceMode });
     return result?.status ? result : { status: "error", reason: "desktop_shell_bridge_invalid_result" };
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
@@ -191,33 +106,36 @@ export async function syncDesktopAppearanceMode(appearanceMode: "dark" | "light"
 }
 
 export async function getDesktopLaunchAtLoginState(): Promise<DesktopShellLaunchAtLoginResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.getLaunchAtLoginState) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.getLaunchAtLoginState) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopLaunchAtLoginResult(await window.orfDesktopShell.getLaunchAtLoginState());
+    return normalizeDesktopLaunchAtLoginResult(await desktopShell.getLaunchAtLoginState());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function setDesktopLaunchAtLoginEnabled(enabled: boolean): Promise<DesktopShellLaunchAtLoginResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.setLaunchAtLoginEnabled) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.setLaunchAtLoginEnabled) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopLaunchAtLoginResult(await window.orfDesktopShell.setLaunchAtLoginEnabled({ enabled }));
+    return normalizeDesktopLaunchAtLoginResult(await desktopShell.setLaunchAtLoginEnabled({ enabled }));
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function setDesktopWorkbenchZoomLevel(level: number): Promise<DesktopWorkbenchZoomResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.setWorkbenchZoomLevel) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.setWorkbenchZoomLevel) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    const result = await window.orfDesktopShell.setWorkbenchZoomLevel({ level });
+    const result = await desktopShell.setWorkbenchZoomLevel({ level });
     return result?.status ? result : { data: { level }, status: "success" };
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
@@ -225,65 +143,71 @@ export async function setDesktopWorkbenchZoomLevel(level: number): Promise<Deskt
 }
 
 export async function getDesktopWindowState(): Promise<DesktopShellWindowResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.getWindowState) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.getWindowState) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopWindowResult(await window.orfDesktopShell.getWindowState());
+    return normalizeDesktopWindowResult(await desktopShell.getWindowState());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function getDesktopSystemIdleSnapshot(): Promise<DesktopSystemIdleResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.getSystemIdleSnapshot) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.getSystemIdleSnapshot) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopSystemIdleResult(await window.orfDesktopShell.getSystemIdleSnapshot());
+    return normalizeDesktopSystemIdleResult(await desktopShell.getSystemIdleSnapshot());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function minimizeDesktopWindow(): Promise<DesktopShellWindowResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.minimizeWindow) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.minimizeWindow) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopWindowResult(await window.orfDesktopShell.minimizeWindow());
+    return normalizeDesktopWindowResult(await desktopShell.minimizeWindow());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function toggleMaximizeDesktopWindow(): Promise<DesktopShellWindowResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.toggleMaximizeWindow) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.toggleMaximizeWindow) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopWindowResult(await window.orfDesktopShell.toggleMaximizeWindow());
+    return normalizeDesktopWindowResult(await desktopShell.toggleMaximizeWindow());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export async function closeDesktopWindow(): Promise<DesktopShellWindowResult> {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.closeWindow) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.closeWindow) {
     return { status: "unsupported", reason: "desktop_shell_bridge_unavailable" };
   }
   try {
-    return normalizeDesktopWindowResult(await window.orfDesktopShell.closeWindow());
+    return normalizeDesktopWindowResult(await desktopShell.closeWindow());
   } catch {
     return { status: "error", reason: "desktop_shell_bridge_failed" };
   }
 }
 
 export function subscribeDesktopWindowState(handler: (state: DesktopWindowState) => void) {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.onWindowStateChange) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.onWindowStateChange) {
     return undefined;
   }
-  return window.orfDesktopShell.onWindowStateChange((state) => {
+  return desktopShell.onWindowStateChange((state) => {
     const normalizedState = normalizeDesktopWindowState(state);
     if (normalizedState) {
       handler(normalizedState);
@@ -292,10 +216,11 @@ export function subscribeDesktopWindowState(handler: (state: DesktopWindowState)
 }
 
 export function subscribeDesktopTargetOpen(handler: (targetPath: string) => void) {
-  if (typeof window === "undefined" || !window.orfDesktopShell?.onOpenTarget) {
+  const desktopShell = getPlatformAdapter().getDesktopShellBridge();
+  if (!desktopShell?.onOpenTarget) {
     return undefined;
   }
-  return window.orfDesktopShell.onOpenTarget((targetPath) => {
+  return desktopShell.onOpenTarget((targetPath) => {
     if (isSafeDesktopTargetPath(targetPath)) {
       handler(targetPath);
     }
@@ -354,7 +279,9 @@ function normalizeDesktopToastSource(source: DesktopToastIntent["source"]): Desk
   return source === "chat" || source === "notification" || source === "worklog" ? source : null;
 }
 
-function normalizeDesktopToastLevel(level: AttentionLevel | undefined): Extract<AttentionLevel, "flash" | "toast" | "urgent"> {
+function normalizeDesktopToastLevel(
+  level: PlatformAttentionLevel | undefined,
+): Extract<PlatformAttentionLevel, "flash" | "toast" | "urgent"> {
   return level === "urgent" || level === "flash" ? level : "toast";
 }
 
@@ -374,7 +301,7 @@ function normalizeDesktopAvatarDataUrl(value: string | null | undefined) {
   return value;
 }
 
-function normalizeAttentionLevel(level: AttentionLevel | undefined, count: number): AttentionLevel {
+function normalizeAttentionLevel(level: PlatformAttentionLevel | undefined, count: number): PlatformAttentionLevel {
   if (level === "urgent" || level === "flash" || level === "toast" || level === "badge") {
     return count > 0 ? level : "none";
   }

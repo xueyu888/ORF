@@ -1,3 +1,4 @@
+import { getPlatformAdapter } from "../../platform/orfPlatformAdapter";
 import { avatarColorForName } from "../../utils/avatar";
 import { initials } from "../../utils/format";
 
@@ -18,7 +19,7 @@ const notificationAvatarCacheLimit = 64;
 const preparedAvatarByIdentity = new Map<string, Promise<string>>();
 
 export async function prepareDesktopNotificationAvatar<T extends NotificationWithSender>(notification: T): Promise<T> {
-  if (!notification.sender || typeof window === "undefined" || !("orfDesktopShell" in window)) {
+  if (!notification.sender || !getPlatformAdapter().isDesktopShellAvailable()) {
     return notification;
   }
   return {

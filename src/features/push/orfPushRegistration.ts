@@ -1,4 +1,3 @@
-import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import {
   PushNotifications,
@@ -7,6 +6,8 @@ import {
   type RegistrationError,
   type Token,
 } from "@capacitor/push-notifications";
+import { getPlatformAdapter } from "../../platform/orfPlatformAdapter";
+import { readStorage, removeStorage, writeStorage } from "../../utils/clientStorage";
 import { orfClientCurrentVersion } from "../client-updates/clientUpdateConfig";
 import { detectAndroidNativeRuntimeInfo, detectClientUpdateRuntimeInfo, type NativeRuntimeInfo } from "../client-updates/clientUpdateRuntime";
 import {
@@ -30,7 +31,6 @@ import {
 
 type PushOpenHandler = (targetPath: string) => void;
 
-const cachedAndroidFcmPushTokenKey = "orf.android.fcmPushToken";
 const pushChannels = [
   {
     id: orfChatPushChannelId,
@@ -90,7 +90,7 @@ export async function revokeOrfPushNotifications() {
   const fcmToken = readCachedAndroidFcmPushToken();
   if (fcmToken) {
     await revokePushDeviceRequest({ platform: "android", token: fcmToken }).catch(() => undefined);
-    window.localStorage.removeItem(cachedAndroidFcmPushTokenKey);
+    removeStorage("androidFcmPushToken");
   }
   await PushNotifications.unregister().catch(() => undefined);
 }
@@ -163,7 +163,7 @@ async function handleAndroidFcmRegistration(token: Token) {
     return;
   }
 
-  window.localStorage.setItem(cachedAndroidFcmPushTokenKey, value);
+  writeStorage("androidFcmPushToken", value);
   await registerAndroidFcmPushToken(value).catch((error: unknown) =>
     reportAndroidPushRegistrationStatus({
       detail: errorMessage(error),
@@ -284,8 +284,7 @@ async function requestAndroidPushReceivePermission() {
 }
 
 function readCachedAndroidFcmPushToken() {
-  if (typeof window === "undefined") return null;
-  return window.localStorage.getItem(cachedAndroidFcmPushTokenKey)?.trim() || null;
+  return readStorage("androidFcmPushToken")?.trim() || null;
 }
 
 function androidDeviceLabel(nativeInfo: NativeRuntimeInfo | null) {
@@ -304,7 +303,7 @@ function errorMessage(error: unknown) {
 }
 
 function isAndroidNativeRuntime() {
-  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
+  return getPlatformAdapter().isAndroidNative();
 }
 
 function readAndroidPushDisplayState() {

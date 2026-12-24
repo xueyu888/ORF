@@ -1,5 +1,5 @@
-import { Capacitor, type PluginListenerHandle } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
+import { getPlatformAdapter, type OrfPluginListenerHandle } from "../../platform/orfPlatformAdapter";
 import type { ChatNativeNotificationPayload } from "./chatNativeNotificationModel";
 import { prepareDesktopNotificationAvatar } from "../desktop/desktopNotificationAvatar";
 import { isDesktopShellAvailable, showDesktopToastIntent } from "../desktop/desktopShellRuntime";
@@ -23,7 +23,7 @@ export async function sendNativeChatNotification(payload: ChatNativeNotification
   const desktopResult = await sendDesktopChatNotification(payload);
   if (desktopResult.status !== "unsupported") return desktopResult;
 
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  if (getPlatformAdapter().isAndroidNative()) {
     return sendAndroidLocalChatNotification(payload);
   }
 
@@ -31,7 +31,7 @@ export async function sendNativeChatNotification(payload: ChatNativeNotification
 }
 
 export function prepareNativeChatNotifications(): Promise<NativeChatNotificationResult> {
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  if (getPlatformAdapter().isAndroidNative()) {
     return ensureAndroidLocalNotificationsReady();
   }
   return Promise.resolve({ status: "unsupported", reason: "no_native_notification_setup_required" });
@@ -40,8 +40,8 @@ export function prepareNativeChatNotifications(): Promise<NativeChatNotification
 export function subscribeNativeChatNotificationOpen(handler: (targetPath: string) => void) {
   let cancelled = false;
 
-  let androidListener: Promise<PluginListenerHandle> | null = null;
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  let androidListener: Promise<OrfPluginListenerHandle> | null = null;
+  if (getPlatformAdapter().isAndroidNative()) {
     androidListener = LocalNotifications.addListener("localNotificationActionPerformed", (action) => {
       const targetPath = chatNotificationTargetPathFromExtra(action.notification.extra);
       if (targetPath) handler(targetPath);
@@ -176,8 +176,4 @@ function chatNotificationTargetPathFromExtra(extra: unknown) {
 
 export function isSafeChatNotificationTargetPath(targetPath: string) {
   return /^\/chat(?:\/[^?#]+)?(?:\?[^#]*)?$/.test(targetPath);
-}
-
-function normalizeNativeChatNotificationResult(result: NativeChatNotificationResult | undefined): NativeChatNotificationResult {
-  return result?.status ? result : { status: "success" };
 }

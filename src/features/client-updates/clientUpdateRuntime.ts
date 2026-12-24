@@ -1,5 +1,12 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
-import { Browser } from "@capacitor/browser";
+import {
+  getPlatformAdapter,
+  type PlatformClientUpdateInstallPayload,
+  type PlatformClientUpdateInstallProgress,
+  type PlatformClientUpdateInstallProgressHandler,
+  type PlatformClientUpdateInstallProgressStage,
+  type PlatformClientUpdateInstallResult,
+  type PlatformNativeRuntimeInfo,
+} from "../../platform/orfPlatformAdapter";
 import {
   isClientReleaseVersion,
   isTrustedClientUpdateUrl,
@@ -8,17 +15,7 @@ import {
   type ClientUpdatePlatform,
 } from "./clientUpdateModel";
 
-export type NativeRuntimeInfo = {
-  deviceManufacturer?: string | null;
-  deviceModel?: string | null;
-  googlePlayServicesAvailable?: boolean | null;
-  notificationPermission?: string | null;
-  osVersion?: string | null;
-  platform?: string;
-  sdkInt?: number | null;
-  version?: string | null;
-  versionCode?: number | null;
-};
+export type NativeRuntimeInfo = PlatformNativeRuntimeInfo;
 
 export type ClientUpdateRuntimeInfo = {
   currentVersion: string;
@@ -26,77 +23,41 @@ export type ClientUpdateRuntimeInfo = {
   versionSource: "native" | "unknown" | "web";
 };
 
-export type ClientUpdateInstallResult = {
-  data?: string;
-  reason?: string;
-  status: "error" | "not_sent" | "success" | "unsupported";
-};
+export type ClientUpdateInstallResult = PlatformClientUpdateInstallResult;
 
-export type ClientUpdateInstallProgressStage = "preparing" | "downloading" | "downloaded" | "validating" | "opening" | "closing" | "complete" | "failed";
+export type ClientUpdateInstallProgressStage = PlatformClientUpdateInstallProgressStage;
 
-export type ClientUpdateInstallProgress = {
-  assetName?: string;
-  downloadedBytes?: number | null;
-  error?: string | null;
-  installId?: string;
-  percent?: number | null;
-  stage: ClientUpdateInstallProgressStage;
-  totalBytes?: number | null;
-};
+export type ClientUpdateInstallProgress = PlatformClientUpdateInstallProgress;
 
-export type ClientUpdateInstallProgressHandler = (progress: ClientUpdateInstallProgress) => void;
+export type ClientUpdateInstallProgressHandler = PlatformClientUpdateInstallProgressHandler;
 
-type NativeRuntimeBridge = {
-  getInfo?: () => Promise<NativeRuntimeInfo>;
-  installUpdate?: (payload: ClientUpdateInstallPayload) => Promise<ClientUpdateInstallResult>;
-  onInstallProgress?: (handler: ClientUpdateInstallProgressHandler) => (() => void) | undefined;
-  openExternal?: (url: string) => Promise<{ reason?: string; status: "error" | "success" | "unsupported" }>;
-};
-
-type ClientUpdateInstallPayload = {
-  installId: string;
-  name: string;
-  url: string;
-};
-
-type ClientUpdateInstaller = (payload: ClientUpdateInstallPayload) => Promise<ClientUpdateInstallResult | undefined>;
+type ClientUpdateInstaller = (payload: PlatformClientUpdateInstallPayload) => Promise<ClientUpdateInstallResult | undefined>;
 type ClientUpdateProgressEmitter = (
   progress: Partial<ClientUpdateInstallProgress> & { stage: ClientUpdateInstallProgressStage },
 ) => void;
-
-type AndroidClientUpdatePlugin = {
-  addListener: (eventName: "installProgress", listenerFunc: ClientUpdateInstallProgressHandler) => Promise<PluginListenerHandle>;
-  getInfo?: () => Promise<NativeRuntimeInfo>;
-  install: (payload: ClientUpdateInstallPayload) => Promise<ClientUpdateInstallResult>;
-};
-
-declare global {
-  interface Window {
-    orfNativeRuntime?: NativeRuntimeBridge;
-  }
-}
-
-const AndroidClientUpdate = registerPlugin<AndroidClientUpdatePlugin>("OrfClientUpdate");
 
 export async function detectClientUpdatePlatform(): Promise<ClientUpdatePlatform> {
   return (await detectClientUpdateRuntimeInfo("0.0.0")).platform;
 }
 
 export async function detectAndroidNativeRuntimeInfo(): Promise<NativeRuntimeInfo | null> {
-  if (!Capacitor.isNativePlatform() || Capacitor.getPlatform() !== "android") return null;
-  return AndroidClientUpdate.getInfo?.().catch(() => null) ?? null;
+  const androidClientUpdate = getPlatformAdapter().getAndroidClientUpdatePlugin();
+  if (!androidClientUpdate) return null;
+  return androidClientUpdate.getInfo?.().catch(() => null) ?? null;
 }
 
 export async function detectClientUpdateRuntimeInfo(webFallbackVersion: string): Promise<ClientUpdateRuntimeInfo> {
-  if (typeof window !== "undefined" && window.orfNativeRuntime?.getInfo) {
-    const info = await window.orfNativeRuntime.getInfo().catch(() => null);
+  const adapter = getPlatformAdapter();
+  const nativeRuntime = adapter.getNativeRuntimeBridge();
+  if (nativeRuntime?.getInfo) {
+    const info = await nativeRuntime.getInfo().catch(() => null);
     return {
       currentVersion: nativeClientVersion(info),
       platform: info?.platform === "win32" ? "desktop-windows" : "desktop-other",
       versionSource: nativeClientVersionSource(info),
     };
   }
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  if (adapter.isAndroidNative()) {
     const info = await detectAndroidNativeRuntimeInfo();
     return {
       currentVersion: nativeClientVersion(info),
@@ -120,7 +81,7 @@ export async function installClientUpdateAsset(
   }
 
   const installId = createClientUpdateInstallId();
-  const payload = {
+  const payload: PlatformClientUpdateInstallPayload = {
     installId,
     name: asset.name,
     url: asset.downloadUrl,
@@ -133,22 +94,25 @@ export async function installClientUpdateAsset(
     }));
   };
 
-  if (typeof window !== "undefined" && window.orfNativeRuntime?.installUpdate) {
+  const adapter = getPlatformAdapter();
+  const nativeRuntime = adapter.getNativeRuntimeBridge();
+  if (nativeRuntime?.installUpdate) {
     const removeProgressListener = subscribeDesktopInstallProgress(installId, asset, options.onProgress);
     try {
       emitProgress({ downloadedBytes: 0, stage: "preparing" });
-      const result = await installClientUpdateWithMirrorFallback(window.orfNativeRuntime.installUpdate, asset, payload, emitProgress);
+      const result = await installClientUpdateWithMirrorFallback(nativeRuntime.installUpdate, asset, payload, emitProgress);
       emitTerminalInstallProgress(result, emitProgress);
       return result;
     } finally {
       removeProgressListener?.();
     }
   }
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
+  const androidClientUpdate = adapter.getAndroidClientUpdatePlugin();
+  if (androidClientUpdate) {
     const removeProgressListener = await subscribeAndroidInstallProgress(installId, asset, options.onProgress);
     try {
       emitProgress({ downloadedBytes: 0, stage: "preparing" });
-      const result = await installClientUpdateWithMirrorFallback(AndroidClientUpdate.install, asset, payload, emitProgress);
+      const result = await installClientUpdateWithMirrorFallback(androidClientUpdate.install, asset, payload, emitProgress);
       emitTerminalInstallProgress(result, emitProgress);
       return result;
     } catch (error) {
@@ -168,16 +132,9 @@ export async function openClientUpdateUrl(url: string) {
   if (!isTrustedClientUpdateUrl(url)) {
     throw new Error("更新下载地址不可信");
   }
-  if (typeof window !== "undefined" && window.orfNativeRuntime?.openExternal) {
-    const result = await window.orfNativeRuntime.openExternal(url);
-    if (result.status === "success") return;
-    throw new Error(result.reason ?? "打开下载地址失败");
-  }
-  if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") {
-    await Browser.open({ url });
-    return;
-  }
-  window.open(url, "_blank", "noopener,noreferrer");
+  const result = await getPlatformAdapter().openExternalUrl(url);
+  if (result.status === "success") return;
+  throw new Error(result.reason ?? "打开下载地址失败");
 }
 
 function normalizeClientUpdateInstallResult(result: ClientUpdateInstallResult | undefined): ClientUpdateInstallResult {
@@ -187,7 +144,7 @@ function normalizeClientUpdateInstallResult(result: ClientUpdateInstallResult | 
 async function installClientUpdateWithMirrorFallback(
   installUpdate: ClientUpdateInstaller,
   asset: ClientReleaseAsset,
-  payload: ClientUpdateInstallPayload,
+  payload: PlatformClientUpdateInstallPayload,
   emitProgress: ClientUpdateProgressEmitter,
 ) {
   const primaryResult = await installClientUpdatePayload(installUpdate, payload);
@@ -201,7 +158,7 @@ async function installClientUpdateWithMirrorFallback(
   return installClientUpdatePayload(installUpdate, { ...payload, url: fallbackUrl });
 }
 
-async function installClientUpdatePayload(installUpdate: ClientUpdateInstaller, payload: ClientUpdateInstallPayload) {
+async function installClientUpdatePayload(installUpdate: ClientUpdateInstaller, payload: PlatformClientUpdateInstallPayload) {
   return normalizeClientUpdateInstallResult(await installUpdate(payload));
 }
 
@@ -217,11 +174,12 @@ function subscribeDesktopInstallProgress(
   asset: ClientReleaseAsset,
   onProgress?: ClientUpdateInstallProgressHandler,
 ) {
-  if (typeof window === "undefined" || !onProgress || !window.orfNativeRuntime?.onInstallProgress) {
+  const nativeRuntime = getPlatformAdapter().getNativeRuntimeBridge();
+  if (!onProgress || !nativeRuntime?.onInstallProgress) {
     return undefined;
   }
   try {
-    return window.orfNativeRuntime.onInstallProgress((progress) => {
+    return nativeRuntime.onInstallProgress((progress) => {
       if (progress.installId !== installId) return;
       onProgress(normalizeClientUpdateInstallProgress(progress, {
         assetName: asset.name,
@@ -239,11 +197,12 @@ async function subscribeAndroidInstallProgress(
   asset: ClientReleaseAsset,
   onProgress?: ClientUpdateInstallProgressHandler,
 ) {
-  if (!onProgress || !AndroidClientUpdate.addListener) {
+  const androidClientUpdate = getPlatformAdapter().getAndroidClientUpdatePlugin();
+  if (!onProgress || !androidClientUpdate?.addListener) {
     return undefined;
   }
   try {
-    const listener = await AndroidClientUpdate.addListener("installProgress", (progress) => {
+    const listener = await androidClientUpdate.addListener("installProgress", (progress) => {
       if (progress.installId !== installId) return;
       onProgress(normalizeClientUpdateInstallProgress(progress, {
         assetName: asset.name,
