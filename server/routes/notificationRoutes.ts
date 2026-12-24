@@ -7,7 +7,7 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
   markNotificationUnread,
-} from "../repositories/notificationRepository";
+} from "../modules/notifications";
 
 const notificationParamsSchema = z.object({ notificationId: z.string().min(1) });
 

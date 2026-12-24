@@ -571,12 +571,16 @@ test("global unread target uses the shared read cursor, visibility and fixed pri
 });
 
 test("system notification projection keeps repository fact owners separated", () => {
-  const notificationRepositorySource = readFileSync(new URL("../server/repositories/notificationRepository.ts", import.meta.url), "utf8");
+  const notificationRepositorySource = [
+    readFileSync(new URL("../server/modules/notifications/eventsRepository.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/notifications/receiptsRepository.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/notifications/deliveryOutbox.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const chatRepositorySource = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
   const projectionRepositorySource = readFileSync(new URL("../server/chat/notificationChatProjectionRepository.ts", import.meta.url), "utf8");
-  const projectionSource = readFileSync(new URL("../server/messageSystem/notificationChatProjection.ts", import.meta.url), "utf8");
-  const publisherSource = readFileSync(new URL("../server/messageSystem/notificationPublisher.ts", import.meta.url), "utf8");
-  const readCoordinatorSource = readFileSync(new URL("../server/messageSystem/chatNotificationReadCoordinator.ts", import.meta.url), "utf8");
+  const projectionSource = readFileSync(new URL("../server/modules/notifications/deliveryOutbox.ts", import.meta.url), "utf8");
+  const publisherSource = readFileSync(new URL("../server/modules/notifications/publisher.ts", import.meta.url), "utf8");
+  const readCoordinatorSource = readFileSync(new URL("../server/modules/notifications/chatReadCoordinator.ts", import.meta.url), "utf8");
   const serverSources = [
     readFileSync(new URL("../server/app.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/chat/chatReactionNotification.ts", import.meta.url), "utf8"),
