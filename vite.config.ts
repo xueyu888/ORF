@@ -4,10 +4,6 @@ import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv } from "vite";
 
 const packageJson = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
-const feedbackModulePackageJson = JSON.parse(fs.readFileSync(new URL("./modules/feedback/package.json", import.meta.url), "utf8")) as {
-  exports: Record<string, string>;
-  name: string;
-};
 
 function normalizedModuleId(id: string) {
   return id.replace(/\\/g, "/");
@@ -35,7 +31,8 @@ function manualChunkForOrfModule(id: string) {
 
   if (
     moduleId.includes("/src/features/rich-text/OrfRichTextMarkdownViewer.tsx") ||
-    moduleId.includes("/src/features/rich-text/orfRichTextMarkdown.ts")
+    moduleId.includes("/src/features/rich-text/orfRichTextMarkdown.ts") ||
+    moduleId.includes("/packages/rich-text/src/")
   ) {
     return "orf-rich-text-markdown";
   }
@@ -84,23 +81,48 @@ function privateSettingsStaticGuard() {
   };
 }
 
-function workspacePackageExportAliases(packageName: string, packageRootUrl: URL, exportsMap: Record<string, string>) {
-  return Object.entries(exportsMap).map(([subpath, target]) => {
-    const publicSubpath = subpath === "." ? "" : `/${subpath.replace(/^\.\//, "")}`;
-    return {
-      find: `${packageName}${publicSubpath}`,
-      replacement: fileURLToPath(new URL(target, packageRootUrl)),
-    };
-  });
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-const workspacePackageAliases = [
-  ...workspacePackageExportAliases(
-    feedbackModulePackageJson.name,
-    new URL("./modules/feedback/", import.meta.url),
-    feedbackModulePackageJson.exports,
-  ),
-];
+function discoverWorkspacePackageAliases(rootUrl: URL, workspaceDirectories: readonly string[]) {
+  const aliases: Array<{ find: RegExp; replacement: string }> = [];
+
+  for (const workspaceDirectory of workspaceDirectories) {
+    const directoryUrl = new URL(`./${workspaceDirectory}/`, rootUrl);
+    const directoryPath = fileURLToPath(directoryUrl);
+    if (!fs.existsSync(directoryPath)) continue;
+
+    for (const entry of fs.readdirSync(directoryPath, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const packageRootUrl = new URL(`./${entry.name}/`, directoryUrl);
+      const packageJsonPath = fileURLToPath(new URL("./package.json", packageRootUrl));
+      if (!fs.existsSync(packageJsonPath)) continue;
+
+      const manifest = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
+        exports?: Record<string, string>;
+        name?: string;
+      };
+      if (!manifest.name || !manifest.exports) continue;
+
+      for (const [subpath, target] of Object.entries(manifest.exports)) {
+        if (typeof target !== "string") continue;
+        const publicSubpath = subpath === "." ? "" : `/${subpath.replace(/^\.\//, "")}`;
+        aliases.push({
+          find: new RegExp(`^${escapeRegExp(`${manifest.name}${publicSubpath}`)}$`),
+          replacement: fileURLToPath(new URL(target, packageRootUrl)),
+        });
+      }
+    }
+  }
+
+  return aliases;
+}
+
+const workspacePackageAliases = discoverWorkspacePackageAliases(
+  new URL("./", import.meta.url),
+  ["packages", "modules"],
+);
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");

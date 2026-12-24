@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
-import { replaceOrfAttachmentMarkdownTokens } from "../../src/features/rich-text/orfRichTextTokens";
+import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text";
 import { buildCommentNotificationContent } from "../notifications/notificationEventModel";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { db } from "../db/client";

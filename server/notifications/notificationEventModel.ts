@@ -15,7 +15,7 @@ import { notificationPresentationActionFor } from "./presentationRegistry";
 import {
   matchOrfAttachmentMarkdownTokens,
   replaceOrfAttachmentMarkdownTokens,
-} from "../../src/features/rich-text/orfRichTextMarkdown";
+} from "@orf/rich-text";
 
 export type NotificationDeliveryChannel = "chat";
 

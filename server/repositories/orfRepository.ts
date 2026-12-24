@@ -133,7 +133,7 @@ import { addCalendarDays, isDateOnlyString, localDateString } from "../../src/ut
 import {
   matchOrfAttachmentMarkdownTokens,
   matchOrfMentionMarkdownTokens,
-} from "../../src/features/rich-text/orfRichTextTokens";
+} from "@orf/rich-text";
 import { attachmentNativeVideoContentType } from "../../src/domain/attachmentPreviewKind";
 import { publishRealtimeSystemBroadcastToUsers } from "../realtime/realtimeEventBus";
 import { publishObjectiveInvalidation, publishOrfDataInvalidation } from "../realtime/orfReadModelInvalidations";

@@ -20,7 +20,7 @@ import type {
 import {
   matchOrfMentionMarkdownTokens,
   orfMentionMarkdownTokensToPlainText,
-} from "../../src/features/rich-text/orfRichTextTokens";
+} from "@orf/rich-text";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import type { RuntimeScope } from "./runtimeScope";
 import { runtimeScopeStorageId } from "./runtimeScope";

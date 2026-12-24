@@ -1,0 +1,15 @@
+{
+  "name": "@orf/rich-text",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens": "./src/tokens.ts",
+    "./markdown": "./src/markdown.ts",
+    "./draft": "./src/draft.ts",
+    "./editor-model": "./src/editorModel.ts",
+    "./clipboard": "./src/clipboard.ts"
+  }
+}

@@ -12,6 +12,12 @@
     "ignoreDeprecations": "6.0",
     "baseUrl": ".",
     "paths": {
+      "@orf/rich-text": ["packages/rich-text/src/index.ts"],
+      "@orf/rich-text/tokens": ["packages/rich-text/src/tokens.ts"],
+      "@orf/rich-text/markdown": ["packages/rich-text/src/markdown.ts"],
+      "@orf/rich-text/draft": ["packages/rich-text/src/draft.ts"],
+      "@orf/rich-text/editor-model": ["packages/rich-text/src/editorModel.ts"],
+      "@orf/rich-text/clipboard": ["packages/rich-text/src/clipboard.ts"],
       "@orf/module-protocol": ["packages/module-protocol/src/index.ts"],
       "@orf/feedback-module/contracts": ["modules/feedback/src/public/contracts.ts"],
       "@orf/feedback-module/server": ["modules/feedback/src/public/server.ts"],
