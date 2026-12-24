@@ -108,6 +108,8 @@
 
 提交成功后同步更新 `Objective.lootSubmittedAt`。首次提交将 `Objective.flowStatus` 从 `frozen` 改为 `submitted`；待返工目标重新提交时，将 `Objective.flowStatus` 从 `revisionRequired` 改回 `submitted`，并清空上一轮目标验收结论，上一轮明细保留在验收记录中。
 
+目标状态、战利品和管理员的待发通知在同一事务中保存。事务失败时全部回滚。成功后接口直接返回本次写入的战利品。即时通知投递失败由已有后台任务继续处理，用户无需重新提交。
+
 ## 验收请求体
 
 ```json

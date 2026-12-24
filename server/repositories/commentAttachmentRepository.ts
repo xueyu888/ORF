@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
+import { and, eq, gt, inArray, isNull, lt } from "drizzle-orm";
+import type { db } from "../db/client";
 import { attachmentNativeVideoContentType, attachmentPreviewKind } from "../../src/domain/attachmentPreviewKind";
 import type { CommentAttachment, CommentAttachmentPreviewKind, CommentTargetType } from "../../src/types/orf";
 import { commentAttachments } from "../db/schema";
@@ -97,8 +99,55 @@ export function groupCommentAttachmentsByMessage(rows: CommentAttachmentRow[]) {
   return grouped;
 }
 
-export async function deleteStoredCommentAttachmentObjects(rows: Array<Pick<CommentAttachmentRow | CommentAttachmentInsert, "objectKey">>) {
-  await Promise.allSettled(rows.map((row) => objectStorage.deleteObject(row.objectKey)));
+export class PendingCommentAttachmentUnavailable extends Error {}
+
+type CommentAttachmentBinding = {
+  ids: string[];
+  actorId: string;
+  teamId: string;
+  targetType: CommentTargetType;
+  targetId: string;
+  messageId: string;
+  attachedAt: string;
+};
+
+export async function bindPendingCommentAttachments(
+  tx: Pick<typeof db, "update">,
+  input: CommentAttachmentBinding,
+) {
+  if (!input.ids.length) return [];
+  const rows = await tx.update(commentAttachments)
+    .set({ attachedAt: input.attachedAt, messageId: input.messageId })
+    .where(and(
+      inArray(commentAttachments.id, input.ids),
+      eq(commentAttachments.teamId, input.teamId),
+      eq(commentAttachments.createdBy, input.actorId),
+      eq(commentAttachments.targetType, input.targetType),
+      eq(commentAttachments.targetId, input.targetId),
+      isNull(commentAttachments.messageId),
+      gt(commentAttachments.expiresAt, input.attachedAt),
+    ))
+    .returning();
+  // A partial claim must roll back together with the comment itself.
+  if (rows.length !== input.ids.length) throw new PendingCommentAttachmentUnavailable();
+  return rows.map(commentAttachmentDto);
+}
+
+export async function deleteExpiredPendingCommentAttachments(client: Pick<typeof db, "delete">, referenceTime: string) {
+  const expired = await client.delete(commentAttachments)
+    .where(and(isNull(commentAttachments.messageId), lt(commentAttachments.expiresAt, referenceTime)))
+    .returning({ objectKey: commentAttachments.objectKey });
+  await deleteStoredCommentAttachmentObjects(expired);
+}
+
+export async function deleteStoredCommentAttachmentObjects(rows: Array<Pick<CommentAttachmentRow, "objectKey">>) {
+  await Promise.all(rows.map(async ({ objectKey }) => {
+    try {
+      await objectStorage.deleteObject(objectKey);
+    } catch (error) {
+      console.error("Failed to delete stored comment attachment", { objectKey, error });
+    }
+  }));
 }
 
 export function sanitizeCommentAttachmentFileName(fileName: string, extension: string) {

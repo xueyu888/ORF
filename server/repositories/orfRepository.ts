@@ -8,7 +8,7 @@ import {
   type ByteRangeSelection,
   type ResolvedByteRange,
 } from "@orf/module-protocol";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
 import type {
   CommentAttachment,
   BountySource,
@@ -96,7 +96,8 @@ import {
   objectiveAlignmentReviewStatusText,
 } from "../../src/domain/orfAlignment";
 import { validateObjectiveDeadlineChange } from "../../src/domain/orfDeadline";
-import { db } from "../db/client";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { db, pool } from "../db/client";
 import { env } from "../env";
 import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 import {
@@ -124,7 +125,7 @@ import {
   getActiveTeamNotificationRecipients,
   getUserNameById,
 } from "./notificationRepository";
-import { publishNotificationEvent } from "../messageSystem/notificationPublisher";
+import { deliverCommittedNotification, enqueueNotification, publishNotificationEvent } from "../messageSystem/notificationPublisher";
 import { buildCommentNotificationContent } from "../notifications/notificationEventModel";
 import type { RuntimeScope } from "./runtimeScope";
 import { runtimeScope, runtimeScopeStorageId } from "./runtimeScope";
@@ -142,10 +143,13 @@ import { objectStorage } from "../storage/objectStorage";
 import { readFeedbackSettings } from "../settings/feedbackSettings";
 import { getOrfStateSnapshot } from "../readModels/orfTaskManagementReadModel";
 import {
+  bindPendingCommentAttachments,
   canPreviewCommentAttachment,
   commentAttachmentDto,
   commentAttachmentPreviewKind,
+  deleteExpiredPendingCommentAttachments,
   deleteStoredCommentAttachmentObjects,
+  PendingCommentAttachmentUnavailable,
   groupCommentAttachmentsByMessage,
   prepareCommentAttachmentStream,
 } from "./commentAttachmentRepository";
@@ -520,29 +524,6 @@ async function notifyAdminsOfChallengeAcceptance(input: {
     targetType: "objective",
     teamId: input.teamId,
     title: "挑战已接受",
-  });
-}
-
-async function notifyAdminsOfObjectiveLoot(input: {
-  actorName: string;
-  actorUserId: string;
-  lootId: string;
-  objectiveId: string;
-  objectiveTitle: string;
-  teamId: string;
-}) {
-  await publishNotificationEvent({
-    actorName: input.actorName,
-    actorUserId: input.actorUserId,
-    body: `${input.actorName} 已提交「${input.objectiveTitle}」的目标战利品，需要指挥官验收。`,
-    kind: "objective.loot.submitted",
-    metadata: { objectiveTitle: input.objectiveTitle, targetId: input.objectiveId, targetType: "objective" },
-    recipientUserIds: await getActiveAdminNotificationRecipients(input.teamId),
-    targetHref: `/tasks/objectives/${encodeURIComponent(input.objectiveId)}/loot`,
-    targetId: input.lootId,
-    targetType: "objectiveLoot",
-    teamId: input.teamId,
-    title: "战利品待验收",
   });
 }
 
@@ -2607,7 +2588,9 @@ export async function uploadCommentAttachment(
   input: UploadCommentAttachmentInput,
   actor: CommentActor,
 ): Promise<CommentAttachmentUploadOutcome> {
-  await deleteExpiredPendingCommentAttachments().catch(() => 0);
+  await deleteExpiredPendingCommentAttachments(db, nowIso()).catch((error) => {
+    console.error("Failed to clean up expired pending comment attachments", error);
+  });
 
   const target = await resolveCommentTarget(input.targetType, input.targetId);
   if (!target) {
@@ -2765,34 +2748,18 @@ async function commitCommentTargetMutation(
           return null;
         }
 
-        const arePendingAttachmentsAvailable = async () => {
-          if (attachmentIds.length === 0) return true;
-          const rows = await tx
-            .select({ id: commentAttachments.id })
-            .from(commentAttachments)
-            .where(and(
-              inArray(commentAttachments.id, attachmentIds),
-              eq(commentAttachments.createdBy, actor.id),
-              eq(commentAttachments.targetType, input.targetType),
-              eq(commentAttachments.targetId, input.targetId),
-              isNull(commentAttachments.messageId),
-              gt(commentAttachments.expiresAt, createdAt),
-            ));
-          return rows.length === attachmentIds.length;
-        };
-        const bindMessageAttachments = async (messageId: string) => {
-          if (attachmentIds.length === 0) return;
-          await tx
-            .update(commentAttachments)
-            .set({ attachedAt: createdAt, messageId })
-            .where(inArray(commentAttachments.id, attachmentIds));
-        };
         const finish = async (comment: Omit<NonNullable<CommentTargetMutationCommitInput["comment"]>, "attachments"> | null) => {
           const committedComment = comment ? {
             ...comment,
-            attachments: attachmentIds.length > 0
-              ? (await tx.select().from(commentAttachments).where(eq(commentAttachments.messageId, comment.commentMessageId))).map(commentAttachmentDto)
-              : [],
+            attachments: await bindPendingCommentAttachments(tx, {
+              ids: attachmentIds,
+              actorId: actor.id,
+              teamId: target.storageScopeId,
+              targetType: input.targetType,
+              targetId: input.targetId,
+              messageId: comment.commentMessageId,
+              attachedAt: createdAt,
+            }),
           } : null;
           let targetCommitResult: CommentTargetCommitResult | undefined;
           if (committedComment && options.runTargetCallbacks && target.kind === "registered") {
@@ -2818,7 +2785,6 @@ async function commitCommentTargetMutation(
         };
 
         if (!body) return await finish(null);
-        if (!(await arePendingAttachmentsAvailable())) return null;
 
         if (input.parentMessageId) {
           const [parent] = await tx
@@ -2862,7 +2828,6 @@ async function commitCommentTargetMutation(
             replyToAuthor,
             sortOrder: messageRows.reduce((max, message) => Math.max(max, message.sortOrder), -1) + 1,
           });
-          await bindMessageAttachments(nextMessageId);
           await tx.update(commentThreads).set({ targetTitle, updatedAt: createdAt }).where(eq(commentThreads.id, parent.threadId));
           return await finish({
             body,
@@ -2911,7 +2876,6 @@ async function commitCommentTargetMutation(
           replyToAuthor: null,
           sortOrder: messageRows.reduce((max, message) => Math.max(max, message.sortOrder), -1) + 1,
         });
-        await bindMessageAttachments(nextMessageId);
         return await finish({
           body,
           commentMessageId: nextMessageId,
@@ -2926,6 +2890,7 @@ async function commitCommentTargetMutation(
       }
     });
   } catch (error) {
+    if (error instanceof PendingCommentAttachmentUnavailable) return { status: "notFound" };
     if (error instanceof CommentTargetMutationRejected) return error.decision;
     throw error;
   }
@@ -3073,69 +3038,43 @@ export async function updateCommentMessage(
     return { status: access === "notFound" ? "notFound" : "forbidden" };
   }
 
-  const [message] = await db
-    .select({ authorUserId: commentMessages.authorUserId })
-    .from(commentMessages)
-    .where(and(eq(commentMessages.threadId, threadId), eq(commentMessages.id, messageId)))
-    .limit(1);
-  if (!message) {
-    return { status: "notFound" };
-  }
-
-  if (!canManageComment(actor, message.authorUserId)) {
-    return { status: "forbidden" };
-  }
-
   const nextAttachmentIds = extractCommentAttachmentIds(nextBody);
-  const existingAttachments = await db.select().from(commentAttachments).where(eq(commentAttachments.messageId, messageId));
-  const existingAttachmentIds = new Set(existingAttachments.map((attachment) => attachment.id));
-  const attachmentsToDelete = existingAttachments.filter((attachment) => !nextAttachmentIds.includes(attachment.id));
-  const pendingAttachmentIds = nextAttachmentIds.filter((attachmentId) => !existingAttachmentIds.has(attachmentId));
+  const update = await db.transaction(async (tx) => {
+    const [message] = await tx
+      .select({ authorUserId: commentMessages.authorUserId })
+      .from(commentMessages)
+      .where(and(eq(commentMessages.threadId, threadId), eq(commentMessages.id, messageId)))
+      .for("update");
+    if (!message) return { status: "notFound" } as const;
+    if (!canManageComment(actor, message.authorUserId)) return { status: "forbidden" } as const;
 
-  const updateResult = await db.transaction(async (tx) => {
+    const existing = await tx.select({ id: commentAttachments.id })
+      .from(commentAttachments).where(eq(commentAttachments.messageId, messageId));
+    const retained = new Set(existing.map((attachment) => attachment.id));
     const updatedAt = nowIso();
-    if (pendingAttachmentIds.length > 0) {
-      const pendingRows = await tx
-        .select({ id: commentAttachments.id })
-        .from(commentAttachments)
-        .where(
-          and(
-            inArray(commentAttachments.id, pendingAttachmentIds),
-            eq(commentAttachments.createdBy, actor.id),
-            eq(commentAttachments.targetType, thread.targetType),
-            eq(commentAttachments.targetId, thread.targetId),
-            isNull(commentAttachments.messageId),
-            gt(commentAttachments.expiresAt, updatedAt),
-          ),
-        );
-      if (pendingRows.length !== pendingAttachmentIds.length) {
-        return "notFound" as const;
-      }
-    }
-
-    if (attachmentsToDelete.length > 0) {
-      await tx.delete(commentAttachments).where(inArray(commentAttachments.id, attachmentsToDelete.map((attachment) => attachment.id)));
-    }
-
-    if (pendingAttachmentIds.length > 0) {
-      await tx
-        .update(commentAttachments)
-        .set({ attachedAt: updatedAt, messageId })
-        .where(inArray(commentAttachments.id, pendingAttachmentIds));
-    }
-
-    await tx
-      .update(commentMessages)
-      .set({ body: nextBody })
-      .where(and(eq(commentMessages.threadId, threadId), eq(commentMessages.id, messageId)));
+    await bindPendingCommentAttachments(tx, {
+      ids: nextAttachmentIds.filter((id) => !retained.has(id)),
+      actorId: actor.id,
+      teamId: target.storageScopeId,
+      targetType: thread.targetType,
+      targetId: thread.targetId,
+      messageId,
+      attachedAt: updatedAt,
+    });
+    const removedIds = existing.filter(({ id }) => !nextAttachmentIds.includes(id)).map(({ id }) => id);
+    const removed = removedIds.length
+      ? await tx.delete(commentAttachments).where(inArray(commentAttachments.id, removedIds))
+          .returning({ objectKey: commentAttachments.objectKey })
+      : [];
+    await tx.update(commentMessages).set({ body: nextBody }).where(eq(commentMessages.id, messageId));
     await tx.update(commentThreads).set({ updatedAt }).where(eq(commentThreads.id, threadId));
-    return "ok" as const;
+    return { status: "ok", removed } as const;
+  }).catch((error: unknown) => {
+    if (error instanceof PendingCommentAttachmentUnavailable) return { status: "notFound" } as const;
+    throw error;
   });
-  if (updateResult === "notFound") {
-    return { status: "notFound" };
-  }
-
-  await deleteStoredCommentAttachmentObjects(attachmentsToDelete);
+  if (update.status !== "ok") return update;
+  await deleteStoredCommentAttachmentObjects(update.removed);
 
   publishOrfDataInvalidation({
     actorUserId: actor.id,
@@ -3230,20 +3169,6 @@ export async function deleteCommentMessage(
   return threadRemoved ? { status: "ok" } : { status: "ok", thread: (await getCommentThread(threadId)) ?? undefined };
 }
 
-export async function deleteExpiredPendingCommentAttachments(referenceTime = nowIso()) {
-  const expiredRows = await db
-    .select()
-    .from(commentAttachments)
-    .where(and(isNull(commentAttachments.messageId), lt(commentAttachments.expiresAt, referenceTime)));
-  if (expiredRows.length === 0) {
-    return 0;
-  }
-
-  await db.delete(commentAttachments).where(inArray(commentAttachments.id, expiredRows.map((row) => row.id)));
-  await deleteStoredCommentAttachmentObjects(expiredRows);
-  return expiredRows.length;
-}
-
 export interface SubmitObjectiveLootInput {
   body: string;
   resultClaims: LootResultClaim[];
@@ -3270,8 +3195,12 @@ type ObjectiveResultClaimsValidation =
   | { status: "ok"; resultClaims: LootResultClaim[] }
   | { status: "invalid" };
 
-async function validateObjectiveResultClaims(objectiveId: string, resultClaims: LootResultClaim[]): Promise<ObjectiveResultClaimsValidation> {
-  const objectiveResults = await db.select({ id: results.id }).from(results).where(eq(results.objectiveId, objectiveId));
+async function validateObjectiveResultClaims(
+  objectiveId: string,
+  resultClaims: LootResultClaim[],
+  client: Pick<typeof db, "select"> = db,
+): Promise<ObjectiveResultClaimsValidation> {
+  const objectiveResults = await client.select({ id: results.id }).from(results).where(eq(results.objectiveId, objectiveId));
   const resultIds = new Set(objectiveResults.map((result) => result.id));
   const claimsByResult = new Map<string, LootResultClaim>();
 
@@ -3306,90 +3235,77 @@ export async function submitObjectiveLoot(
     return { status: "invalid" };
   }
 
-  const [objective] = await db.select().from(objectives).where(eq(objectives.id, objectiveId)).limit(1);
-  if (!objective) {
-    return { status: "notFound" };
-  }
+  const client = await pool.connect();
+  const submitted = await drizzle(client).transaction(async (tx) => {
+    const [objective] = await tx.select().from(objectives).where(eq(objectives.id, objectiveId)).for("update");
+    if (!objective) return { status: "notFound" } as const;
+    if (!canSubmitObjectiveLootByFlow(objective)) return { status: "closed" } as const;
+    if (actor.role !== "member" || !isObjectiveChallenger(objective, actor.id)) {
+      return { status: "forbidden" } as const;
+    }
 
-  if (!canSubmitObjectiveLootByFlow(objective)) {
-    return { status: "closed" };
-  }
+    const claims = await validateObjectiveResultClaims(objectiveId, input.resultClaims, tx);
+    if (claims.status === "invalid") return { status: "invalid" } as const;
 
-  if (actor.role !== "member" || !isObjectiveChallenger(objective, actor.id)) {
-    return { status: "forbidden" };
-  }
-
-  const resultClaims = await validateObjectiveResultClaims(objectiveId, input.resultClaims);
-  if (resultClaims.status === "invalid") {
-    return { status: "invalid" };
-  }
-
-  const submittedAt = nowIso();
-  const lootId = makeId("loot");
-  const submitTransition = objective.flowStatus === objectiveLifecycleTransitions.resubmitLoot.from
-    ? objectiveLifecycleTransitions.resubmitLoot
-    : objectiveLifecycleTransitions.submitLoot;
-  const submitted = await db.transaction(async (tx) => {
-    const updated = await tx
-      .update(objectives)
+    const submittedAt = nowIso();
+    const resubmitting = objective.flowStatus === objectiveLifecycleTransitions.resubmitLoot.from;
+    const transition = resubmitting ? objectiveLifecycleTransitions.resubmitLoot : objectiveLifecycleTransitions.submitLoot;
+    await tx.update(objectives)
       .set({
         lootSubmittedAt: submittedAt,
-        flowStatus: submitTransition.to,
+        flowStatus: transition.to,
         acceptedResult: null,
         completionMultiplier: null,
         updatedAt: today(),
         updatedBy: actor.id,
       })
-      .where(and(eq(objectives.id, objectiveId), eq(objectives.flowStatus, submitTransition.from)))
-      .returning({ id: objectives.id });
-    if (updated.length === 0) {
-      return false;
-    }
+      .where(eq(objectives.id, objectiveId));
 
-    await tx.insert(objectiveLoot).values({
-      id: lootId,
+    const [saved] = await tx.insert(objectiveLoot).values({
+      id: makeId("loot"),
       teamId: objective.teamId,
-      objectiveId: objective.id,
+      objectiveId,
       submittedBy: actor.name,
       submittedByUserId: actor.id,
       body,
-      resultClaims: resultClaims.resultClaims,
+      resultClaims: claims.resultClaims,
       selfTestReportUrl: input.selfTestReportUrl?.trim() || null,
       selfTestReportBody: input.selfTestReportBody?.trim() || null,
       submittedAt,
-    });
+    }).returning();
 
-    if (submitTransition.from === objectiveLifecycleTransitions.resubmitLoot.from) {
-      await tx
-        .update(results)
+    if (resubmitting) {
+      await tx.update(results)
         .set({ acceptedResult: "unreviewed", updatedBy: actor.id })
         .where(eq(results.objectiveId, objectiveId));
     }
-    return true;
-  });
-  if (!submitted) {
-    return { status: "closed" };
-  }
 
-  await notifyAdminsOfObjectiveLoot({
-    actorName: actor.name,
-    actorUserId: actor.id,
-    lootId,
-    objectiveId: objective.id,
-    objectiveTitle: objective.title,
-    teamId: objective.teamId,
-  });
+    const { teamId, ...loot } = saved;
+    const eventId = await enqueueNotification(client, {
+      actorName: actor.name,
+      actorUserId: actor.id,
+      body: `${actor.name} 已提交「${objective.title}」的目标战利品，需要指挥官验收。`,
+      kind: "objective.loot.submitted",
+      metadata: { objectiveTitle: objective.title, targetId: objectiveId, targetType: "objective" },
+      recipientUserIds: await getActiveAdminNotificationRecipients(teamId, client),
+      targetHref: `/tasks/objectives/${encodeURIComponent(objectiveId)}/loot`,
+      targetId: loot.id,
+      targetType: "objectiveLoot",
+      teamId,
+      title: "战利品待验收",
+    });
+    return { status: "ok", loot, teamId, eventId } as const;
+  }).finally(() => client.release());
 
+  if (submitted.status !== "ok") return submitted;
   publishObjectiveInvalidation({
     actorUserId: actor.id,
     reason: "objective.loot.changed",
-    objectiveId: objective.id,
-    teamId: objective.teamId,
+    objectiveId,
+    teamId: submitted.teamId,
   });
-
-  const data = await getOrfStateSnapshot({ scope: runtimeScope(objective.teamId) });
-  const loot = data.objectiveLoot.find((item) => item.id === lootId);
-  return loot ? { status: "ok", loot } : { status: "notFound" };
+  await deliverCommittedNotification(submitted.teamId, submitted.eventId);
+  return { status: "ok", loot: submitted.loot };
 }
 
 export async function submitObjectiveTrialReview(

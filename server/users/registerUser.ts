@@ -1,11 +1,7 @@
 import { pool } from "../db/client";
-import { flushNotificationChatDeliveriesForEvent } from "../messageSystem/notificationChatProjection";
+import { deliverCommittedNotification, enqueueNotification } from "../messageSystem/notificationPublisher";
 import { publishRealtimeReadModelInvalidation } from "../realtime/realtimeEventBus";
-import {
-  enqueueNotificationEvent,
-  getActiveAdminNotificationRecipients,
-  publishCommittedNotificationEvent,
-} from "../repositories/notificationRepository";
+import { getActiveAdminNotificationRecipients } from "../repositories/notificationRepository";
 import { getDefaultRuntimeScope, runtimeScopeStorageId } from "../repositories/runtimeScope";
 
 export type RegisteredUserInput = {
@@ -32,7 +28,7 @@ export async function registerUser(input: RegisteredUserInput): Promise<void> {
     if (teamId) {
       await client.query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, 'member')", [teamId, input.id]);
       const recipientUserIds = await getActiveAdminNotificationRecipients(teamId, client);
-      notificationEventId = await enqueueNotificationEvent(client, {
+      notificationEventId = await enqueueNotification(client, {
         actorName: input.name,
         actorUserId: input.id,
         body: `${input.name}（${input.email}）申请加入 ORF，请前往成员管理审核。`,
@@ -45,7 +41,6 @@ export async function registerUser(input: RegisteredUserInput): Promise<void> {
           reasons: ["registration_reviewer"],
         })),
         sourceEventKey: `registration.requested:${input.id}`,
-        stream: "personalNotification",
         targetHref: "/system/members",
         targetId: input.id,
         targetType: "user",
@@ -68,13 +63,5 @@ export async function registerUser(input: RegisteredUserInput): Promise<void> {
     reason: "user.changed",
     target: { type: "user", id: input.id },
   });
-  if (notificationEventId) {
-    try {
-      await publishCommittedNotificationEvent(teamId, notificationEventId);
-      await flushNotificationChatDeliveriesForEvent(notificationEventId);
-    } catch (error) {
-      // The committed outbox is retried by the notification delivery scheduler.
-      console.warn("Registration notification immediate delivery failed; persisted for retry", { notificationEventId, error });
-    }
-  }
+  await deliverCommittedNotification(teamId, notificationEventId);
 }
