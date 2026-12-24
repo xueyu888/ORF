@@ -14,11 +14,16 @@ import {
 } from "../db/schema";
 import { env } from "../env";
 import {
+  commitTargetFollowUp,
   deleteStoredCommentAttachmentObjects,
-  groupCommentAttachmentsByMessage,
+  isMissingCommentStorageError,
+  mapCommentThreadRows,
   prepareCommentAttachmentStream,
+  type CommentAttachmentRow,
+  type CommentMessageRow,
+  type CommentThreadRow,
   type PreparedCommentAttachment,
-} from "../repositories/commentAttachmentRepository";
+} from "../modules/comments";
 import {
   getActiveAdminNotificationRecipients,
   getActiveMemberNotificationRecipientsByIds,
@@ -30,10 +35,8 @@ import { byteRangeContentLength, parseByteRangeHeader, resolveByteRangeSelection
 import { sendByteRangeNotSatisfiable, sendRangedContent } from "../http/rangedContentResponse";
 import { objectStorage } from "../storage/objectStorage";
 import { readFeedbackSettings } from "../settings/feedbackSettings";
-import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
 import { feedbackNotificationPort } from "./feedbackNotificationPort";
 import { resolveUnitOfWork } from "../db/unitOfWork";
-import { commitFeedbackFollowUp } from "../repositories/orfRepository";
 
 type FeedbackRequiredPorts = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
 type FeedbackScope = { readonly storageScopeId: string };
@@ -48,10 +51,6 @@ type FeedbackPreparedReportAttachment = {
   readonly objectKey: string;
   readonly width?: number | null;
 };
-
-type CommentThreadRow = typeof commentThreads.$inferSelect;
-type CommentMessageRow = typeof commentMessages.$inferSelect;
-type CommentAttachmentRow = typeof commentAttachments.$inferSelect;
 
 export function createOrfFeedbackPorts(input: {
   readonly dailyDigest: FeedbackRequiredPorts["dailyDigest"];
@@ -188,7 +187,7 @@ export function createOrfFeedbackPorts(input: {
 
 const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
   async commitFollowUp(input, commit) {
-    const result = await commitFeedbackFollowUp({
+    const result = await commitTargetFollowUp({
       body: input.body ?? "",
       parentMessageId: input.parentMessageId,
       replyToMessageId: input.replyToMessageId,
@@ -200,7 +199,10 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       name: input.actor.name,
       role: input.actor.role,
       scope: runtimeScope(input.actor.scope.storageScopeId),
-    }, commit);
+    }, commit, {
+      invalidationReason: "feedback.changed",
+      invalidationTargetType: "feedback",
+    });
     return result.status === "ok" ? { status: "ok", changed: true } : result;
   },
   async getCommentSummaries(scope, feedbackIds) {
@@ -328,48 +330,6 @@ async function getFeedbackCommentRows(
   }
 }
 
-async function mapCommentThreadRows(input: {
-  readonly attachmentRows: readonly CommentAttachmentRow[];
-  readonly messageRows: readonly CommentMessageRow[];
-  readonly threadRows: readonly CommentThreadRow[];
-}) {
-  const commentAuthorAvatarUrls = await getUserAvatarUrlMap(input.messageRows.map((message) => message.authorUserId).filter((userId): userId is string => Boolean(userId)));
-  const messagesByThread = new Map<string, NonNullable<Awaited<ReturnType<FeedbackRequiredPorts["discussion"]["getThreads"]>>>[number]["messages"]>();
-  const attachmentsByMessage = groupCommentAttachmentsByMessage([...input.attachmentRows]);
-  for (const message of [...input.messageRows].sort(
-    (left, right) => left.sortOrder - right.sortOrder || left.createdAt.localeCompare(right.createdAt),
-  )) {
-    const messages = messagesByThread.get(message.threadId) ?? [];
-    messages.push({
-      id: message.id,
-      author: message.author,
-      authorUserId: optional(message.authorUserId),
-      authorAvatarUrl: message.authorUserId ? commentAuthorAvatarUrls.get(message.authorUserId) ?? null : null,
-      body: message.body,
-      attachments: attachmentsByMessage.get(message.id) ?? [],
-      createdAt: message.createdAt,
-      parentMessageId: optional(message.parentMessageId),
-      replyToMessageId: optional(message.replyToMessageId),
-      replyToAuthor: optional(message.replyToAuthor),
-    });
-    messagesByThread.set(message.threadId, messages);
-  }
-
-  return [...input.threadRows]
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-    .map((thread) => ({
-      id: thread.id,
-      targetType: thread.targetType,
-      targetId: thread.targetId,
-      targetTitle: thread.targetTitle,
-      status: thread.status,
-      createdBy: thread.createdBy ?? undefined,
-      createdAt: thread.createdAt,
-      updatedAt: thread.updatedAt,
-      messages: messagesByThread.get(thread.id) ?? [],
-    }));
-}
-
 function buildReportDescription(input: { description: string; uploads: Array<{ clientId: string; prepared: PreparedCommentAttachment }> }) {
   const uploadsByClientId = new Map(input.uploads.map((upload) => [upload.clientId, upload.prepared]));
   const usedClientIds = new Set<string>();
@@ -392,14 +352,4 @@ function buildReportDescription(input: { description: string; uploads: Array<{ c
     .map((upload) => upload.prepared.markdown);
   const description = [replaced.trim(), ...unreferencedMarkdown].filter(Boolean).join("\n\n").trim();
   return description ? { status: "ok" as const, description } : { status: "invalid" as const };
-}
-
-function isMissingCommentStorageError(error: unknown) {
-  const cause = error && typeof error === "object" && "cause" in error ? (error as { cause?: unknown }).cause : error;
-  if (!cause || typeof cause !== "object" || !("code" in cause)) return false;
-  return cause.code === "42P01" || cause.code === "42704";
-}
-
-function optional<T>(value: T | null | undefined): T | undefined {
-  return value ?? undefined;
 }

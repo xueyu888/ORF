@@ -71,7 +71,7 @@ test("feedback follow-up command state is the single display fact for composer c
 });
 
 test("feedback follow-up keeps the comment UnitOfWork active until target commit finishes", () => {
-  const repositorySource = readFileSync(new URL("../server/repositories/orfRepository.ts", import.meta.url), "utf8");
+  const repositorySource = readFileSync(new URL("../server/modules/comments/repository.ts", import.meta.url), "utf8");
 
   assert.doesNotMatch(repositorySource, /return finish\(/);
   assert.match(repositorySource, /return await finish\(null\)/);

@@ -1,13 +1,13 @@
 import { resolveWorkLogAccess } from "./workLogAccess";
 import { and, eq } from "drizzle-orm";
-import type {
-  CommentTargetAccess,
-  CommentTargetActor,
-  CommentTargetAdapter,
-  CommentTargetSnapshot,
-} from "../comments/commentTargetAdapters";
+import {
+  registerCommentTargetAdapter,
+  type CommentTargetAccess,
+  type CommentTargetActor,
+  type CommentTargetAdapter,
+  type CommentTargetSnapshot,
+} from "../modules/comments";
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
-import { registerCommentTargetAdapter } from "../comments/commentTargetAdapters";
 import { db } from "../db/client";
 import { resolveUnitOfWork } from "../db/unitOfWork";
 import { workLogEntries } from "../db/schema";

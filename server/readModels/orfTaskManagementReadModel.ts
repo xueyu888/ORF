@@ -38,7 +38,13 @@ import {
 import { getPermissionRulesForScope } from "../repositories/permissionRepository";
 import { runtimeScope, runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
-import { groupCommentAttachmentsByMessage } from "../repositories/commentAttachmentRepository";
+import {
+  isMissingCommentStorageError,
+  mapCommentThreadRows,
+  type CommentAttachmentRow,
+  type CommentMessageRow,
+  type CommentThreadRow,
+} from "../modules/comments";
 import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
 import { uniqueParticipantUserIds } from "@orf/contracts/domain/orfObjectiveParticipants";
 import {
@@ -61,9 +67,6 @@ export type TaskManagementDataScope = {
 };
 
 type ProjectRow = typeof projects.$inferSelect;
-type CommentThreadRow = typeof commentThreads.$inferSelect;
-type CommentMessageRow = typeof commentMessages.$inferSelect;
-type CommentAttachmentRow = typeof commentAttachments.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
 
 function mapProjectRows(projectRows: readonly ProjectRow[]): OrfProject[] {
@@ -73,15 +76,6 @@ function mapProjectRows(projectRows: readonly ProjectRow[]): OrfProject[] {
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
   }));
-}
-
-function isMissingCommentStorageError(error: unknown) {
-  const cause = error && typeof error === "object" && "cause" in error ? (error as { cause?: unknown }).cause : error;
-  if (!cause || typeof cause !== "object" || !("code" in cause)) {
-    return false;
-  }
-
-  return cause.code === "42P01" || cause.code === "42704";
 }
 
 function scopedStorageId(scope: TaskManagementDataScope) {
@@ -241,7 +235,6 @@ export async function getTaskManagementData(scope: TaskManagementDataScope): Pro
   const { userNameById, userProfiles: scopeUserProfiles } = await getUserMapsForStorageScope(storageScopeId);
   const orderedTaskRows = [...taskRows].sort((left, right) => left.sortOrder - right.sortOrder);
   const objectiveParticipantAvatarUrls = await getUserAvatarUrlMap(objectiveRows.flatMap((objective) => [...objective.challengerUserIds, ...objective.assignedChallengerUserIds]));
-  const commentAuthorAvatarUrls = await getUserAvatarUrlMap(commentMessageRows.map((message) => message.authorUserId).filter((userId): userId is string => Boolean(userId)));
   const taskDefinitionContributorAvatarUrls = await getUserAvatarUrlMap(
     orderedTaskRows.flatMap((task) => uniqueParticipantUserIds([...taskDefinitionContributorUserIds(task), task.createdBy])),
   );
@@ -257,26 +250,13 @@ export async function getTaskManagementData(scope: TaskManagementDataScope): Pro
 
   const orderedResultRows = [...resultRows].sort((left, right) => left.sortOrder - right.sortOrder);
   const projectItems: OrfProject[] = mapProjectRows(projectRows);
-  const messagesByThread = new Map<string, CommentThread["messages"]>();
-  const attachmentsByMessage = groupCommentAttachmentsByMessage(commentAttachmentRows);
-  for (const message of [...commentMessageRows].sort(
-    (left, right) => left.sortOrder - right.sortOrder || left.createdAt.localeCompare(right.createdAt),
-  )) {
-    const messages = messagesByThread.get(message.threadId) ?? [];
-    messages.push({
-      id: message.id,
-      author: message.author,
-      authorUserId: optional(message.authorUserId),
-      authorAvatarUrl: message.authorUserId ? commentAuthorAvatarUrls.get(message.authorUserId) ?? null : null,
-      body: message.body,
-      attachments: attachmentsByMessage.get(message.id) ?? [],
-      createdAt: message.createdAt,
-      parentMessageId: optional(message.parentMessageId),
-      replyToMessageId: optional(message.replyToMessageId),
-      replyToAuthor: optional(message.replyToAuthor),
-    });
-    messagesByThread.set(message.threadId, messages);
-  }
+  const nonFeedbackCommentThreadRows = commentThreadRows.filter((thread) => thread.targetType !== "feedback");
+  const nonFeedbackCommentThreadIds = new Set(nonFeedbackCommentThreadRows.map((thread) => thread.id));
+  const commentItems: CommentThread[] = await mapCommentThreadRows({
+    attachmentRows: commentAttachmentRows,
+    messageRows: commentMessageRows.filter((message) => nonFeedbackCommentThreadIds.has(message.threadId)),
+    threadRows: nonFeedbackCommentThreadRows,
+  });
   const taskItems: Task[] = orderedTaskRows.map((task) => {
     const definitionContributorUserIds = taskDefinitionContributorUserIds(task);
     return {
@@ -384,20 +364,6 @@ export async function getTaskManagementData(scope: TaskManagementDataScope): Pro
     }));
   const objectiveSettlementEventItems = mapObjectiveSettlementEventRows(objectiveSettlementEventRows);
   const pointLedgerItems = mapPointLedgerRows({ pointLedgerRows, userNameById, settlementEventRows: objectiveSettlementEventRows });
-  const commentItems: CommentThread[] = [...commentThreadRows]
-    .filter((thread) => thread.targetType !== "feedback")
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-    .map((thread) => ({
-      id: thread.id,
-      targetType: thread.targetType,
-      targetId: thread.targetId,
-      targetTitle: thread.targetTitle,
-      status: thread.status,
-      createdBy: thread.createdBy,
-      createdAt: thread.createdAt,
-      updatedAt: thread.updatedAt,
-      messages: messagesByThread.get(thread.id) ?? [],
-    }));
 
   const data: TaskManagementData = {
     projects: projectItems,

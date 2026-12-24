@@ -11,12 +11,12 @@ import {
   createComment,
   deleteCommentMessage,
   getCommentAttachmentContent,
+  isCommentTargetType,
   listCommentMentionableUsers,
   uploadCommentAttachment,
   updateCommentMessage,
   updateCommentThreadStatus,
-} from "../repositories/orfRepository";
-import { isCommentTargetType } from "../comments/commentTargetAdapters";
+} from "../modules/comments";
 
 const commentTargetTypeSchema = z.string().trim().min(1).refine(isCommentTargetType, { message: "Unsupported comment target type" });
 const commentStatusSchema = z.enum(["open", "resolved"]);
