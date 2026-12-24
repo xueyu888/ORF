@@ -1,0 +1,29 @@
+{
+  "legacyServerToSrcImports": [
+    {
+      "file": "server/db/schema.ts",
+      "specifier": "../../src/domain/chatIntegrationProvider",
+      "reason": "Owned by parallel Wave 2A sibling phase2-legacy-cleanup; switch to @orf/contracts/domain/chatIntegrationProvider and clear after merge."
+    },
+    {
+      "file": "server/db/schema.ts",
+      "specifier": "../../src/types/orf",
+      "reason": "Owned by parallel Wave 2A sibling phase2-legacy-cleanup; switch to @orf/contracts/types/orf and clear after merge."
+    },
+    {
+      "file": "server/push/vendorPushRepository.ts",
+      "specifier": "../../src/features/client-updates/clientUpdateModel",
+      "reason": "Removed by parallel Wave 2A sibling phase2-legacy-cleanup; clear after merge."
+    },
+    {
+      "file": "server/repositories/systemConversationRepository.ts",
+      "specifier": "../../src/types/orf",
+      "reason": "Removed by parallel Wave 2A sibling phase2-legacy-cleanup; clear after merge."
+    },
+    {
+      "file": "server/routes/systemConversationRoutes.ts",
+      "specifier": "../../src/types/orf",
+      "reason": "Removed by parallel Wave 2A sibling phase2-legacy-cleanup; clear after merge."
+    }
+  ]
+}

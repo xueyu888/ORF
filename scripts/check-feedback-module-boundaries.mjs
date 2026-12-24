@@ -34,27 +34,37 @@ const ignoredDirectories = new Set([
 
 const errors = [];
 
-await checkPackageExports();
-await checkServerPublicBoundary();
-await checkWebPublicBoundary();
-await checkHostFeedbackNotificationBoundary();
-await checkHostFeedbackChatReferenceBoundary();
-await checkHostCommentTargetBoundary();
-await checkHostDriveFeedbackBoundary();
-await checkFeedbackLegacyRemovalBoundary();
-await checkDrizzleSchemaComposition();
-await checkTsconfigPaths();
-await scanSourceImports();
+export async function runFeedbackModuleBoundaryChecks() {
+  errors.length = 0;
+  seenLegacyDeepImports.clear();
 
-if (errors.length > 0) {
-  console.error("Feedback module boundary check failed:");
-  for (const error of errors) {
-    console.error(`- ${error}`);
-  }
-  process.exit(1);
+  await checkPackageExports();
+  await checkServerPublicBoundary();
+  await checkWebPublicBoundary();
+  await checkHostFeedbackNotificationBoundary();
+  await checkHostFeedbackChatReferenceBoundary();
+  await checkHostCommentTargetBoundary();
+  await checkHostDriveFeedbackBoundary();
+  await checkFeedbackLegacyRemovalBoundary();
+  await checkDrizzleSchemaComposition();
+  await checkTsconfigPaths();
+  await scanSourceImports();
+
+  return [...errors];
 }
 
-console.log("Feedback module boundary check passed.");
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const checkErrors = await runFeedbackModuleBoundaryChecks();
+  if (checkErrors.length > 0) {
+    console.error("Feedback module boundary check failed:");
+    for (const error of checkErrors) {
+      console.error(`- ${error}`);
+    }
+    process.exit(1);
+  }
+
+  console.log("Feedback module boundary check passed.");
+}
 
 async function checkPackageExports() {
   const packageJson = await readJson(path.join(feedbackPackageDir, "package.json"));
@@ -254,13 +264,16 @@ async function checkWebPublicBoundary() {
 }
 
 async function checkHostFeedbackNotificationBoundary() {
-  const globalTypesPath = path.join(rootDir, "src", "types", "orf.ts");
-  const globalTypesSource = await fs.readFile(globalTypesPath, "utf8");
-  if (globalTypesSource.includes("@orf/feedback-module")) {
-    errors.push("src/types/orf.ts must not import feedback module exports; keep feedback-owned contracts inside @orf/feedback-module/contracts.");
-  }
-  if (globalTypesSource.includes("FeedbackNotificationEventKind")) {
-    errors.push("src/types/orf.ts must not add feedback notification kinds to the global NotificationKind union; register feedback kinds through the feedback notification provider.");
+  for (const relativeTypesPath of ["src/types/orf.ts", "packages/contracts/src/types/orf.ts"]) {
+    const globalTypesPath = path.join(rootDir, relativeTypesPath);
+    if (!(await pathExists(globalTypesPath))) continue;
+    const globalTypesSource = await fs.readFile(globalTypesPath, "utf8");
+    if (globalTypesSource.includes("@orf/feedback-module")) {
+      errors.push(`${relativeTypesPath} must not import feedback module exports; keep feedback-owned contracts inside @orf/feedback-module/contracts.`);
+    }
+    if (globalTypesSource.includes("FeedbackNotificationEventKind")) {
+      errors.push(`${relativeTypesPath} must not add feedback notification kinds to the global NotificationKind union; register feedback kinds through the feedback notification provider.`);
+    }
   }
 
   const attentionModelPath = path.join(rootDir, "src", "features", "attention", "attentionModel.ts");
