@@ -113,14 +113,8 @@ export async function getClientUpdateCoverage(teamId: string, releaseVersion: st
         WHERE r.team_id = $1
           AND r.release_version = $2
       ), android_push_attempts AS (
-        SELECT d.user_id
+        SELECT DISTINCT d.user_id
         FROM push_devices d
-        INNER JOIN active_users u ON u.id = d.user_id
-        WHERE d.team_id = $1
-          AND d.last_client_update_version = $2
-        UNION
-        SELECT d.user_id
-        FROM push_vendor_devices d
         INNER JOIN active_users u ON u.id = d.user_id
         WHERE d.team_id = $1
           AND d.last_client_update_version = $2

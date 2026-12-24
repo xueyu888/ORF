@@ -31,7 +31,6 @@ import {
 type PushOpenHandler = (targetPath: string) => void;
 
 const cachedAndroidFcmPushTokenKey = "orf.android.fcmPushToken";
-const cachedAndroidVivoPushRegIdKey = "orf.android.vivoPushRegId";
 const pushChannels = [
   {
     id: orfChatPushChannelId,
@@ -84,7 +83,6 @@ export async function registerOrfPushNotifications(onOpenTarget: PushOpenHandler
       status: "registration_error",
     }),
   );
-  clearLegacyAndroidVendorPushCache();
 }
 
 export async function revokeOrfPushNotifications() {
@@ -95,8 +93,6 @@ export async function revokeOrfPushNotifications() {
     window.localStorage.removeItem(cachedAndroidFcmPushTokenKey);
   }
   await PushNotifications.unregister().catch(() => undefined);
-
-  clearLegacyAndroidVendorPushCache();
 }
 
 async function registerCurrentAndroidFcmPushDevice() {
@@ -290,11 +286,6 @@ async function requestAndroidPushReceivePermission() {
 function readCachedAndroidFcmPushToken() {
   if (typeof window === "undefined") return null;
   return window.localStorage.getItem(cachedAndroidFcmPushTokenKey)?.trim() || null;
-}
-
-function clearLegacyAndroidVendorPushCache() {
-  if (typeof window === "undefined") return;
-  window.localStorage.removeItem(cachedAndroidVivoPushRegIdKey);
 }
 
 function androidDeviceLabel(nativeInfo: NativeRuntimeInfo | null) {

@@ -58,36 +58,6 @@ type DeviceSampleRow = {
   user_name: string;
 };
 
-type VendorDeviceCountRow = {
-  count: string;
-  enabled: boolean;
-  platform: string;
-  vendor: string;
-};
-
-type VendorDeviceSampleRow = {
-  app_build: string | null;
-  app_version: string | null;
-  device_label: string | null;
-  device_manufacturer: string | null;
-  device_model: string | null;
-  enabled: boolean;
-  last_client_update_pushed_at: string | null;
-  last_client_update_version: string | null;
-  last_seen_at: string | null;
-  notification_permission: string | null;
-  os_version: string | null;
-  platform: string;
-  revoked_at: string | null;
-  sdk_int: number | null;
-  team_id: string;
-  updated_at: string;
-  user_email: string | null;
-  user_id: string;
-  user_name: string;
-  vendor: string;
-};
-
 type RegistrationStatusCountRow = {
   count: string;
   platform: string;
@@ -113,34 +83,6 @@ type RegistrationStatusSampleRow = {
   user_email: string | null;
   user_id: string;
   user_name: string;
-};
-
-type VendorRegistrationStatusCountRow = {
-  count: string;
-  platform: string;
-  status: string;
-  vendor: string;
-};
-
-type VendorRegistrationStatusSampleRow = {
-  app_build: string | null;
-  app_version: string | null;
-  detail: string | null;
-  device_label: string | null;
-  device_manufacturer: string | null;
-  device_model: string | null;
-  notification_permission: string | null;
-  os_version: string | null;
-  platform: string;
-  reason: string | null;
-  sdk_int: number | null;
-  status: string;
-  team_id: string;
-  updated_at: string;
-  user_email: string | null;
-  user_id: string;
-  user_name: string;
-  vendor: string;
 };
 
 type TestRecipientRow = {
@@ -349,87 +291,6 @@ async function printDeviceState(pool: pg.Pool) {
   return true;
 }
 
-async function printVendorDeviceState(pool: pg.Pool) {
-  const exists = await namedTableExists(pool, "push_vendor_devices");
-  console.log("== ORF 历史厂商 Push 设备表（当前不参与投递） ==");
-  console.log(`push_vendor_devices 表: ${exists ? "存在" : "缺失"}`);
-  if (!exists) {
-    console.log("建议先运行 npm run db:migrate。");
-    console.log("");
-    return false;
-  }
-
-  const counts = await pool.query<VendorDeviceCountRow>(
-    `
-      SELECT vendor, platform, enabled, count(*)::text AS count
-      FROM push_vendor_devices
-      GROUP BY vendor, platform, enabled
-      ORDER BY vendor, platform, enabled DESC
-    `,
-  );
-  if (counts.rows.length === 0) {
-    console.log("已注册厂商设备: 0");
-  } else {
-    for (const row of counts.rows) {
-      console.log(`${row.vendor} / ${row.platform} / ${row.enabled ? "启用" : "停用"}: ${row.count}`);
-    }
-  }
-
-  const columns = await tableColumns(pool, "push_vendor_devices");
-  const samples = await pool.query<VendorDeviceSampleRow>(
-    `
-      SELECT
-        d.team_id,
-        d.user_id::text,
-        u.name AS user_name,
-        u.email AS user_email,
-        d.vendor,
-        d.platform,
-        d.enabled,
-        d.app_version,
-        d.app_build,
-        d.device_label,
-        d.device_manufacturer,
-        d.device_model,
-        d.os_version,
-        d.sdk_int,
-        d.notification_permission,
-        ${optionalColumn(columns, "last_client_update_version", "text")},
-        ${optionalTimestampTextColumn(columns, "last_client_update_pushed_at")},
-        d.last_seen_at::text,
-        d.revoked_at::text,
-        d.updated_at::text
-      FROM push_vendor_devices d
-      LEFT JOIN users u ON u.id = d.user_id
-      ORDER BY d.updated_at DESC
-      LIMIT 20
-    `,
-  );
-  if (samples.rows.length > 0) {
-    console.log("最近厂商设备样本（不含 RegID/token）:");
-    for (const row of samples.rows) {
-      console.log(
-        [
-          `- ${row.user_name}`,
-          row.user_email ? `<${row.user_email}>` : "",
-          `team=${row.team_id}`,
-          `vendor=${row.vendor}`,
-          `platform=${row.platform}`,
-          `enabled=${row.enabled}`,
-          `version=${row.app_version ?? "unknown"}`,
-          `device=${vendorDeviceSummary(row)}`,
-          `notification=${row.notification_permission ?? "unknown"}`,
-          row.last_client_update_version ? `lastUpdatePush=${row.last_client_update_version}@${row.last_client_update_pushed_at ?? "unknown"}` : "",
-          `lastSeen=${row.last_seen_at ?? "never"}`,
-          row.revoked_at ? `revokedAt=${row.revoked_at}` : "",
-        ].filter(Boolean).join(" "),
-      );
-    }
-  }
-  console.log("");
-  return true;
-}
-
 async function printRegistrationStatusState(pool: pg.Pool) {
   const exists = await namedTableExists(pool, "push_registration_statuses");
   console.log("== ORF Push 注册状态 ==");
@@ -507,83 +368,6 @@ async function printRegistrationStatusState(pool: pg.Pool) {
   console.log("");
 }
 
-async function printVendorRegistrationStatusState(pool: pg.Pool) {
-  const exists = await namedTableExists(pool, "push_vendor_registration_statuses");
-  console.log("== ORF 历史厂商 Push 注册状态（当前不参与投递） ==");
-  console.log(`push_vendor_registration_statuses 表: ${exists ? "存在" : "缺失"}`);
-  if (!exists) {
-    console.log("建议先运行 npm run db:migrate。");
-    console.log("");
-    return;
-  }
-
-  const counts = await pool.query<VendorRegistrationStatusCountRow>(
-    `
-      SELECT vendor, platform, status, count(*)::text AS count
-      FROM push_vendor_registration_statuses
-      GROUP BY vendor, platform, status
-      ORDER BY vendor, platform, status
-    `,
-  );
-  if (counts.rows.length === 0) {
-    console.log("已上报厂商注册状态: 0");
-  } else {
-    for (const row of counts.rows) {
-      console.log(`${row.vendor} / ${row.platform} / ${row.status}: ${row.count}`);
-    }
-  }
-
-  const samples = await pool.query<VendorRegistrationStatusSampleRow>(
-    `
-      SELECT
-        s.team_id,
-        s.user_id::text,
-        u.name AS user_name,
-        u.email AS user_email,
-        s.vendor,
-        s.platform,
-        s.status,
-        s.reason,
-        s.detail,
-        s.app_version,
-        s.app_build,
-        s.device_label,
-        s.device_manufacturer,
-        s.device_model,
-        s.os_version,
-        s.sdk_int,
-        s.notification_permission,
-        s.updated_at::text
-      FROM push_vendor_registration_statuses s
-      LEFT JOIN users u ON u.id = s.user_id
-      ORDER BY s.updated_at DESC
-      LIMIT 20
-    `,
-  );
-  if (samples.rows.length > 0) {
-    console.log("最近厂商注册状态样本（不含 RegID/token）:");
-    for (const row of samples.rows) {
-      console.log(
-        [
-          `- ${row.user_name}`,
-          row.user_email ? `<${row.user_email}>` : "",
-          `team=${row.team_id}`,
-          `vendor=${row.vendor}`,
-          `platform=${row.platform}`,
-          `status=${row.status}`,
-          row.reason ? `reason=${row.reason}` : "",
-          row.detail ? `detail=${row.detail}` : "",
-          `version=${row.app_version ?? "unknown"}`,
-          `device=${vendorRegistrationDeviceSummary(row)}`,
-          `notification=${row.notification_permission ?? "unknown"}`,
-          `updated=${row.updated_at}`,
-        ].filter(Boolean).join(" "),
-      );
-    }
-  }
-  console.log("");
-}
-
 async function tableColumns(pool: pg.Pool, tableName: string) {
   const result = await pool.query<ColumnNameRow>(
     `
@@ -601,10 +385,6 @@ function optionalColumn(columns: Set<string>, columnName: string, postgresType: 
   return columns.has(columnName) ? `d.${columnName}` : `null::${postgresType} AS ${columnName}`;
 }
 
-function optionalTimestampTextColumn(columns: Set<string>, columnName: string) {
-  return columns.has(columnName) ? `d.${columnName}::text AS ${columnName}` : `null::text AS ${columnName}`;
-}
-
 function deviceSummary(row: DeviceSampleRow) {
   const parts = [row.device_manufacturer, row.device_model, row.os_version ? `Android ${row.os_version}` : null, row.sdk_int ? `SDK ${row.sdk_int}` : null]
     .map((item) => item?.trim())
@@ -619,20 +399,6 @@ function gmsSummary(value: boolean | null) {
 }
 
 function registrationDeviceSummary(row: RegistrationStatusSampleRow) {
-  const parts = [row.device_manufacturer, row.device_model, row.os_version ? `Android ${row.os_version}` : null, row.sdk_int ? `SDK ${row.sdk_int}` : null]
-    .map((item) => item?.trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts.join("/") : row.device_label ?? "unknown";
-}
-
-function vendorDeviceSummary(row: VendorDeviceSampleRow) {
-  const parts = [row.device_manufacturer, row.device_model, row.os_version ? `Android ${row.os_version}` : null, row.sdk_int ? `SDK ${row.sdk_int}` : null]
-    .map((item) => item?.trim())
-    .filter(Boolean);
-  return parts.length > 0 ? parts.join("/") : row.device_label ?? "unknown";
-}
-
-function vendorRegistrationDeviceSummary(row: VendorRegistrationStatusSampleRow) {
   const parts = [row.device_manufacturer, row.device_model, row.os_version ? `Android ${row.os_version}` : null, row.sdk_int ? `SDK ${row.sdk_int}` : null]
     .map((item) => item?.trim())
     .filter(Boolean);
@@ -739,11 +505,9 @@ async function main() {
   const pool = new Pool(createPgPoolConfig(env.DATABASE_URL));
   try {
     const hasPushTable = await printDeviceState(pool);
-    const hasVendorPushTable = await printVendorDeviceState(pool);
     await printRegistrationStatusState(pool);
-    await printVendorRegistrationStatusState(pool);
     if (args.sendTest) {
-      if (!hasPushTable && !hasVendorPushTable) throw new Error("Push 设备表不存在，不能发送测试 Push。");
+      if (!hasPushTable) throw new Error("Push 设备表不存在，不能发送测试 Push。");
       await sendTestPush(pool, args);
     }
   } finally {
