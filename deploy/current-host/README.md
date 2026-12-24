@@ -40,7 +40,7 @@ mirrored host, keep the native backend's `DATABASE_URL` and Ory's host-side
 `ORY_DATABASE_URL` to the container-accessible address of that same database.
 Keep these settings in both the source environment and `~/.config/orf/orf.env`
 so reinstalling the runtime preserves the distinction. See the canonical
-[local and container database access rules](../../docs/project/public-ip-infra.md)
+[local and container database access rules](../../docs/operations/公网IP基础设施约定.md)
 for the network boundary and TLS requirements.
 
 `docker-compose.ory.yml` owns the shared Kratos image and platform for both the
