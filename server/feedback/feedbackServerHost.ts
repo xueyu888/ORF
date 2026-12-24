@@ -1,16 +1,14 @@
 import type { FastifyInstance } from "fastify";
-import {
-  type registerFeedbackServerModule,
-} from "@orf/feedback-module/server";
+import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { asc, eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
 import { env } from "../env";
 import { registerCommentTargetAdapter, type CommentTargetAdapter } from "../comments/commentTargetAdapters";
-import { registerDriveContextProvider } from "../drive/driveContextProviderRegistry";
+import { registerDriveContextProvider, type DriveContextProvider } from "../drive/driveContextProviderRegistry";
 import { registerNotificationPresentationProvider } from "../notifications/presentationRegistry";
+import type { NotificationPresentationProvider } from "../notifications/contracts";
 import { registerFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
-import { runtimeScopeStorageId } from "../repositories/runtimeScope";
 import { createOrfFeedbackPorts } from "./feedbackHostPorts";
 import { feedbackDailyDigestNotificationPort } from "./feedbackNotificationPort";
 
@@ -78,7 +76,7 @@ export function createOrfFeedbackServerHost(
         if (registration.moduleId !== "feedback" || registration.type !== "feedback") {
           throw new Error(`Unsupported feedback comment target registration ${registration.type}.`);
         }
-        registerCommentTargetAdapter(commentTargetAdapterForOrf(registration.adapter));
+        registerCommentTargetAdapter(registration.adapter as CommentTargetAdapter);
       },
     },
     references: {
@@ -88,110 +86,14 @@ export function createOrfFeedbackServerHost(
     },
     driveContexts: {
       registerProvider(provider) {
-        registerDriveContextProvider(provider);
+        registerDriveContextProvider(provider as DriveContextProvider);
       },
     },
     notificationKinds: {
       registerProvider(provider) {
-        registerNotificationPresentationProvider(provider);
+        registerNotificationPresentationProvider(provider as NotificationPresentationProvider<unknown>);
       },
     },
     ports,
-  };
-}
-
-type FeedbackServerRegistration = Parameters<typeof registerFeedbackServerModule>[0];
-
-function commentTargetAdapterForOrf(adapter: Parameters<FeedbackServerRegistration["commentTargets"]["registerTarget"]>[0]["adapter"]): CommentTargetAdapter {
-  return {
-    invalidationModel: adapter.invalidationModel,
-    protocolVersion: adapter.protocolVersion,
-    type: adapter.type,
-    resolve: adapter.resolve,
-    href: adapter.href,
-    canComment(actor, target) {
-      return adapter.canComment({
-        id: actor.id,
-        name: actor.name,
-        role: actor.role,
-        scope: actor.scope ? { storageScopeId: runtimeScopeStorageId(actor.scope) } : null,
-      }, {
-        storageScopeId: target.storageScopeId,
-        targetId: target.targetId,
-        targetType: "feedback",
-        title: target.title,
-      });
-    },
-    canRead(actor, target) {
-      return adapter.canRead({
-        id: actor.id,
-        name: actor.name,
-        role: actor.role,
-        scope: actor.scope ? { storageScopeId: runtimeScopeStorageId(actor.scope) } : null,
-      }, {
-        storageScopeId: target.storageScopeId,
-        targetId: target.targetId,
-        targetType: "feedback",
-        title: target.title,
-      });
-    },
-    lockForComment(unitOfWork, target) {
-      return adapter.lockForComment(unitOfWork, {
-        storageScopeId: target.storageScopeId,
-        targetId: target.targetId,
-        targetType: "feedback",
-        title: target.title,
-      });
-    },
-    onMessageCommitted(event, unitOfWork) {
-      if (!adapter.onMessageCommitted) return Promise.resolve();
-      return adapter.onMessageCommitted({
-        actor: {
-          id: event.actor.id,
-          name: event.actor.name,
-          role: event.actor.role,
-          scope: event.actor.scope ? { storageScopeId: runtimeScopeStorageId(event.actor.scope) } : null,
-        },
-        attachments: event.attachments,
-        body: event.body,
-        commentMessageId: event.commentMessageId,
-        commentThreadId: event.commentThreadId,
-        createdAt: event.createdAt,
-        mentionedUserIds: event.mentionedUserIds,
-        replyRecipientUserId: event.replyRecipientUserId,
-        replyToMessageId: event.replyToMessageId,
-        target: {
-          storageScopeId: event.target.storageScopeId,
-          targetId: event.target.targetId,
-          targetType: "feedback",
-          title: event.target.title,
-        },
-      }, unitOfWork);
-    },
-    afterMessageCommitted(event, result) {
-      if (!adapter.afterMessageCommitted) return Promise.resolve();
-      return adapter.afterMessageCommitted({
-        actor: {
-          id: event.actor.id,
-          name: event.actor.name,
-          role: event.actor.role,
-          scope: event.actor.scope ? { storageScopeId: runtimeScopeStorageId(event.actor.scope) } : null,
-        },
-        attachments: event.attachments,
-        body: event.body,
-        commentMessageId: event.commentMessageId,
-        commentThreadId: event.commentThreadId,
-        createdAt: event.createdAt,
-        mentionedUserIds: event.mentionedUserIds,
-        replyRecipientUserId: event.replyRecipientUserId,
-        replyToMessageId: event.replyToMessageId,
-        target: {
-          storageScopeId: event.target.storageScopeId,
-          targetId: event.target.targetId,
-          targetType: "feedback",
-          title: event.target.title,
-        },
-      }, result);
-    },
   };
 }

@@ -1,11 +1,5 @@
 import type { Readable } from "node:stream";
-import {
-  byteRangeContentLength,
-  resolveByteRangeSelection,
-  type ByteRangeSelection,
-  type OrfUnitOfWorkToken,
-  type ResolvedByteRange,
-} from "@orf/module-protocol";
+import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
 import {
   buildFeedbackIssueListProjection,
   defaultFeedbackIssueListFilters,
@@ -80,8 +74,10 @@ import {
 } from "./activity";
 import type {
   FeedbackPreparedReportAttachment,
+  FeedbackRangedContentResponse,
   FeedbackReadModelScope,
   FeedbackReferencePort,
+  FeedbackResolvedByteRange,
   FeedbackScope,
   FeedbackServerApplicationPorts,
 } from "./applicationPorts";
@@ -165,7 +161,7 @@ export type FeedbackReportAttachmentContentOutcome =
       readonly contentLength?: number;
       readonly contentType: string;
       readonly fileName: string;
-      readonly range?: ResolvedByteRange;
+      readonly range?: FeedbackResolvedByteRange;
       readonly totalContentLength: number;
     }
   | { readonly status: "rangeNotSatisfiable"; readonly totalContentLength: number }
@@ -703,7 +699,7 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
   async getReportAttachmentContent(
     attachmentId: string,
     actor: FeedbackApplicationActor,
-    options: { readonly byteRange?: ByteRangeSelection; readonly disposition?: "attachment" | "inline" } = {},
+    options: { readonly disposition?: "attachment" | "inline"; readonly rangeHeader?: string | readonly string[] } = {},
   ): Promise<FeedbackReportAttachmentContentOutcome> {
     const outcome = await getFeedbackReportAttachmentContentFacts(this.ports.database, {
       actorStatus: actor.status === "active" ? "active" : "inactive",
@@ -714,23 +710,33 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     if (outcome.status !== "ok") return outcome;
 
     const totalContentLength = outcome.facts.fileSize;
-    const byteRange = resolveByteRangeSelection(options.byteRange ?? { status: "none" }, totalContentLength);
-    if (byteRange.status === "unsatisfiable") return { status: "rangeNotSatisfiable", totalContentLength };
-
-    const range = byteRange.status === "satisfiable" ? byteRange.range : undefined;
-    const stored = await this.ports.objectStorage.getObject(outcome.facts.objectKey, { byteRange: range });
-    if (!stored) return { status: "notFound" };
+    const stored = await this.ports.objectStorage.getRangedObject(outcome.facts.objectKey, {
+      rangeHeader: options.rangeHeader,
+      totalContentLength,
+    });
+    if (stored.status === "notFound") return { status: "notFound" };
+    if (stored.status === "rangeNotSatisfiable") {
+      return { status: "rangeNotSatisfiable", totalContentLength: stored.totalContentLength };
+    }
 
     return {
       status: "ok",
       body: stored.body,
       contentDisposition: outcome.facts.contentDisposition,
-      contentLength: range ? byteRangeContentLength(range) : stored.contentLength ?? totalContentLength,
+      contentLength: stored.contentLength,
       contentType: feedbackReportAttachmentResponseContentType(outcome.facts, { storedContentType: stored.contentType }),
       fileName: outcome.facts.fileName,
-      range,
+      range: stored.range,
       totalContentLength,
     };
+  }
+
+  sendReportAttachmentRangeNotSatisfiable(reply: unknown, totalContentLength: number) {
+    return this.ports.objectStorage.sendByteRangeNotSatisfiable(reply, totalContentLength);
+  }
+
+  sendReportAttachmentContent(reply: unknown, response: FeedbackRangedContentResponse) {
+    return this.ports.objectStorage.sendRangedContent(reply, response);
   }
 
   async preflightImport(input: FeedbackApplicationImportUpload, actor: FeedbackApplicationActor) {

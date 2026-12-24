@@ -7,7 +7,7 @@ import {
   parseByteRangeHeader,
   type ByteRangeSelection,
   type ResolvedByteRange,
-} from "@orf/module-protocol";
+} from "./byteRange";
 
 export type RangedContentResponse = {
   readonly body: Readable;

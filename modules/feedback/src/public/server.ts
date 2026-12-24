@@ -1,5 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type {
+  DriveContextProvider,
+  DriveContextReference,
+  ModuleStopHandler,
+  ServerModuleHandle,
+  ServerModuleHealth,
+  ServerModuleRegistry,
+} from "@orf/module-protocol";
 import {
   type FeedbackReferenceSummary,
 } from "../contracts";
@@ -25,81 +33,14 @@ import {
 } from "../server/httpRoutes";
 import {
   createFeedbackCommentTargetAdapter,
-  type FeedbackCommentTargetAdapterContribution,
 } from "../server/commentTarget";
 import {
   createFeedbackNotificationPresentationProvider,
-  type FeedbackNotificationPresentationProviderContribution,
 } from "../server/notificationPresentation";
 import type {
   FeedbackApplicationDatabase,
   FeedbackServerApplicationPorts,
 } from "../server/applicationPorts";
-
-type FeedbackModuleStop = () => Promise<void> | void;
-
-interface FeedbackHttpRouteRegistration {
-  readonly moduleId: "feedback";
-  readonly mountPath: "/api/feedback";
-  register(app: FastifyInstance): void;
-}
-
-interface FeedbackHttpRouteRegistry {
-  registerRoutes(registration: FeedbackHttpRouteRegistration): void;
-}
-
-interface FeedbackRuntimeTaskRegistration {
-  readonly moduleId: "feedback";
-  readonly taskId: "daily-digest" | "notification-dispatch";
-  start(): FeedbackModuleStop;
-}
-
-interface FeedbackRuntimeLifecycleRegistry {
-  registerTask(registration: FeedbackRuntimeTaskRegistration): FeedbackModuleStop;
-}
-
-interface FeedbackCommentTargetRegistration {
-  readonly moduleId: "feedback";
-  readonly adapter: FeedbackCommentTargetAdapterContribution;
-  readonly type: "feedback";
-}
-
-interface FeedbackCommentTargetRegistry {
-  registerTarget(registration: FeedbackCommentTargetRegistration): void;
-}
-
-type FeedbackReferenceProviderContribution = ReturnType<typeof createFeedbackReferenceProvider>;
-
-interface FeedbackReferenceProviderRegistry {
-  registerProvider(provider: FeedbackReferenceProviderContribution): void;
-}
-
-interface FeedbackDriveContextReference {
-  readonly id: string;
-  readonly title: string;
-}
-
-interface FeedbackDriveContextProviderContribution {
-  readonly protocolVersion: 1;
-  readonly type: "feedback";
-  getReferences(input: {
-    readonly contextIds: readonly string[];
-    readonly storageScopeId: string;
-  }): Promise<readonly FeedbackDriveContextReference[]>;
-  searchReferences(input: {
-    readonly limit?: number;
-    readonly query: string;
-    readonly storageScopeId: string;
-  }): Promise<readonly FeedbackDriveContextReference[]>;
-}
-
-interface FeedbackDriveContextRegistry {
-  registerProvider(provider: FeedbackDriveContextProviderContribution): void;
-}
-
-interface FeedbackNotificationPresentationRegistry {
-  registerProvider(provider: FeedbackNotificationPresentationProviderContribution): void;
-}
 
 type FeedbackServerDatabase = FeedbackApplicationDatabase & FeedbackReferenceDatabase & Pick<NodePgDatabase<any>, "select">;
 
@@ -119,37 +60,20 @@ interface FeedbackRequiredPorts extends FeedbackServerApplicationPorts {
   };
 }
 
-interface FeedbackServerHost {
-  readonly protocolVersion: 1;
-  readonly commentTargets: FeedbackCommentTargetRegistry;
-  readonly driveContexts: FeedbackDriveContextRegistry;
-  readonly http: FeedbackHttpRouteRegistry;
-  readonly lifecycle: FeedbackRuntimeLifecycleRegistry;
-  readonly notificationKinds: FeedbackNotificationPresentationRegistry;
+interface FeedbackServerHost extends ServerModuleRegistry<FastifyInstance, FeedbackReferenceDatabase> {
   readonly ports: FeedbackRequiredPorts;
-  readonly references: FeedbackReferenceProviderRegistry;
 }
 
 export interface FeedbackPublicQueries {
   readonly protocolVersion: 1;
 }
 
-export interface FeedbackModuleHealth {
-  readonly id: "feedback";
-  readonly ok: boolean;
-  readonly stopped: boolean;
-}
-
-export interface FeedbackModuleHandle {
-  readonly id: "feedback";
-  readonly queries: FeedbackPublicQueries;
-  health(): Promise<FeedbackModuleHealth>;
-  stop(): Promise<void>;
-}
+export type FeedbackModuleHealth = ServerModuleHealth<"feedback">;
+export type FeedbackModuleHandle = ServerModuleHandle<"feedback", FeedbackPublicQueries>;
 
 export function registerFeedbackServerModule(host: FeedbackServerHost): FeedbackModuleHandle {
   assertFeedbackServerHost(host);
-  const taskStops: FeedbackModuleStop[] = [];
+  const taskStops: ModuleStopHandler[] = [];
   let stopped = false;
   const application = createFeedbackServerApplication(host.ports);
 
@@ -238,7 +162,7 @@ function assertFeedbackServerHost(host: FeedbackServerHost) {
   }
 }
 
-function createFeedbackDriveContextProvider(database: FeedbackServerDatabase): FeedbackDriveContextProviderContribution {
+function createFeedbackDriveContextProvider(database: FeedbackServerDatabase): DriveContextProvider<"feedback"> {
   return {
     protocolVersion: 1,
     type: "feedback",
@@ -258,11 +182,11 @@ function createFeedbackDriveContextProvider(database: FeedbackServerDatabase): F
   };
 }
 
-function feedbackDriveContextReferences(items: readonly FeedbackReferenceSummary[]): readonly FeedbackDriveContextReference[] {
+function feedbackDriveContextReferences(items: readonly FeedbackReferenceSummary[]): readonly DriveContextReference[] {
   return items.map((item) => ({ id: item.id, title: item.title }));
 }
 
-async function stopFeedbackTasks(taskStops: readonly FeedbackModuleStop[]) {
+async function stopFeedbackTasks(taskStops: readonly ModuleStopHandler[]) {
   for (const stop of [...taskStops].reverse()) {
     await stop();
   }

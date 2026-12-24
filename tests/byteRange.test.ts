@@ -9,7 +9,7 @@ import {
   byteRangeUnsatisfiedContentRangeHeader,
   parseByteRangeHeader,
   resolveByteRangeSelection,
-} from "@orf/module-protocol";
+} from "../server/http/byteRange";
 import {
   sendByteRangeNotSatisfiable,
   sendRangedContent,

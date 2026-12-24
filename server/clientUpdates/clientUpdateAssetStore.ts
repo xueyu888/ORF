@@ -8,7 +8,7 @@ import {
   resolveByteRangeSelection,
   type ByteRangeSelection,
   type ResolvedByteRange,
-} from "@orf/module-protocol";
+} from "../http/byteRange";
 import {
   compareReleaseVersions,
   isTrustedClientUpdateUrl,

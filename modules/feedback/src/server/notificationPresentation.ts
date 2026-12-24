@@ -1,3 +1,8 @@
+import type {
+  NotificationPresentation,
+  NotificationPresentationProvider,
+  NotificationPresentationRecipient,
+} from "@orf/module-protocol";
 import {
   feedbackNotificationPayloadV1Schema,
   feedbackNotificationEventKindValues,
@@ -8,55 +13,23 @@ import {
 import { feedbackCommentPath, feedbackIssuePath } from "../contracts/links";
 import { feedbackDailyDigestListHref, feedbackDailyDigestTargetId, formatFeedbackDailyDigestBody } from "./dailyDigest";
 
-export interface FeedbackNotificationPolicyDescriptor {
-  readonly kind: string;
-  readonly replyTarget: "notification-target" | "metadata-comment-target" | "none";
-  readonly stream: "personalNotification";
-}
+export type FeedbackNotificationPresentation = NotificationPresentation<
+  FeedbackNotificationEventKind,
+  "feedback",
+  "feedback",
+  "personalNotification"
+>;
 
-export type FeedbackNotificationAction = {
-  readonly href: string;
-  readonly label: string;
-} | null;
-
-export type FeedbackNotificationPresentationRecipient = {
-  readonly attentionLevel: "action_required" | "normal";
-  readonly deliveryClass: "direct" | "mandatory" | "ordinary";
-  readonly reasons: readonly string[];
-  readonly userId: string;
-};
-
-export type FeedbackNotificationPresentation = {
-  readonly actorName: string;
-  readonly actorUserId?: string | null;
-  readonly action: FeedbackNotificationAction;
-  readonly body: string;
-  readonly kind: FeedbackNotificationEventKind;
-  readonly metadata: Record<string, string>;
-  readonly recipient: FeedbackNotificationPresentationRecipient;
-  readonly replyTarget: { readonly targetId: string; readonly targetType: "feedback" } | null;
-  readonly stream: "personalNotification";
-  readonly target: { readonly href: string; readonly id: string; readonly type: "feedback" };
-  readonly title: string;
-};
-
-export interface FeedbackNotificationPresentationActionInput {
-  readonly body: string;
-  readonly kind: string;
-  readonly metadata?: Record<string, string> | null;
-  readonly targetHref: string;
-  readonly targetType: string;
-  readonly title: string;
-}
-
-export interface FeedbackNotificationPresentationProviderContribution {
+export type FeedbackNotificationPresentationProviderContribution = NotificationPresentationProvider<
+  FeedbackNotificationPayloadV1,
+  string,
+  string,
+  "feedback",
+  "personalNotification"
+> & {
   readonly namespace: "feedback";
-  readonly kinds: readonly string[];
   readonly payloadSchema: typeof feedbackNotificationPayloadV1Schema;
-  policy(kind: string): FeedbackNotificationPolicyDescriptor;
-  action(input: FeedbackNotificationPresentationActionInput): FeedbackNotificationAction;
-  present(payload: FeedbackNotificationPayloadV1, recipient: FeedbackNotificationPresentationRecipient): FeedbackNotificationPresentation;
-}
+};
 
 const feedbackNotificationKindSet = new Set<string>(feedbackNotificationEventKindValues);
 
@@ -86,7 +59,7 @@ export function createFeedbackNotificationPresentationProvider(): FeedbackNotifi
 
 function presentFeedbackNotification(
   payload: FeedbackNotificationPayloadV1,
-  recipient: FeedbackNotificationPresentationRecipient,
+  recipient: NotificationPresentationRecipient,
 ): FeedbackNotificationPresentation {
   const facts = feedbackNotificationPresentationFacts(payload);
   const actionLabel = feedbackNotificationActionLabel(facts.kind, facts.targetHref);

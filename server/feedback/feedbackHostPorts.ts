@@ -26,6 +26,8 @@ import {
 import { runtimeScope, runtimeScopeStorageId } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
 import { publishOrfDataInvalidation } from "../realtime/orfReadModelInvalidations";
+import { byteRangeContentLength, parseByteRangeHeader, resolveByteRangeSelection } from "../http/byteRange";
+import { sendByteRangeNotSatisfiable, sendRangedContent } from "../http/rangedContentResponse";
 import { objectStorage } from "../storage/objectStorage";
 import { readFeedbackSettings } from "../settings/feedbackSettings";
 import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
@@ -96,8 +98,30 @@ export function createOrfFeedbackPorts(input: {
       publish: feedbackNotificationPort,
     },
     objectStorage: {
-      getObject(objectKey, options) {
-        return objectStorage.getObject(objectKey, options);
+      async getRangedObject(objectKey, options) {
+        const byteRange = resolveByteRangeSelection(
+          parseByteRangeHeader(options.rangeHeader),
+          options.totalContentLength,
+        );
+        if (byteRange.status === "unsatisfiable") {
+          return { status: "rangeNotSatisfiable", totalContentLength: byteRange.totalLength };
+        }
+        const range = byteRange.status === "satisfiable" ? byteRange.range : undefined;
+        const stored = await objectStorage.getObject(objectKey, { byteRange: range });
+        if (!stored) return { status: "notFound" };
+        return {
+          status: "ok",
+          body: stored.body,
+          contentLength: range ? byteRangeContentLength(range) : stored.contentLength ?? options.totalContentLength,
+          contentType: stored.contentType,
+          range,
+        };
+      },
+      sendByteRangeNotSatisfiable(reply, totalContentLength) {
+        return sendByteRangeNotSatisfiable(reply as FastifyReply, totalContentLength);
+      },
+      sendRangedContent(reply, response) {
+        return sendRangedContent(reply as FastifyReply, response);
       },
     },
     projectDirectory: {

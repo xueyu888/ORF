@@ -1,5 +1,5 @@
 import type { Readable } from "node:stream";
-import type { ByteRangeSegment, OrfUnitOfWorkToken } from "@orf/module-protocol";
+import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackCommandResult,
@@ -151,14 +151,41 @@ export type FeedbackReportAttachmentPort = {
   >;
 };
 
-export type FeedbackStoredObject = {
-  readonly body: Readable;
-  readonly contentLength?: number;
-  readonly contentType?: string | null;
+export type FeedbackResolvedByteRange = {
+  readonly end: number;
+  readonly start: number;
+  readonly totalLength: number;
 };
 
+export type FeedbackRangedContentResponse = {
+  readonly body: Readable;
+  readonly cacheControl: string;
+  readonly contentDisposition?: string;
+  readonly contentLength?: number;
+  readonly contentType: string;
+  readonly range?: FeedbackResolvedByteRange;
+  readonly totalContentLength?: number;
+  readonly xContentTypeOptions?: "nosniff";
+};
+
+export type FeedbackRangedObjectOutcome =
+  | {
+      readonly status: "ok";
+      readonly body: Readable;
+      readonly contentLength: number;
+      readonly contentType?: string | null;
+      readonly range?: FeedbackResolvedByteRange;
+    }
+  | { readonly status: "notFound" }
+  | { readonly status: "rangeNotSatisfiable"; readonly totalContentLength: number };
+
 export type FeedbackObjectStoragePort = {
-  getObject(objectKey: string, options?: { readonly byteRange?: ByteRangeSegment }): Promise<FeedbackStoredObject | null>;
+  getRangedObject(
+    objectKey: string,
+    options: { readonly rangeHeader?: string | readonly string[]; readonly totalContentLength: number },
+  ): Promise<FeedbackRangedObjectOutcome>;
+  sendByteRangeNotSatisfiable(reply: unknown, totalContentLength: number): unknown;
+  sendRangedContent(reply: unknown, response: FeedbackRangedContentResponse): unknown;
 };
 
 export type FeedbackRealtimePort = {

@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { ReferenceProvider } from "@orf/module-protocol";
 import type { FeedbackReferenceSummary } from "../contracts";
 import { feedback } from "../infrastructure/database/schema";
 
@@ -179,9 +180,9 @@ export async function getFeedbackCommentNotificationFacts(
   return target ?? null;
 }
 
-export function createFeedbackReferenceProvider() {
+export function createFeedbackReferenceProvider(): ReferenceProvider<FeedbackReferenceDatabase> {
   return {
-    protocolVersion: 1 as const,
+    protocolVersion: 1,
     findTeamId: findFeedbackTeamId,
     hasProjectReference: hasFeedbackLinkedToProject,
     hasUserReference: hasFeedbackUserReference,

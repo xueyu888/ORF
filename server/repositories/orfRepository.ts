@@ -7,7 +7,7 @@ import {
   resolveByteRangeSelection,
   type ByteRangeSelection,
   type ResolvedByteRange,
-} from "@orf/module-protocol";
+} from "../http/byteRange";
 import { and, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
 import type {
   CommentAttachment,
@@ -154,6 +154,7 @@ import {
 import {
   getCommentTargetAdapter,
   type CommentMessageCommittedEvent,
+  type CommentTargetActor,
   type CommentTargetAdapter,
   type CommentTargetCommitResult,
   type CommentTargetSnapshot,
@@ -2390,12 +2391,22 @@ async function canReadObjectiveComment(
   return actorUserId && (isObjectiveChallenger(objective, actorUserId) || isObjectiveAssignedChallenger(objective, actorUserId)) ? "allowed" : "forbidden";
 }
 
+function commentTargetActorFromHostActor(actor: CommentActor): CommentTargetActor {
+  return {
+    canManageAllComments: actor.canManageAllComments,
+    id: actor.id,
+    name: actor.name,
+    role: actor.role,
+    scope: actor.scope ? { storageScopeId: runtimeScopeStorageId(actor.scope) } : null,
+  };
+}
+
 async function canMutateCommentTarget(actor: CommentActor, target: CommentTarget): Promise<ObjectiveWorkItemMutationOutcome> {
   if (target.kind === "workItem") {
     return canMutateObjectiveComment(actor, target.objectiveId);
   }
 
-  return target.adapter.canComment(actor, target);
+  return target.adapter.canComment(commentTargetActorFromHostActor(actor), target);
 }
 
 async function canReadCommentTarget(actor: CommentActor, target: CommentTarget): Promise<ObjectiveWorkItemMutationOutcome> {
@@ -2403,7 +2414,7 @@ async function canReadCommentTarget(actor: CommentActor, target: CommentTarget):
     return canReadObjectiveComment(actor, target.objectiveId);
   }
 
-  return target.adapter.canRead(actor, target);
+  return target.adapter.canRead(commentTargetActorFromHostActor(actor), target);
 }
 
 async function resolveCommentTarget(targetType: CommentTargetType, targetId: string): Promise<CommentTarget | null> {
@@ -2726,7 +2737,7 @@ async function commitCommentTargetMutation(
           let targetCommitResult: CommentTargetCommitResult | undefined;
           if (committedComment && options.runTargetCallbacks && target.kind === "registered") {
             const result = await target.adapter.onMessageCommitted?.({
-              actor,
+              actor: commentTargetActorFromHostActor(actor),
               attachments: committedComment.attachments,
               body,
               commentMessageId: committedComment.commentMessageId,
@@ -2892,7 +2903,7 @@ async function commitCommentTargetMutation(
     });
     if (options.runTargetCallbacks && target.kind === "registered") {
       await target.adapter.afterMessageCommitted?.({
-        actor,
+        actor: commentTargetActorFromHostActor(actor),
         attachments: notificationAttachments,
         body,
         commentMessageId: comment.commentMessageId,

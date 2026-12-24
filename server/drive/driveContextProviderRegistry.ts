@@ -1,16 +1,11 @@
 import type { DriveContextType } from "@orf/contracts/types/orf";
+import type {
+  DriveContextProvider as ProtocolDriveContextProvider,
+  DriveContextReference,
+} from "@orf/module-protocol";
 
-export interface DriveContextReference {
-  readonly id: string;
-  readonly title: string;
-}
-
-export interface DriveContextProvider {
-  readonly protocolVersion: 1;
-  readonly type: DriveContextType;
-  getReferences(input: { readonly contextIds: readonly string[]; readonly storageScopeId: string }): Promise<readonly DriveContextReference[]>;
-  searchReferences(input: { readonly limit?: number; readonly query: string; readonly storageScopeId: string }): Promise<readonly DriveContextReference[]>;
-}
+export type { DriveContextReference };
+export type DriveContextProvider = ProtocolDriveContextProvider<DriveContextType>;
 
 const providers = new Map<DriveContextType, DriveContextProvider>();
 

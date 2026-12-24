@@ -11,7 +11,7 @@ import {
   type CompletedPart,
 } from "@aws-sdk/client-s3";
 import type { Readable } from "node:stream";
-import { byteRangeRequestHeader, type ByteRangeSegment } from "@orf/module-protocol";
+import { byteRangeRequestHeader, type ByteRangeSegment } from "../http/byteRange";
 import { env } from "../env";
 
 export function isObjectStorageFullError(error: unknown): boolean {

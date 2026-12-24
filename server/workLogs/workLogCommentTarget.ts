@@ -11,12 +11,11 @@ import { registerCommentTargetAdapter } from "../comments/commentTargetAdapters"
 import { db } from "../db/client";
 import { resolveUnitOfWork } from "../db/unitOfWork";
 import { workLogEntries } from "../db/schema";
-import { runtimeScopeStorageId } from "../repositories/runtimeScope";
 
 let registered = false;
 
 function actorScopeId(actor: CommentTargetActor) {
-  return actor.scope ? runtimeScopeStorageId(actor.scope) : "";
+  return actor.scope?.storageScopeId.trim() ?? "";
 }
 
 async function canUseWorkLogCommentTarget(actor: CommentTargetActor, target: CommentTargetSnapshot): Promise<CommentTargetAccess> {

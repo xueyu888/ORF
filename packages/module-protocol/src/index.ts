@@ -6,118 +6,291 @@ export type OrfUnitOfWorkToken = {
   readonly [orfUnitOfWorkTokenBrand]: true;
 };
 
-export type ByteRangeSegment = {
-  readonly end: number;
-  readonly start: number;
+export type ModuleStorageScope = {
+  readonly storageScopeId: string;
 };
 
-export type ByteRangeRequest =
-  | { readonly kind: "bounded"; readonly end: number | null; readonly start: number }
-  | { readonly kind: "suffix"; readonly suffixLength: number };
+export type ModuleStopHandler = () => Promise<void> | void;
 
-export type ByteRangeSelection =
-  | { readonly status: "none" }
-  | { readonly status: "invalid" }
-  | { readonly request: ByteRangeRequest; readonly status: "ok" };
+export interface HttpRouteRegistration<
+  TApp = unknown,
+  TModuleId extends string = string,
+  TMountPath extends string = string,
+> {
+  readonly moduleId: TModuleId;
+  readonly mountPath: TMountPath;
+  register(app: TApp): void;
+}
 
-export type ResolvedByteRange = ByteRangeSegment & {
-  readonly totalLength: number;
+export interface HttpRouteRegistry<TApp = unknown> {
+  registerRoutes(registration: HttpRouteRegistration<TApp>): void;
+}
+
+export interface RuntimeTaskRegistration<
+  TModuleId extends string = string,
+  TTaskId extends string = string,
+> {
+  readonly moduleId: TModuleId;
+  readonly taskId: TTaskId;
+  start(): ModuleStopHandler;
+}
+
+export interface RuntimeLifecycleRegistry {
+  registerTask(registration: RuntimeTaskRegistration): ModuleStopHandler;
+}
+
+export type CommentTargetAccess = "allowed" | "forbidden" | "notFound";
+export type CommentTargetInvalidationModel = "feedback" | "taskManagement";
+
+export type CommentTargetActor = {
+  readonly canManageAllComments?: boolean;
+  readonly id: string;
+  readonly name: string;
+  readonly role: "admin" | "member";
+  readonly scope?: ModuleStorageScope | null;
 };
 
-export type ByteRangeResolution =
-  | { readonly status: "none" }
-  | { readonly range: ResolvedByteRange; readonly status: "satisfiable" }
-  | { readonly status: "unsatisfiable"; readonly totalLength: number };
+export type CommentTargetAttachment = {
+  readonly fileName: string;
+  readonly id: string;
+  readonly mimeType: string;
+  readonly previewKind?: string | null;
+};
 
-const byteRangeHeaderPattern = /^bytes=(\d*)-(\d*)$/i;
+export type CommentTargetSnapshot<TType extends string = string> = {
+  readonly storageScopeId: string;
+  readonly targetId: string;
+  readonly targetType: TType;
+  readonly title: string;
+};
 
-export function parseByteRangeHeader(value: string | readonly string[] | undefined): ByteRangeSelection {
-  if (value === undefined) return { status: "none" };
-  if (typeof value !== "string") {
-    return value.length === 1 ? parseByteRangeHeader(value[0]) : { status: "invalid" };
-  }
+export type CommentMessageCommittedEvent<TType extends string = string> = {
+  readonly actor: CommentTargetActor;
+  readonly attachments: readonly CommentTargetAttachment[];
+  readonly body: string;
+  readonly commentMessageId: string;
+  readonly commentThreadId: string;
+  readonly createdAt: string;
+  readonly mentionedUserIds: readonly string[];
+  readonly replyRecipientUserId?: string | null;
+  readonly replyToMessageId?: string | null;
+  readonly target: CommentTargetSnapshot<TType>;
+};
 
-  const header = value.trim();
-  if (!header) return { status: "none" };
-  if (header.includes(",")) return { status: "invalid" };
+export type CommentTargetCommitResult = {
+  readonly feedbackActivityEventId?: string | null;
+};
 
-  const match = byteRangeHeaderPattern.exec(header);
-  if (!match) return { status: "invalid" };
-
-  const startText = match[1] ?? "";
-  const endText = match[2] ?? "";
-  if (!startText && !endText) return { status: "invalid" };
-
-  if (!startText) {
-    const suffixLength = parseSafeNonNegativeInteger(endText);
-    return suffixLength && suffixLength > 0
-      ? { status: "ok", request: { kind: "suffix", suffixLength } }
-      : { status: "invalid" };
-  }
-
-  const start = parseSafeNonNegativeInteger(startText);
-  if (start === null) return { status: "invalid" };
-  if (!endText) return { status: "ok", request: { kind: "bounded", start, end: null } };
-
-  const end = parseSafeNonNegativeInteger(endText);
-  if (end === null || end < start) return { status: "invalid" };
-  return { status: "ok", request: { kind: "bounded", start, end } };
+export interface CommentTargetAdapter<
+  TType extends string = string,
+  TInvalidationModel extends CommentTargetInvalidationModel = CommentTargetInvalidationModel,
+> {
+  readonly invalidationModel: TInvalidationModel;
+  readonly protocolVersion: 1;
+  readonly type: TType;
+  canComment(actor: CommentTargetActor, target: CommentTargetSnapshot<TType>): Promise<CommentTargetAccess>;
+  canRead(actor: CommentTargetActor, target: CommentTargetSnapshot<TType>): Promise<CommentTargetAccess>;
+  href(targetId: string, commentId?: string | null): string;
+  lockForComment(unitOfWork: OrfUnitOfWorkToken, target: CommentTargetSnapshot<TType>): Promise<boolean>;
+  resolve(targetId: string): Promise<CommentTargetSnapshot<TType> | null>;
+  afterMessageCommitted?(
+    event: CommentMessageCommittedEvent<TType>,
+    result?: CommentTargetCommitResult,
+  ): Promise<void>;
+  onMessageCommitted?(
+    event: CommentMessageCommittedEvent<TType>,
+    unitOfWork: OrfUnitOfWorkToken,
+  ): Promise<CommentTargetCommitResult | void>;
 }
 
-export function resolveByteRangeSelection(selection: ByteRangeSelection, totalLength: number): ByteRangeResolution {
-  const normalizedTotalLength = normalizeContentLength(totalLength);
-  if (selection.status === "none") return { status: "none" };
-  if (normalizedTotalLength === null) return { status: "unsatisfiable", totalLength: 0 };
-  if (selection.status === "invalid" || normalizedTotalLength <= 0) {
-    return { status: "unsatisfiable", totalLength: normalizedTotalLength };
-  }
-
-  if (selection.request.kind === "suffix") {
-    const suffixLength = Math.min(selection.request.suffixLength, normalizedTotalLength);
-    return {
-      status: "satisfiable",
-      range: {
-        end: normalizedTotalLength - 1,
-        start: normalizedTotalLength - suffixLength,
-        totalLength: normalizedTotalLength,
-      },
-    };
-  }
-
-  const start = selection.request.start;
-  if (start >= normalizedTotalLength) return { status: "unsatisfiable", totalLength: normalizedTotalLength };
-  const end = Math.min(selection.request.end ?? normalizedTotalLength - 1, normalizedTotalLength - 1);
-  if (end < start) return { status: "unsatisfiable", totalLength: normalizedTotalLength };
-  return {
-    status: "satisfiable",
-    range: { end, start, totalLength: normalizedTotalLength },
-  };
+export interface CommentTargetRegistration<
+  TType extends string = string,
+  TModuleId extends string = string,
+  TInvalidationModel extends CommentTargetInvalidationModel = CommentTargetInvalidationModel,
+> {
+  readonly adapter: CommentTargetAdapter<TType, TInvalidationModel>;
+  readonly moduleId: TModuleId;
+  readonly type: TType;
 }
 
-export function byteRangeContentLength(range: ByteRangeSegment) {
-  return range.end - range.start + 1;
+export interface CommentTargetRegistry {
+  registerTarget<
+    TType extends string = string,
+    TModuleId extends string = string,
+    TInvalidationModel extends CommentTargetInvalidationModel = CommentTargetInvalidationModel,
+  >(registration: CommentTargetRegistration<TType, TModuleId, TInvalidationModel>): void;
 }
 
-export function byteRangeContentRangeHeader(range: ResolvedByteRange) {
-  return `bytes ${range.start}-${range.end}/${range.totalLength}`;
+export interface NotificationPayloadSchema<TPayload = unknown> {
+  safeParse(input: unknown): { readonly success: true; readonly data: TPayload } | { readonly success: false };
 }
 
-export function byteRangeUnsatisfiedContentRangeHeader(totalLength: number) {
-  return `bytes */${normalizeContentLength(totalLength) ?? 0}`;
+export type NotificationDeliveryClass = "direct" | "mandatory" | "ordinary";
+export type NotificationReceiptAttentionLevel = "action_required" | "normal";
+
+export type NotificationReplyTarget<TTargetType extends string = string> = {
+  readonly targetId: string;
+  readonly targetType: TTargetType;
+} | null;
+
+export type NotificationTarget<TTargetType extends string = string> = {
+  readonly href: string;
+  readonly id: string;
+  readonly type: TTargetType;
+};
+
+export interface NotificationPolicyDescriptor<
+  TKind extends string = string,
+  TStream extends string = string,
+> {
+  readonly kind: TKind;
+  readonly replyTarget: "notification-target" | "metadata-comment-target" | "none";
+  readonly stream: TStream;
 }
 
-export function byteRangeRequestHeader(range: ByteRangeSegment) {
-  return `bytes=${range.start}-${range.end}`;
+export type NotificationAction = {
+  readonly href: string;
+  readonly label: string;
+} | null;
+
+export interface NotificationPresentationActionInput<
+  TKind extends string = string,
+  TTargetType extends string = string,
+> {
+  readonly body: string;
+  readonly kind: TKind;
+  readonly metadata?: Record<string, string> | null;
+  readonly targetHref: string;
+  readonly targetType: TTargetType;
+  readonly title: string;
 }
 
-function parseSafeNonNegativeInteger(value: string) {
-  if (!/^\d+$/.test(value)) return null;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+export type NotificationPresentationRecipient = {
+  readonly attentionLevel: NotificationReceiptAttentionLevel;
+  readonly deliveryClass: NotificationDeliveryClass;
+  readonly reasons: readonly string[];
+  readonly userId: string;
+};
+
+export type NotificationPresentation<
+  TKind extends string = string,
+  TTargetType extends string = string,
+  TReplyTargetType extends string = string,
+  TStream extends string = string,
+> = {
+  readonly actorName: string;
+  readonly actorUserId?: string | null;
+  readonly action: NotificationAction;
+  readonly body: string;
+  readonly kind: TKind;
+  readonly metadata: Record<string, string>;
+  readonly recipient: NotificationPresentationRecipient;
+  readonly replyTarget: NotificationReplyTarget<TReplyTargetType>;
+  readonly stream: TStream;
+  readonly target: NotificationTarget<TTargetType>;
+  readonly title: string;
+};
+
+export interface NotificationPresentationProvider<
+  TPayload = unknown,
+  TKind extends string = string,
+  TTargetType extends string = string,
+  TReplyTargetType extends string = string,
+  TStream extends string = string,
+> {
+  readonly namespace: string;
+  readonly kinds: readonly TKind[];
+  readonly payloadSchema: NotificationPayloadSchema<TPayload>;
+  policy(kind: TKind): NotificationPolicyDescriptor<TKind, TStream>;
+  action(input: NotificationPresentationActionInput<TKind, TTargetType>): NotificationAction;
+  present(
+    payload: TPayload,
+    recipient: NotificationPresentationRecipient,
+  ): NotificationPresentation<TKind, TTargetType, TReplyTargetType, TStream>;
 }
 
-function normalizeContentLength(value: number) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+export interface NotificationPresentationRegistry {
+  registerProvider<
+    TPayload = unknown,
+    TKind extends string = string,
+    TTargetType extends string = string,
+    TReplyTargetType extends string = string,
+    TStream extends string = string,
+  >(provider: NotificationPresentationProvider<TPayload, TKind, TTargetType, TReplyTargetType, TStream>): void;
+}
+
+export interface ReferenceProvider<TDatabase = unknown> {
+  readonly protocolVersion: 1;
+  findTeamId(database: TDatabase, entityId: string): Promise<string | null>;
+  hasProjectReference(
+    database: TDatabase,
+    input: { readonly projectId: string; readonly storageScopeId: string },
+  ): Promise<boolean>;
+  hasUserReference(
+    database: TDatabase,
+    input: { readonly storageScopeId: string; readonly userId: string },
+  ): Promise<boolean>;
+}
+
+export interface ReferenceProviderRegistry<TDatabase = unknown> {
+  registerProvider(provider: ReferenceProvider<TDatabase>): void;
+}
+
+export interface DriveContextReference {
+  readonly id: string;
+  readonly title: string;
+}
+
+export interface DriveContextProvider<TType extends string = string> {
+  readonly protocolVersion: 1;
+  readonly type: TType;
+  getReferences(input: {
+    readonly contextIds: readonly string[];
+    readonly storageScopeId: string;
+  }): Promise<readonly DriveContextReference[]>;
+  searchReferences(input: {
+    readonly limit?: number;
+    readonly query: string;
+    readonly storageScopeId: string;
+  }): Promise<readonly DriveContextReference[]>;
+}
+
+export interface DriveContextRegistry<TType extends string = string> {
+  registerProvider(provider: DriveContextProvider<TType>): void;
+}
+
+export interface ModuleSchemaGuard<TDatabase = unknown> {
+  readonly moduleId: string;
+  readonly protocolVersion: 1;
+  ensureReady(database: TDatabase): Promise<void>;
+}
+
+export interface ModuleSchemaGuardRegistry<TDatabase = unknown> {
+  registerGuard(guard: ModuleSchemaGuard<TDatabase>): void;
+}
+
+export interface ServerModuleRegistry<TApp = unknown, TDatabase = unknown> {
+  readonly protocolVersion: 1;
+  readonly commentTargets: CommentTargetRegistry;
+  readonly driveContexts: DriveContextRegistry;
+  readonly http: HttpRouteRegistry<TApp>;
+  readonly lifecycle: RuntimeLifecycleRegistry;
+  readonly notificationKinds: NotificationPresentationRegistry;
+  readonly references: ReferenceProviderRegistry<TDatabase>;
+  readonly schemaGuards?: ModuleSchemaGuardRegistry<TDatabase>;
+}
+
+export interface ServerModuleHealth<TModuleId extends string = string> {
+  readonly id: TModuleId;
+  readonly ok: boolean;
+  readonly stopped: boolean;
+}
+
+export interface ServerModuleHandle<TModuleId extends string = string, TQueries = unknown> {
+  readonly id: TModuleId;
+  readonly queries: TQueries;
+  health(): Promise<ServerModuleHealth<TModuleId>>;
+  stop(): Promise<void>;
 }
 
 export type OrfWebModuleCommandItem = {
