@@ -4,9 +4,9 @@ import {
   feedback,
   feedbackActivityEvents,
   feedbackUserViews,
-} from "../infrastructure/database/schema";
-import { feedbackNowIso, makeFeedbackActivityId } from "./ids";
-import { upsertFeedbackParticipants } from "./participants";
+} from "../../infrastructure/database/schema";
+import { feedbackNowIso, makeFeedbackActivityId } from "../ids";
+import { upsertFeedbackParticipants } from "./shared";
 
 export type FeedbackActivityDatabase = Pick<NodePgDatabase<any>, "insert" | "select">;
 

@@ -1,10 +1,10 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { ReferenceProvider } from "@orf/module-protocol";
-import type { FeedbackReferenceSummary } from "../contracts";
-import { feedback } from "../infrastructure/database/schema";
+import type { FeedbackReferenceSummary } from "../../contracts";
+import { feedback } from "../../infrastructure/database/schema";
 
-export type { FeedbackReferenceSummary } from "../contracts";
+export type { FeedbackReferenceSummary } from "../../contracts";
 
 export type FeedbackReferenceDatabase = Pick<NodePgDatabase<any>, "select">;
 

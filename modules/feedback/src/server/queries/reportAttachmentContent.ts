@@ -5,9 +5,9 @@ import {
   feedbackReportAttachmentNativeVideoContentType,
   feedbackReportAttachmentPreviewKind,
   type FeedbackReportAttachmentPreviewKind,
-} from "../contracts";
-import { feedbackReportAttachments } from "../infrastructure/database/schema";
-import type { FeedbackReportAttachmentObjectRef } from "./reportAttachmentProtocol";
+} from "../../contracts";
+import { feedbackReportAttachments } from "../../infrastructure/database/schema";
+import type { FeedbackReportAttachmentObjectRef } from "./types";
 
 export type FeedbackReportAttachmentContentDatabase = Pick<NodePgDatabase<any>, "select">;
 
@@ -106,7 +106,7 @@ export function feedbackReportAttachmentResponseContentType(
       ? "text/plain; charset=utf-8"
       : facts.previewKind === "video"
         ? feedbackReportAttachmentNativeVideoContentType(facts) ?? facts.mimeType
-      : facts.mimeType;
+        : facts.mimeType;
   }
 
   return facts.canPreview

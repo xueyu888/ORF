@@ -22,7 +22,7 @@ export {
 } from "../server/transfer";
 export {
   commitFeedbackFollowUp,
-} from "../server/writeModel";
+} from "../server/commands/lifecycleAndFollowUp";
 export {
   feedbackServerMinimumPollIntervalMs,
   feedbackServerPollIntervalMs,

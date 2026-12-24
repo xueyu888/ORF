@@ -17,7 +17,7 @@ import {
   getFeedbackReferences,
   searchFeedbackReferences,
   type FeedbackReferenceDatabase,
-} from "../server/references";
+} from "../server/queries/references";
 import {
   startFeedbackDailyDigestScheduler,
   type FeedbackDailyDigestRuntime,

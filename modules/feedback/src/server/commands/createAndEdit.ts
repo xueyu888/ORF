@@ -1,0 +1,346 @@
+import { and, eq } from "drizzle-orm";
+import type { FeedbackCommandResult } from "../../contracts";
+import { deriveFeedbackCapabilities } from "../../domain";
+import {
+  feedback,
+  feedbackActivityEvents,
+  feedbackCauseCategories,
+  feedbackReportAttachments,
+} from "../../infrastructure/database/schema";
+import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
+import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
+import {
+  actorSnapshot,
+  entitySnapshot,
+  invalidReportAttachment,
+  normalizeCauseCategories,
+  normalizeTeamId,
+  sameStringList,
+  upsertFeedbackParticipants,
+} from "./shared";
+import type {
+  CreateFeedbackIssueWriteInput,
+  CreateFeedbackIssueWriteResult,
+  FeedbackCreateDraft,
+  FeedbackWriteActor,
+  FeedbackWriteDatabase,
+  FeedbackWriteHost,
+  UpdateFeedbackAssigneeWriteInput,
+  UpdateFeedbackAssigneeWriteResult,
+  UpdateFeedbackMetadataWriteInput,
+  UpdateFeedbackReportWriteInput,
+} from "./types";
+
+export function createFeedbackDraft(): FeedbackCreateDraft {
+  return {
+    id: makeFeedbackId(),
+    createdAt: feedbackNowIso(),
+  };
+}
+
+export async function createFeedbackIssue(
+  database: FeedbackWriteDatabase,
+  input: CreateFeedbackIssueWriteInput,
+  actor: FeedbackWriteActor,
+): Promise<CreateFeedbackIssueWriteResult> {
+  const teamId = normalizeTeamId(actor);
+  if (!teamId) return { status: "notFound" };
+
+  const id = input.draft.id.trim();
+  const createdAt = input.draft.createdAt.trim();
+  const title = input.title.trim();
+  const description = input.description.trim();
+  const causeCategories = normalizeCauseCategories(input.causeCategories);
+  const assigneeUserId = input.assigneeUserId?.trim() || null;
+  const projectId = input.projectId?.trim() || null;
+  const reportAttachments = input.reportAttachments ?? [];
+
+  if (!id || !createdAt || !title || !description || !causeCategories?.length || reportAttachments.some(invalidReportAttachment)) {
+    return { status: "invalid" };
+  }
+
+  await database.transaction(async (tx) => {
+    await tx.insert(feedback).values({
+      id,
+      teamId,
+      projectId,
+      title,
+      description,
+      stage: "open",
+      resolution: null,
+      impact: input.impact,
+      priority: input.priority ?? null,
+      assigneeUserId,
+      createdBy: actor.id,
+      updatedBy: actor.id,
+      version: 0,
+      createdAt,
+      updatedAt: createdAt,
+      closedAt: null,
+      closedByUserId: null,
+    });
+
+    await tx.insert(feedbackCauseCategories).values(
+      causeCategories.map((category, index) => ({
+        teamId,
+        feedbackId: id,
+        category,
+        sortOrder: index,
+      })),
+    );
+
+    if (reportAttachments.length > 0) {
+      await tx.insert(feedbackReportAttachments).values(
+        reportAttachments.map((attachment, index) => ({
+          id: attachment.id,
+          teamId,
+          feedbackId: id,
+          objectKey: attachment.objectKey,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+          fileSize: attachment.fileSize,
+          width: attachment.width ?? null,
+          height: attachment.height ?? null,
+          sortOrder: index,
+          createdBy: actor.id,
+          createdAt,
+          sourceCommentAttachmentId: attachment.sourceCommentAttachmentId ?? null,
+        })),
+      );
+    }
+
+    await upsertFeedbackParticipants(tx, {
+      teamId,
+      feedbackId: id,
+      userIds: [actor.id],
+      participatedAt: createdAt,
+    });
+
+    const activityEventId = makeFeedbackActivityId();
+    await tx.insert(feedbackActivityEvents).values({
+      id: activityEventId,
+      teamId,
+      feedbackId: id,
+      actorUserId: actor.id,
+      activityType: "feedback.created",
+      payload: { title, assigneeUserId, projectId, priority: input.priority ?? null },
+      createdAt,
+    });
+    await insertFeedbackNotificationDispatch(tx, {
+      activityEventId,
+      dispatch: input.notificationDispatch,
+    });
+  });
+
+  return { status: "ok", feedbackId: id };
+}
+
+export async function updateFeedbackIssueMetadata(
+  database: FeedbackWriteDatabase,
+  input: UpdateFeedbackMetadataWriteInput,
+  actor: FeedbackWriteActor,
+  host: FeedbackWriteHost = {},
+): Promise<FeedbackCommandResult> {
+  const teamId = normalizeTeamId(actor);
+  if (!teamId) return { status: "notFound" };
+
+  const nextTitle = input.title === undefined ? undefined : input.title.trim();
+  const nextCauseCategories = normalizeCauseCategories(input.causeCategories);
+  if (nextTitle === "" || (nextCauseCategories && nextCauseCategories.length === 0)) {
+    return { status: "invalid" };
+  }
+  const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
+
+  return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
+    const [target] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+    if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (target.version !== input.expectedVersion) return { status: "conflict" };
+
+    const capabilities = deriveFeedbackCapabilities({
+      actor: actorSnapshot(actor, teamId),
+      feedback: entitySnapshot(target),
+    });
+    if (!capabilities.canEditReport) return { status: "forbidden" };
+
+    const causeRows = await tx
+      .select({ category: feedbackCauseCategories.category, sortOrder: feedbackCauseCategories.sortOrder })
+      .from(feedbackCauseCategories)
+      .where(eq(feedbackCauseCategories.feedbackId, input.feedbackId));
+    const currentCauseCategories = causeRows
+      .sort((left, right) => left.sortOrder - right.sortOrder)
+      .map((row) => row.category);
+    const changedFields: string[] = [];
+    const patch: Partial<typeof feedback.$inferInsert> = {};
+    const payload: Record<string, unknown> = {};
+
+    if (nextTitle !== undefined && nextTitle !== target.title) {
+      patch.title = nextTitle;
+      changedFields.push("title");
+      payload.previousTitle = target.title;
+      payload.nextTitle = nextTitle;
+    }
+    if (input.impact !== undefined && input.impact !== target.impact) {
+      patch.impact = input.impact;
+      changedFields.push("impact");
+      payload.previousImpact = target.impact;
+      payload.nextImpact = input.impact;
+    }
+    if (input.priority !== undefined && input.priority !== target.priority) {
+      patch.priority = input.priority;
+      changedFields.push("priority");
+      payload.previousPriority = target.priority;
+      payload.nextPriority = input.priority;
+    }
+    if (nextProjectId !== undefined && nextProjectId !== (target.projectId ?? null)) {
+      patch.projectId = nextProjectId;
+      changedFields.push("projectId");
+      payload.previousProjectId = target.projectId ?? null;
+      payload.nextProjectId = nextProjectId;
+    }
+
+    const causeCategoriesChanged = Boolean(nextCauseCategories && !sameStringList(currentCauseCategories, nextCauseCategories));
+    if (causeCategoriesChanged && nextCauseCategories) {
+      changedFields.push("causeCategories");
+      payload.previousCauseCategories = currentCauseCategories;
+      payload.nextCauseCategories = nextCauseCategories;
+      await tx.delete(feedbackCauseCategories).where(eq(feedbackCauseCategories.feedbackId, input.feedbackId));
+      await tx.insert(feedbackCauseCategories).values(
+        nextCauseCategories.map((category, index) => ({
+          teamId,
+          feedbackId: input.feedbackId,
+          category,
+          sortOrder: index,
+        })),
+      );
+    }
+
+    if (changedFields.length === 0) {
+      return { status: "ok", changed: false };
+    }
+
+    const updatedAt = feedbackNowIso();
+    await tx
+      .update(feedback)
+      .set({
+        ...patch,
+        updatedAt,
+        updatedBy: actor.id,
+        version: target.version + 1,
+      })
+      .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
+
+    if (nextTitle !== undefined) {
+      await host.syncFeedbackTargetTitle?.(tx, {
+        feedbackId: input.feedbackId,
+        teamId,
+        title: nextTitle,
+        updatedAt,
+      });
+    }
+
+    await tx.insert(feedbackActivityEvents).values({
+      id: makeFeedbackActivityId(),
+      teamId,
+      feedbackId: input.feedbackId,
+      actorUserId: actor.id,
+      activityType: "feedback.metadata.changed",
+      payload: { ...payload, changedFields },
+      createdAt: updatedAt,
+    });
+    return { status: "ok", changed: true };
+  });
+}
+
+export async function updateFeedbackIssueReport(
+  database: FeedbackWriteDatabase,
+  input: UpdateFeedbackReportWriteInput,
+  actor: FeedbackWriteActor,
+): Promise<FeedbackCommandResult> {
+  const teamId = normalizeTeamId(actor);
+  const description = input.description.trim();
+  if (!teamId) return { status: "notFound" };
+  if (!description) return { status: "invalid" };
+
+  return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
+    const [target] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+    if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (target.version !== input.expectedVersion) return { status: "conflict" };
+    const capabilities = deriveFeedbackCapabilities({
+      actor: actorSnapshot(actor, teamId),
+      feedback: entitySnapshot(target),
+    });
+    if (!capabilities.canEditReport) return { status: "forbidden" };
+    if (description === target.description) return { status: "ok", changed: false };
+
+    const updatedAt = feedbackNowIso();
+    await tx.update(feedback).set({
+      description,
+      updatedAt,
+      updatedBy: actor.id,
+      version: target.version + 1,
+    }).where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
+    await tx.insert(feedbackActivityEvents).values({
+      id: makeFeedbackActivityId(),
+      teamId,
+      feedbackId: input.feedbackId,
+      actorUserId: actor.id,
+      activityType: "feedback.report.changed",
+      payload: { changedFields: ["description"] },
+      createdAt: updatedAt,
+    });
+    return { status: "ok", changed: true };
+  });
+}
+
+export async function updateFeedbackIssueAssignee(
+  database: FeedbackWriteDatabase,
+  input: UpdateFeedbackAssigneeWriteInput,
+  actor: FeedbackWriteActor,
+): Promise<UpdateFeedbackAssigneeWriteResult> {
+  const teamId = normalizeTeamId(actor);
+  if (!teamId) return { status: "notFound" };
+  const nextAssigneeUserId = input.assigneeUserId?.trim() || null;
+
+  return database.transaction(async (tx): Promise<UpdateFeedbackAssigneeWriteResult> => {
+    const [target] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+    if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (target.version !== input.expectedVersion) return { status: "conflict" };
+
+    const capabilities = deriveFeedbackCapabilities({
+      actor: actorSnapshot(actor, teamId),
+      feedback: entitySnapshot(target),
+    });
+    if (!capabilities.canChangeAssignee) return { status: "forbidden" };
+    if ((target.assigneeUserId ?? null) === nextAssigneeUserId) return { status: "ok", changed: false };
+
+    const updatedAt = feedbackNowIso();
+    await tx
+      .update(feedback)
+      .set({
+        assigneeUserId: nextAssigneeUserId,
+        updatedAt,
+        updatedBy: actor.id,
+        version: target.version + 1,
+      })
+      .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
+    const activityEventId = makeFeedbackActivityId();
+    await tx.insert(feedbackActivityEvents).values({
+      id: activityEventId,
+      teamId,
+      feedbackId: input.feedbackId,
+      actorUserId: actor.id,
+      activityType: "feedback.assignee.changed",
+      payload: {
+        previousAssigneeUserId: target.assigneeUserId,
+        nextAssigneeUserId,
+      },
+      createdAt: updatedAt,
+    });
+    await insertFeedbackNotificationDispatch(tx, {
+      activityEventId,
+      dispatch: input.notificationDispatch,
+    });
+
+    return { status: "ok", changed: true };
+  });
+}

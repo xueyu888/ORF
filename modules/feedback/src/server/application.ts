@@ -28,14 +28,24 @@ import {
   updateFeedbackIssueAssignee,
   updateFeedbackIssueMetadata,
   updateFeedbackIssueReport,
-} from "./writeModel";
+  markFeedbackViewed as markFeedbackViewedInModule,
+  recordFeedbackCommentCreatedActivity,
+} from "./commands";
 import {
   getFeedbackDashboardSummary,
   getFeedbackReadModelIssue,
   getFeedbackReadModelIssues,
   getFeedbackReadModelListPage,
-} from "./readModel";
-import type { FeedbackReadModelViewer } from "./readModelProtocol";
+  getFeedbackCommentNotificationFacts,
+  getFeedbackReferences as getFeedbackReferenceSummaries,
+  listFeedbackReferences as listFeedbackReferenceSummaries,
+  lockFeedbackCommentTarget,
+  resolveFeedbackCommentTarget,
+  searchFeedbackReferences as searchFeedbackReferenceSummaries,
+  feedbackReportAttachmentResponseContentType,
+  getFeedbackReportAttachmentContentFacts,
+  type FeedbackReadModelViewer,
+} from "./queries";
 import {
   buildFeedbackAssigneeChangedNotificationDispatch,
   buildFeedbackCommentCreatedNotificationDispatch,
@@ -53,28 +63,12 @@ import {
   getFeedbackSubscriptionMode,
   setFeedbackSubscriptionMode,
 } from "./outbox/subscriptions";
-import {
-  getFeedbackCommentNotificationFacts,
-  getFeedbackReferences as getFeedbackReferenceSummaries,
-  listFeedbackReferences as listFeedbackReferenceSummaries,
-  lockFeedbackCommentTarget,
-  resolveFeedbackCommentTarget,
-  searchFeedbackReferences as searchFeedbackReferenceSummaries,
-} from "./references";
-import {
-  feedbackReportAttachmentResponseContentType,
-  getFeedbackReportAttachmentContentFacts,
-} from "./reportAttachmentContent";
 import { insertFeedbackNotificationDispatch } from "./outbox/dispatchStore";
 import {
   commitFeedbackImportBatch,
   preflightFeedbackImport,
   type FeedbackImportReferenceMappings,
 } from "./transfer";
-import {
-  markFeedbackViewed as markFeedbackViewedInModule,
-  recordFeedbackCommentCreatedActivity,
-} from "./activity";
 import type {
   FeedbackPreparedReportAttachment,
   FeedbackRangedContentResponse,
