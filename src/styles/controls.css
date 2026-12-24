@@ -1,5 +1,21 @@
 /* controls.css: owned styles only; global visual semantics come from design tokens. */
 
+.orf-comment-panel {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: var(--orf-layer-dialog);
+  width: 382px;
+  max-width: calc(100vw - 24px);
+}
+
+.orf-comment-avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 10px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
 /* Selection controls share one geometry and state model. */
 .orf-segmented-control {
   display: inline-flex;

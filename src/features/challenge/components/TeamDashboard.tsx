@@ -30,15 +30,15 @@ function DashboardMetric({
   value: string;
 }) {
   return (
-    <div className="orf-dashboard-metric flex flex-col items-center justify-center gap-2 text-center" style={{ "--orf-dashboard-color": color } as CSSProperties}>
-      <div className="orf-dashboard-emblem flex h-12 w-12 items-center justify-center">
+    <div className="orf-dashboard-metric" style={{ "--orf-dashboard-color": color } as CSSProperties}>
+      <div className="orf-dashboard-emblem">
         <Icon className="h-6 w-6" />
       </div>
-      <div className="min-w-0">
-        <div className="orf-text-primary text-3xl font-semibold leading-none">{value}</div>
-        <div className="orf-text-muted mt-1 text-xs font-semibold">{label}</div>
+      <div className="orf-dashboard-metric-copy">
+        <div className="orf-text-primary orf-dashboard-metric-value">{value}</div>
+        <div className="orf-text-muted orf-dashboard-metric-label">{label}</div>
       </div>
-      <div className="orf-dashboard-progress h-1.5 w-full max-w-[150px] overflow-hidden" aria-hidden="true">
+      <div className="orf-dashboard-progress" aria-hidden="true">
         <span style={{ width: `${Math.max(0, Math.min(100, Math.round(progress)))}%` }} />
       </div>
     </div>

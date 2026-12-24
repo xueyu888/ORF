@@ -1,3 +1,22 @@
+.feedback-avatar-24 {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+
+.feedback-avatar-28 {
+  width: 28px;
+  height: 28px;
+  font-size: 10px;
+}
+
+.feedback-avatar-32 {
+  width: 32px;
+  height: 32px;
+  font-size: 11px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
 .orf-feedback-workbench {
   min-height: 100%;
   padding: clamp(18px, 2.6vw, 32px);

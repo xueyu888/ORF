@@ -5346,7 +5346,7 @@ button.orf-chat-image-attachment {
     font-size: 19px;
   }
 
-.orf-app-shell[data-chat-page="true"] .orf-topbar > .relative {
+.orf-app-shell[data-chat-page="true"] .orf-topbar > .orf-topbar-search {
     display: block;
     min-width: 40px;
     max-width: 40px;
@@ -5360,8 +5360,8 @@ button.orf-chat-image-attachment {
 
 .orf-app-shell[data-chat-page="true"]
     .orf-topbar
-    > .relative
-    .orf-text-muted {
+    > .orf-topbar-search
+    .orf-topbar-search-icon {
     left: 50%;
     transform: translate(-50%, -50%);
   }

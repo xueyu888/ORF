@@ -301,14 +301,14 @@ export function PersonalSettingsPage() {
 
   return (
     <PageScaffold title="个人设置">
-      <div className="orf-personal-settings-page grid gap-4">
-        <div className="orf-personal-settings-overview grid gap-4 xl:grid-cols-[minmax(0,0.72fr)_minmax(0,1.28fr)]">
+      <div className="orf-personal-settings-page">
+        <div className="orf-personal-settings-overview">
           <Card className="orf-card-padding orf-personal-settings-profile">
             <div className="orf-personal-settings-card-heading">
               <span>账户</span>
               <small>头像与身份信息</small>
             </div>
-            <div className="flex items-start gap-4">
+            <div className="orf-personal-settings-identity">
               {avatarPreview ? (
                 <button
                   type="button"
@@ -322,10 +322,10 @@ export function PersonalSettingsPage() {
               ) : (
                 <UserAvatar avatarUrl={currentUser?.avatarUrl} name={currentUser?.name ?? "User"} size="xl" />
               )}
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-semibold orf-text-primary">{currentUser?.name ?? "User"}</div>
-                <div className="truncate text-sm orf-text-secondary">{currentUser?.email ?? "未绑定邮箱"}</div>
-                <div className="mt-3 flex flex-wrap gap-2">
+              <div className="orf-personal-settings-identity-copy">
+                <div className="orf-personal-settings-identity-name orf-text-primary truncate">{currentUser?.name ?? "User"}</div>
+                <div className="orf-personal-settings-identity-email orf-text-secondary truncate">{currentUser?.email ?? "未绑定邮箱"}</div>
+                <div className="orf-personal-settings-avatar-actions">
                   <input ref={avatarInputRef} type="file" accept="image/gif,image/jpeg,image/png,image/webp" hidden onChange={(event) => void handleAvatarSelected(event)} />
                   <Button type="button" variant="secondary" disabled={avatarStatus === "loading"} onClick={() => avatarInputRef.current?.click()}>
                     {avatarStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
@@ -338,19 +338,19 @@ export function PersonalSettingsPage() {
                 </div>
               </div>
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
+            <div className="orf-personal-settings-facts">
               <div>
                 <div className="orf-text-muted">角色</div>
-                <div className="font-medium orf-text-primary">{currentUser?.role === "admin" ? "管理员" : "成员"}</div>
+                <div className="orf-personal-settings-fact-value orf-text-primary">{currentUser?.role === "admin" ? "管理员" : "成员"}</div>
               </div>
               <div>
                 <div className="orf-text-muted">状态</div>
-                <div className="font-medium orf-text-primary">{currentUser ? userStatusLabel[currentUser.status] : "-"}</div>
+                <div className="orf-personal-settings-fact-value orf-text-primary">{currentUser ? userStatusLabel[currentUser.status] : "-"}</div>
               </div>
             </div>
           </Card>
 
-          <Card className="orf-card-padding orf-personal-settings-preferences grid gap-4">
+          <Card className="orf-card-padding orf-personal-settings-preferences">
             <div className="orf-personal-settings-card-heading">
               <span>工作台偏好</span>
               <small>入口、外观与本机体验</small>
@@ -363,7 +363,7 @@ export function PersonalSettingsPage() {
             )}
             {errorMessage && (
               <div className="orf-settings-inline-error" role="alert">
-                <CircleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <CircleAlert className="h-4 w-4 orf-icon-shrink-none" aria-hidden="true" />
                 <span>{errorMessage}</span>
                 {preferencesStatus === "error" && (
                   <Button type="button" variant="ghost" onClick={() => setPreferencesLoadRevision((value) => value + 1)}>
@@ -380,7 +380,7 @@ export function PersonalSettingsPage() {
               <div className="orf-personal-settings-field-grid">
                 <Field label="默认进入页面">
                   <select
-                    className="orf-control border px-3 py-2 text-sm"
+                    className="orf-control orf-personal-settings-select"
                     value={preferences?.defaultLandingPath ?? ""}
                     disabled={!preferences || busy}
                     onChange={(event) => void handleLandingChange(event.target.value)}
@@ -393,7 +393,7 @@ export function PersonalSettingsPage() {
                 </Field>
                 <Field label="侧边栏默认状态">
                   <select
-                    className="orf-control border px-3 py-2 text-sm"
+                    className="orf-control orf-personal-settings-select"
                     value={sidebarPreference}
                     disabled={!preferences || busy}
                     onChange={(event) => void handleSidebarPreferenceChange(event.target.value)}
@@ -440,7 +440,7 @@ export function PersonalSettingsPage() {
               <div className="orf-personal-settings-display-block">
                 <div className="orf-personal-settings-display-heading">
                   <div>
-                    <Type className="h-4 w-4 shrink-0 orf-text-muted" aria-hidden="true" />
+                    <Type className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
                     <span>界面显示</span>
                   </div>
                   <Button type="button" variant="ghost" disabled={!preferences || busy} onClick={() => void handleResetDisplayPreferences()}>
@@ -451,7 +451,7 @@ export function PersonalSettingsPage() {
                 <div className="orf-personal-settings-field-grid orf-personal-settings-display-grid">
                   <Field label="工作台缩放">
                     <select
-                      className="orf-control border px-3 py-2 text-sm"
+                      className="orf-control orf-personal-settings-select"
                       value={displayPreferences.workbenchZoomLevel}
                       disabled={!preferences || busy}
                       onChange={(event) => void handleDisplayPreferenceChange({ workbenchZoomLevel: Number(event.target.value) })}
@@ -463,7 +463,7 @@ export function PersonalSettingsPage() {
                   </Field>
                   <Field label="界面字号">
                     <select
-                      className="orf-control border px-3 py-2 text-sm"
+                      className="orf-control orf-personal-settings-select"
                       value={displayPreferences.interfaceFontSize}
                       disabled={!preferences || busy}
                       onChange={(event) => void handleDisplayPreferenceChange({ interfaceFontSize: Number(event.target.value) })}
@@ -475,7 +475,7 @@ export function PersonalSettingsPage() {
                   </Field>
                   <Field label="内容字号">
                     <select
-                      className="orf-control border px-3 py-2 text-sm"
+                      className="orf-control orf-personal-settings-select"
                       value={displayPreferences.contentFontSize}
                       disabled={!preferences || busy}
                       onChange={(event) => void handleDisplayPreferenceChange({ contentFontSize: Number(event.target.value) })}
@@ -487,7 +487,7 @@ export function PersonalSettingsPage() {
                   </Field>
                   <Field label="界面密度">
                     <select
-                      className="orf-control border px-3 py-2 text-sm"
+                      className="orf-control orf-personal-settings-select"
                       value={displayPreferences.density}
                       disabled={!preferences || busy}
                       onChange={(event) => void handleDisplayPreferenceChange({ density: event.target.value as UserDisplayPreferences["density"] })}
@@ -500,12 +500,12 @@ export function PersonalSettingsPage() {
                 </div>
                 <label className="orf-personal-settings-toggle-row">
                   <span>
-                    <Contrast className="h-4 w-4 shrink-0 orf-text-muted" aria-hidden="true" />
+                    <Contrast className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
                     <span>高对比度</span>
                   </span>
                   <input
                     aria-label="高对比度"
-                    className="orf-preference-switch shrink-0"
+                    className="orf-preference-switch"
                     type="checkbox"
                     checked={displayPreferences.contrast === "high"}
                     disabled={!preferences || busy}
@@ -514,10 +514,10 @@ export function PersonalSettingsPage() {
                 </label>
               </div>
               <div className="orf-personal-settings-theme-note">
-                <Moon className="h-4 w-4 shrink-0 orf-text-muted" aria-hidden="true" />
+                <Moon className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
                 <div>
-                  <div className="font-medium orf-text-primary">统一前景皮肤</div>
-                  <div className="text-sm orf-text-secondary">文字、图标、按钮、状态色和玻璃材质会在所有页面同步切换；背景图片保持独立。</div>
+                  <div className="orf-personal-settings-row-title orf-text-primary">统一前景皮肤</div>
+                  <div className="orf-personal-settings-theme-note-copy orf-text-secondary">文字、图标、按钮、状态色和玻璃材质会在所有页面同步切换；背景图片保持独立。</div>
                 </div>
               </div>
             </section>
@@ -530,12 +530,12 @@ export function PersonalSettingsPage() {
               <div className="orf-personal-settings-notification-grid">
                 <label className="orf-personal-settings-setting-row">
                   <span>
-                    <span className="block font-medium orf-text-primary">Toast 通知</span>
-                    <span className="block text-sm orf-text-secondary">当前用户的页面提示。</span>
+                    <span className="orf-personal-settings-row-title orf-text-primary">Toast 通知</span>
+                    <span className="orf-personal-settings-row-desc orf-text-secondary">当前用户的页面提示。</span>
                   </span>
                   <input
                     aria-label="Toast 通知"
-                    className="orf-preference-switch shrink-0"
+                    className="orf-preference-switch"
                     type="checkbox"
                     checked={preferences?.notificationDisplay.toastEnabled ?? true}
                     disabled={!preferences || busy}
@@ -544,8 +544,8 @@ export function PersonalSettingsPage() {
                 </label>
                 <div className="orf-personal-settings-setting-row">
                   <span>
-                    <span className="block font-medium orf-text-primary">系统通知</span>
-                    <span className="block text-sm orf-text-secondary">Windows / Android 客户端</span>
+                    <span className="orf-personal-settings-row-title orf-text-primary">系统通知</span>
+                    <span className="orf-personal-settings-row-desc orf-text-secondary">Windows / Android 客户端</span>
                   </span>
                   <Button type="button" variant="secondary" disabled={notificationTestStatus === "loading"} onClick={() => void handleNativeNotificationTest()}>
                     {notificationTestStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
@@ -553,16 +553,16 @@ export function PersonalSettingsPage() {
                   </Button>
                 </div>
                 <label className="orf-personal-settings-setting-row">
-                  <span className="flex min-w-0 items-start gap-3">
-                    <Power className="mt-0.5 h-4 w-4 shrink-0 orf-text-muted" aria-hidden="true" />
+                  <span className="orf-personal-settings-launch-label">
+                    <Power className="orf-personal-settings-launch-icon h-4 w-4 orf-text-muted" aria-hidden="true" />
                     <span className="min-w-0">
-                      <span className="block font-medium orf-text-primary">开机自启</span>
-                      <span className="block text-sm orf-text-secondary">{launchAtLoginDescription}</span>
+                      <span className="orf-personal-settings-row-title orf-text-primary">开机自启</span>
+                      <span className="orf-personal-settings-row-desc orf-text-secondary">{launchAtLoginDescription}</span>
                     </span>
                   </span>
                   <input
                     aria-label="开机自启"
-                    className="orf-preference-switch shrink-0"
+                    className="orf-preference-switch"
                     type="checkbox"
                     checked={launchAtLoginState?.enabled ?? false}
                     disabled={launchAtLoginDisabled}

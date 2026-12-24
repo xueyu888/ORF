@@ -156,7 +156,7 @@ export function ChallengeTree({
   const projectGroups = groupChallengeGroupsByProject(groups, visibleProjects);
 
   return (
-    <div className="orf-project-list grid gap-5">
+    <div className="orf-project-list">
       {projectGroups.map((project, index) => {
         const hasOpenRowMenu = project.objectives.some((group) => objectivePanelHasOpenRowMenu(group, handlers.openActionId));
 
@@ -182,7 +182,7 @@ export function ChallengeTree({
               onDeleteProject={handlers.onDeleteProject}
               project={project}
             />
-            <div className="orf-project-body grid gap-3">
+            <div className="orf-project-body">
               {project.objectives.length > 0 ? (
                 project.objectives.map((group) => (
                   <ObjectivePanel
@@ -201,7 +201,7 @@ export function ChallengeTree({
           </div>
         );
       })}
-      {groups.length === 0 && visibleProjects.length === 0 && <div className="orf-card orf-card-padding text-center text-sm orf-text-secondary">{emptyText}</div>}
+      {groups.length === 0 && visibleProjects.length === 0 && <div className="orf-card orf-card-padding orf-challenge-empty orf-text-secondary">{emptyText}</div>}
     </div>
   );
 }
@@ -400,13 +400,13 @@ function ObjectivePanel({
   return (
     <section
       ref={setObjectiveElement}
-      className={clsx("orf-objective-panel relative", isFrozen ? "orf-objective-panel-frozen" : "orf-objective-panel-editable", isDraftObjective && "orf-objective-panel-draft")}
+      className={clsx("orf-objective-panel", isFrozen ? "orf-objective-panel-frozen" : "orf-objective-panel-editable", isDraftObjective && "orf-objective-panel-draft")}
       data-objective-panel-id={group.objective.id}
       data-has-open-row-menu={hasOpenRowMenu ? "true" : undefined}
     >
       <HierarchyTreeOverlay container={objectiveElement} layoutKey={layoutKey} />
       <div
-        className={clsx("orf-objective-header orf-challenge-row orf-challenge-row-objective group relative grid items-center px-5", rowActive && "orf-row-active")}
+        className={clsx("orf-objective-header orf-challenge-row orf-challenge-row-objective", rowActive && "orf-row-active")}
         data-challenge-row-target={anchorId}
         data-has-workbench-action={workbenchAction ? "true" : undefined}
         data-scope={scope}
@@ -421,7 +421,7 @@ function ObjectivePanel({
           <DisclosureAction
             actionId={actionId}
             activeActionId={handlers.activeActionId}
-            className="absolute top-1/2 -translate-y-1/2"
+            className="orf-row-disclosure-anchor"
             expanded={!objectiveContentCollapsed}
             label={objectiveContentCollapsed ? "展开目标内容" : "折叠目标内容"}
             left={HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1]}
@@ -450,7 +450,7 @@ function ObjectivePanel({
           {isEditingTarget ? (
             <InlineTitleEditor
               ariaLabel="编辑目标标题"
-              className="orf-objective-title font-bold"
+              className="orf-objective-title"
               onDraftChange={isDraftObjective ? handlers.onDraftTitleChange : undefined}
               onCancel={handlers.onCancelEdit}
               onSubmit={(title, context) => handlers.onSaveTitle(target, title, context)}
@@ -458,7 +458,7 @@ function ObjectivePanel({
             />
           ) : (
             <EditableTitlePreview
-              className={clsx("orf-objective-title min-w-0 truncate font-bold", complete ? "orf-text-muted line-through" : "orf-text-primary")}
+              className={clsx("orf-objective-title min-w-0 truncate", complete ? "orf-text-muted orf-is-complete" : "orf-text-primary")}
               editable={handlers.canEditTargetTitle(target)}
               selected={isEditingTarget}
               title={group.objective.title}
@@ -524,7 +524,7 @@ function ObjectivePanel({
           {pendingApplications.map((application) => (
             <span key={application.id} className="orf-objective-application-pill">
               <span className="orf-objective-application-main">
-                <span className="font-semibold orf-text-primary">{application.applicant}</span>
+                <span className="orf-admin-strip-strong orf-text-primary">{application.applicant}</span>
                 {application.reason && <span className="orf-objective-application-reason">{application.reason}</span>}
               </span>
               <span className="orf-objective-application-actions">
@@ -546,7 +546,7 @@ function ObjectivePanel({
           {assignedChallengers.map((person) => (
             <span key={person.userId ?? person.name} className="orf-objective-application-pill orf-objective-readonly-pill">
               <span className="orf-objective-application-main">
-                <span className="font-semibold orf-text-primary">{person.name}</span>
+                <span className="orf-admin-strip-strong orf-text-primary">{person.name}</span>
                 <span className="orf-objective-application-reason">已征召，等待接受</span>
               </span>
             </span>
@@ -560,7 +560,7 @@ function ObjectivePanel({
           {openAlignmentRequests.map((request) => (
             <span key={request.id} className="orf-objective-application-pill">
               <span className="orf-objective-application-main">
-                <span className="font-semibold orf-text-primary">{objectiveAlignmentRequestKindLabel(request.kind)}</span>
+                <span className="orf-admin-strip-strong orf-text-primary">{objectiveAlignmentRequestKindLabel(request.kind)}</span>
                 <span className="orf-objective-application-reason">
                   {request.requestedBy} · {objectiveAlignmentRequestStatusLabel(request.status)}
                   {request.meetingRoom ? ` · ${request.meetingRoom}` : " · 约时间并定会议室"}
@@ -628,7 +628,7 @@ function ObjectivePanel({
             />
           )}
           {(group.actions.length > 0 || actionTemporaryRow) && (
-            <div className="pb-2">
+            <div className="orf-objective-actions-list">
               {group.actions.map((action) => (
                 <ActionRow
                   key={action.id}
@@ -1190,10 +1190,10 @@ function MetricRow({
   const canToggleMetricCompletion = Boolean(bounty && handlers.canToggleMetricCompletion(bounty.result.objectiveId) && !disabled && !complete);
 
   return (
-    <div className="orf-result-row-frame relative">
+    <div className="orf-result-row-frame">
       <div
         className={clsx(
-          "orf-result-row orf-challenge-row orf-challenge-row-bounty orf-row-depth-1 group relative grid items-center px-5",
+          "orf-result-row orf-challenge-row orf-challenge-row-bounty orf-row-depth-1",
           rowActive && "orf-row-active",
           selected && "orf-row-selected",
           bounty && handlers.dragDrop.dragItem?.type === "bounty" && handlers.dragDrop.dragItem.id === bounty.result.id && "orf-row-dragging",
@@ -1233,7 +1233,7 @@ function MetricRow({
         )}
         <HierarchyCell depth={1}>
           <span
-            className="orf-hierarchy-anchor-slot flex h-7 w-7 shrink-0 items-center justify-center"
+            className="orf-hierarchy-anchor-slot"
             data-hierarchy-anchor={anchorId}
             data-hierarchy-branch-end-offset="0"
             data-hierarchy-branch-target={anchorId}
@@ -1253,7 +1253,7 @@ function MetricRow({
           {isEditingTarget ? (
             <InlineTitleEditor
               ariaLabel="编辑指标标题"
-              className="orf-result-title font-semibold"
+              className="orf-result-title"
               onCancel={handlers.onCancelEdit}
               onDraftChange={temporary ? handlers.onTemporaryChildTitleChange : undefined}
               onSubmit={(title, context) => handlers.onSaveTitle(target, title, context)}
@@ -1261,7 +1261,7 @@ function MetricRow({
             />
           ) : (
             <EditableTitlePreview
-              className={clsx("orf-result-title truncate font-semibold", complete ? "orf-text-muted line-through" : temporary ? "orf-text-secondary" : "orf-text-primary")}
+              className={clsx("orf-result-title truncate", complete ? "orf-text-muted orf-is-complete" : temporary ? "orf-text-secondary" : "orf-text-primary")}
               editable={handlers.canEditTargetTitle(target)}
               selected={selected || isEditingTarget}
               title={title}
@@ -1324,10 +1324,10 @@ function ActionRow({
   const definitionContributors = action ? avatarStackPeople(action.definitionContributorProfiles, []) : [];
 
   return (
-    <div className="relative">
+    <div className="orf-task-row-frame">
       <div
         className={clsx(
-          "orf-task-row orf-challenge-row orf-challenge-row-action orf-row-depth-1 group relative grid items-center px-5",
+          "orf-task-row orf-challenge-row orf-challenge-row-action orf-row-depth-1",
           rowActive && "orf-row-active",
           action && handlers.dragDrop.dragItem?.type === "action" && handlers.dragDrop.dragItem.id === action.id && "orf-row-dragging",
           dropClass,
@@ -1378,7 +1378,7 @@ function ActionRow({
           <DisclosureAction
             actionId={actionId}
             activeActionId={handlers.activeActionId}
-            className="absolute top-1/2 -translate-y-1/2"
+            className="orf-row-disclosure-anchor"
             expanded={open}
             label={open ? "折叠行动项" : "展开行动项"}
             left={HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1]}
@@ -1390,7 +1390,7 @@ function ActionRow({
         )}
         <HierarchyCell depth={1}>
           <span
-            className="orf-hierarchy-anchor-slot flex h-7 w-7 shrink-0 items-center justify-center"
+            className="orf-hierarchy-anchor-slot"
             data-hierarchy-anchor={anchorId}
             data-hierarchy-branch-end-offset="4"
             data-hierarchy-branch-target={anchorId}
@@ -1401,7 +1401,7 @@ function ActionRow({
           {isSameTarget(handlers.editingTarget, target) ? (
             <InlineTitleEditor
               ariaLabel="编辑行动项标题"
-              className="orf-task-title font-medium"
+              className="orf-task-title"
               onCancel={handlers.onCancelEdit}
               onDraftChange={temporary ? handlers.onTemporaryChildTitleChange : undefined}
               onSubmit={(title, context) => handlers.onSaveTitle(target, title, context)}
@@ -1409,7 +1409,7 @@ function ActionRow({
             />
           ) : (
             <EditableTitlePreview
-              className={clsx("orf-task-title min-w-0 truncate font-medium", complete ? "orf-text-muted line-through" : status === "active" ? "orf-accent-text" : temporary ? "orf-text-secondary" : "orf-text-primary")}
+              className={clsx("orf-task-title min-w-0 truncate", complete ? "orf-text-muted orf-is-complete" : status === "active" ? "orf-accent-text" : temporary ? "orf-text-secondary" : "orf-text-primary")}
               editable={handlers.canEditTargetTitle(target)}
               selected={isSameTarget(handlers.editingTarget, target)}
               title={title}
@@ -1494,7 +1494,7 @@ function SubActionRow({
   return (
     <div
       className={clsx(
-        "orf-subtask-row orf-challenge-row orf-challenge-row-action orf-row-depth-2 group relative grid items-center px-5",
+        "orf-subtask-row orf-challenge-row orf-challenge-row-action orf-row-depth-2",
         rowActive && "orf-row-active",
         item && handlers.dragDrop.dragItem?.type === "subAction" && handlers.dragDrop.dragItem.id === item.id && "orf-row-dragging",
         dropClass,
@@ -1527,7 +1527,7 @@ function SubActionRow({
       )}
       <HierarchyCell depth={2}>
         <span
-          className="orf-hierarchy-anchor-slot flex h-7 w-7 shrink-0 items-center justify-center"
+          className="orf-hierarchy-anchor-slot"
           data-hierarchy-anchor={anchorId}
           data-hierarchy-branch-end-offset="4"
           data-hierarchy-branch-target={anchorId}
@@ -1538,7 +1538,7 @@ function SubActionRow({
         {isSameTarget(handlers.editingTarget, target) ? (
           <InlineTitleEditor
             ariaLabel="编辑子行动项标题"
-            className="orf-subtask-title font-medium"
+            className="orf-subtask-title"
             onCancel={handlers.onCancelEdit}
             onDraftChange={temporary ? handlers.onTemporaryChildTitleChange : undefined}
             onSubmit={(title, context) => handlers.onSaveTitle(target, title, context)}
@@ -1546,7 +1546,7 @@ function SubActionRow({
           />
         ) : (
           <EditableTitlePreview
-            className={clsx("orf-subtask-title truncate font-medium", complete ? "orf-text-muted line-through" : status === "active" ? "orf-accent-text" : temporary ? "orf-text-secondary" : "orf-text-secondary")}
+            className={clsx("orf-subtask-title truncate", complete ? "orf-text-muted orf-is-complete" : status === "active" ? "orf-accent-text" : temporary ? "orf-text-secondary" : "orf-text-secondary")}
             editable={handlers.canEditTargetTitle(target)}
             selected={isSameTarget(handlers.editingTarget, target)}
             title={title}
@@ -1566,7 +1566,7 @@ function SubActionRow({
 
 function CompletionCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
   return (
-    <button type="button" aria-label={checked ? "标记为未完成" : "标记为已完成"} aria-pressed={checked} className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full" onClick={() => onChange(!checked)}>
+    <button type="button" aria-label={checked ? "标记为未完成" : "标记为已完成"} aria-pressed={checked} className="orf-completion-toggle" onClick={() => onChange(!checked)}>
       <CompletionCircleIcon checked={checked} />
     </button>
   );
@@ -1604,7 +1604,7 @@ function StatusChip({ tone, children }: { tone: "accepted" | "active" | "done" |
             : "orf-status-chip-neutral";
 
   return (
-    <span className={clsx("orf-status-chip inline-flex h-7 w-fit min-w-[62px] items-center justify-center whitespace-nowrap rounded-full px-2 text-xs font-bold leading-none", className)}>
+    <span className={clsx("orf-status-chip", className)}>
       <span className="orf-status-chip-dot" aria-hidden="true" />
       {children}
     </span>
@@ -1660,11 +1660,11 @@ function ProgressValue({ value }: { value: number }) {
   const bounded = Math.max(0, Math.min(100, Math.round(value)));
 
   return (
-    <div className="orf-progress-value orf-progress-value-neutral flex items-center gap-2">
-      <div className="orf-progress-track h-1.5 w-16 overflow-hidden rounded-full">
-        <div className="orf-progress-fill h-full rounded-full" style={{ width: `${bounded}%` }} />
+    <div className="orf-progress-value orf-progress-value-neutral">
+      <div className="orf-progress-track orf-progress-value-track">
+        <div className="orf-progress-fill orf-progress-value-fill" style={{ width: `${bounded}%` }} />
       </div>
-      <span className="orf-progress-value-label orf-text-primary w-9 text-right font-semibold">{bounded}%</span>
+      <span className="orf-progress-value-label orf-text-primary">{bounded}%</span>
     </div>
   );
 }
@@ -1951,7 +1951,7 @@ function TimeValue({ className, icon: Icon, subtle, title, value }: { className?
   return (
     <span
       aria-label={title ? title.replace(/\n/g, "；") : undefined}
-      className={clsx("orf-time-value inline-flex h-7 min-w-0 items-center gap-2 whitespace-nowrap text-sm font-medium", subtle ? "orf-text-muted" : "orf-text-secondary", className)}
+      className={clsx("orf-time-value min-w-0", subtle ? "orf-text-muted" : "orf-text-secondary", className)}
       tabIndex={title ? 0 : undefined}
       title={title ?? value}
     >
@@ -2053,7 +2053,7 @@ function AvatarStack({ people }: { people: AvatarStackPerson[] }) {
     };
   }, [popoverOpen]);
 
-  if (people.length === 0) return <span className="orf-avatar-stack orf-avatar-stack-empty orf-text-muted font-medium">未分配</span>;
+  if (people.length === 0) return <span className="orf-avatar-stack orf-avatar-stack-empty orf-text-muted">未分配</span>;
 
   return (
     <div className="orf-avatar-stack" title={people.map((person) => person.name).join("、")}>
@@ -2061,7 +2061,7 @@ function AvatarStack({ people }: { people: AvatarStackPerson[] }) {
         <UserAvatar
           key={`${person.userId ?? person.name}-${index}`}
           avatarUrl={person.avatarUrl ?? null}
-          className={clsx("orf-avatar-stack-item", index > 0 && "-ml-2")}
+          className={clsx("orf-avatar-stack-item", index > 0 && "orf-avatar-stack-item-overlap")}
           name={person.name}
           size="sm"
         />

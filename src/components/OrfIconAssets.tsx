@@ -7,11 +7,11 @@ export function ObjectiveFlagIcon({ complete = false }: { complete?: boolean }) 
   return (
     <span
       className={clsx(
-        "orf-objective-icon flex h-8 w-8 shrink-0 items-center justify-center",
+        "orf-objective-icon",
         complete ? "orf-objective-icon-complete" : "orf-objective-icon-open",
       )}
     >
-      <svg viewBox="0 0 28 28" aria-hidden="true" className="h-7 w-7">
+      <svg viewBox="0 0 28 28" aria-hidden="true" className="orf-objective-icon-svg">
         <path d="M9 20.5V7.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
         <path d="M10 8.5H20L16.6 12.3L20 16H10V8.5Z" fill="currentColor" />
       </svg>
@@ -31,7 +31,7 @@ export function MetricSquareIcon({
   return (
     <span
       className={clsx(
-        "orf-metric-icon flex h-7 w-7 shrink-0 items-center justify-center",
+        "orf-metric-icon",
         `orf-metric-icon-${tone}`,
         interactive && "orf-metric-icon-interactive",
         checked ? "orf-metric-icon-checked" : "orf-metric-icon-unchecked",
@@ -47,8 +47,8 @@ export function CompletionCircleIcon({ checked }: { checked: boolean }) {
   return (
     <span
       className={clsx(
-        "orf-completion-icon flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition",
-        checked ? "orf-completion-icon-checked text-white" : "orf-completion-icon-open text-transparent",
+        "orf-completion-icon",
+        checked ? "orf-completion-icon-checked" : "orf-completion-icon-open",
       )}
       aria-hidden="true"
     >

@@ -474,7 +474,7 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
       </div>
       <div className="feedback-issue-row-side" aria-label="反馈元数据">
         <div className="feedback-issue-assignee" title={`处理人：${item.assigneeName}`}>
-          <UserAvatar avatarUrl={item.assigneeAvatarUrl} className="h-6 w-6 text-[10px]" frame={false} name={item.assigneeName} />
+          <UserAvatar avatarUrl={item.assigneeAvatarUrl} className="feedback-avatar-24" frame={false} name={item.assigneeName} />
           <span>{item.assigneeName}</span>
         </div>
         <div className="feedback-issue-side-stat" title="项目">

@@ -253,7 +253,7 @@ export function BountyHallPage() {
   };
 
   return (
-    <div className="bounty-hall-page orf-workbench-surface grid gap-4">
+    <div className="bounty-hall-page orf-workbench-surface">
       <BountyOverview
         publicCount={hallItems.length}
         cycle={bountyCycleLabel(pageObjectives)}
@@ -262,7 +262,7 @@ export function BountyHallPage() {
         recruitmentCount={recruitmentItems.length}
       />
 
-      <section className="grid gap-4" aria-label="悬赏目标列表">
+      <section className="bounty-hall-stack" aria-label="悬赏目标列表">
         <div className="bounty-command-surface">
           <div className="bounty-toolbar-panel" data-mobile-open={mobileFiltersOpen ? "true" : undefined}>
             <BountyToolbar

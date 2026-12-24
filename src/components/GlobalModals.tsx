@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { clsx } from "clsx";
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import {
   isObjectiveAssignedChallenger,
@@ -14,25 +14,36 @@ function ModalFrame({ title, children, size = "md" }: { title: string; children:
   const { closeModal } = useOrf();
   const drag = useDraggableFloating<HTMLDivElement>({ resetKey: title });
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeModal();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [closeModal]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 py-6" onMouseDown={closeModal}>
+    <div className="orf-modal-backdrop" role="presentation" onMouseDown={closeModal}>
       <div
         ref={drag.ref}
         style={drag.style}
         aria-label={title}
         aria-modal="true"
         className={clsx(
-          "orf-card orf-draggable-floating flex max-h-[88vh] w-full flex-col overflow-hidden rounded-lg",
-          size === "lg" ? "max-w-2xl" : "max-w-xl",
+          "orf-card orf-draggable-floating orf-modal-dialog",
+          size === "lg" ? "orf-modal-dialog-lg" : "orf-modal-dialog-md",
         )}
         onMouseDown={(event) => event.stopPropagation()}
         role="dialog"
       >
-        <div className="orf-drag-handle flex items-center justify-between border-b orf-border px-6 py-4" {...drag.handleProps}>
-          <div className="orf-text-primary text-base font-semibold">{title}</div>
+        <div className="orf-drag-handle orf-modal-header" {...drag.handleProps}>
+          <div className="orf-text-primary orf-modal-title">{title}</div>
           <IconButton icon={X} label="关闭" onClick={closeModal} size="sm" />
         </div>
-        <div className="min-h-0 overflow-y-auto p-6">{children}</div>
+        <div className="orf-modal-body">{children}</div>
       </div>
     </div>
   );
@@ -77,7 +88,7 @@ function AssignChallengersModal({ mode, objectiveId }: { mode: "recruit" | "rein
   return (
     <ModalFrame title={modalTitle}>
       <form
-        className="grid gap-4"
+        className="orf-modal-form"
         onSubmit={async (event) => {
           event.preventDefault();
           if (selectedMemberUserIds.length === 0 || submitting) return;
@@ -90,24 +101,27 @@ function AssignChallengersModal({ mode, objectiveId }: { mode: "recruit" | "rein
           }
         }}
       >
-        <div className="orf-surface-muted rounded-lg border orf-border p-3 text-sm">
-          <div className="font-medium orf-text-primary">{objective.title}</div>
-          <div className="mt-1 orf-text-secondary">已接受：{objective.challengers.length > 0 ? objective.challengers.join("、") : "暂无"}</div>
-          <div className="mt-1 orf-text-secondary">待响应：{objective.assignedChallengers.length > 0 ? objective.assignedChallengers.join("、") : "暂无"}</div>
+        <div className="orf-surface-muted orf-modal-summary-box">
+          <div className="orf-modal-summary-title orf-text-primary">{objective.title}</div>
+          <div className="orf-modal-summary-line orf-text-secondary">已接受：{objective.challengers.length > 0 ? objective.challengers.join("、") : "暂无"}</div>
+          <div className="orf-modal-summary-line orf-text-secondary">待响应：{objective.assignedChallengers.length > 0 ? objective.assignedChallengers.join("、") : "暂无"}</div>
         </div>
-        <div className="grid gap-2">
+        <div className="orf-modal-candidate-list">
           {candidates.map((user) => (
-            <label key={user.id} className="flex items-center justify-between rounded-lg border orf-border px-3 py-2 text-sm">
+            <label key={user.id} className="orf-modal-candidate-row">
               <span>
-                <span className="font-medium orf-text-primary">{user.name}</span>
-                <span className="ml-2 orf-text-muted">{user.email}</span>
+                <span className="orf-modal-candidate-name orf-text-primary">{user.name}</span>
+                <span className="orf-modal-candidate-email orf-text-muted">{user.email}</span>
               </span>
               <input aria-label={`${modalTitle} ${user.name}`} checked={selectedMemberUserIds.includes(user.id)} onChange={() => toggleMember(user.id)} type="checkbox" />
             </label>
           ))}
-          {candidates.length === 0 && <div className="rounded-lg border orf-border px-3 py-6 text-center text-sm orf-text-secondary">{emptyLabel}</div>}
+          {candidates.length === 0 && <div className="orf-modal-empty orf-text-secondary">{emptyLabel}</div>}
         </div>
-        <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={closeModal}>取消</Button><Button disabled={selectedMemberUserIds.length === 0 || submitting} type="submit">{submitLabel}</Button></div>
+        <div className="orf-modal-actions">
+          <Button variant="secondary" type="button" onClick={closeModal}>取消</Button>
+          <Button disabled={selectedMemberUserIds.length === 0 || submitting} type="submit">{submitLabel}</Button>
+        </div>
       </form>
     </ModalFrame>
   );
@@ -126,7 +140,7 @@ function NewResultModal({ objectiveId, source = "managerDefined" }: { objectiveI
   return (
     <ModalFrame title={source === "memberProposed" ? "提出指标" : "新增指标"}>
       <form
-        className="grid gap-4"
+        className="orf-modal-form"
         onSubmit={async (event) => {
           event.preventDefault();
           if (hasBlankRequiredValues([selectedObjectiveId, title])) {
@@ -143,9 +157,18 @@ function NewResultModal({ objectiveId, source = "managerDefined" }: { objectiveI
           }
         }}
       >
-        <Field label="所属目标"><select className="orf-input px-3 py-2" required value={selectedObjectiveId} onChange={(event) => setSelectedObjectiveId(event.target.value)}>{state.objectives.map((objective) => <option key={objective.id} value={objective.id}>{objective.title}</option>)}</select></Field>
-        <Field label="指标标题"><input className="orf-input px-3 py-2" required value={title} onChange={(event) => setTitle(event.target.value)} /></Field>
-        <div className="flex justify-end gap-2"><Button variant="secondary" type="button" onClick={closeModal}>取消</Button><Button type="submit" disabled={submitting}>{source === "memberProposed" ? "提交指标" : "保存指标"}</Button></div>
+        <Field label="所属目标">
+          <select className="orf-input orf-modal-input" required value={selectedObjectiveId} onChange={(event) => setSelectedObjectiveId(event.target.value)}>
+            {state.objectives.map((objective) => <option key={objective.id} value={objective.id}>{objective.title}</option>)}
+          </select>
+        </Field>
+        <Field label="指标标题">
+          <input className="orf-input orf-modal-input" required value={title} onChange={(event) => setTitle(event.target.value)} />
+        </Field>
+        <div className="orf-modal-actions">
+          <Button variant="secondary" type="button" onClick={closeModal}>取消</Button>
+          <Button type="submit" disabled={submitting}>{source === "memberProposed" ? "提交指标" : "保存指标"}</Button>
+        </div>
       </form>
     </ModalFrame>
   );

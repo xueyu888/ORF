@@ -5,10 +5,10 @@ import { avatarStyleForName } from "../utils/avatar";
 import { initials } from "../utils/format";
 
 const sizeClasses = {
-  sm: "h-6 w-6 text-[10px]",
-  md: "h-8 w-8 text-xs",
-  lg: "h-10 w-10 text-sm",
-  xl: "h-16 w-16 text-lg",
+  sm: "orf-user-avatar-sm",
+  md: "orf-user-avatar-md",
+  lg: "orf-user-avatar-lg",
+  xl: "orf-user-avatar-xl",
 };
 
 export function UserAvatar({
@@ -37,8 +37,8 @@ export function UserAvatar({
     <div
       {...props}
       className={clsx(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-bold text-white",
-        frame && "border-2 border-white shadow-sm",
+        "orf-user-avatar",
+        frame && "orf-user-avatar-framed",
         sizeClasses[size],
         className,
       )}
@@ -47,7 +47,7 @@ export function UserAvatar({
     >
       {showImage ? (
         <img
-          className="h-full w-full object-cover"
+          className="orf-user-avatar-image"
           src={avatarUrl ?? undefined}
           alt=""
           draggable={false}

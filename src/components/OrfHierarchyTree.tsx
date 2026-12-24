@@ -70,8 +70,8 @@ export function HierarchyCell({
   className?: string;
 }) {
   return (
-    <div className={clsx("orf-row-main-cell relative flex min-w-0 items-center", className)} style={{ paddingLeft: `${contentLeftByDepth[depth]}px` }}>
-      <div className="relative z-30 flex w-full min-w-0 items-center gap-3">{children}</div>
+    <div className={clsx("orf-row-main-cell", className)} style={{ paddingLeft: `${contentLeftByDepth[depth]}px` }}>
+      <div className="orf-row-main-cell-inner">{children}</div>
     </div>
   );
 }
@@ -89,9 +89,9 @@ export function HierarchyRootCell({
 }) {
   // The root icon center is the first branch rail; child rows keep operation controls outside the title cell.
   return (
-    <div className={clsx("orf-row-main-cell relative flex min-w-0 items-center", className)}>
-      <div className="relative z-30 flex w-full min-w-0 items-center gap-3">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center" data-hierarchy-anchor={anchorId}>
+    <div className={clsx("orf-row-main-cell", className)}>
+      <div className="orf-row-main-cell-inner">
+        <span className="orf-hierarchy-root-anchor" data-hierarchy-anchor={anchorId}>
           {anchor}
         </span>
         {children}
@@ -161,7 +161,7 @@ export function HierarchyTreeOverlay({
   return (
     <svg
       aria-hidden="true"
-      className="orf-hierarchy-overlay pointer-events-none absolute left-0 top-0 z-20"
+      className="orf-hierarchy-overlay"
       data-hierarchy-tree-overlay="true"
       height={geometry.height}
       width={geometry.width}

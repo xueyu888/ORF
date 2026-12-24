@@ -1,4 +1,182 @@
 /* loot.css: owned styles only; global visual semantics come from design tokens. */
+
+.orf-loot-detail-box {
+  border: 1px solid var(--orf-border);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.orf-loot-history-kicker {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.orf-loot-history-meta {
+  margin-top: 4px;
+}
+
+.orf-loot-history-body {
+  margin-top: 8px;
+  white-space: pre-wrap;
+}
+
+.orf-loot-history-note {
+  margin-top: 8px;
+}
+
+.orf-loot-failed-reviews {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.orf-loot-failed-review-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.orf-loot-loading-copy {
+  font-size: 14px;
+}
+
+.orf-loot-card-stack {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.orf-loot-card-heading {
+  font-weight: 600;
+}
+
+.orf-loot-prewrap {
+  white-space: pre-wrap;
+}
+
+.orf-loot-trial-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orf-loot-inline-tag {
+  border: 1px solid var(--orf-border);
+  padding: 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.orf-loot-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.orf-loot-panel-subtitle {
+  font-size: 12px;
+}
+
+.orf-loot-textarea {
+  padding: 8px 12px;
+  font-size: 14px;
+}
+
+.orf-loot-textarea-sm {
+  min-height: 80px;
+}
+
+.orf-loot-textarea-md {
+  min-height: 96px;
+}
+
+.orf-loot-textarea-lg {
+  min-height: 112px;
+}
+
+.orf-loot-textarea-xl {
+  min-height: 128px;
+}
+
+.orf-loot-error {
+  font-size: 14px;
+}
+
+.orf-loot-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.orf-loot-form-stack {
+  display: grid;
+  gap: 20px;
+}
+
+.orf-loot-intro-copy {
+  font-size: 14px;
+}
+
+.orf-loot-mode-group {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--orf-border);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 14px;
+}
+
+.orf-loot-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.orf-loot-date-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.orf-loot-date-input {
+  width: 100%;
+}
+
+.orf-loot-peer-review-score-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.orf-loot-table th,
+.orf-loot-table td {
+  padding: 8px 12px;
+}
+
+.orf-loot-table th {
+  font-weight: 600;
+}
+
+.orf-loot-table-member {
+  font-weight: 500;
+}
+
+.orf-loot-single-summary-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (max-width: 640px) {
+  .orf-loot-date-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .orf-loot-page-grid {
   --orf-loot-border: var(--orf-material-content-hairline);
   --orf-loot-panel-bg: color-mix(in srgb, var(--orf-material-content-secondary) 72%, transparent);

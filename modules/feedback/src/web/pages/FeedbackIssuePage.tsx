@@ -472,7 +472,7 @@ export function FeedbackIssuePage() {
                   key={`${thread.id}:${message.id}`}
                   ref={(element) => registerFeedbackCommentElement(commentElementRefs)(message.id, element)}
                 >
-                  <UserAvatar avatarUrl={message.authorAvatarUrl} className="h-8 w-8 text-[11px] shadow-sm" frame={false} name={message.author} />
+                  <UserAvatar avatarUrl={message.authorAvatarUrl} className="feedback-avatar-32" frame={false} name={message.author} />
                   <div className="feedback-issue-comment-main">
                     <div className="feedback-issue-comment-header">
                       <strong>{message.author}</strong>
@@ -748,7 +748,7 @@ function OriginalFeedbackCard({
 
   return (
     <article className="feedback-issue-original-card">
-      <UserAvatar avatarUrl={author.avatarUrl} className="h-8 w-8 text-[11px] shadow-sm" frame={false} name={author.name} />
+      <UserAvatar avatarUrl={author.avatarUrl} className="feedback-avatar-32" frame={false} name={author.name} />
       <div className="feedback-issue-original-main">
         <div className="feedback-issue-comment-header">
           <strong>{author.name}</strong>
@@ -1008,7 +1008,7 @@ function IssueSidebar({
       <div className="feedback-issue-sidebar-block">
         <span>处理人</span>
         <div className="feedback-issue-sidebar-person">
-          <UserAvatar avatarUrl={assignee.avatarUrl} className="h-7 w-7 text-[10px]" frame={false} name={assignee.name} />
+          <UserAvatar avatarUrl={assignee.avatarUrl} className="feedback-avatar-28" frame={false} name={assignee.name} />
           <strong>{assignee.name}</strong>
         </div>
         <small className="feedback-issue-sidebar-empty">在下方跟进区改派</small>
@@ -1126,7 +1126,7 @@ function IssueSidebar({
             <UserAvatar
               key={participant.id ?? participant.name}
               avatarUrl={participant.avatarUrl}
-              className="h-7 w-7 text-[10px]"
+              className="feedback-avatar-28"
               frame={false}
               name={participant.name}
             />

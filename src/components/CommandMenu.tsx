@@ -142,24 +142,51 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
     );
   }, [currentUser, query, state, webModuleCommandItems]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose, open]);
+
   if (!open) {
     return null;
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 px-4 pt-[12vh]" onMouseDown={onClose}>
-      <div ref={drag.ref} style={drag.style} className="orf-card orf-draggable-floating w-full max-w-2xl overflow-hidden rounded-xl" onMouseDown={(event) => event.stopPropagation()}>
-        <div className="orf-drag-handle flex items-center gap-3 border-b orf-border px-4 py-3" {...drag.handleProps}>
-          <Search className="orf-text-muted h-4 w-4" />
-          <input value={query} onChange={(event) => setQuery(event.target.value)} autoFocus className="orf-text-primary flex-1 bg-transparent text-sm outline-none placeholder:text-[color:var(--orf-text-faint)]" placeholder="搜索页面、资源、目标、指标、任务、反馈" />
-          <button onClick={onClose} className="orf-text-muted orf-hover-text">
+    <div className="orf-command-menu-backdrop" role="presentation" onMouseDown={onClose}>
+      <div
+        ref={drag.ref}
+        style={drag.style}
+        role="dialog"
+        aria-modal="true"
+        aria-label="全局命令搜索"
+        className="orf-card orf-draggable-floating orf-command-menu-dialog"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <div className="orf-drag-handle orf-command-menu-header" {...drag.handleProps}>
+          <Search className="orf-text-muted h-4 w-4" aria-hidden="true" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            autoFocus
+            className="orf-text-primary orf-command-menu-input"
+            placeholder="搜索页面、资源、目标、指标、任务、反馈"
+          />
+          <button type="button" aria-label="关闭搜索" onClick={onClose} className="orf-text-muted orf-hover-text orf-command-menu-close">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-[420px] overflow-auto p-2">
+        <div className="orf-command-menu-list">
           {items.slice(0, 16).map((item) => (
             <button
               key={`${item.type}-${"path" in item ? item.path : item.action}-${item.label}`}
+              type="button"
               onClick={() => {
                 if ("action" in item) {
                   if (item.action === "createObjective") workbenchNavigation.open("/tasks?create=objective", { source: "command" });
@@ -168,13 +195,13 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
                 }
                 onClose();
               }}
-              className="orf-hover-muted flex w-full items-center justify-between rounded-md px-3 py-2 text-left"
+              className="orf-hover-muted orf-command-menu-item"
             >
-              <span className="orf-text-primary truncate text-sm">{item.label}</span>
-              <span className="orf-text-muted ml-4 orf-status-tag border orf-border px-2 py-0.5 text-xs">{commandTypeLabel[item.type]}</span>
+              <span className="orf-text-primary orf-command-menu-item-label truncate">{item.label}</span>
+              <span className="orf-text-muted orf-status-tag orf-command-menu-item-type">{commandTypeLabel[item.type]}</span>
             </button>
           ))}
-          {items.length === 0 && <div className="orf-text-muted px-3 py-8 text-center text-sm">没有匹配的页面、资源、目标、指标、任务或反馈。</div>}
+          {items.length === 0 && <div className="orf-text-muted orf-command-menu-empty">没有匹配的页面、资源、目标、指标、任务或反馈。</div>}
         </div>
       </div>
     </div>

@@ -61,13 +61,20 @@
   }
 }
 
+.bounty-hall-page {
+  display: grid;
+  gap: 16px;
+}
+
 .bounty-hall-page > *,
-.bounty-hall-page > .grid > * {
+.bounty-hall-page > .bounty-hall-stack > * {
   min-width: 0;
   max-width: 100%;
 }
 
-.bounty-hall-page > .grid {
+.bounty-hall-page > .bounty-hall-stack {
+  display: grid;
+  gap: 16px;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   max-width: 100%;

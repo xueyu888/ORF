@@ -69,7 +69,7 @@ export function ChallengeRowActions({
 
   return (
     <div
-      className="orf-block-actions pointer-events-none absolute top-1/2 flex -translate-x-full -translate-y-1/2 items-center gap-px p-0.5 transition"
+      className="orf-block-actions"
       data-challenge-row-actions="true"
       data-open={open ? "true" : undefined}
       data-visible={visible ? "true" : undefined}
@@ -77,11 +77,11 @@ export function ChallengeRowActions({
       style={{ left }}
     >
       {resolvedAddActions.length > 0 && addButtonLabel ? (
-        <div className="relative">
+        <div className="orf-block-action-slot">
           <button
             type="button"
             aria-label={addButtonLabel}
-            className="orf-block-action-button orf-text-muted orf-hover-text pointer-events-auto flex h-7 w-7 items-center justify-center rounded transition hover:bg-[var(--orf-bg-muted)]"
+            className="orf-block-action-button orf-text-muted orf-hover-text"
             onClick={() => {
               onActiveActionChange(actionId);
               if (shouldShowAddMenu) {
@@ -96,12 +96,12 @@ export function ChallengeRowActions({
             <Plus className="h-4 w-4" />
           </button>
           {addMenuOpen && (
-            <div className="orf-popover orf-block-menu pointer-events-auto absolute left-0 top-8 z-50 w-40 p-1" onPointerDown={(event) => event.stopPropagation()}>
+            <div className="orf-popover orf-block-menu" onPointerDown={(event) => event.stopPropagation()}>
               {resolvedAddActions.map((item) => (
                 <button
                   key={item.label}
                   type="button"
-                  className="orf-block-menu-item orf-text-secondary flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--orf-bg-muted)]"
+                  className="orf-block-menu-item orf-text-secondary"
                   onClick={() => {
                     item.onAdd();
                     onOpenActionChange(null);
@@ -115,12 +115,12 @@ export function ChallengeRowActions({
           )}
         </div>
       ) : null}
-      <div className="relative">
+      <div className="orf-block-action-slot">
         <button
           type="button"
           aria-label={dragItem ? "按住拖拽，点击打开块菜单" : "打开块菜单"}
           className={clsx(
-            "orf-block-action-button orf-text-faint orf-hover-text pointer-events-auto flex h-7 w-7 items-center justify-center rounded transition hover:bg-[var(--orf-bg-muted)]",
+            "orf-block-action-button orf-text-faint orf-hover-text",
             dragItem && "orf-block-drag-handle",
           )}
           draggable={Boolean(dragItem)}
@@ -140,7 +140,7 @@ export function ChallengeRowActions({
           <GripVertical className="h-4 w-4" />
         </button>
         {menuOpen && (
-          <div className="orf-popover orf-block-menu pointer-events-auto absolute left-0 top-8 z-50 w-40 p-1" onPointerDown={(event) => event.stopPropagation()}>
+          <div className="orf-popover orf-block-menu" onPointerDown={(event) => event.stopPropagation()}>
             {extraMenuItems?.map((item) => {
               const Icon = item.icon;
 
@@ -149,7 +149,7 @@ export function ChallengeRowActions({
                   key={item.id}
                   type="button"
                   className={clsx(
-                    "orf-block-menu-item flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--orf-bg-muted)]",
+                    "orf-block-menu-item",
                     item.tone === "danger" ? "orf-danger-text" : "orf-text-secondary",
                   )}
                   onClick={() => {
@@ -170,7 +170,7 @@ export function ChallengeRowActions({
                   key={item.action}
                   type="button"
                   className={clsx(
-                    "orf-block-menu-item flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--orf-bg-muted)]",
+                    "orf-block-menu-item",
                     item.action === "delete" ? "orf-danger-text" : "orf-text-secondary",
                   )}
                   onClick={() => {
@@ -220,7 +220,7 @@ export function DisclosureAction({
     <button
       type="button"
       aria-label={label}
-      className={clsx("orf-disclosure-action orf-text-secondary z-[70] flex h-6 w-6 shrink-0 items-center justify-center rounded transition hover:bg-[var(--orf-bg-card)]", className)}
+      className={clsx("orf-disclosure-action orf-text-secondary", className)}
       data-challenge-disclosure-action="true"
       data-visible={visible ? "true" : undefined}
       onClick={() => {

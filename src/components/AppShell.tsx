@@ -368,7 +368,7 @@ function AppShellFrame() {
   return (
     <ChatFloatingImagePreviewProvider>
         <div
-          className="orf-app-shell flex min-h-screen"
+          className="orf-app-shell"
           data-bounty-hall={isBountyHall ? "true" : "false"}
           data-chat-page={isChatPage ? "true" : "false"}
           data-feedback-page={isFeedbackPage ? "true" : "false"}
@@ -400,9 +400,9 @@ function AppShellFrame() {
             title="拖动调整全局侧边栏宽度"
             {...shellSidebarResize.handleProps}
           />
-          <div className="orf-shell-body min-w-0 flex-1">
+          <div className="orf-shell-body">
             <header
-              className="orf-topbar orf-shell-x-padding sticky top-0 z-30 flex items-center gap-2"
+              className="orf-topbar orf-shell-x-padding"
               data-topbar-skin={topbarSelection ? "true" : "false"}
             >
               <VisualBackgroundSlot
@@ -414,7 +414,7 @@ function AppShellFrame() {
               />
               <VisualMaterialLayer className="orf-topbar-material" material={topbarMaterial} role="topbar" />
               <WorkbenchNavigationControls />
-              <div className="orf-topbar-title orf-text-primary min-w-[160px] font-semibold tracking-tight" role="heading" aria-level={1}>
+              <div className="orf-topbar-title orf-text-primary" role="heading" aria-level={1}>
                 {isBountyHall && (
                   <span className="orf-topbar-title-icon" aria-hidden="true">
                     <Shield className="h-4 w-4" />
@@ -438,11 +438,11 @@ function AppShellFrame() {
                   </span>
                 </button>
               )}
-              <div className="relative min-w-[180px] max-w-xl flex-1">
-                <Search className="orf-text-muted pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2" />
+              <div className="orf-topbar-search">
+                <Search className="orf-topbar-search-icon orf-text-muted h-3.5 w-3.5" aria-hidden="true" />
                 <button
                   onClick={() => setCommandOpen(true)}
-                  className="orf-search-trigger h-8 w-full pl-8 pr-3 text-left text-xs transition"
+                  className="orf-search-trigger"
                   aria-label="搜索页面、资源、目标、指标、任务、反馈"
                 >
                   <span className="orf-search-trigger-label">搜索页面、资源、目标、指标、任务、反馈</span>
@@ -459,7 +459,7 @@ function AppShellFrame() {
                   新建反馈
                 </Button>
               )}
-              <div className="orf-topbar-actions ml-auto flex shrink-0 items-center gap-1.5">
+              <div className="orf-topbar-actions">
                 {canCreateObjective && (
                   <Button
                     className="orf-topbar-action-button orf-topbar-objective-action"

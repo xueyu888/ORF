@@ -1,5 +1,219 @@
 /* challenge.css: owned styles only; global visual semantics come from design tokens. */
 
+.orf-challenge-workbench {
+  display: grid;
+  gap: 16px;
+}
+
+.orf-project-list {
+  display: grid;
+  gap: 20px;
+}
+
+.orf-project-body {
+  display: grid;
+  gap: 12px;
+}
+
+.orf-challenge-empty {
+  text-align: center;
+  font-size: 14px;
+}
+
+.orf-objective-panel,
+.orf-result-row-frame,
+.orf-task-row-frame {
+  position: relative;
+}
+
+.orf-challenge-row {
+  position: relative;
+  display: grid;
+  align-items: center;
+  padding-inline: 20px;
+}
+
+.orf-row-disclosure-anchor {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.orf-objective-title {
+  font-weight: 700;
+}
+
+.orf-result-title {
+  font-weight: 600;
+}
+
+.orf-task-title,
+.orf-subtask-title {
+  font-weight: 500;
+}
+
+.orf-admin-strip-strong {
+  font-weight: 600;
+}
+
+.orf-objective-actions-list {
+  padding-bottom: 8px;
+}
+
+.orf-hierarchy-anchor-slot {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.orf-completion-toggle {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+}
+
+.orf-status-chip {
+  display: inline-flex;
+  height: 28px;
+  width: fit-content;
+  min-width: 62px;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding-inline: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.orf-progress-value {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-progress-value-track {
+  width: 64px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.orf-progress-value-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.orf-progress-value-label {
+  width: 36px;
+  text-align: right;
+  font-weight: 600;
+}
+
+.orf-time-value {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.orf-avatar-stack-empty {
+  font-weight: 500;
+}
+
+.orf-avatar-stack-item-overlap {
+  margin-left: -8px;
+}
+
+.orf-block-actions {
+  position: absolute;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  pointer-events: none;
+  transform: translate(-100%, -50%);
+  transition: opacity 140ms ease;
+}
+
+.orf-block-action-slot {
+  position: relative;
+}
+
+.orf-block-action-button {
+  display: flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  pointer-events: auto;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.orf-block-action-button:hover {
+  background: var(--orf-bg-muted);
+}
+
+.orf-block-menu {
+  position: absolute;
+  top: 32px;
+  left: 0;
+  z-index: 50;
+  width: 160px;
+  padding: 4px;
+  pointer-events: auto;
+}
+
+.orf-block-menu-item {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  padding-inline: 8px;
+  text-align: left;
+  font-size: 14px;
+  transition: background 140ms ease;
+}
+
+.orf-block-menu-item:hover {
+  background: var(--orf-bg-muted);
+}
+
+.orf-disclosure-action {
+  z-index: var(--orf-layer-navigation);
+  display: flex;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  transition:
+    background 140ms ease,
+    opacity 140ms ease;
+}
+
+.orf-disclosure-action:hover {
+  background: var(--orf-bg-card);
+}
+
 .orf-scope-tab {
   border-radius: var(--orf-radius-control);
 }
@@ -2000,12 +2214,12 @@
   gap: 8px;
 }
 
-.orf-challenge-workbench .orf-dashboard-metric .text-3xl {
+.orf-challenge-workbench .orf-dashboard-metric .orf-dashboard-metric-value {
   font-size: 21px;
   font-weight: 700;
 }
 
-.orf-challenge-workbench .orf-dashboard-metric .text-xs {
+.orf-challenge-workbench .orf-dashboard-metric .orf-dashboard-metric-label {
   margin-top: 0;
   font-size: 12px;
   font-weight: 500;
@@ -2225,7 +2439,7 @@
     height: 15px;
   }
 
-.orf-challenge-workbench .orf-dashboard-metric .text-3xl {
+.orf-challenge-workbench .orf-dashboard-metric .orf-dashboard-metric-value {
     font-size: 18px;
   }
 
@@ -2235,7 +2449,7 @@
     gap: 1px;
   }
 
-.orf-challenge-workbench .orf-dashboard-metric .text-xs {
+.orf-challenge-workbench .orf-dashboard-metric .orf-dashboard-metric-label {
     overflow: hidden;
     font-size: 10px;
     text-overflow: ellipsis;
@@ -2702,7 +2916,7 @@
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 45%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_tasks_background"] .fixed.inset-0:has(> [role="dialog"].orf-card) {
+.orf-app-shell[data-page-scene="page_tasks_background"] .orf-modal-backdrop:has(> [role="dialog"].orf-card) {
   background: rgba(4, 15, 25, 0.55);
 }
 

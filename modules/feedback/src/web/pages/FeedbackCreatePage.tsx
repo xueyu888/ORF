@@ -327,7 +327,7 @@ export function FeedbackCreatePage() {
 
           <article className="feedback-create-editor-card">
             <div className="feedback-create-editor-header">
-              <UserAvatar avatarUrl={currentUser?.avatarUrl} className="h-7 w-7 text-[11px]" frame={false} name={currentUser?.name ?? "User"} />
+              <UserAvatar avatarUrl={currentUser?.avatarUrl} className="feedback-avatar-28" frame={false} name={currentUser?.name ?? "User"} />
               <strong>{currentUser?.name ?? "User"}</strong>
               {attachmentMaxBytes !== null && (
                 <span className="feedback-create-attachment-limit">

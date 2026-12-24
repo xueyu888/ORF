@@ -2,6 +2,7 @@ import { Loader2, type LucideIcon } from "lucide-react";
 import { clsx } from "clsx";
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
 import type { Priority, TaskStatus, WorkStatus } from "../types/orf";
+import { EmptyState as PrimitiveEmptyState } from "./primitives/EmptyState";
 import { UserAvatar } from "./UserAvatar";
 import { statusLabel } from "../utils/labels";
 
@@ -98,7 +99,7 @@ export function IconButton({
 
 export function StatusBadge({ status }: { status: WorkStatus | TaskStatus | Priority }) {
   return (
-    <span className={clsx("orf-status-tag inline-flex h-7 min-w-[66px] items-center justify-center px-3 text-xs font-semibold leading-none", statusClasses[status])}>
+    <span className={clsx("orf-status-tag orf-status-badge", statusClasses[status])}>
       {statusLabel(status)}
     </span>
   );
@@ -106,13 +107,13 @@ export function StatusBadge({ status }: { status: WorkStatus | TaskStatus | Prio
 
 export function ConfidenceBadge({ value }: { value: number }) {
   const color = value >= 75 ? "orf-badge-success" : value >= 60 ? "orf-badge-warning" : "orf-badge-danger";
-  return <span className={clsx("orf-status-tag inline-flex h-7 min-w-[66px] items-center justify-center px-3 text-xs font-semibold leading-none", color)}>信心 {value}%</span>;
+  return <span className={clsx("orf-status-tag orf-status-badge", color)}>信心 {value}%</span>;
 }
 
 export function ProgressBar({ value, className }: { value: number; className?: string }) {
   return (
-    <div className={clsx("orf-progress-track orf-status-tag h-2 overflow-hidden", className)}>
-      <div className="orf-progress-fill orf-status-tag h-full" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
+    <div className={clsx("orf-progress-track orf-progress-bar orf-status-tag", className)}>
+      <div className="orf-progress-fill orf-progress-bar-fill orf-status-tag" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
     </div>
   );
 }
@@ -123,7 +124,7 @@ export function Avatar({ avatarUrl, name, size = "md" }: { avatarUrl?: string | 
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="orf-text-secondary grid gap-1.5 text-xs font-medium">
+    <label className="orf-field orf-text-secondary">
       {label}
       {children}
     </label>
@@ -131,14 +132,9 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 export function EmptyState({ title, description }: { title: string; description: string }) {
-  return (
-    <Card className="flex min-h-40 flex-col items-center justify-center orf-card-padding text-center">
-      <div className="orf-text-primary text-sm font-semibold">{title}</div>
-      <div className="orf-text-secondary mt-2 max-w-md text-sm">{description}</div>
-    </Card>
-  );
+  return <PrimitiveEmptyState title={title} description={description} />;
 }
 
 export function SkeletonBlock({ className }: { className?: string }) {
-  return <div className={clsx("orf-control orf-surface-muted animate-pulse", className)} />;
+  return <div className={clsx("orf-control orf-surface-muted orf-skeleton-block animate-pulse", className)} />;
 }

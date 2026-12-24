@@ -107,7 +107,7 @@ function ResultDetailsSummary({ result }: { result: Result }) {
   if (!detail) return null;
 
   return (
-    <div className="rounded-md border orf-border orf-surface-muted p-3 text-xs whitespace-pre-wrap leading-5 orf-text-secondary">
+    <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
       {detail}
     </div>
   );
@@ -146,25 +146,25 @@ function InactiveLootActionPanel({
 
         {latestLoot && (
           <div className="orf-loot-inactive-history">
-            <div className="text-xs font-semibold orf-text-muted">最近正式提交</div>
-            <div className="mt-1 orf-text-primary">{latestLoot.submittedBy} · {formatSummaryTime(latestLoot.submittedAt)}</div>
-            <div className="mt-2 whitespace-pre-wrap orf-text-secondary">{latestLoot.body}</div>
+            <div className="orf-loot-history-kicker orf-text-muted">最近正式提交</div>
+            <div className="orf-loot-history-meta orf-text-primary">{latestLoot.submittedBy} · {formatSummaryTime(latestLoot.submittedAt)}</div>
+            <div className="orf-loot-history-body orf-text-secondary">{latestLoot.body}</div>
           </div>
         )}
 
         {latestAcceptanceReview && (
           <div className="orf-loot-inactive-history">
-            <div className="text-xs font-semibold orf-text-muted">最近验收结果</div>
-            <div className="mt-1 orf-text-primary">
+            <div className="orf-loot-history-kicker orf-text-muted">最近验收结果</div>
+            <div className="orf-loot-history-meta orf-text-primary">
               {objectiveAcceptanceReviewLabel(latestAcceptanceReview.acceptedResult)} · {formatSummaryTime(latestAcceptanceReview.reviewedAt)}
             </div>
             {latestAcceptanceReview.reason && (
-              <div className="mt-2 whitespace-pre-wrap orf-text-secondary">{latestAcceptanceReview.reason}</div>
+              <div className="orf-loot-history-body orf-text-secondary">{latestAcceptanceReview.reason}</div>
             )}
             {failedReviews.length > 0 && (
-              <div className="mt-3 grid gap-2">
+              <div className="orf-loot-failed-reviews">
                 {failedReviews.map((review) => (
-                  <div key={review.resultId} className="flex flex-wrap items-center gap-2 text-xs">
+                  <div key={review.resultId} className="orf-loot-failed-review-row">
                     <span className={resultReviewBadgeClass(review.acceptedResult)}>
                       {resultReviewLabel(review.acceptedResult)}
                     </span>
@@ -180,11 +180,11 @@ function InactiveLootActionPanel({
 
         {currentSettlementEvent && (
           <div className="orf-loot-inactive-history">
-            <div className="text-xs font-semibold orf-text-muted">已完成结算事件</div>
-            <div className="mt-1 orf-text-primary">
+            <div className="orf-loot-history-kicker orf-text-muted">已完成结算事件</div>
+            <div className="orf-loot-history-meta orf-text-primary">
               {settlementEventLabel(currentSettlementEvent.kind)} · {formatSummaryTime(currentSettlementEvent.createdAt)}
             </div>
-            <div className="mt-2 orf-text-secondary">
+            <div className="orf-loot-history-note orf-text-secondary">
               本次写入 {currentSettlementEvent.settlementPoints} 分；目标累计已结算分会进入统计页。
             </div>
           </div>
@@ -805,7 +805,7 @@ export function LootSubmitPage() {
       <Navigate to="/tasks" replace />
     ) : (
       <PageScaffold title="加载中" subtitle="正在加载目标数据。">
-        <Card className="orf-card-padding text-sm orf-text-secondary">
+        <Card className="orf-card-padding orf-loot-loading-copy orf-text-secondary">
           正在加载。
         </Card>
       </PageScaffold>
@@ -1165,9 +1165,9 @@ export function LootSubmitPage() {
 
         {latestLoot && !canReview && !canSettle && !canPeerReview && (
           <Card className="orf-card-padding">
-            <div className="grid gap-3 text-sm">
-              <div className="font-semibold orf-text-primary">最近提交</div>
-              <div className="orf-text-secondary whitespace-pre-wrap">
+            <div className="orf-loot-card-stack">
+              <div className="orf-loot-card-heading orf-text-primary">最近提交</div>
+              <div className="orf-loot-prewrap orf-text-secondary">
                 {latestLoot.body}
               </div>
               <SubmittedMetricClaimsList
@@ -1175,7 +1175,7 @@ export function LootSubmitPage() {
                 results={results}
               />
               {latestLoot.selfTestReportBody && (
-                <div className="rounded-md border orf-border p-3 text-xs orf-text-secondary whitespace-pre-wrap">
+                <div className="orf-loot-detail-box orf-text-secondary">
                   {latestLoot.selfTestReportBody}
                 </div>
               )}
@@ -1185,14 +1185,14 @@ export function LootSubmitPage() {
 
         {latestTrialReview && (
           <Card className="orf-card-padding">
-            <div className="grid gap-3 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-semibold orf-text-primary">试验收</div>
-                <span className="orf-status-tag border orf-border orf-surface-muted px-2 py-0.5 text-xs font-semibold orf-text-secondary">
+            <div className="orf-loot-card-stack">
+              <div className="orf-loot-trial-header">
+                <div className="orf-loot-card-heading orf-text-primary">试验收</div>
+                <span className="orf-status-tag orf-surface-muted orf-loot-inline-tag orf-text-secondary">
                   {objectiveTrialReviewStatusLabel(latestTrialReview.status)}
                 </span>
               </div>
-              <div className="orf-text-secondary whitespace-pre-wrap">
+              <div className="orf-loot-prewrap orf-text-secondary">
                 {latestTrialReview.body}
               </div>
               <SubmittedMetricClaimsList
@@ -1200,12 +1200,12 @@ export function LootSubmitPage() {
                 results={results}
               />
               {latestTrialReview.selfTestReportBody && (
-                <div className="rounded-md border orf-border p-3 text-xs orf-text-secondary whitespace-pre-wrap">
+                <div className="orf-loot-detail-box orf-text-secondary">
                   {latestTrialReview.selfTestReportBody}
                 </div>
               )}
               {latestTrialReview.commanderFeedback && (
-                <div className="rounded-md border orf-border orf-surface-muted p-3 text-xs orf-text-secondary whitespace-pre-wrap">
+                <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
                   {latestTrialReview.commanderFeedback}
                 </div>
               )}
@@ -1230,10 +1230,10 @@ export function LootSubmitPage() {
               <div className="orf-loot-section">
                 <div className="orf-loot-section-heading">
                   <div>
-                    <div className="text-sm font-semibold orf-text-primary">
+                    <div className="orf-loot-panel-title orf-text-primary">
                       指标验收
                     </div>
-                    <div className="text-xs orf-text-secondary">
+                    <div className="orf-loot-panel-subtitle orf-text-secondary">
                       按挑战者提交的证据确认每个指标结论。
                     </div>
                   </div>
@@ -1252,7 +1252,7 @@ export function LootSubmitPage() {
                 />
               </div>
               <div className="orf-loot-panel orf-loot-result-summary">
-                <div className="font-semibold orf-text-primary">
+                <div className="orf-loot-card-heading orf-text-primary">
                   {objectiveReviewPresentation.title}
                 </div>
                 <div className="orf-text-secondary">
@@ -1261,14 +1261,14 @@ export function LootSubmitPage() {
               </div>
               <Field label="验收说明">
                 <textarea
-                  className="orf-input min-h-24 px-3 py-2 text-sm"
+                  className="orf-input orf-loot-textarea orf-loot-textarea-md"
                   placeholder={objectiveReviewPresentation.reasonPlaceholder}
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
                 />
               </Field>
-              {error && <div className="text-sm orf-danger-text">{error}</div>}
-              <div className="flex justify-end gap-2">
+              {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
+              <div className="orf-loot-form-actions">
                 <Button
                   type="button"
                   variant="secondary"
@@ -1296,11 +1296,11 @@ export function LootSubmitPage() {
                   {settlementTitle}
                 </div>
                 <div className="orf-loot-panel">
-                  <div className="text-sm font-semibold">成果归属区间</div>
-                  <p className="text-xs orf-text-secondary">包含首尾两天；决定积分统计归属，与实际验收和结算时间无关。请确认建议日期。</p>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label>开始日期<input className="orf-input w-full" aria-label="成果归属开始日期" type="date" required value={achievementPeriod.start} onChange={e => setAchievementPeriod(p => ({...p, start:e.target.value}))} /></label>
-                    <label>结束日期<input className="orf-input w-full" aria-label="成果归属结束日期" type="date" required min={achievementPeriod.start} value={achievementPeriod.end} onChange={e => setAchievementPeriod(p => ({...p, end:e.target.value}))} /></label>
+                  <div className="orf-loot-panel-title">成果归属区间</div>
+                  <p className="orf-loot-panel-subtitle orf-text-secondary">包含首尾两天；决定积分统计归属，与实际验收和结算时间无关。请确认建议日期。</p>
+                  <div className="orf-loot-date-grid">
+                    <label>开始日期<input className="orf-input orf-loot-date-input" aria-label="成果归属开始日期" type="date" required value={achievementPeriod.start} onChange={e => setAchievementPeriod(p => ({...p, start:e.target.value}))} /></label>
+                    <label>结束日期<input className="orf-input orf-loot-date-input" aria-label="成果归属结束日期" type="date" required min={achievementPeriod.start} value={achievementPeriod.end} onChange={e => setAchievementPeriod(p => ({...p, end:e.target.value}))} /></label>
                   </div>
                 </div>
                 {usesLocalContributionSettlement ? (
@@ -1333,10 +1333,10 @@ export function LootSubmitPage() {
                   <div className="orf-loot-panel orf-loot-settlement-panel">
                     <div className="orf-loot-panel-heading">
                       <div>
-                        <div className="text-sm font-semibold orf-text-primary">
+                        <div className="orf-loot-panel-title orf-text-primary">
                           {settlementRatioTitle}
                         </div>
-                        <div className="text-xs orf-text-secondary">
+                        <div className="orf-loot-panel-subtitle orf-text-secondary">
                           {settlementRatioDescription}
                         </div>
                       </div>
@@ -1382,7 +1382,7 @@ export function LootSubmitPage() {
                     />
                     <Field label="结算比例说明（可选）">
                       <textarea
-                        className="orf-input min-h-20 px-3 py-2 text-sm"
+                        className="orf-input orf-loot-textarea orf-loot-textarea-sm"
                         value={resolutionReason}
                         onChange={(event) => {
                           setResolutionReason(event.target.value);
@@ -1393,8 +1393,8 @@ export function LootSubmitPage() {
                   </div>
                 )}
               </div>
-              {error && <div className="text-sm orf-danger-text">{error}</div>}
-              <div className="flex justify-end gap-2">
+              {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
+              <div className="orf-loot-form-actions">
                 <Button
                   type="button"
                   variant="secondary"
@@ -1411,7 +1411,7 @@ export function LootSubmitPage() {
         ) : canReviewTrial && latestTrialReview ? (
           <Card className="orf-card-padding">
             <form
-              className="grid gap-5"
+              className="orf-loot-form-stack"
               onSubmit={(event) => {
                 event.preventDefault();
                 void respondTrialReview();
@@ -1429,7 +1429,7 @@ export function LootSubmitPage() {
               </Field>
               <Field label="反馈说明">
                 <textarea
-                  className="orf-input min-h-24 px-3 py-2 text-sm"
+                  className="orf-input orf-loot-textarea orf-loot-textarea-md"
                   value={trialFeedback}
                   onChange={(event) => {
                     setTrialFeedback(event.target.value);
@@ -1437,8 +1437,8 @@ export function LootSubmitPage() {
                   }}
                 />
               </Field>
-              {error && <div className="text-sm orf-danger-text">{error}</div>}
-              <div className="flex justify-end gap-2">
+              {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
+              <div className="orf-loot-form-actions">
                 <Button
                   type="button"
                   variant="secondary"
@@ -1458,17 +1458,17 @@ export function LootSubmitPage() {
         ) : canPeerReview ? (
           <Card className="orf-card-padding">
             <form
-              className="grid gap-5"
+              className="orf-loot-form-stack"
               onSubmit={(event) => {
                 event.preventDefault();
                 void submitPeerReview();
               }}
             >
-              <div className="text-sm orf-text-secondary">
+              <div className="orf-loot-intro-copy orf-text-secondary">
                 评价当前目标挑战者的贡献比例，草稿和提交都会通过 ORF 代理保存到匿名互评服务；再次提交会作为最新评价参与汇总。
               </div>
-              <div className="grid gap-2 rounded-md border orf-border p-3 text-sm">
-                <label className="flex items-start gap-2 orf-text-primary">
+              <div className="orf-loot-mode-group">
+                <label className="orf-loot-mode-option orf-text-primary">
                   <input
                     type="radio"
                     disabled={!canEditContributionReviewForm}
@@ -1483,7 +1483,7 @@ export function LootSubmitPage() {
                     我了解本次贡献情况，提交贡献百分比
                   </span>
                 </label>
-                <label className="flex items-start gap-2 orf-text-primary">
+                <label className="orf-loot-mode-option orf-text-primary">
                   <input
                     type="radio"
                     disabled={!canEditContributionReviewForm}
@@ -1513,7 +1513,7 @@ export function LootSubmitPage() {
               )}
               {!canEditContributionReviewForm ? null : peerReviewMode === "score" ? (
                 <>
-                  <div className="rounded-md border orf-border orf-surface-muted p-3 text-xs orf-text-secondary">
+                  <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
                     按指标填写每位目标挑战者的整数贡献百分比；每一行合计必须为
                     100%。目标级汇总由匿名互评服务按服务端指标权重统一计算。
                   </div>
@@ -1526,7 +1526,7 @@ export function LootSubmitPage() {
               ) : (
                 <Field label="弃权说明">
                   <textarea
-                    className="orf-input min-h-28 px-3 py-2 text-sm"
+                    className="orf-input orf-loot-textarea orf-loot-textarea-lg"
                     placeholder="简述你大概做了什么，以及为什么无法判断其他人的贡献比例"
                     value={abstentionReason}
                     onChange={(event) => {
@@ -1537,8 +1537,8 @@ export function LootSubmitPage() {
                   />
                 </Field>
               )}
-              {error && <div className="text-sm orf-danger-text">{error}</div>}
-              <div className="flex justify-end gap-2">
+              {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
+              <div className="orf-loot-form-actions">
                 <Button
                   type="button"
                   variant="secondary"
@@ -1558,7 +1558,7 @@ export function LootSubmitPage() {
         ) : canSubmit ? (
           <Card className="orf-card-padding">
             <form
-              className="grid gap-5"
+              className="orf-loot-form-stack"
               onSubmit={(event) => {
                 event.preventDefault();
                 void submit();
@@ -1566,7 +1566,7 @@ export function LootSubmitPage() {
             >
               <Field label="完成说明">
                 <textarea
-                  className="orf-input min-h-32 px-3 py-2 text-sm"
+                  className="orf-input orf-loot-textarea orf-loot-textarea-xl"
                   value={body}
                   onChange={(event) => {
                     setBody(event.target.value);
@@ -1601,7 +1601,7 @@ export function LootSubmitPage() {
               />
               <Field label="自测报告">
                 <textarea
-                  className="orf-input min-h-24 px-3 py-2 text-sm"
+                  className="orf-input orf-loot-textarea orf-loot-textarea-md"
                   placeholder="记录自测覆盖、复核结论或风险说明"
                   value={selfTestReportBody}
                   onChange={(event) =>
@@ -1609,8 +1609,8 @@ export function LootSubmitPage() {
                   }
                 />
               </Field>
-              {error && <div className="text-sm orf-danger-text">{error}</div>}
-              <div className="flex justify-end gap-2">
+              {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
+              <div className="orf-loot-form-actions">
                 <Button
                   type="button"
                   variant="secondary"
@@ -1668,7 +1668,7 @@ function MetricClaimChecklist({
 
   if (results.length === 0) {
     return (
-      <div className="rounded-md border orf-border p-3 text-xs orf-text-secondary">
+      <div className="orf-loot-detail-box orf-text-secondary">
         这个目标没有可验收的指标。
       </div>
     );
@@ -1678,10 +1678,10 @@ function MetricClaimChecklist({
     <div className="orf-loot-metric-checklist">
       <div className="orf-loot-metric-checklist-header">
         <div>
-          <div className="text-sm font-semibold orf-text-primary">
+          <div className="orf-loot-panel-title orf-text-primary">
             指标完成清单
           </div>
-          <div className="text-xs orf-text-secondary">
+          <div className="orf-loot-panel-subtitle orf-text-secondary">
             {summary.falsified > 0
               ? `已勾选完成 ${summary.completed} 项，证伪 ${summary.falsified} 项`
               : `已勾选完成 ${summary.completed} / ${summary.total}`}
@@ -1756,7 +1756,7 @@ function MetricClaimChecklist({
                     {isFalsified ? "证伪证据" : "完成证据"}
                   </span>
                   <textarea
-                    className="orf-input min-h-20 px-3 py-2 text-sm"
+                    className="orf-input orf-loot-textarea orf-loot-textarea-sm"
                     placeholder="证据、数据或链接"
                     value={draft.evidenceText}
                     onChange={(event) =>
@@ -1821,10 +1821,10 @@ function LootSubmissionReviewPanel({
     <div className="orf-loot-panel orf-loot-submission-review">
       <div className="orf-loot-panel-heading">
         <div>
-          <div className="text-sm font-semibold orf-text-primary">
+          <div className="orf-loot-panel-title orf-text-primary">
             提交内容
           </div>
-          <div className="text-xs orf-text-secondary">
+          <div className="orf-loot-panel-subtitle orf-text-secondary">
             {loot.submittedBy} · {formatSummaryTime(loot.submittedAt)}
           </div>
         </div>
@@ -1901,7 +1901,7 @@ function ResultReviewTable({
 }) {
   if (results.length === 0) {
     return (
-      <div className="rounded-md border orf-border p-3 text-xs orf-text-secondary">
+      <div className="orf-loot-detail-box orf-text-secondary">
         这个目标没有可验收的指标。
       </div>
     );
@@ -1916,9 +1916,9 @@ function ResultReviewTable({
       <table className="orf-loot-table orf-loot-result-review-table">
         <thead className="orf-surface-muted orf-text-secondary">
           <tr>
-            <th className="px-3 py-2 font-semibold">指标</th>
-            <th className="px-3 py-2 font-semibold">完成声明与证据</th>
-            <th className="px-3 py-2 font-semibold">结论</th>
+            <th>指标</th>
+            <th>完成声明与证据</th>
+            <th>结论</th>
           </tr>
         </thead>
         <tbody>
@@ -1929,13 +1929,13 @@ function ResultReviewTable({
             const detail = resultDetailText(result);
             return (
               <tr key={result.id}>
-                <td className="px-3 py-2">
+                <td>
                   <div className="orf-loot-result-title">{result.title}</div>
                   {detail && (
                     <div className="orf-loot-result-detail">{detail}</div>
                   )}
                 </td>
-                <td className="px-3 py-2">
+                <td>
                   <div className="orf-loot-claim-cell">
                     <span className={lootClaimBadgeClass(claim?.claim)}>
                       {claim ? lootClaimLabel(claim.claim) : "未完成"}
@@ -1951,7 +1951,7 @@ function ResultReviewTable({
                     )}
                   </div>
                 </td>
-                <td className="px-3 py-2">
+                <td>
                   <SelectMenu
                     ariaLabel={`${result.title} 验收结论`}
                     className="orf-loot-select orf-loot-table-select"
@@ -1984,7 +1984,7 @@ function LocalSettlementSummaryView({
   return (
     <div className="orf-loot-panel orf-loot-peer-review">
       <div className="orf-loot-peer-review-heading">
-        <div className="font-semibold orf-text-primary">匿名互评明细</div>
+        <div className="orf-loot-card-heading orf-text-primary">匿名互评明细</div>
         {summary && (
           <span className="orf-loot-peer-review-summary-status orf-status-tag">
             {summaryStatusLabel(summary.status)}
@@ -2109,10 +2109,10 @@ function ContributionReviewMatrixTable({
     <div className="orf-loot-panel orf-loot-peer-review-matrix">
       <div className="orf-loot-panel-heading">
         <div>
-          <div className="text-sm font-semibold orf-text-primary">
+          <div className="orf-loot-panel-title orf-text-primary">
             目标贡献分配
           </div>
-          <div className="text-xs orf-text-secondary">
+          <div className="orf-loot-panel-subtitle orf-text-secondary">
             直接按目标整体填写每位挑战者的贡献比例；合计必须为 100%。
           </div>
         </div>
@@ -2130,23 +2130,20 @@ function ContributionReviewMatrixTable({
         <table className="orf-loot-table orf-loot-peer-review-table">
           <thead className="orf-surface-muted orf-text-secondary">
             <tr>
-              <th className="px-3 py-2 font-semibold">目标</th>
+              <th>目标</th>
               {summary.targetCells.map((target) => (
-                <th
-                  key={target.targetKey}
-                  className="px-3 py-2 font-semibold"
-                >
+                <th key={target.targetKey}>
                   {target.member}
                   {target.member === currentMemberName ? "（你）" : ""}
                 </th>
               ))}
-              <th className="px-3 py-2 font-semibold">行合计</th>
+              <th>行合计</th>
             </tr>
           </thead>
           <tbody>
             {summary.rows.map((row) => (
               <tr key={row.id}>
-                <td className="px-3 py-2">
+                <td>
                   <div className="orf-loot-result-title">{row.title}</div>
                   <div className="orf-loot-result-meta">
                     目标整体
@@ -2156,7 +2153,7 @@ function ContributionReviewMatrixTable({
                   )}
                 </td>
                 {row.cells.map((cell) => (
-                  <td key={cell.targetKey} className="px-3 py-2">
+                  <td key={cell.targetKey}>
                     <input
                       aria-label={`${row.title} ${cell.member} 贡献百分比`}
                       className="orf-input orf-loot-percent-input"
@@ -2172,7 +2169,7 @@ function ContributionReviewMatrixTable({
                     />
                   </td>
                 ))}
-                <td className="px-3 py-2">
+                <td>
                   <span
                     className={
                       row.valid
@@ -2261,7 +2258,7 @@ function PeerReviewSubmissionCard({
       ) : submission.status === "abstained" ? (
         <div className="orf-loot-peer-review-empty">{submission.abstentionReason}</div>
       ) : (
-        <div className="grid gap-3">
+        <div className="orf-loot-peer-review-score-stack">
           <div className="orf-loot-peer-review-block-title">目标级评分</div>
           <PeerReviewAllocationSummary
             rawAverageByMember={rawAverageByMember}
@@ -2341,9 +2338,9 @@ function PeerReviewMetricScoreTable({
       <table className="orf-loot-table orf-loot-peer-review-metric-table">
         <thead className="orf-surface-muted orf-text-secondary">
           <tr>
-            <th className="px-3 py-2 font-semibold">指标</th>
+            <th>指标</th>
             {targets.map((target) => (
-              <th key={contributionTargetKey(target)} className="px-3 py-2 font-semibold">
+              <th key={contributionTargetKey(target)}>
                 {target.member}
               </th>
             ))}
@@ -2356,7 +2353,7 @@ function PeerReviewMetricScoreTable({
             );
             return (
               <tr key={metric.metricId}>
-                <td className="px-3 py-2">
+                <td>
                   <div className="orf-loot-result-title">{metric.metricTitle}</div>
                   <div className="orf-loot-result-meta">
                     指标分 {metric.points ?? 0} · 权重 {formatContributionReviewPercent(metric.weightRatio * 100)}%
@@ -2366,7 +2363,7 @@ function PeerReviewMetricScoreTable({
                   const targetKey = contributionTargetKey(target);
                   const allocation = allocationByMember.get(targetKey);
                   return (
-                    <td key={targetKey} className="px-3 py-2">
+                    <td key={targetKey}>
                       {allocation ? formatRatioPercent(allocation.ratio) : "-"}
                     </td>
                   );
@@ -2396,9 +2393,9 @@ function SettlementResolutionTable({
       <table className="orf-loot-table orf-loot-settlement-table">
         <thead className="orf-surface-muted orf-text-secondary">
           <tr>
-            <th className="px-3 py-2 font-semibold">成员</th>
-            <th className="px-3 py-2 font-semibold">默认比例</th>
-            <th className="px-3 py-2 font-semibold">最终比例</th>
+            <th>成员</th>
+            <th>默认比例</th>
+            <th>最终比例</th>
           </tr>
         </thead>
         <tbody>
@@ -2406,13 +2403,13 @@ function SettlementResolutionTable({
             const value = values[member] ?? defaultInputs[member] ?? "0";
             return (
               <tr key={member}>
-                <td className="px-3 py-2 font-medium orf-text-primary">
+                <td className="orf-loot-table-member orf-text-primary">
                   {member}
                 </td>
-                <td className="px-3 py-2 orf-text-secondary">
+                <td className="orf-text-secondary">
                   {formatPercentInputText(defaultInputs[member] ?? "0")}
                 </td>
-                <td className="px-3 py-2 orf-text-secondary">
+                <td className="orf-text-secondary">
                   <input
                     className="orf-input orf-loot-percent-input"
                     type="number"
@@ -2436,7 +2433,7 @@ function SettlementResolutionTable({
 function SingleContributionSummaryView({ member }: { member: string }) {
   return (
     <div className="orf-loot-single-summary">
-      <div className="flex justify-between gap-3">
+      <div className="orf-loot-single-summary-row">
         <span className="orf-text-primary">{member}</span>
         <span className="orf-text-secondary">100%</span>
       </div>
@@ -2472,8 +2469,8 @@ function SettlementMultiplierPanel({
     >
       <div className="orf-loot-panel-heading">
         <div>
-          <div className="text-sm font-semibold orf-text-primary">结算倍率</div>
-          <div className="text-xs orf-text-secondary">
+          <div className="orf-loot-panel-title orf-text-primary">结算倍率</div>
+          <div className="orf-loot-panel-subtitle orf-text-secondary">
             截止 {finalDueAt} · 提交 {lootSubmittedAt ? formatSummaryTime(lootSubmittedAt) : "-"}
           </div>
         </div>
@@ -2511,7 +2508,7 @@ function SettlementMultiplierPanel({
           <span>不使用延期 0.5，本次按完整 1 倍结算</span>
         </label>
       ) : (
-        <div className="text-xs orf-text-secondary">
+        <div className="orf-loot-panel-subtitle orf-text-secondary">
           当前目标不触发延期 0.5 选择，按系统默认倍率结算。
         </div>
       )}

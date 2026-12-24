@@ -1533,7 +1533,7 @@ export function ChallengePlanPage() {
 
   return (
     <div
-      className="orf-challenge-workbench grid gap-4"
+      className="orf-challenge-workbench"
       data-mobile-objective-focus={mobileFocusedGroup ? "true" : undefined}
       onFocusCapture={(event) => releaseObjectiveInteractionAnchorOutside(event.target)}
       onPointerDown={(event) => {

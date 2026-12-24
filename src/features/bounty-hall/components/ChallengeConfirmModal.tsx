@@ -57,15 +57,15 @@ export function ChallengeConfirmModal({
       }
     >
       <BountyCardSurface>
-        <div className="p-4">
-          <h3 className="line-clamp-2">{item.item.objective.title}</h3>
-          <p className="mt-2 truncate text-sm">{resultCountLabel(item.item)}</p>
-          <div className="mt-3 flex flex-wrap gap-1.5">
+        <div className="bounty-confirm-card-body">
+          <h3 className="bounty-confirm-title">{item.item.objective.title}</h3>
+          <p className="bounty-confirm-meta truncate">{resultCountLabel(item.item)}</p>
+          <div className="bounty-confirm-chips">
             <Chip tone="gold">{bountyPointsLabel(item.item)}</Chip>
           </div>
         </div>
       </BountyCardSurface>
-      <p className="text-sm leading-6">{description}</p>
+      <p className="bounty-confirm-description">{description}</p>
       {reasonRequired && (
         <label className="bounty-application-reason-field">
           <span>申请理由</span>

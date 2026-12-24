@@ -89,7 +89,7 @@ export function Sidebar({
   return (
     <aside
       className={[
-        "orf-sidebar sticky top-0 flex h-screen shrink-0 flex-col",
+        "orf-sidebar",
         collapsed ? "orf-sidebar-collapsed" : "orf-sidebar-expanded",
       ].join(" ")}
       aria-label="主导航"
@@ -101,15 +101,15 @@ export function Sidebar({
         crop={backgroundCrop}
       />
       <VisualMaterialLayer className="orf-sidebar-material" material={material} role="sidebar" />
-      <div className="orf-sidebar-brand flex items-center justify-between border-b px-4">
-        <div className="orf-sidebar-brand-main flex items-center gap-2.5">
-          <div className="orf-sidebar-logo flex h-10 w-10 items-center justify-center shadow-sm">
+      <div className="orf-sidebar-brand">
+        <div className="orf-sidebar-brand-main">
+          <div className="orf-sidebar-logo">
             <img className="orf-sidebar-logo-image" src={brandLogo} alt="" aria-hidden="true" />
           </div>
-          <div className="orf-sidebar-label orf-sidebar-brand-title whitespace-nowrap">ORF Flow</div>
+          <div className="orf-sidebar-label orf-sidebar-brand-title">ORF Flow</div>
         </div>
         <button
-          className="orf-sidebar-toggle orf-sidebar-icon inline-flex items-center justify-center transition hover:text-white"
+          className="orf-sidebar-toggle orf-sidebar-icon"
           type="button"
           aria-label={collapsed ? "展开侧边栏" : "折叠侧边栏"}
           title={collapsed ? "展开侧边栏" : "折叠侧边栏"}
@@ -119,11 +119,11 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto py-2">
+      <nav className="orf-sidebar-nav">
         {visibleGroups.map((group) => (
-          <div key={group.title} className="orf-sidebar-section border-b py-4">
-            <div className="orf-sidebar-group-title px-6 pb-2 uppercase">{group.title}</div>
-            <div className="space-y-1">
+          <div key={group.title} className="orf-sidebar-section">
+            <div className="orf-sidebar-group-title">{group.title}</div>
+            <div className="orf-sidebar-group-list">
               {group.items.map((item) => (
                 <SidebarLink
                   key={item.path}
@@ -138,20 +138,20 @@ export function Sidebar({
 
       <AttentionWorkbar collapsed={collapsed} />
 
-      <div className="orf-sidebar-footer border-t p-4">
-        <div ref={userMenuRef} className="orf-sidebar-user-wrap relative">
-          <div className="orf-sidebar-user flex w-full items-center gap-3 text-left" title={currentUser?.name ?? "User"}>
+      <div className="orf-sidebar-footer">
+        <div ref={userMenuRef} className="orf-sidebar-user-wrap">
+          <div className="orf-sidebar-user" title={currentUser?.name ?? "User"}>
             <button
               type="button"
-              className="orf-sidebar-user-profile flex min-w-0 flex-1 items-center gap-3 text-left"
+              className="orf-sidebar-user-profile"
               aria-haspopup="menu"
               aria-expanded={userMenuOpen}
               aria-label="用户菜单"
               onClick={() => setUserMenuOpen((open) => !open)}
             >
               <Avatar avatarUrl={currentUser?.avatarUrl} name={currentUser?.name ?? "User"} />
-              <span className="orf-sidebar-label min-w-0 flex-1">
-                <span className="orf-sidebar-user-name block truncate">{currentUser?.name ?? "User"}</span>
+              <span className="orf-sidebar-label orf-sidebar-user-label">
+                <span className="orf-sidebar-user-name truncate">{currentUser?.name ?? "User"}</span>
               </span>
             </button>
           </div>
@@ -234,12 +234,12 @@ function SidebarLink({
       aria-label={ariaLabel}
       className={({ isActive }) =>
         [
-          "orf-sidebar-link flex items-center transition",
+          "orf-sidebar-link",
           isActive ? "orf-sidebar-link-active" : "orf-sidebar-link-inactive",
         ].join(" ")
       }
     >
-      <item.icon className="orf-sidebar-icon h-4 w-4 shrink-0" />
+      <item.icon className="orf-sidebar-icon orf-sidebar-link-icon h-4 w-4" />
       <span className="orf-sidebar-label orf-sidebar-link-label truncate">{label}</span>
       {visibleUnreadCount > 0 && (
         <span className="orf-sidebar-chat-badge" aria-hidden="true">

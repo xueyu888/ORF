@@ -166,11 +166,11 @@ function ScopeTabs({ canShowAll, onChange, value }: { canShowAll: boolean; onCha
     : [{ value: "mine" as const, label: "我的挑战" }];
 
   return (
-    <div className="orf-scope-tabs flex items-center gap-1 font-semibold">
+    <div className="orf-scope-tabs">
       {items.map((item) => (
         <button
           key={item.value}
-          className={`orf-scope-tab transition ${value === item.value ? "orf-scope-tab-active" : "orf-scope-tab-inactive"}`}
+          className={`orf-scope-tab ${value === item.value ? "orf-scope-tab-active" : "orf-scope-tab-inactive"}`}
           onClick={() => onChange(item.value)}
         >
           {item.label}

@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, loadEnv } from "vite";
 
 const packageJson = JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
@@ -138,7 +137,7 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    plugins: [privateSettingsStaticGuard(), tailwindcss()],
+    plugins: [privateSettingsStaticGuard()],
     define: {
       __ORF_CLIENT_VERSION__: JSON.stringify(packageJson.version),
     },

@@ -428,6 +428,34 @@
   backdrop-filter: none;
 }
 
+.bounty-confirm-card-body {
+  padding: 16px;
+}
+
+.bounty-confirm-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.bounty-confirm-meta {
+  margin-top: 8px;
+  font-size: 14px;
+}
+
+.bounty-confirm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.bounty-confirm-description {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
 body:has(.orf-app-shell[data-bounty-hall="true"]) .orf-select-option {
   border-radius: 999px;
 }

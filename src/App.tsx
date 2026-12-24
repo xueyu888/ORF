@@ -151,15 +151,15 @@ function AuthLoadingScreen() {
 
 function RoutePendingFallback() {
   return (
-    <div className="mx-auto grid min-h-[40vh] w-full max-w-6xl content-start gap-4 px-6 py-8" role="status" aria-live="polite">
+    <div className="orf-route-pending" role="status" aria-live="polite">
       <span className="sr-only">正在准备页面</span>
-      <div className="orf-surface-muted h-8 w-48 animate-pulse rounded-xl" />
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="orf-surface-muted h-28 animate-pulse rounded-2xl" />
-        <div className="orf-surface-muted h-28 animate-pulse rounded-2xl" />
-        <div className="orf-surface-muted h-28 animate-pulse rounded-2xl" />
+      <div className="orf-surface-muted orf-route-pending-title animate-pulse" />
+      <div className="orf-route-pending-grid">
+        <div className="orf-surface-muted orf-route-pending-card animate-pulse" />
+        <div className="orf-surface-muted orf-route-pending-card animate-pulse" />
+        <div className="orf-surface-muted orf-route-pending-card animate-pulse" />
       </div>
-      <div className="orf-surface-muted h-64 animate-pulse rounded-2xl" />
+      <div className="orf-surface-muted orf-route-pending-panel animate-pulse" />
     </div>
   );
 }
@@ -178,7 +178,7 @@ function ApprovalPendingScreen({ onLogout, status }: { onLogout: () => void; sta
           <h1 className="orf-auth-loading-title">{stateCopy.title}</h1>
           <div className="orf-auth-loading-copy">{stateCopy.copy}</div>
         </div>
-        <Button className="mt-4" type="button" variant="secondary" onClick={onLogout}>
+        <Button className="orf-auth-loading-action" type="button" variant="secondary" onClick={onLogout}>
           退出登录
         </Button>
       </div>

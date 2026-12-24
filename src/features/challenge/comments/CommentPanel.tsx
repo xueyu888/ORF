@@ -258,7 +258,7 @@ export function CommentPanel({
         ref={panelDrag.ref}
         style={panelDrag.style}
         data-comment-panel="true"
-        className="orf-comment-panel orf-draggable-floating fixed bottom-4 right-4 z-[90] w-[382px] max-w-[calc(100vw-24px)]"
+        className="orf-comment-panel orf-draggable-floating"
       >
         <div className="orf-comment-box">
           <div className="orf-comment-panel-header orf-drag-handle" {...panelDrag.handleProps}>
@@ -1010,5 +1010,5 @@ export function CommentComposer({
 }
 
 function PersonAvatar({ avatarUrl, name }: { avatarUrl?: string | null; name: string }) {
-  return <UserAvatar avatarUrl={avatarUrl} className="h-7 w-7 text-[10px] shadow-sm" frame={false} name={name} />;
+  return <UserAvatar avatarUrl={avatarUrl} className="orf-comment-avatar" frame={false} name={name} />;
 }
