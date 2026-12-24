@@ -30,28 +30,23 @@ export function PageScaffold({
       <section className="orf-page" aria-label={title}>
         {hasContextHeader && (
           <header className="orf-page-context">
-            {subtitle && (
+            {(showContextTitle || subtitle) && (
               <div className="orf-page-context-copy">
-                {showContextTitle && <SkeletonBlock className="h-7 w-56" />}
-                <SkeletonBlock className="h-4 w-96" />
+                {showContextTitle && <SkeletonBlock className="orf-page-skeleton-title" />}
+                {subtitle && <SkeletonBlock className="orf-page-skeleton-subtitle" />}
               </div>
             )}
-            {showContextTitle && !subtitle && (
-              <div className="orf-page-context-copy">
-                <SkeletonBlock className="h-7 w-56" />
-              </div>
-            )}
-            {action && <SkeletonBlock className="h-9 w-40" />}
+            {action && <SkeletonBlock className="orf-page-skeleton-action" />}
           </header>
         )}
         <div className="orf-page-content">
-          <div className="grid grid-cols-4 gap-4">
-            <SkeletonBlock className="h-32" />
-            <SkeletonBlock className="h-32" />
-            <SkeletonBlock className="h-32" />
-            <SkeletonBlock className="h-32" />
+          <div className="orf-page-skeleton-grid">
+            <SkeletonBlock className="orf-page-skeleton-card" />
+            <SkeletonBlock className="orf-page-skeleton-card" />
+            <SkeletonBlock className="orf-page-skeleton-card" />
+            <SkeletonBlock className="orf-page-skeleton-card" />
           </div>
-          <SkeletonBlock className="h-[420px]" />
+          <SkeletonBlock className="orf-page-skeleton-panel" />
         </div>
       </section>
     );

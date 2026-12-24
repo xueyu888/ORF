@@ -1,4 +1,4 @@
-import { Flag, MessageSquarePlus, Search, Shield } from "lucide-react";
+import { BellRing, Flag, MessageSquarePlus, Search, Shield } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
 import { canCreateTeamFeedback } from "@orf/feedback-module/contracts";
@@ -14,6 +14,7 @@ import { orfAssetLibrary } from "../config/assetLibrary";
 import { hasPermission } from "../config/permissions";
 import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
 import { requiredWebModuleAction } from "../config/webModuleRegistry";
+import { AttentionDrawer } from "../features/attention/AttentionDrawer";
 import { SystemBroadcastBanner } from "../features/notifications/components/SystemBroadcastBanner";
 import { ClientUpdateCenterDialog } from "../features/client-updates/ClientUpdateCenterDialog";
 import { ClientUpdateNotice } from "../features/client-updates/ClientUpdateNotice";
@@ -77,9 +78,10 @@ export function AppShell() {
 function AppShellFrame() {
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
-  const { currentUser, dismissSystemBroadcast, notify, state, systemBroadcasts } = useOrf();
+  const { attentionState, currentUser, dismissSystemBroadcast, notify, state, systemBroadcasts } = useOrf();
   const currentUserId = currentUser?.id ?? null;
   const [commandOpen, setCommandOpen] = useState(false);
+  const [mobileAttentionOpen, setMobileAttentionOpen] = useState(false);
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(sidebarLayoutLimits.expandedWidthPx.default);
@@ -220,6 +222,19 @@ function AppShellFrame() {
     setSidebarCollapsed(collapsed);
     void saveUserPreferences({ sidebarCollapsed: collapsed }).catch(() => undefined);
   }, []);
+
+  const handleToggleAppearanceMode = useCallback(() => {
+    const nextMode: AppearanceMode = appearanceMode === "dark" ? "light" : "dark";
+    setAppearanceMode(nextMode);
+    if (currentUserId) {
+      cacheConfirmedAppearanceMode(currentUserId, nextMode);
+    }
+    void saveUserPreferences({ appearanceMode: nextMode })
+      .then(() => dispatchPersonalPreferencesChanged())
+      .catch(() => {
+        notify("外观切换同步失败，已保留当前预览状态。");
+      });
+  }, [appearanceMode, currentUserId, notify]);
 
   const visibleSidebarWidth = clampShellSidebarWidth(sidebarWidth, viewportSize.width);
   const compactDesktopChrome = desktopChromeEnabled && viewportSize.width < desktopCompactSidebarBreakpointPx;
@@ -407,6 +422,22 @@ function AppShellFrame() {
                 )}
                 <span>{breadcrumb(shellDisplayPath)}</span>
               </div>
+              {attentionState.count > 0 && (
+                <button
+                  type="button"
+                  className="orf-mobile-topbar-attention"
+                  data-level={attentionState.level}
+                  aria-label={`待我处理，${attentionState.count} 条提醒`}
+                  aria-expanded={mobileAttentionOpen}
+                  aria-haspopup="dialog"
+                  onClick={() => setMobileAttentionOpen(true)}
+                >
+                  <BellRing className="h-4 w-4" aria-hidden="true" />
+                  <span className="orf-mobile-topbar-attention-badge">
+                    {attentionState.count > 99 ? "99+" : String(attentionState.count)}
+                  </span>
+                </button>
+              )}
               <div className="relative min-w-[180px] max-w-xl flex-1">
                 <Search className="orf-text-muted pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2" />
                 <button
@@ -462,7 +493,17 @@ function AppShellFrame() {
             </main>
           </div>
           <CommandMenu open={commandOpen} onClose={() => setCommandOpen(false)} />
-          <MobileBottomNav />
+          <MobileBottomNav
+            appearanceMode={appearanceMode}
+            onOpenAttentionDrawer={() => setMobileAttentionOpen(true)}
+            onOpenClientUpdateCenter={() => setClientUpdateCenter({ open: true })}
+            onToggleAppearanceMode={handleToggleAppearanceMode}
+          />
+          <AttentionDrawer
+            open={mobileAttentionOpen}
+            onClose={() => setMobileAttentionOpen(false)}
+            side="bottom"
+          />
           <ClientReleaseNotesDialog />
           <ClientUpdateCenterDialog
             notice={clientUpdateCenter.notice}

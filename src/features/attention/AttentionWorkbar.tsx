@@ -1,18 +1,18 @@
 import {
-  AlertCircle,
-  AtSign,
-  BellRing,
-  ChevronDown,
-  Clock3,
   CheckCheck,
+  ChevronDown,
   Inbox,
-  type LucideIcon,
-  MessageCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkbenchNavigation } from "../workbench-navigation";
 import { useOrf } from "../../state/OrfProvider";
-import type { AttentionItem, AttentionLevel } from "./attentionTypes";
+import {
+  AttentionDrawer,
+  attentionLevelLabel,
+  groupAttentionItemsByLevel,
+  iconForAttentionItem,
+} from "./AttentionDrawer";
+import type { AttentionItem } from "./attentionTypes";
 
 const fallbackAttentionTargetPath = "/chat/system/personalNotifications";
 
@@ -20,6 +20,7 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
   const { attentionState, markAllNotificationsRead, markNotificationRead, notify } = useOrf();
   const workbenchNavigation = useWorkbenchNavigation();
   const [open, setOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [openingItemId, setOpeningItemId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -27,6 +28,10 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
   const hasItems = attentionState.items.length > 0;
   const hasNotificationItems = attentionState.items.some((item) => item.source === "notification");
   const primaryTargetPath = attentionState.latestTargetPath ?? fallbackAttentionTargetPath;
+  const groups = useMemo(
+    () => groupAttentionItemsByLevel(attentionState.items),
+    [attentionState.items],
+  );
 
   useEffect(() => {
     if (!open) return undefined;
@@ -47,8 +52,19 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
   }, [open]);
 
   useEffect(() => {
-    if (!hasItems) setOpen(false);
+    if (!hasItems) {
+      setOpen(false);
+      setDrawerOpen(false);
+    }
   }, [hasItems]);
+
+  useEffect(() => {
+    if (collapsed) {
+      setOpen(false);
+    } else {
+      setDrawerOpen(false);
+    }
+  }, [collapsed]);
 
   if (attentionState.count <= 0) {
     return null;
@@ -87,8 +103,12 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
   };
 
   const handleTriggerClick = () => {
-    if (!hasItems || collapsed) {
+    if (!hasItems) {
       openTarget(primaryTargetPath);
+      return;
+    }
+    if (collapsed) {
+      setDrawerOpen(true);
       return;
     }
     setOpen((current) => !current);
@@ -104,7 +124,8 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
       <button
         type="button"
         className="orf-attention-workbar-trigger"
-        aria-expanded={open}
+        aria-expanded={collapsed ? drawerOpen : open}
+        aria-haspopup="dialog"
         aria-label={attentionState.count > 0 ? `待我处理，${attentionState.count} 条提醒` : "待我处理"}
         title={attentionState.count > 0 ? `${attentionState.title}：${attentionState.body}` : "待我处理"}
         onClick={handleTriggerClick}
@@ -120,7 +141,7 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
         {hasItems && <ChevronDown className="orf-sidebar-label orf-attention-workbar-chevron h-4 w-4" aria-hidden="true" />}
       </button>
 
-      {open && hasItems && (
+      {open && !collapsed && hasItems && (
         <div className="orf-attention-panel" role="dialog" aria-label="待我处理">
           <div className="orf-attention-panel-header">
             <span>待处理提醒</span>
@@ -140,16 +161,27 @@ export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
               </button>
             )}
           </div>
-          {attentionState.items.map((item) => (
-            <AttentionPanelItem
-              key={item.eventId}
-              disabled={openingItemId === item.eventId}
-              item={item}
-              onOpen={(nextItem) => void openItem(nextItem)}
-            />
+          {groups.map((group) => (
+            <div key={group.level} className="orf-attention-panel-group">
+              <div className="orf-attention-panel-group-title">{group.heading}</div>
+              {group.items.map((item) => (
+                <AttentionPanelItem
+                  key={item.eventId}
+                  disabled={openingItemId === item.eventId}
+                  item={item}
+                  onOpen={(nextItem) => void openItem(nextItem)}
+                />
+              ))}
+            </div>
           ))}
         </div>
       )}
+
+      <AttentionDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        side="left"
+      />
     </div>
   );
 }
@@ -182,20 +214,4 @@ function AttentionPanelItem({
       <span className="orf-attention-panel-level">{attentionLevelLabel(item.level)}</span>
     </button>
   );
-}
-
-function iconForAttentionItem(item: AttentionItem): LucideIcon {
-  if (item.source === "worklog") return Clock3;
-  if (item.kind === "chat.mention" || item.kind === "comment.mention.created") return AtSign;
-  if (item.source === "chat" || String(item.kind).startsWith("comment.")) return MessageCircle;
-  if (item.level === "urgent") return AlertCircle;
-  if (item.level === "flash") return BellRing;
-  return Inbox;
-}
-
-function attentionLevelLabel(level: Exclude<AttentionLevel, "none">) {
-  if (level === "urgent") return "强";
-  if (level === "flash") return "闪";
-  if (level === "toast") return "新";
-  return "未读";
 }
