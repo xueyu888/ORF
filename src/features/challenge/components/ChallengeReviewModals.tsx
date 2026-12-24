@@ -1,8 +1,9 @@
 import { CheckCircle2, Send, UserPlus } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, actionButtonClassName } from "../../../components/ui";
+import { hasPermission } from "../../../config/permissions";
 import {
   canRequestObjectiveAlignment,
   latestOpenObjectiveAlignmentRequest,
@@ -13,8 +14,18 @@ import {
   objectiveAlignmentRequestStatusLabel,
 } from "../../../domain/orfAlignment";
 import { canPublishObjectiveByFlow, type objectiveFreezeReadinessAfterReestimate } from "../../../domain/orfLifecycle";
-import type { ObjectiveAlignmentRequest, ObjectiveAlignmentRequestKind, OrfUser } from "../../../types/orf";
-import type { ObjectiveNode } from "../model/types";
+import { fetchMyLocalSettlementReview, type LocalSettlementReview } from "../../../services/localSettlementClient";
+import { useOrf } from "../../../state/OrfProvider";
+import type {
+  CommentThread,
+  ObjectiveAlignmentRequest,
+  ObjectiveAlignmentRequestKind,
+  ObjectiveSettlementEvent,
+  OrfUser,
+} from "../../../types/orf";
+import { CommentPanel, type CommentReplyInput } from "../comments/CommentPanel";
+import { canSubmitObjectivePeerReview } from "../model/orfFlowCapabilities";
+import type { ChallengeCommentTarget, ObjectiveNode } from "../model/types";
 import { EmptySlot } from "./ChallengeTreeCells";
 import type { AvatarStackPerson, RowHandlers } from "./treeShared";
 
@@ -394,4 +405,186 @@ function defaultFrozenReestimateDueAtInput(finalDueAt: string | null | undefined
 function dateTimeLocalInputToIso(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+type PeerReviewActionStatus = "loading" | "notSubmitted" | "scored" | "abstained" | "error";
+type PeerReviewActionStatusByObjectiveId = Record<string, PeerReviewActionStatus>;
+
+const peerReviewActionObjectiveIdSeparator = "\u001f";
+const emptyObjectiveSettlementEvents: readonly ObjectiveSettlementEvent[] = [];
+
+function peerReviewActionLabelForStatus(status: PeerReviewActionStatus | undefined) {
+  if (status === "scored") return "更新匿名互评";
+  if (status === "abstained") return "更新弃权说明";
+  return null;
+}
+
+function peerReviewActionStatusForReview(review: LocalSettlementReview | null): PeerReviewActionStatus {
+  return review?.status ?? "notSubmitted";
+}
+
+async function loadPeerReviewActionStatus(objectiveId: string): Promise<[string, PeerReviewActionStatus]> {
+  try {
+    const result = await fetchMyLocalSettlementReview({ objectiveId });
+    return [objectiveId, peerReviewActionStatusForReview(result.review)];
+  } catch {
+    return [objectiveId, "error"];
+  }
+}
+
+function peerReviewActionStatusesEqual(left: PeerReviewActionStatusByObjectiveId, right: PeerReviewActionStatusByObjectiveId) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return leftKeys.length === rightKeys.length && leftKeys.every((key) => left[key] === right[key]);
+}
+
+export function useObjectivePeerReviewActionLabels({
+  currentUser,
+  displaySourceGroups,
+  objectiveSettlementEvents,
+  today,
+}: {
+  currentUser: OrfUser | null;
+  displaySourceGroups: readonly ObjectiveNode[];
+  objectiveSettlementEvents: readonly ObjectiveSettlementEvent[];
+  today: string;
+}) {
+  const [peerReviewActionStatuses, setPeerReviewActionStatuses] = useState<PeerReviewActionStatusByObjectiveId>({});
+  const peerReviewActionStatusUserIdRef = useRef<string | null>(null);
+
+  const objectiveSettlementEventsByObjectiveId = useMemo(() => {
+    const map = new Map<string, ObjectiveSettlementEvent[]>();
+    for (const event of objectiveSettlementEvents) {
+      const events = map.get(event.objectiveId);
+      if (events) {
+        events.push(event);
+      } else {
+        map.set(event.objectiveId, [event]);
+      }
+    }
+    return map;
+  }, [objectiveSettlementEvents]);
+
+  const settlementEventsForObjective = useCallback(
+    (objectiveId: string) => objectiveSettlementEventsByObjectiveId.get(objectiveId) ?? emptyObjectiveSettlementEvents,
+    [objectiveSettlementEventsByObjectiveId],
+  );
+
+  const peerReviewActionObjectiveIdsKey = useMemo(
+    () =>
+      displaySourceGroups
+        .filter((group) =>
+          canSubmitObjectivePeerReview({
+            objective: group.objective,
+            currentUser,
+            settlementEvents: settlementEventsForObjective(group.objective.id),
+            today,
+          }),
+        )
+        .map((group) => group.objective.id)
+        .sort()
+        .join(peerReviewActionObjectiveIdSeparator),
+    [currentUser, displaySourceGroups, settlementEventsForObjective, today],
+  );
+
+  useEffect(() => {
+    const objectiveIds = peerReviewActionObjectiveIdsKey ? peerReviewActionObjectiveIdsKey.split(peerReviewActionObjectiveIdSeparator) : [];
+    if (objectiveIds.length === 0) {
+      peerReviewActionStatusUserIdRef.current = currentUser?.id ?? null;
+      setPeerReviewActionStatuses((current) => (Object.keys(current).length === 0 ? current : {}));
+      return undefined;
+    }
+
+    let cancelled = false;
+    const previousStatusUserId = peerReviewActionStatusUserIdRef.current;
+    const statusUserId = currentUser?.id ?? null;
+    peerReviewActionStatusUserIdRef.current = statusUserId;
+    setPeerReviewActionStatuses((current) => {
+      const next = Object.fromEntries(
+        objectiveIds.map((objectiveId) => [objectiveId, previousStatusUserId === statusUserId ? current[objectiveId] ?? "loading" : "loading"]),
+      ) as PeerReviewActionStatusByObjectiveId;
+      return peerReviewActionStatusesEqual(current, next) ? current : next;
+    });
+
+    void Promise.all(objectiveIds.map(loadPeerReviewActionStatus)).then((entries) => {
+      if (cancelled) return;
+      const next = Object.fromEntries(entries) as PeerReviewActionStatusByObjectiveId;
+      setPeerReviewActionStatuses((current) => (peerReviewActionStatusesEqual(current, next) ? current : next));
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, peerReviewActionObjectiveIdsKey]);
+
+  const peerReviewActionLabel = useCallback(
+    (objectiveId: string) => peerReviewActionLabelForStatus(peerReviewActionStatuses[objectiveId]),
+    [peerReviewActionStatuses],
+  );
+
+  return {
+    peerReviewActionLabel,
+    settlementEventsForObjective,
+  };
+}
+
+export function ChallengeCommentModal({
+  commentTarget,
+  comments,
+  focusedCommentId,
+  onClose,
+}: {
+  commentTarget: ChallengeCommentTarget | null;
+  comments: readonly CommentThread[];
+  focusedCommentId?: string | null;
+  onClose: () => void;
+}) {
+  const {
+    addComment,
+    currentUser,
+    deleteCommentMessage,
+    loadCommentMentionableUsers,
+    state,
+    updateCommentMessage,
+    uploadCommentAttachment,
+  } = useOrf();
+
+  if (!commentTarget) return null;
+
+  const currentMember = currentUser?.name ?? "User";
+
+  return (
+    <CommentPanel
+      key={`${commentTarget.type}:${commentTarget.id}`}
+      canManageAllComments={hasPermission(currentUser, state.permissionRules, "comment.manage")}
+      currentMember={currentMember}
+      currentUserAvatarUrl={currentUser?.avatarUrl}
+      currentUserId={currentUser?.id ?? ""}
+      focusedCommentId={focusedCommentId}
+      onLoadMentionableUsers={loadCommentMentionableUsers}
+      targetId={commentTarget.id}
+      targetTitle={commentTarget.title}
+      targetType={commentTarget.type}
+      threads={comments.filter((thread) => thread.targetType === commentTarget.type && thread.targetId === commentTarget.id)}
+      onAddComment={(body, replyInput?: CommentReplyInput) =>
+        addComment({
+          targetType: commentTarget.type,
+          targetId: commentTarget.id,
+          targetTitle: commentTarget.title,
+          body,
+          author: currentMember,
+          parentMessageId: replyInput?.parentMessageId,
+          replyToMessageId: replyInput?.replyToMessageId,
+          replyToAuthor: replyInput?.replyToAuthor,
+        })
+      }
+      onClose={onClose}
+      onDeleteComment={deleteCommentMessage}
+      onUpdateComment={updateCommentMessage}
+      onUploadAttachment={async (file) => {
+        const upload = await uploadCommentAttachment({ file, targetId: commentTarget.id, targetType: commentTarget.type });
+        return upload ? { markdown: upload.markdown, previewUrl: upload.attachment.contentUrl } : null;
+      }}
+    />
+  );
 }
