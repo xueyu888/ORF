@@ -1,10 +1,10 @@
 import { clsx } from "clsx";
-import { Leaf, Search, X, type LucideIcon } from "lucide-react";
+import { Leaf, Search } from "lucide-react";
 import { Children, isValidElement } from "react";
 import type { ReactElement, ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { Dialog } from "../../components/primitives";
 import { SelectMenu, type SelectOption } from "../../components/SelectMenu";
-import { Button, IconButton, type ButtonSize, type ButtonVariant } from "../../components/ui";
+import { Button, type ButtonSize, type ButtonVariant } from "../../components/ui";
 
 type BadgeTone = "neutral" | "accent" | "gold" | "warning" | "success" | "danger";
 
@@ -44,20 +44,6 @@ export function BountyButton({
       {children}
     </Button>
   );
-}
-
-function BountyIconButton({
-  className,
-  icon: Icon,
-  label,
-  onClick,
-}: {
-  className?: string;
-  icon: LucideIcon;
-  label: string;
-  onClick?: () => void;
-}) {
-  return <IconButton className={className} icon={Icon} label={label} onClick={onClick} type="button" />;
 }
 
 export function BountyBadge({ children, tone = "neutral" }: { children: ReactNode; tone?: BadgeTone }) {
@@ -170,26 +156,22 @@ export function BountyDialog({
   title: string;
   variant?: "confirm";
 }) {
-  if (!open) return null;
-
-  return createPortal(
-    <div className="bounty-modal show" role="presentation" onMouseDown={onClose}>
-      <section
-        className={clsx("bounty-modal-card", variant === "confirm" && "bounty-modal-card-confirm", className)}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <BountyIconButton className="bounty-modal-close" icon={X} label="关闭" onClick={onClose} />
-        <header className="bounty-modal-head">
-          <h2>{title}</h2>
-          {subtitle && <p>{subtitle}</p>}
-        </header>
-        <div className="bounty-modal-body">{children}</div>
-        {footer && <footer className="bounty-modal-footer">{footer}</footer>}
-      </section>
-    </div>,
-    document.body,
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={title}
+      subtitle={subtitle}
+      footer={footer}
+      unstyled
+      backdropClassName="bounty-modal show"
+      className={clsx("bounty-modal-card", variant === "confirm" && "bounty-modal-card-confirm", className)}
+      closeButtonClassName="bounty-modal-close"
+      headerClassName="bounty-modal-head"
+      bodyClassName="bounty-modal-body"
+      footerClassName="bounty-modal-footer"
+    >
+      {children}
+    </Dialog>
   );
 }

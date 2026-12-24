@@ -4,6 +4,7 @@
 @import "./styles/material.css";
 @import "./styles/controls.css";
 @import "./styles/overlays.css";
+@import "./styles/primitives.css";
 @import "./styles/shell.css";
 @import "./styles/pages/auth.css";
 @import "./styles/pages/challenge.css";
