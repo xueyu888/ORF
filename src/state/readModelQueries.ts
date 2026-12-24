@@ -28,8 +28,17 @@ import {
   loadReadModel,
   readModelSnapshot,
   setReadModelSnapshot,
+  subscribeReadModel,
   type ReadModelLoadOptions,
 } from "./readModelCache";
+
+export type ReadModelQuery<T> = {
+  key: string;
+  snapshot: () => T | undefined;
+  load: (options?: ReadModelLoadOptions) => Promise<T>;
+  invalidate: () => void;
+  subscribe: (listener: () => void) => () => void;
+};
 
 const keys = {
   bounties: "bounties",
@@ -45,9 +54,20 @@ const keys = {
   reports: "reports",
 } as const;
 
-export const bountyHallSnapshot = () => readModelSnapshot<BountyHallData>(keys.bounties);
-export const loadBountyHall = (options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.bounties, getBountyHallData, { maxAgeMs: 30_000, ...options });
+function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number): ReadModelQuery<T> {
+  return {
+    key,
+    snapshot: () => readModelSnapshot<T>(key),
+    load: (options?: ReadModelLoadOptions) => loadReadModel(key, loader, { maxAgeMs, ...options }),
+    invalidate: () => invalidateReadModel(key),
+    subscribe: (listener: () => void) => subscribeReadModel(key, listener),
+  };
+}
+
+export const bountyHallQuery = cachedQuery(keys.bounties, getBountyHallData, 30_000);
+export const bountyHallSnapshot = () => bountyHallQuery.snapshot();
+export const loadBountyHall = (options?: ReadModelLoadOptions) => bountyHallQuery.load(options);
+export const invalidateBountyHall = () => bountyHallQuery.invalidate();
 
 export const chatBootstrapSnapshot = () => readModelSnapshot<ChatBootstrapResponse>(keys.chatBootstrap);
 export const loadChatBootstrap = (options?: ReadModelLoadOptions) =>
@@ -78,14 +98,6 @@ export const loadPersonalBackground = (userId: string, scene: VisualBackgroundSc
 export const invalidatePersonalBackground = (userId: string, scene: VisualBackgroundScene) =>
   invalidateReadModel(keys.personalBackground(userId, scene));
 
-function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number) {
-  return {
-    snapshot: () => readModelSnapshot<T>(key),
-    load: () => loadReadModel(key, loader, { maxAgeMs }),
-    invalidate: () => invalidateReadModel(key),
-  };
-}
-
 export const workLogObjectives = cachedQuery(keys.workLogObjectives, () => getWorkLogObjectives(), 120_000);
 export const workLogDay = (date: string) =>
   cachedQuery(keys.workLogDay(date), () => getMyWorkLogDay(date), 20_000);
@@ -103,9 +115,11 @@ export function setWorkLogDaySnapshot(date: string, value: WorkLogDayResponse) {
   setReadModelSnapshot(keys.workLogDay(date), value);
 }
 
-export const reportsPageSnapshot = () => readModelSnapshot<ReportsPageData>(keys.reports);
-export const loadReportsPage = (options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.reports, () => apiJson<ReportsPageData>("/api/reports-page"), { maxAgeMs: 30_000, ...options });
+export const reportsPageQuery = cachedQuery(keys.reports, () => apiJson<ReportsPageData>("/api/reports-page"), 30_000);
+export const reportsPageSnapshot = () => reportsPageQuery.snapshot();
+export const loadReportsPage = (options?: ReadModelLoadOptions) => reportsPageQuery.load(options);
+export const invalidateReportsPage = () => reportsPageQuery.invalidate();
+export const subscribeReportsPage = (listener: () => void) => reportsPageQuery.subscribe(listener);
 
 function localToday() {
   const now = new Date();

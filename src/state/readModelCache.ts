@@ -6,11 +6,38 @@ type ReadModelEntry = {
 };
 
 const entries = new Map<string, ReadModelEntry>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+const listenersByKey = new Map<string, Set<() => void>>();
 
 export type ReadModelLoadOptions = {
   force?: boolean;
   maxAgeMs?: number;
 };
+
+function notifyReadModelListeners(key: string) {
+  const listeners = listenersByKey.get(key);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    listener();
+  }
+}
+
+export function subscribeReadModel(key: string, listener: () => void): () => void {
+  let listeners = listenersByKey.get(key);
+  if (!listeners) {
+    listeners = new Set();
+    listenersByKey.set(key, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = listenersByKey.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) {
+      listenersByKey.delete(key);
+    }
+  };
+}
 
 export function readModelSnapshot<T>(key: string): T | undefined {
   return entries.get(key)?.value as T | undefined;
@@ -18,6 +45,7 @@ export function readModelSnapshot<T>(key: string): T | undefined {
 
 export function setReadModelSnapshot<T>(key: string, value: T) {
   entries.set(key, { value, updatedAt: Date.now() });
+  notifyReadModelListeners(key);
   return value;
 }
 
@@ -33,8 +61,54 @@ export function invalidateReadModelPrefix(prefix: string) {
   }
 }
 
+export function removeReadModel(key: string) {
+  const hadEntry = entries.delete(key);
+  inFlightRequests.delete(key);
+  if (hadEntry) {
+    notifyReadModelListeners(key);
+  }
+}
+
+export function removeReadModelPrefix(prefix: string) {
+  const removedKeys: string[] = [];
+  for (const key of [...entries.keys()]) {
+    if (key.startsWith(prefix)) {
+      entries.delete(key);
+      removedKeys.push(key);
+    }
+  }
+  for (const key of [...inFlightRequests.keys()]) {
+    if (key.startsWith(prefix)) {
+      inFlightRequests.delete(key);
+    }
+  }
+  for (const key of removedKeys) {
+    notifyReadModelListeners(key);
+  }
+}
+
 export function clearReadModelCache() {
+  const previousKeys = [...entries.keys()];
   entries.clear();
+  inFlightRequests.clear();
+  for (const key of previousKeys) {
+    notifyReadModelListeners(key);
+  }
+}
+
+export function dedupeInFlightReadModel<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const existing = inFlightRequests.get(key);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+
+  const request = loader().finally(() => {
+    if (inFlightRequests.get(key) === request) {
+      inFlightRequests.delete(key);
+    }
+  });
+  inFlightRequests.set(key, request);
+  return request;
 }
 
 export function loadReadModel<T>(
@@ -63,6 +137,9 @@ export function loadReadModel<T>(
     .then((value) => {
       entry.value = value;
       entry.updatedAt = Date.now();
+      if (entries.get(key) === entry) {
+        notifyReadModelListeners(key);
+      }
       return value;
     })
     .finally(() => { entry.request = undefined; });
