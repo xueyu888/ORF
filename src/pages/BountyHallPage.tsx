@@ -32,25 +32,32 @@ import { bountyCycleLabel } from "../features/bounty-hall/model/bountyHallSummar
 import type { BountyItem, ChallengeConfirmTarget, HallTab, SortKey } from "../features/bounty-hall/model/bountyHallTypes";
 import { challengePathForTarget, parseChallengeTargetHash } from "../features/challenge/model/challengeLinks";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
-import { getUserPreferences, saveUserPreferences, type BountyHallData } from "../state/apiClient";
-import { bountyHallSnapshot, loadBountyHall } from "../state/readModelQueries";
-import { useOrf } from "../state/OrfProvider";
+import { getUserPreferences, saveUserPreferences } from "../state/apiClient";
+import { useAuthSession, useOrfDomainData, useRealtimeInvalidations } from "../state/contexts";
+import { bountyHallQuery } from "../state/readModelQueries";
+import { useReadModelQuery } from "../state/useReadModelQuery";
 import "../features/bounty-hall/bounty-hall-skin.css";
 import "../styles/pages/bounty.css";
 
 export function BountyHallPage() {
-  const {
-    acceptBountyChallenge,
-    applyForBounty,
-    currentUser,
-    readModelInvalidations,
-  } = useOrf();
+  const { currentUser } = useAuthSession();
+  const { readModelInvalidations } = useRealtimeInvalidations();
+  const { acceptBountyChallenge, applyForBounty } = useOrfDomainData();
   const location = useLocation();
   const navigate = useNavigate();
-  const bountyDataRequestRef = useRef(0);
   const filterPreferenceTouchedRef = useRef(false);
-  const [bountyData, setBountyData] = useState<BountyHallData | null>(() => bountyHallSnapshot() ?? null);
-  const [loadingBounties, setLoadingBounties] = useState(() => bountyHallSnapshot() === undefined);
+  const bountyInvalidationKey = useMemo(
+    () => readModelInvalidationKey(readModelInvalidations, "bountyHall"),
+    [readModelInvalidations],
+  );
+  const {
+    data: bountyData,
+    loading: loadingBounties,
+    refresh: refreshBountyData,
+  } = useReadModelQuery(bountyHallQuery, {
+    failureMessage: "悬赏大厅加载失败",
+    invalidationKey: bountyInvalidationKey,
+  });
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>(defaultBountyHallSortKey);
   const [activeTab, setActiveTab] = useState<HallTab>(defaultHallTab);
@@ -65,28 +72,6 @@ export function BountyHallPage() {
     const target = parseChallengeTargetHash(location.hash);
     return target?.type === "objective" ? target.id : null;
   }, [location.hash]);
-
-  const loadBountyData = useCallback(async (force = false) => {
-    const requestId = bountyDataRequestRef.current + 1;
-    bountyDataRequestRef.current = requestId;
-    setLoadingBounties(bountyHallSnapshot() === undefined);
-    try {
-      const nextBountyData = await loadBountyHall({ force });
-      if (bountyDataRequestRef.current === requestId) {
-        setBountyData(nextBountyData);
-      }
-    } catch {
-      // Keep the last usable projection visible when a background refresh fails.
-    } finally {
-      if (bountyDataRequestRef.current === requestId) {
-        setLoadingBounties(false);
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadBountyData(false);
-  }, [loadBountyData]);
 
   const applyBountyHallFilterPreference = useCallback((preference: BountyHallFilterPreference) => {
     setActiveTab(preference.tab);
@@ -122,16 +107,6 @@ export function BountyHallPage() {
       cancelled = true;
     };
   }, [applyBountyHallFilterPreference, currentUserId, linkedBountyObjectiveId]);
-
-  const bountyInvalidationKey = useMemo(
-    () => readModelInvalidationKey(readModelInvalidations, "bountyHall"),
-    [readModelInvalidations],
-  );
-
-  useEffect(() => {
-    if (!bountyInvalidationKey) return;
-    void loadBountyData(true);
-  }, [bountyInvalidationKey, loadBountyData]);
 
   const recruitmentItems = useMemo(
     () => [...(bountyData?.recruitmentItems ?? [])].sort(compareByUrgency),
@@ -217,12 +192,12 @@ export function BountyHallPage() {
 
   const applyChallenge = async (item: BountyItem, reason: string) => {
     if (item.isRecruitment) {
-      await loadBountyData(true);
+      await refreshBountyData();
       setConfirmTarget(null);
       return;
     }
     if (!canApplyForObjectiveChallenge(item.objective)) {
-      await loadBountyData(true);
+      await refreshBountyData();
       setConfirmTarget(null);
       return;
     }
@@ -232,7 +207,7 @@ export function BountyHallPage() {
     setProcessingBountyId(null);
     if (ok) {
       setActiveTab("related");
-      await loadBountyData(true);
+      await refreshBountyData();
       setConfirmTarget(null);
     }
   };
@@ -242,7 +217,7 @@ export function BountyHallPage() {
     const ok = await acceptBountyChallenge(item.objective.id);
     setProcessingBountyId(null);
     if (ok) {
-      await loadBountyData(true);
+      await refreshBountyData();
       setConfirmTarget(null);
       navigate("/tasks");
     }

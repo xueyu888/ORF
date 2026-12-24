@@ -23,8 +23,10 @@ import {
   type TimeRange,
 } from "../domain/reportsLeaderboard";
 import { LeaderboardSourceBar } from "../features/reports/LeaderboardSourceBar";
-import { useOrf } from "../state/OrfProvider";
-import { reportsPageSnapshot } from "../state/readModelQueries";
+import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
+import { useAuthSession, useRealtimeInvalidations } from "../state/contexts";
+import { reportsPageQuery } from "../state/readModelQueries";
+import { useReadModelQuery } from "../state/useReadModelQuery";
 import { isDateOnlyString, localDateString } from "../utils/date";
 
 const timeRangeOptions: { label: string; value: TimeRange }[] = [
@@ -44,7 +46,17 @@ const emptyReportsData: ReportsPageData = {
 };
 
 export function ReportsPage() {
-  const { reportsData } = useOrf();
+  const { authReady, isApproved, isAuthenticated } = useAuthSession();
+  const { readModelInvalidations } = useRealtimeInvalidations();
+  const taskManagementInvalidationKey = useMemo(
+    () => readModelInvalidationKey(readModelInvalidations, "taskManagement"),
+    [readModelInvalidations],
+  );
+  const { data: reportsData } = useReadModelQuery(reportsPageQuery, {
+    enabled: authReady && isAuthenticated && isApproved,
+    failureMessage: "统计数据加载失败",
+    invalidationKey: taskManagementInvalidationKey,
+  });
   const [searchParams] = useSearchParams();
   const today = useMemo(() => localDateString(new Date()), []);
   const linkedSettlementDate = useMemo(() => reportsDateFromSearch(searchParams, today), [searchParams, today]);
@@ -56,7 +68,7 @@ export function ReportsPage() {
   const [heatmapExpanded, setHeatmapExpanded] = useState(false);
   const appliedReportsLinkRef = useRef("");
 
-  const reportsProjection = reportsData ?? reportsPageSnapshot() ?? emptyReportsData;
+  const reportsProjection = reportsData ?? emptyReportsData;
   const leaderboardRangeSelection = useMemo<LeaderboardRangeSelection | string>(
     () => timeRange === "custom" ? { customRange, endDate: customRange.end } : endDate,
     [customRange, endDate, timeRange],
