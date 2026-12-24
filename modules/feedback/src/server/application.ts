@@ -42,14 +42,17 @@ import {
   buildFeedbackCreatedNotificationDispatch,
   buildFeedbackFollowUpNotificationDispatch,
   buildFeedbackLifecycleChangedNotificationDispatch,
-} from "./notificationDispatchPlans";
+} from "./outbox/dispatchPlans";
 import {
   getFeedbackAssignmentNotificationDispatchRecipients,
   getFeedbackLifecycleNotificationDispatchRecipients,
   getFeedbackOrdinaryNotificationDispatchRecipients,
+  mergeFeedbackNotificationDispatchRecipients,
+} from "./outbox/recipients";
+import {
   getFeedbackSubscriptionMode,
   setFeedbackSubscriptionMode,
-} from "./subscriptions";
+} from "./outbox/subscriptions";
 import {
   getFeedbackCommentNotificationFacts,
   getFeedbackReferences as getFeedbackReferenceSummaries,
@@ -62,7 +65,7 @@ import {
   feedbackReportAttachmentResponseContentType,
   getFeedbackReportAttachmentContentFacts,
 } from "./reportAttachmentContent";
-import { insertFeedbackNotificationDispatch, mergeFeedbackNotificationDispatchRecipients } from "./notificationDispatch";
+import { insertFeedbackNotificationDispatch } from "./outbox/dispatchStore";
 import {
   commitFeedbackImportBatch,
   preflightFeedbackImport,
@@ -84,7 +87,7 @@ import type {
 import type {
   FeedbackNotificationDispatchDraft,
   FeedbackNotificationRecipientDirectory,
-} from "./notificationProtocol";
+} from "./outbox/protocol";
 
 export type FeedbackApplicationCreateAttachmentInput = {
   readonly body: Readable;

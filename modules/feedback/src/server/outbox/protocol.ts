@@ -1,4 +1,4 @@
-import type { FeedbackNotificationEventPlan } from "../contracts";
+import type { FeedbackNotificationEventPlan } from "../../contracts";
 
 export type FeedbackNotificationRecipientReason =
   | "action_required"

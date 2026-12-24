@@ -4,14 +4,12 @@ import {
   planFeedbackCreatedNotification,
   planFeedbackFollowUpNotification,
   planFeedbackLifecycleChangedNotification,
-} from "../contracts";
-import {
-  buildFeedbackNotificationDispatchDraft,
-} from "./notificationDispatch";
+} from "../../contracts";
+import { buildFeedbackNotificationDispatchDraft } from "./recipients";
 import type {
   FeedbackNotificationDispatchDraft,
   FeedbackNotificationDispatchRecipient,
-} from "./notificationProtocol";
+} from "./protocol";
 
 type CreatedNotificationInput = Parameters<typeof planFeedbackCreatedNotification>[0];
 type LifecycleChangedNotificationInput = Parameters<typeof planFeedbackLifecycleChangedNotification>[0];

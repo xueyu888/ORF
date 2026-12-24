@@ -32,8 +32,8 @@ import {
 } from "./ids";
 import {
   insertFeedbackNotificationDispatch,
-} from "./notificationDispatch";
-import type { FeedbackNotificationDispatchDraft } from "./notificationProtocol";
+} from "./outbox/dispatchStore";
+import type { FeedbackNotificationDispatchDraft } from "./outbox/protocol";
 import { upsertFeedbackParticipants } from "./participants";
 import { recordFeedbackCommentCreatedActivity } from "./activity";
 import type {

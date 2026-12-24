@@ -4,39 +4,23 @@ import {
   feedbackNotificationEventKindFromPayload,
   feedbackNotificationEventPlanSchema,
   type FeedbackNotificationEventPlan,
-} from "../contracts";
-import type {
-  FeedbackNotificationAttentionLevel,
-  FeedbackNotificationDeliveryClass,
-  FeedbackNotificationDispatchDraft,
-  FeedbackNotificationDispatchRecipient,
-  FeedbackNotificationPort,
-  FeedbackNotificationRecipientReason,
-} from "./notificationProtocol";
+} from "../../contracts";
 import {
   feedbackEventDispatches,
   feedbackEventDispatchRecipients,
-} from "../infrastructure/database/schema";
-import { feedbackNowIso, makeFeedbackDispatchId } from "./ids";
-import { feedbackServerPollIntervalMs } from "./polling";
-
-const feedbackNotificationRecipientReasonValues = [
-  "action_required",
-  "administrator",
-  "assignee",
-  "creator",
-  "follower",
-  "participant",
-  "previous_assignee",
-] satisfies FeedbackNotificationRecipientReason[];
-
-const feedbackNotificationRecipientReasonSet = new Set<string>(feedbackNotificationRecipientReasonValues);
+} from "../../infrastructure/database/schema";
+import { feedbackNowIso, makeFeedbackDispatchId } from "../ids";
+import type {
+  FeedbackNotificationDispatchDraft,
+  FeedbackNotificationPort,
+} from "./protocol";
+import {
+  mergeFeedbackNotificationDispatchRecipients,
+  normalizeStoredFeedbackNotificationReasons,
+  notificationRecipientUserIds,
+} from "./recipients";
 
 export type FeedbackNotificationDispatchDatabase = Pick<NodePgDatabase<any>, "insert" | "select" | "update">;
-
-type FeedbackNotificationDispatchLog = {
-  warn(input: unknown, message?: string): void;
-};
 
 type DispatchRow = {
   readonly activityEventId: string;
@@ -54,110 +38,6 @@ const feedbackNotificationClaimLeaseMs = 5 * 60 * 1000;
 const feedbackNotificationRetryMaximumExponent = Math.ceil(
   Math.log2(feedbackNotificationRetryMaximumMs / feedbackNotificationRetryInitialMs),
 );
-
-const deliveryClassRank: Record<FeedbackNotificationDeliveryClass, number> = {
-  ordinary: 0,
-  mandatory: 1,
-  direct: 2,
-};
-
-function normalizeReasons(reasons: readonly FeedbackNotificationRecipientReason[]) {
-  return Array.from(new Set(reasons)).sort();
-}
-
-function normalizeStoredReasons(reasons: readonly string[]) {
-  return reasons.filter((reason): reason is FeedbackNotificationRecipientReason => feedbackNotificationRecipientReasonSet.has(reason));
-}
-
-function normalizedUserId(value: string | null | undefined) {
-  return value?.trim() || "";
-}
-
-function notificationRecipientUserIds(recipients: readonly FeedbackNotificationDispatchRecipient[]) {
-  return recipients
-    .filter((recipient) => !recipient.muted)
-    .map((recipient) => recipient.userId);
-}
-
-export function mergeFeedbackNotificationDispatchRecipients(
-  recipients: readonly FeedbackNotificationDispatchRecipient[],
-): FeedbackNotificationDispatchRecipient[] {
-  const merged = new Map<string, FeedbackNotificationDispatchRecipient>();
-
-  for (const recipient of recipients) {
-    const userId = normalizedUserId(recipient.userId);
-    const reasons = normalizeReasons(recipient.reasons);
-    if (!userId || reasons.length === 0) {
-      continue;
-    }
-
-    const muted = recipient.deliveryClass === "ordinary" && Boolean(recipient.muted);
-    const existing = merged.get(userId);
-    if (!existing) {
-      merged.set(userId, {
-        attentionLevel: recipient.attentionLevel,
-        deliveryClass: recipient.deliveryClass,
-        muted,
-        reasons,
-        userId,
-      });
-      continue;
-    }
-
-    const deliveryClass = deliveryClassRank[recipient.deliveryClass] > deliveryClassRank[existing.deliveryClass]
-      ? recipient.deliveryClass
-      : existing.deliveryClass;
-    const attentionLevel = existing.attentionLevel === "action_required" || recipient.attentionLevel === "action_required"
-      ? "action_required"
-      : "normal";
-    const nextMuted = deliveryClass === "ordinary" && existing.muted === true && muted;
-    merged.set(userId, {
-      attentionLevel,
-      deliveryClass,
-      muted: nextMuted,
-      reasons: normalizeReasons([...existing.reasons, ...reasons]),
-      userId,
-    });
-  }
-
-  return [...merged.values()].sort((left, right) => left.userId.localeCompare(right.userId));
-}
-
-export function feedbackNotificationRecipient(input: {
-  readonly attentionLevel?: FeedbackNotificationAttentionLevel;
-  readonly deliveryClass?: FeedbackNotificationDeliveryClass;
-  readonly muted?: boolean;
-  readonly reasons: readonly FeedbackNotificationRecipientReason[];
-  readonly userId: string | null | undefined;
-}): FeedbackNotificationDispatchRecipient | null {
-  const userId = normalizedUserId(input.userId);
-  if (!userId) return null;
-  return {
-    attentionLevel: input.attentionLevel ?? "normal",
-    deliveryClass: input.deliveryClass ?? "ordinary",
-    muted: input.muted,
-    reasons: input.reasons,
-    userId,
-  };
-}
-
-export function buildFeedbackNotificationDispatchDraft(
-  plan: FeedbackNotificationEventPlan,
-  recipients: readonly FeedbackNotificationDispatchRecipient[],
-): FeedbackNotificationDispatchDraft | null {
-  const mergedRecipients = mergeFeedbackNotificationDispatchRecipients(recipients);
-  const recipientUserIds = notificationRecipientUserIds(mergedRecipients);
-  if (recipientUserIds.length === 0) {
-    return null;
-  }
-  return {
-    plan: {
-      ...plan,
-      recipientUserIds,
-    },
-    recipients: mergedRecipients,
-  };
-}
 
 export async function insertFeedbackNotificationDispatch(
   database: FeedbackNotificationDispatchDatabase,
@@ -407,7 +287,7 @@ export async function publishFeedbackNotificationDispatch(
     attentionLevel: recipient.attentionLevel,
     deliveryClass: recipient.deliveryClass,
     muted: recipient.muted,
-    reasons: normalizeStoredReasons(recipient.reasons),
+    reasons: normalizeStoredFeedbackNotificationReasons(recipient.reasons),
     userId: recipient.recipientUserId,
   })));
   const activeRecipients = recipients.filter((recipient) => !recipient.muted);
@@ -457,40 +337,4 @@ export async function publishPendingFeedbackNotificationDispatches(
     await publishFeedbackNotificationDispatch(database, row.id, publishNotification);
   }
   return { processed: rows.length };
-}
-
-export function startFeedbackNotificationDispatchWorker(input: {
-  readonly database: FeedbackNotificationDispatchDatabase;
-  readonly log?: FeedbackNotificationDispatchLog;
-  readonly pollIntervalMs?: number;
-  readonly publishNotification: FeedbackNotificationPort;
-}) {
-  let stopped = false;
-  let running = false;
-  const pollIntervalMs = feedbackServerPollIntervalMs({
-    configuredPollIntervalMs: input.pollIntervalMs,
-    defaultPollIntervalMs: 30_000,
-  });
-
-  const sweep = async () => {
-    if (stopped || running) return;
-    running = true;
-    try {
-      await publishPendingFeedbackNotificationDispatches(input.database, input.publishNotification);
-    } catch (error) {
-      input.log?.warn({ error }, "ORF feedback notification dispatch worker failed");
-    } finally {
-      running = false;
-    }
-  };
-
-  const timer = setInterval(() => {
-    void sweep();
-  }, pollIntervalMs);
-  void sweep();
-
-  return () => {
-    stopped = true;
-    clearInterval(timer);
-  };
 }

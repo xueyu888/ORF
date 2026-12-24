@@ -16,10 +16,10 @@ import type { FeedbackWriteDatabase } from "./writeModel";
 import type { FeedbackReferenceDatabase } from "./references";
 import type { FeedbackReadModelDatabase } from "./readModel";
 import type { FeedbackActivityDatabase } from "./activity";
-import type { FeedbackSubscriptionDatabase } from "./subscriptions";
+import type { FeedbackSubscriptionDatabase } from "./outbox/subscriptions";
 import type { FeedbackReportAttachmentContentDatabase } from "./reportAttachmentContent";
-import type { FeedbackNotificationDispatchDatabase } from "./notificationDispatch";
-import type { FeedbackDailyDigestRuntime } from "./dailyDigestScheduler";
+import type { FeedbackNotificationDispatchDatabase } from "./outbox/dispatchStore";
+import type { FeedbackDailyDigestRuntime } from "./outbox/dailyDigestScheduler";
 
 export type FeedbackApplicationDatabase =
   & NodePgDatabase<any>

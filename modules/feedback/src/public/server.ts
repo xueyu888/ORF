@@ -21,11 +21,11 @@ import {
 import {
   startFeedbackDailyDigestScheduler,
   type FeedbackDailyDigestRuntime,
-} from "../server/dailyDigestScheduler";
+} from "../server/outbox/dailyDigestScheduler";
 import {
   startFeedbackNotificationDispatchWorker,
-} from "../server/notificationDispatch";
-import type { FeedbackNotificationPort } from "../server/notificationProtocol";
+} from "../server/outbox/dispatchWorker";
+import type { FeedbackNotificationPort } from "../server/outbox/protocol";
 import {
   createFeedbackServerApplication,
 } from "../server/application";
@@ -37,7 +37,7 @@ import {
 } from "../server/commentTarget";
 import {
   createFeedbackNotificationPresentationProvider,
-} from "../server/notificationPresentation";
+} from "../server/outbox/presentation";
 import type {
   FeedbackApplicationDatabase,
   FeedbackServerApplicationPorts,

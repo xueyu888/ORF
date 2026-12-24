@@ -1,5 +1,5 @@
-import type { FeedbackImpact } from "../contracts/index";
-import { feedbackIssuePath, feedbackListPath } from "../contracts/links";
+import type { FeedbackImpact } from "../../contracts/index";
+import { feedbackIssuePath, feedbackListPath } from "../../contracts/links";
 
 export type FeedbackDailyDigestClock = {
   date: string;

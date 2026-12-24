@@ -1,6 +1,6 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { FeedbackResolution, FeedbackStage } from "../contracts";
-import type { FeedbackNotificationDispatchDraft } from "./notificationProtocol";
+import type { FeedbackNotificationDispatchDraft } from "./outbox/protocol";
 
 export type FeedbackWriteClient = Pick<NodePgDatabase<any>, "delete" | "insert" | "select" | "update">;
 

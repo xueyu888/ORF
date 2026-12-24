@@ -15,7 +15,7 @@ export {
   localFeedbackDailyDigestClock,
   shouldRunFeedbackDailyDigest,
   sortFeedbackDailyDigestItems,
-} from "../server/dailyDigest";
+} from "../server/outbox/dailyDigest";
 export {
   commitFeedbackImportBatch,
   preflightFeedbackImport,
@@ -29,7 +29,7 @@ export {
 } from "../server/polling";
 export {
   createFeedbackNotificationPresentationProvider,
-} from "../server/notificationPresentation";
+} from "../server/outbox/presentation";
 export {
   createFeedbackSchemaGuard,
   validateFeedbackDailyDigestRunSchema,

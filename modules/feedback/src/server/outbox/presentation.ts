@@ -9,8 +9,8 @@ import {
   feedbackNotificationEventKindFromPayload,
   type FeedbackNotificationEventKind,
   type FeedbackNotificationPayloadV1,
-} from "../contracts";
-import { feedbackCommentPath, feedbackIssuePath } from "../contracts/links";
+} from "../../contracts";
+import { feedbackCommentPath, feedbackIssuePath } from "../../contracts/links";
 import { feedbackDailyDigestListHref, feedbackDailyDigestTargetId, formatFeedbackDailyDigestBody } from "./dailyDigest";
 
 export type FeedbackNotificationPresentation = NotificationPresentation<
