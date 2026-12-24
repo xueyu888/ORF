@@ -220,20 +220,6 @@ export function isSystemConversationId(value: string | undefined): value is Syst
   return typeof value === "string" && (SYSTEM_CONVERSATION_IDS as readonly string[]).includes(value);
 }
 
-export interface SystemConversationSummary {
-  id: SystemConversationId;
-  stream: NotificationStream;
-  title: string;
-  description: string;
-  unreadCount: number;
-  latestMessageAt?: string | null;
-  latestMessagePreview?: string | null;
-}
-
-export interface SystemConversationMessage extends AppNotification {
-  canReply: boolean;
-}
-
 export interface OrfProject {
   id: string;
   name: string;

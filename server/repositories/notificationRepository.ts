@@ -593,11 +593,6 @@ export async function listNotificationsForUser(userId: string, scope: RuntimeSco
   return rows.map(toNotification);
 }
 
-export async function getNotificationForUser(notificationId: string, userId: string, scope: RuntimeScope): Promise<AppNotification | null> {
-  const row = await notificationReceiptProjection({ notificationId, scope, userId });
-  return row ? toNotification(row) : null;
-}
-
 export async function getUnreadNotificationCount(userId: string, scope: RuntimeScope): Promise<number> {
   const teamId = runtimeScopeStorageId(scope);
   const { rows } = await pool.query<{ count: number }>(

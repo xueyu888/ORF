@@ -33,9 +33,6 @@ import type {
   DriveBootstrap,
   DriveNode,
   OrfUser,
-  SystemConversationId,
-  SystemConversationMessage,
-  SystemConversationSummary,
   WorkLogActivityItem,
   WorkLogCategoryOption,
   WorkLogClassificationSuggestion,
@@ -93,25 +90,6 @@ export type NotificationReadResponse = {
 export type NotificationsReadAllResponse = {
   updated: number;
   unreadCount: number;
-};
-export type SystemConversationsResponse = {
-  conversations: SystemConversationSummary[];
-};
-export type SystemConversationMessagesResponse = {
-  conversation: SystemConversationSummary;
-  messages: SystemConversationMessage[];
-};
-export type SystemConversationMessageStateResponse = {
-  conversations: SystemConversationSummary[];
-  notification: AppNotification;
-};
-export type SystemConversationReadAllResponse = {
-  conversations: SystemConversationSummary[];
-  updated: number;
-};
-export type SystemConversationReplyResponse = {
-  commentThread: CommentThread | null;
-  ok: true;
 };
 export type ClientUpdateReleaseResponse = {
   release: ClientReleaseInfo;
@@ -546,50 +524,6 @@ export async function markNotificationReadRequest(notificationId: string) {
 
 export async function markAllNotificationsReadRequest() {
   return apiJson<NotificationsReadAllResponse>("/api/notifications/read-all", { method: "PATCH" });
-}
-
-export async function getSystemConversations() {
-  return apiJson<SystemConversationsResponse>("/api/chat/system-conversations");
-}
-
-export async function getSystemConversationMessages(input: { conversationId: SystemConversationId; limit?: number }) {
-  const query = new URLSearchParams();
-  if (input.limit) query.set("limit", String(input.limit));
-  const suffix = query.toString() ? `?${query.toString()}` : "";
-  return apiJson<SystemConversationMessagesResponse>(
-    `/api/chat/system-conversations/${encodeURIComponent(input.conversationId)}/messages${suffix}`,
-  );
-}
-
-export async function markSystemConversationMessageReadRequest(input: { conversationId: SystemConversationId; messageId: string }) {
-  return apiJson<SystemConversationMessageStateResponse>(
-    `/api/chat/system-conversations/${encodeURIComponent(input.conversationId)}/messages/${encodeURIComponent(input.messageId)}/read`,
-    { method: "PATCH" },
-  );
-}
-
-export async function markSystemConversationMessageUnreadRequest(input: { conversationId: SystemConversationId; messageId: string }) {
-  return apiJson<SystemConversationMessageStateResponse>(
-    `/api/chat/system-conversations/${encodeURIComponent(input.conversationId)}/messages/${encodeURIComponent(input.messageId)}/unread`,
-    { method: "PATCH" },
-  );
-}
-
-export async function markSystemConversationReadRequest(conversationId: SystemConversationId) {
-  return apiJson<SystemConversationReadAllResponse>(
-    `/api/chat/system-conversations/${encodeURIComponent(conversationId)}/read-all`,
-    { method: "PATCH" },
-  );
-}
-
-export async function replyToSystemConversationMessageRequest(input: { body: string; conversationId: SystemConversationId; messageId: string }) {
-  return apiJson<SystemConversationReplyResponse>(
-    `/api/chat/system-conversations/${encodeURIComponent(input.conversationId)}/messages/${encodeURIComponent(input.messageId)}/replies`,
-    {
-      method: "POST",
-      body: JSON.stringify({ body: input.body }),
-    },
-  );
 }
 
 export async function getLatestClientUpdateRelease(signal?: AbortSignal) {

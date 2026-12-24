@@ -22,7 +22,7 @@ AppShell 没有独立业务模型，也不拥有页面数据计算规则。
 | 登录态判断 | `GET /api/auth/session` |
 | 登出 | `POST /api/auth/logout` |
 | 任务管理数据 | `GET /api/tasks-page` |
-| 聊天系统会话 | `/api/chat/system-conversations`、`/api/chat/system-conversations/:conversationId/messages` |
+| 聊天与系统通知入口 | `GET /api/chat/unread-summary`、`GET /api/notifications` |
 | 成员管理数据 | `GET /api/users` |
 | 当前用户权限 | `GET /api/me/access` |
 | 当前用户个人偏好 | `/api/settings/personal/preferences`；`sidebarWidth` 保存桌面展开态全局侧边栏宽度，服务端统一限制为 `220px～560px` |
