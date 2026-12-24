@@ -228,7 +228,12 @@ test("chat feed latest prefetch skips channels whose opening target is first mai
 });
 
 test("chat latest catch-up keeps unread numbers owned by server read state", () => {
-  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = [
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedMessageMutations.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedReadObserver.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const feedSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
   const modelSource = readFileSync(new URL("../src/features/chat/feed/chatModels.ts", import.meta.url), "utf8");
 
@@ -240,7 +245,10 @@ test("chat latest catch-up keeps unread numbers owned by server read state", () 
 
 test("message deep links revalidate cached feed and consume thread route intents once", () => {
   const pageSource = readFileSync(new URL("../src/pages/ChatPage.tsx", import.meta.url), "utf8");
-  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = [
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const threadStateSource = readFileSync(new URL("../src/features/chat/feed/useChatThreadState.ts", import.meta.url), "utf8");
 
   assert.match(feedStateSource, /validatedRequestedMessageKeyRef/);
@@ -637,7 +645,11 @@ test("required acknowledgement is derived only from explicit reaction or thread 
 });
 
 test("main feed read receipts reschedule after message layout changes", () => {
-  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const feedStateSource = [
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../src/features/chat/feed/useChatFeedReadObserver.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const layoutSource = readFileSync(new URL("../src/features/chat/feed/chatViewportLayout.ts", import.meta.url), "utf8");
   const stickinessSource = readFileSync(new URL("../src/features/chat/feed/useChatLatestScrollStickiness.ts", import.meta.url), "utf8");
   assert.match(layoutSource, /ResizeObserver/);
