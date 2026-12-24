@@ -140,7 +140,7 @@ test("poll schema guard requires all facts and security constraints", () => {
 test("database and repository contracts derive live results without exposing anonymous identity", () => {
   const migration = readFileSync(new URL("../drizzle/0100_chat_polls.sql", import.meta.url), "utf8");
   const pollRepository = readFileSync(new URL("../server/chat/chatPollRepository.ts", import.meta.url), "utf8");
-  const chatRepository = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const chatRepository = readFileSync(new URL("../server/modules/chat/pollsAndReactions.ts", import.meta.url), "utf8");
   const syncFunction = migration.slice(
     migration.indexOf("CREATE OR REPLACE FUNCTION orf_capture_chat_poll_sync_event"),
     migration.indexOf("CREATE TRIGGER chat_polls_sync_event"),

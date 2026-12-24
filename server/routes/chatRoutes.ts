@@ -10,7 +10,7 @@ import { getChatSync } from "../chat/chatSyncRepository";
 import { setChatReaction } from "../chat/chatReactionService";
 import { loadChatWebLinkTitle } from "../chat/chatWebLinkTitleService";
 import { webLinkTitleUrlLimit } from "@orf/contracts/domain/chatWebLinkTitle";
-import { markChatChannelRead, setChatChannelUnread } from "../messageSystem/chatNotificationReadCoordinator";
+import { markChatChannelRead, setChatChannelUnread } from "../modules/notifications/chatReadCoordinator";
 import {
   byteRangeSelectionFromRequest,
   sendByteRangeNotSatisfiable,
@@ -50,7 +50,7 @@ import {
   updateChatMessage,
   uploadChatAttachment,
   type ChatActor,
-} from "../repositories/chatRepository";
+} from "../modules/chat";
 
 const channelTypeSchema = z.enum(["public", "private", "direct"]);
 const channelIdParamsSchema = z.object({ channelId: z.string().min(1) });

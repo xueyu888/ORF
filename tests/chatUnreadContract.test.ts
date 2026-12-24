@@ -501,7 +501,11 @@ test("thread mention target request uses the explicit surface contract", async (
 });
 
 test("repository guard keeps thread read, delivery and named unread target contracts", () => {
-  const repositorySource = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const repositorySource = [
+    readFileSync(new URL("../server/modules/chat/shared.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/messages.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/readState.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const realtimeSource = readFileSync(new URL("../server/chat/chatMessageRealtime.ts", import.meta.url), "utf8");
   assert.match(repositorySource, /SELECT DISTINCT m\.root_message_id, \$2::uuid, true, \$3::timestamptz, \$3::timestamptz/);
   assert.match(repositorySource, /FROM unnest\(\$2::uuid\[\]\) AS mentioned\(mentioned_user_id\)/);
@@ -527,7 +531,7 @@ test("repository guard keeps thread read, delivery and named unread target contr
 });
 
 test("global unread target uses the shared read cursor, visibility and fixed priority contract", () => {
-  const repositorySource = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const repositorySource = readFileSync(new URL("../server/modules/chat/readState.ts", import.meta.url), "utf8");
   const unreadSqlSource = readFileSync(new URL("../server/chat/chatUnreadSql.ts", import.meta.url), "utf8");
   assert.match(repositorySource, /unread_message_facts AS/);
   assert.match(repositorySource, /unread_by_channel AS/);
@@ -556,7 +560,11 @@ test("global unread target uses the shared read cursor, visibility and fixed pri
   const apiClientSource = readFileSync(new URL("../src/state/apiClient.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/useChatFeedState.ts", import.meta.url), "utf8");
   const routeSource = readFileSync(new URL("../server/routes/chatRoutes.ts", import.meta.url), "utf8");
-  const repositorySourceForLegacy = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const repositorySourceForLegacy = [
+    readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/index.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/readState.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const sidebarSource = readFileSync(new URL("../src/components/Sidebar.tsx", import.meta.url), "utf8");
   const mobileSource = readFileSync(new URL("../src/components/MobileBottomNav.tsx", import.meta.url), "utf8");
   assert.match(feedStateSource, /resolveChatFeedOpenIntent/);
@@ -576,7 +584,16 @@ test("system notification projection keeps repository fact owners separated", ()
     readFileSync(new URL("../server/modules/notifications/receiptsRepository.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/modules/notifications/deliveryOutbox.ts", import.meta.url), "utf8"),
   ].join("\n");
-  const chatRepositorySource = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const chatRepositorySource = [
+    readFileSync(new URL("../server/modules/chat/shared.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/channels.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/members.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/messages.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/readState.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/pollsAndReactions.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/searchAndBookmarks.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/attachments.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const projectionRepositorySource = readFileSync(new URL("../server/chat/notificationChatProjectionRepository.ts", import.meta.url), "utf8");
   const projectionSource = readFileSync(new URL("../server/modules/notifications/deliveryOutbox.ts", import.meta.url), "utf8");
   const publisherSource = readFileSync(new URL("../server/modules/notifications/publisher.ts", import.meta.url), "utf8");
@@ -605,7 +622,10 @@ test("system notification projection keeps repository fact owners separated", ()
 });
 
 test("required acknowledgement is derived only from explicit reaction or thread reply facts", () => {
-  const repositorySource = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const repositorySource = [
+    readFileSync(new URL("../server/modules/chat/shared.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/pollsAndReactions.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const migrationSource = readFileSync(new URL("../drizzle/0094_chat_message_acknowledgements.sql", import.meta.url), "utf8");
 
   assert.match(repositorySource, /chat_message_ack_requests/);

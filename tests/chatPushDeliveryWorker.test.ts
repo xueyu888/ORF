@@ -217,7 +217,11 @@ test("active chat push modules contain no realtime outbox path", () => {
   const outbox = readFileSync(new URL("../server/chat/chatPushDeliveryOutbox.ts", import.meta.url), "utf8");
   const worker = readFileSync(new URL("../server/chat/chatPushDeliveryWorker.ts", import.meta.url), "utf8");
   const app = readFileSync(new URL("../server/app.ts", import.meta.url), "utf8");
-  const repository = readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8");
+  const repository = [
+    readFileSync(new URL("../server/repositories/chatRepository.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/messages.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/chat/shared.ts", import.meta.url), "utf8"),
+  ].join("\n");
   const realtime = readFileSync(new URL("../server/chat/chatMessageRealtime.ts", import.meta.url), "utf8");
   const channelRealtime = readFileSync(new URL("../server/chat/chatChannelRealtime.ts", import.meta.url), "utf8");
   const realtimeTypes = readFileSync(new URL("../src/types/realtime.ts", import.meta.url), "utf8");

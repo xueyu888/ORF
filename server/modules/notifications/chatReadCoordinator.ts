@@ -11,7 +11,7 @@ import {
   getVisibleChatChannel,
   setChatChannelUnreadState,
   type ChatActor,
-} from "../../repositories/chatRepository";
+} from "../chat";
 import type { Outcome } from "../../repositories/chatRepositoryModel";
 import {
   markNotificationReceiptsReadByEventIds,
