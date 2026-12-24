@@ -5,7 +5,7 @@ import { isObjectiveChallenger } from "../domain/orfObjectiveParticipants";
 import type { ResultDetailsInput } from "../domain/orfResultDetails";
 import { apiJson, apiRequest } from "./apiClient";
 import { businessMutationFailureMessage } from "./orfProviderMutationMessages";
-import type { OrfState, OrfUser, Result, UncertaintyLevel } from "../types/orf";
+import type { OrfState, OrfUser, Result } from "../types/orf";
 
 type CreateResultResponse = { result: Result };
 type Placement = "before" | "after";
@@ -103,21 +103,6 @@ export function useOrfProviderResultActions({
           return true;
         } catch (error) {
           notify(businessMutationFailureMessage(error, "指标执行完成状态更新失败"));
-          void refreshTaskManagementData().catch(() => undefined);
-          return false;
-        }
-      },
-      updateResultUncertaintyLevel: async (resultId: string, uncertaintyLevel: UncertaintyLevel) => {
-        try {
-          await apiRequest(`/api/results/${encodeURIComponent(resultId)}/uncertainty`, {
-            method: "PATCH",
-            body: JSON.stringify({ uncertaintyLevel }),
-          });
-          await refreshTaskManagementData();
-          notify("指标积分已校准");
-          return true;
-        } catch (error) {
-          notify(businessMutationFailureMessage(error, "指标积分校准失败"));
           void refreshTaskManagementData().catch(() => undefined);
           return false;
         }

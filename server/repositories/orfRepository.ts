@@ -36,7 +36,6 @@ import type {
   Task,
   TaskChecklistItem,
   TaskStatus,
-  UncertaintyLevel,
   UserRole,
 } from "../../src/types/orf";
 import {
@@ -49,7 +48,6 @@ import {
   planObjectiveSettlement,
   planObjectiveSettlementEvent,
   type SettlementMultiplierMode,
-  uncertaintyScoreFor,
 } from "../../src/domain/orfSettlement";
 import {
   calculateObjectiveReestimateDueAt,
@@ -835,7 +833,6 @@ export interface CreateResultInput {
   target?: number;
   unit?: string;
   direction?: MetricDirection;
-  uncertaintyLevel?: UncertaintyLevel;
   source?: BountySource;
   definerUserId: string;
 }
@@ -1036,7 +1033,7 @@ export async function createResult(input: CreateResultInput): Promise<Result | n
       objectiveId: objective.id,
       title,
       detail: input.detail?.trim() ?? "",
-      uncertaintyLevel: input.uncertaintyLevel ?? null,
+      uncertaintyLevel: null,
       baseline: input.baseline ?? 0,
       current: input.current ?? 0,
       target: input.target ?? 100,
@@ -1047,7 +1044,7 @@ export async function createResult(input: CreateResultInput): Promise<Result | n
       source: input.source ?? "managerDefined",
       definer: resolvedDefiner.name,
       definerUserId: resolvedDefiner.id,
-      uncertaintyScore: uncertaintyScoreFor(input.uncertaintyLevel ?? null),
+      uncertaintyScore: 0,
       acceptedResult: "unreviewed",
       reviewCadence: "Weekly",
       sortOrder,
@@ -2192,41 +2189,6 @@ export async function setResultExecutionCompleted(
     teamId: outcome.teamId,
   });
   return { status: "updated" };
-}
-
-export async function updateResultUncertaintyLevel(resultId: string, uncertaintyLevel: UncertaintyLevel, actorId: string): Promise<boolean> {
-  const updatedResult = await db.transaction(async (tx) => {
-    const [target] = await tx
-      .select({ flowStatus: objectives.flowStatus, teamId: results.teamId })
-      .from(results)
-      .innerJoin(objectives, eq(objectives.id, results.objectiveId))
-      .where(eq(results.id, resultId))
-      .limit(1)
-      .for("update");
-    if (!target || !canMutateObjectiveResultsByFlow(target)) {
-      return false;
-    }
-
-    const updated = await tx
-      .update(results)
-      .set({ uncertaintyLevel, uncertaintyScore: uncertaintyScoreFor(uncertaintyLevel), updatedAt: today(), updatedBy: actorId })
-      .where(eq(results.id, resultId))
-      .returning({ id: results.id });
-    return updated.length > 0 ? { teamId: target.teamId } : null;
-  });
-
-  if (!updatedResult) {
-    return false;
-  }
-
-  publishOrfDataInvalidation({
-    actorUserId: actorId,
-    models: ["taskManagement", "bountyHall"],
-    reason: "result.changed",
-    target: { id: resultId, type: "result" },
-    teamId: updatedResult.teamId,
-  });
-  return true;
 }
 
 export async function proposeResultUpdate(

@@ -22,11 +22,9 @@ import {
   updateResultConfidence,
   updateResultDetails,
   updateResultTitle,
-  updateResultUncertaintyLevel,
 } from "../repositories/orfRepository";
 
 const metricDirectionSchema = z.enum(["increase", "decrease"]);
-const uncertaintyLevelSchema = z.enum(["简易", "入门", "进阶", "破局", "渡劫", "飞升"]);
 const bountySourceSchema = z.enum(["managerDefined", "memberProposed"]);
 const requiredTextSchema = z.string().trim().min(1);
 const optionalTextSchema = z.string().trim().transform((value) => value || undefined).optional();
@@ -43,13 +41,11 @@ const createResultBodySchema = z.object({
   target: z.number().optional(),
   unit: optionalTextSchema,
   direction: metricDirectionSchema.optional(),
-  uncertaintyLevel: uncertaintyLevelSchema.optional(),
   source: bountySourceSchema.optional(),
   definerUserId: z.string().trim().min(1).optional(),
 });
 const updateResultConfidenceBodySchema = z.object({ confidence: z.number().int().min(0).max(100) });
 const updateResultExecutionCompletionBodySchema = z.object({ completed: z.boolean() });
-const updateResultUncertaintyBodySchema = z.object({ uncertaintyLevel: uncertaintyLevelSchema });
 const updateResultDetailsBodySchema = z.object({
   detail: detailTextSchema,
 }).refine((body) => "detail" in body, { message: "No result detail field to update" });
@@ -206,26 +202,6 @@ export function registerOrfResultRoutes(app: FastifyInstance) {
     }
 
     const updated = await updateResultConfidence(params.resultId, body.confidence, context.user.id);
-
-    if (!updated) {
-      return reply.code(404).send({ error: "Result not found" });
-    }
-
-    return { ok: true };
-  });
-
-  app.patch("/api/results/:resultId/uncertainty", async (request, reply) => {
-    const params = resultParamsSchema.parse(request.params);
-    const body = updateResultUncertaintyBodySchema.parse(request.body);
-    const context = await requireResultEditContext(request, reply, params.resultId);
-    if (!context) {
-      return reply;
-    }
-    if (!(await requireResultUnlocked(reply, params.resultId))) {
-      return reply;
-    }
-
-    const updated = await updateResultUncertaintyLevel(params.resultId, body.uncertaintyLevel, context.user.id);
 
     if (!updated) {
       return reply.code(404).send({ error: "Result not found" });

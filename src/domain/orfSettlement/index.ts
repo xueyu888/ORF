@@ -19,15 +19,6 @@ import {
   type ContributionMemberTarget,
 } from "../orfObjectiveParticipants";
 
-export const uncertaintyLevelOptions: UncertaintyLevel[] = [
-  "简易",
-  "入门",
-  "进阶",
-  "破局",
-  "渡劫",
-  "飞升",
-];
-
 export const uncertaintyScores: Record<UncertaintyLevel, number> = {
   简易: 0,
   入门: 10,
@@ -167,15 +158,6 @@ export function canEditObjectiveBasePointsByFlow(
         "submitted",
         "accepted",
       ].includes(objective.flowStatus),
-  );
-}
-
-export function hasUncalibratedResultPoints(
-  results: readonly ResultPointsTarget[],
-) {
-  return (
-    results.length === 0 ||
-    results.some((result) => !isResultPointsCalibrated(result))
   );
 }
 
