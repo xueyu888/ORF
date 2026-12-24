@@ -7,6 +7,11 @@ import type {
   LocalSettlementDraft,
   LocalSettlementReview,
 } from "../../services/localSettlementClient";
+import {
+  ContributionReviewMobileCards,
+  PeerEvaluationMobileStickyBar,
+  usePeerEvaluationMobileViewport,
+} from "./ContributionReviewMobileCards";
 import { formatAllocationInline, formatSummaryTime } from "./shared";
 import type {
   ContributionReviewFormSource,
@@ -31,6 +36,7 @@ export function PeerEvaluationStage({
   onSubmitted,
   submitContributionReview,
 }: PeerEvaluationStageProps) {
+  const isMobileViewport = usePeerEvaluationMobileViewport();
   const peerState = usePeerEvaluationState({
     canPeerReview,
     objectiveId,
@@ -40,6 +46,10 @@ export function PeerEvaluationStage({
     onSubmitted,
     submitContributionReview,
   });
+  const showMobileScoreStickyBar =
+    isMobileViewport &&
+    peerState.canEditForm &&
+    peerState.peerReviewMode === "score";
 
   return (
     <Card className="orf-card-padding">
@@ -86,17 +96,27 @@ export function PeerEvaluationStage({
           </div>
         )}
         {!peerState.canEditForm ? null : peerState.peerReviewMode === "score" ? (
-          <>
-            <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
-              按指标填写每位目标挑战者的整数贡献百分比；每一行合计必须为
-              100%。目标级汇总由匿名互评服务按服务端指标权重统一计算。
-            </div>
-            <ContributionReviewMatrixTable
+          isMobileViewport ? (
+            <ContributionReviewMobileCards
+              canEdit={peerState.canEditForm && !peerState.submitting}
               currentMemberName={currentMemberName}
-              summary={peerState.matrixSummary}
               onChange={peerState.updateMatrixInput}
+              results={results}
+              summary={peerState.matrixSummary}
             />
-          </>
+          ) : (
+            <>
+              <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
+                按指标填写每位目标挑战者的整数贡献百分比；每一行合计必须为
+                100%。目标级汇总由匿名互评服务按服务端指标权重统一计算。
+              </div>
+              <ContributionReviewMatrixTable
+                currentMemberName={currentMemberName}
+                summary={peerState.matrixSummary}
+                onChange={peerState.updateMatrixInput}
+              />
+            </>
+          )
         ) : (
           <Field label="弃权说明">
             <textarea
@@ -112,17 +132,31 @@ export function PeerEvaluationStage({
         {peerState.error && (
           <div className="orf-loot-error orf-danger-text">{peerState.error}</div>
         )}
-        <div className="orf-loot-form-actions">
-          <Button type="button" variant="secondary" onClick={onCancel}>
-            取消
-          </Button>
-          <Button
-            type="submit"
-            disabled={peerState.submitting || !peerState.canEditForm}
-          >
-            {peerState.submitLabel}
-          </Button>
-        </div>
+        {showMobileScoreStickyBar ? (
+          <PeerEvaluationMobileStickyBar
+            canEditForm={peerState.canEditForm}
+            draftSaveError={peerState.draftSaveError}
+            formSource={peerState.formSource}
+            latestDraft={peerState.latestDraft}
+            latestReview={peerState.latestReview}
+            onCancel={onCancel}
+            submitLabel={peerState.submitLabel}
+            submitting={peerState.submitting}
+            summary={peerState.matrixSummary}
+          />
+        ) : (
+          <div className="orf-loot-form-actions">
+            <Button type="button" variant="secondary" onClick={onCancel}>
+              取消
+            </Button>
+            <Button
+              type="submit"
+              disabled={peerState.submitting || !peerState.canEditForm}
+            >
+              {peerState.submitLabel}
+            </Button>
+          </div>
+        )}
       </form>
     </Card>
   );

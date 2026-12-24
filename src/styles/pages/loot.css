@@ -1089,19 +1089,566 @@ body:has(.orf-loot-page-grid) .orf-page-context,
     padding: 8px 10px;
   }
 
-.orf-loot-peer-review-table,
 .orf-loot-peer-review-metric-table {
     min-width: 680px;
   }
 
-.orf-loot-peer-review-table th:first-child,
-.orf-loot-peer-review-table td:first-child,
 .orf-loot-peer-review-metric-table th:first-child,
 .orf-loot-peer-review-metric-table td:first-child {
     min-width: 210px;
   }
 
+.orf-loot-peer-review-matrix > .orf-loot-table-wrap {
+    display: none;
+  }
+
+.orf-loot-page-grid > .orf-card:has(.orf-loot-mobile-sticky-bar) {
+    overflow: visible;
+  }
+
+.orf-loot-mode-option {
+    min-height: 44px;
+    align-items: center;
+    border-radius: 10px;
+    padding: 8px 6px;
+  }
+
+.orf-loot-form-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+.orf-loot-form-actions .orf-action-button {
+    min-height: 44px;
+    width: 100%;
+  }
+
 .orf-loot-settlement-table {
     min-width: 420px;
   }
+}
+
+/* Mobile-first peer evaluation cards and sticky 100% running-total bar */
+.orf-loot-mobile-eval {
+  display: grid;
+  gap: 12px;
+}
+
+.orf-loot-mobile-eval-head {
+  display: grid;
+  gap: 10px;
+}
+
+.orf-loot-mobile-eval-head-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.orf-loot-mobile-eval-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orf-loot-mobile-status-pill {
+  display: inline-flex;
+  min-height: 26px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--orf-border-strong);
+  border-radius: var(--orf-radius-status-tag);
+  background: var(--orf-surface-control);
+  color: var(--orf-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.orf-loot-mobile-status-pill[data-tone="valid"] {
+  border-color: var(--orf-success-border);
+  background: var(--orf-success-bg);
+  color: var(--orf-success-text);
+}
+
+.orf-loot-mobile-status-pill[data-tone="warning"] {
+  border-color: var(--orf-warning-border);
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+
+.orf-loot-mobile-status-pill[data-tone="danger"] {
+  border-color: var(--orf-danger-border);
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+
+.orf-loot-mobile-collapse-all {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--orf-loot-border);
+  border-radius: var(--orf-radius-control);
+  background: var(--orf-surface-control);
+  color: var(--orf-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 14px;
+}
+
+.orf-loot-mobile-collapse-all:hover,
+.orf-loot-mobile-collapse-all:focus-visible {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-surface-control-hover);
+  color: var(--orf-accent-text);
+  outline: none;
+}
+
+.orf-loot-mobile-criteria {
+  border: 1px solid var(--orf-loot-border);
+  border-radius: 14px;
+  background: var(--orf-loot-muted-bg);
+  overflow: hidden;
+}
+
+.orf-loot-mobile-criteria-summary {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--orf-text-primary);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+  padding: 10px 12px;
+}
+
+.orf-loot-mobile-criteria-summary::-webkit-details-marker {
+  display: none;
+}
+
+.orf-loot-mobile-criteria-chevron {
+  flex: 0 0 auto;
+  color: var(--orf-text-muted);
+  transition: transform 160ms ease;
+}
+
+.orf-loot-mobile-criteria[open] .orf-loot-mobile-criteria-chevron {
+  transform: rotate(180deg);
+}
+
+.orf-loot-mobile-criteria-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  border-top: 1px solid var(--orf-loot-border);
+  list-style: none;
+  padding: 10px 12px 12px;
+}
+
+.orf-loot-mobile-criteria-item {
+  display: grid;
+  gap: 3px;
+}
+
+.orf-loot-mobile-criteria-item strong {
+  color: var(--orf-text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.orf-loot-mobile-criteria-item p {
+  margin: 0;
+  color: var(--orf-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.orf-loot-mobile-eval-groups,
+.orf-loot-mobile-eval-group,
+.orf-loot-mobile-eval-card-list {
+  display: grid;
+  gap: 10px;
+}
+
+.orf-loot-mobile-eval-row-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.orf-loot-mobile-eval-card {
+  display: grid;
+  border: 1px solid var(--orf-loot-border);
+  border-radius: 16px;
+  background: var(--orf-surface-elevated);
+  overflow: hidden;
+  transition: border-color 140ms ease;
+}
+
+.orf-loot-mobile-eval-card[data-invalid="true"] {
+  border-color: var(--orf-danger-border);
+}
+
+.orf-loot-mobile-eval-card-header {
+  display: flex;
+  width: 100%;
+  min-height: 54px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--orf-text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.orf-loot-mobile-eval-card-header:focus-visible {
+  outline: 2px solid var(--orf-accent-border);
+  outline-offset: -2px;
+}
+
+.orf-loot-mobile-eval-identity {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.orf-loot-mobile-eval-name-wrap {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.orf-loot-mobile-eval-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--orf-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orf-loot-mobile-self-tag {
+  display: inline-flex;
+  min-height: 20px;
+  flex: 0 0 auto;
+  align-items: center;
+  border: 1px solid var(--orf-accent-border);
+  border-radius: var(--orf-radius-status-tag);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 7px;
+}
+
+.orf-loot-mobile-eval-header-right {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-loot-mobile-percent-badge {
+  display: inline-flex;
+  min-width: 56px;
+  min-height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-status-tag);
+  background: var(--orf-bg-muted);
+  color: var(--orf-text-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 0 10px;
+}
+
+.orf-loot-mobile-percent-badge[data-state="assigned"] {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+}
+
+.orf-loot-mobile-percent-badge[data-state="invalid"] {
+  border-color: var(--orf-danger-border);
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+
+.orf-loot-mobile-eval-chevron {
+  color: var(--orf-text-muted);
+  transition: transform 160ms ease;
+}
+
+.orf-loot-mobile-eval-card[data-expanded="true"] .orf-loot-mobile-eval-chevron {
+  transform: rotate(180deg);
+}
+
+.orf-loot-mobile-card-bar {
+  height: 3px;
+  width: 100%;
+  background: var(--orf-bg-muted);
+}
+
+.orf-loot-mobile-card-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--orf-accent);
+  transition: width 160ms ease;
+}
+
+.orf-loot-mobile-card-bar-fill[data-invalid="true"] {
+  background: var(--orf-danger-text);
+}
+
+.orf-loot-mobile-eval-card-body {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--orf-border);
+  padding: 12px;
+}
+
+.orf-loot-mobile-stepper-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-loot-mobile-stepper-btn {
+  display: inline-flex;
+  min-width: 64px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--orf-border-strong);
+  border-radius: 12px;
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-primary);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 12px;
+  touch-action: manipulation;
+}
+
+.orf-loot-mobile-stepper-btn:hover:not(:disabled),
+.orf-loot-mobile-stepper-btn:focus-visible:not(:disabled) {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+  outline: none;
+}
+
+.orf-loot-mobile-stepper-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.orf-loot-mobile-percent-field {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.orf-loot-mobile-percent-input {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  padding: 0 32px 0 12px;
+  text-align: center;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+.orf-loot-mobile-percent-input::-webkit-inner-spin-button,
+.orf-loot-mobile-percent-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.orf-loot-mobile-percent-unit {
+  position: absolute;
+  right: 12px;
+  color: var(--orf-text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.orf-loot-mobile-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.orf-loot-mobile-quick-chip {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-control);
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-secondary);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 0 14px;
+  touch-action: manipulation;
+}
+
+.orf-loot-mobile-quick-chip-accent {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+}
+
+.orf-loot-mobile-quick-chip-warning {
+  border-color: var(--orf-warning-border);
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+
+.orf-loot-mobile-field-error {
+  color: var(--orf-danger-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.orf-loot-mobile-sticky-bar {
+  position: sticky;
+  bottom: calc(var(--orf-content-bg-bottom, var(--orf-mobile-bottom-nav-height, 0px)) + 8px);
+  z-index: 20;
+  display: grid;
+  gap: 10px;
+  border: 1px solid var(--orf-border-strong);
+  border-radius: 16px;
+  background: var(--orf-surface-elevated);
+  box-shadow: var(--orf-material-content-shadow-soft);
+  padding: 12px;
+}
+
+.orf-loot-mobile-sticky-bar[data-tone="valid"] {
+  border-color: var(--orf-success-border);
+}
+
+.orf-loot-mobile-sticky-bar[data-tone="warning"] {
+  border-color: var(--orf-warning-border);
+}
+
+.orf-loot-mobile-sticky-bar[data-tone="danger"] {
+  border-color: var(--orf-danger-border);
+}
+
+.orf-loot-mobile-sticky-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.orf-loot-mobile-sticky-total-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-loot-mobile-sticky-total {
+  color: var(--orf-text-primary);
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.orf-loot-mobile-draft-status {
+  color: var(--orf-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.orf-loot-mobile-draft-status[data-tone="saved"] {
+  color: var(--orf-success-text);
+}
+
+.orf-loot-mobile-draft-status[data-tone="warning"] {
+  color: var(--orf-warning-text);
+}
+
+.orf-loot-mobile-sticky-track {
+  height: 4px;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--orf-bg-muted);
+}
+
+.orf-loot-mobile-sticky-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--orf-accent);
+  transition: width 160ms ease;
+}
+
+.orf-loot-mobile-sticky-fill[data-tone="valid"] {
+  background: var(--orf-success-text);
+}
+
+.orf-loot-mobile-sticky-fill[data-tone="warning"] {
+  background: var(--orf-warning-text);
+}
+
+.orf-loot-mobile-sticky-fill[data-tone="danger"] {
+  background: var(--orf-danger-text);
+}
+
+.orf-loot-mobile-sticky-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orf-loot-mobile-sticky-cancel {
+  min-width: 78px;
+  min-height: 44px;
+  flex: 0 0 auto;
+}
+
+.orf-loot-mobile-sticky-submit {
+  min-height: 44px;
+  flex: 1 1 auto;
 }
