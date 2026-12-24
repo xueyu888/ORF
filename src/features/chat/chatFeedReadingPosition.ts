@@ -1,3 +1,4 @@
+import { isClientStorageAvailable, readJsonStorage, writeJsonStorage } from "../../utils/clientStorage";
 import type { ChatFeedScrollAnchor } from "./chatFeedScroll";
 
 export type ChatFeedReadingPosition = {
@@ -18,10 +19,6 @@ const chatFeedReadingOffsetLimitPx = 1_000_000;
 
 function emptyStore(): ChatFeedReadingPositionStore {
   return { channels: {}, lastChannelId: null };
-}
-
-function storageKey(userId: string) {
-  return `orf.chat.reading-position.${userId}`;
 }
 
 function normalizeStore(raw: unknown): ChatFeedReadingPositionStore {
@@ -56,24 +53,15 @@ function normalizeStore(raw: unknown): ChatFeedReadingPositionStore {
 }
 
 function readStore(userId: string): ChatFeedReadingPositionStore {
-  if (typeof window === "undefined") return memoryStores.get(userId) ?? emptyStore();
-  try {
-    const raw = window.localStorage.getItem(storageKey(userId));
-    return normalizeStore(raw ? JSON.parse(raw) : null);
-  } catch {
-    return emptyStore();
-  }
+  if (!isClientStorageAvailable("local")) return memoryStores.get(userId) ?? emptyStore();
+  return normalizeStore(readJsonStorage<unknown>("chatFeedReadingPosition", { suffix: userId }));
 }
 
 function writeStore(userId: string, store: ChatFeedReadingPositionStore) {
   const normalized = normalizeStore(store);
   memoryStores.set(userId, normalized);
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(storageKey(userId), JSON.stringify(normalized));
-  } catch {
-    // Reading position is optional UI state; storage failures must not block chat.
-  }
+  if (!isClientStorageAvailable("local")) return;
+  writeJsonStorage("chatFeedReadingPosition", normalized, { suffix: userId });
 }
 
 export function readChatFeedReadingPosition(userId: string | undefined, channelId: string) {

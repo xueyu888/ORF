@@ -18,6 +18,7 @@ import { IconButton } from "../../components/ui";
 import { attachmentPreviewKind } from "../../domain/attachmentPreviewKind";
 import { uploadChatAttachment } from "../../state/apiClient";
 import type { ChatAttachment, ChatUser } from "../../types/orf";
+import { readStorage, removeStorage, writeJsonStorage } from "../../utils/clientStorage";
 import { formatFileSize } from "./chatFormat";
 import {
   type ChatAttachmentDraftItem,
@@ -37,6 +38,7 @@ import {
   type ChatSendHandler,
   chatDraftStorageKeyPrefix,
   chatDraftStorageKey,
+  chatDraftStorageSuffix,
   emptyDraft,
   parseStoredDraft,
 } from "./chatModels";
@@ -94,6 +96,7 @@ export function ChatComposer({
   const uploadedAttachments = uploadedDraftAttachments(attachmentItems);
   const hasSendableDraft = draft.text.trim().length > 0 || uploadedAttachments.length > 0;
   const draftStorageKey = useMemo(() => chatDraftStorageKey(channelId, rootMessageId), [channelId, rootMessageId]);
+  const draftStorageSuffix = useMemo(() => chatDraftStorageSuffix(channelId, rootMessageId), [channelId, rootMessageId]);
   const attachmentDraftCacheRef = useRef(new Map<string, ChatAttachmentDraftItem[]>());
   const activeUploadsRef = useRef(new Map<string, AbortController>());
   const attachmentItemsRef = useRef<ChatAttachmentDraftItem[]>([]);
@@ -179,11 +182,11 @@ export function ChatComposer({
   useEffect(() => {
     attachmentDraftCacheRef.current.set(activeDraftStorageKeyRef.current, attachmentItemsRef.current);
     activeDraftStorageKeyRef.current = draftStorageKey;
-    setDraft(parseStoredDraft(window.localStorage.getItem(draftStorageKey)));
+    setDraft(parseStoredDraft(readStorage("chatDraft", { suffix: draftStorageSuffix })));
     setAttachmentItems(attachmentDraftCacheRef.current.get(draftStorageKey) ?? []);
     setError("");
     setDraggingFiles(false);
-  }, [draftStorageKey]);
+  }, [draftStorageKey, draftStorageSuffix]);
 
   useEffect(() => {
     if (handledDraftClearSignalRef.current.channelId !== channelId) {
@@ -203,19 +206,19 @@ export function ChatComposer({
     setAttachmentItems([]);
     setError("");
     setDraggingFiles(false);
-    window.localStorage.removeItem(draftStorageKey);
+    removeStorage("chatDraft", { suffix: draftStorageSuffix });
     onDraftStateChange?.(channelId, false);
-  }, [channelId, draftClearSignal, draftStorageKey, onDraftStateChange]);
+  }, [channelId, draftClearSignal, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
 
   useEffect(() => {
     if (activeDraftStorageKeyRef.current !== draftStorageKey) return;
     if (draft.text.trim()) {
-      window.localStorage.setItem(draftStorageKey, JSON.stringify(draft));
+      writeJsonStorage("chatDraft", draft, { suffix: draftStorageSuffix });
     } else {
-      window.localStorage.removeItem(draftStorageKey);
+      removeStorage("chatDraft", { suffix: draftStorageSuffix });
     }
     onDraftStateChange?.(channelId, Boolean(draft.text.trim() || attachmentItems.length > 0));
-  }, [attachmentItems.length, channelId, draft, draftStorageKey, onDraftStateChange]);
+  }, [attachmentItems.length, channelId, draft, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
 
   const removeAttachment = (clientId: string) => {
     activeUploadsRef.current.get(clientId)?.abort();

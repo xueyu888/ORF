@@ -28,6 +28,7 @@ import { createPortal } from "react-dom";
 import { useParams } from "react-router-dom";
 import { ImageCopyButton } from "../../components/ImageCopyButton";
 import type { ChatAttachment } from "../../types/orf";
+import { listStorageEntries, readJsonStorage, removeStorage, writeJsonStorage } from "../../utils/clientStorage";
 import { toggleMaximizeDesktopWindow } from "../desktop/desktopShellRuntime";
 import {
   currentChatAttachmentPreviewImage,
@@ -112,7 +113,6 @@ const chatImageWindowFallbackHeight = 760;
 const chatImageFitOverflowGuardPx = 2;
 const chatImagePanOverflowTolerance = 1;
 const chatImageZoomNeutralTolerance = 0.001;
-const chatImagePopoutPayloadPrefix = "orf:chat-image-popout:";
 const chatImagePopoutPayloadMaxAgeMs = 12 * 60 * 60 * 1000;
 
 export function ChatFloatingImagePreviewProvider({ children }: { children: ReactNode }) {
@@ -1050,7 +1050,9 @@ function openChatImagePopoutWindow(preview: ChatAttachmentImagePreviewState) {
 
   try {
     cleanupStaleChatImagePopoutPayloads();
-    window.localStorage.setItem(chatImagePopoutPayloadKey(popoutId), JSON.stringify(payload));
+    if (!writeJsonStorage("chatImagePopoutPayload", payload, { suffix: popoutId })) {
+      return false;
+    }
     const popout = window.open(
       `/chat/image-popout/${encodeURIComponent(popoutId)}`,
       chatImagePopoutWindowName(popoutId),
@@ -1079,23 +1081,19 @@ function chatImagePopoutPayload(preview: ChatAttachmentImagePreviewState): ChatI
 }
 
 function readChatImagePopoutPreview(popoutId?: string) {
-  if (!popoutId || typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(chatImagePopoutPayloadKey(popoutId));
-    if (!raw) return null;
-    const payload = normalizeChatImagePopoutPayload(JSON.parse(raw));
-    if (!payload || Date.now() - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
-      removeChatImagePopoutPayload(popoutId);
-      return null;
-    }
-    return {
-      kind: "image" as const,
-      currentIndex: payload.currentIndex,
-      images: payload.images,
-    };
-  } catch {
+  if (!popoutId) return null;
+  const parsed = readJsonStorage<unknown>("chatImagePopoutPayload", { suffix: popoutId });
+  if (parsed === null) return null;
+  const payload = normalizeChatImagePopoutPayload(parsed);
+  if (!payload || Date.now() - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
+    removeChatImagePopoutPayload(popoutId);
     return null;
   }
+  return {
+    kind: "image" as const,
+    currentIndex: payload.currentIndex,
+    images: payload.images,
+  };
 }
 
 function normalizeChatImagePopoutPayload(value: unknown): ChatImagePopoutPayload | null {
@@ -1144,33 +1142,26 @@ function safeChatImagePopoutNumber(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function chatImagePopoutPayloadKey(popoutId: string) {
-  return `${chatImagePopoutPayloadPrefix}${popoutId}`;
-}
-
 function removeChatImagePopoutPayload(popoutId: string) {
-  try {
-    window.localStorage.removeItem(chatImagePopoutPayloadKey(popoutId));
-  } catch {
-    // Ignore best-effort cleanup failures.
-  }
+  removeStorage("chatImagePopoutPayload", { suffix: popoutId });
 }
 
 function cleanupStaleChatImagePopoutPayloads() {
-  try {
-    const now = Date.now();
-    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
-      const key = window.localStorage.key(index);
-      if (!key?.startsWith(chatImagePopoutPayloadPrefix)) continue;
-      const raw = window.localStorage.getItem(key);
-      if (!raw) continue;
-      const payload = normalizeChatImagePopoutPayload(JSON.parse(raw));
-      if (!payload || now - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
-        window.localStorage.removeItem(key);
-      }
+  const now = Date.now();
+  for (const entry of listStorageEntries("chatImagePopoutPayload")) {
+    if (!entry.value) {
+      removeStorage("chatImagePopoutPayload", { suffix: entry.suffix });
+      continue;
     }
-  } catch {
-    // Stale popout payloads are temporary display state; cleanup is best-effort.
+    let payload: ChatImagePopoutPayload | null = null;
+    try {
+      payload = normalizeChatImagePopoutPayload(JSON.parse(entry.value));
+    } catch {
+      payload = null;
+    }
+    if (!payload || now - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
+      removeStorage("chatImagePopoutPayload", { suffix: entry.suffix });
+    }
   }
 }
 

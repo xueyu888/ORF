@@ -1,6 +1,7 @@
 import type { ChatAttachment, ChatChannel, ChatMessage, ChatThread, ChatThreadSummary, ChatUser } from "../../types/orf";
 import { isChatConversation } from "../../domain/chatConversation";
 import { createClientChatMessageId, type ChatMessageSendRequest } from "../../domain/chatMessageSend";
+import { listStorageEntries, removeStorageByPrefix, resolveClientStorageKey } from "../../utils/clientStorage";
 import type { ChatFeedScrollAnchor } from "./chatFeedScroll";
 import {
   matchOrfMentionMarkdownTokens,
@@ -90,24 +91,21 @@ export const chatFeedFreshSnapshotMs = 5_000;
 export const chatFeedPrefetchChannelLimit = 4;
 export const emptyDraft: ChatDraft = { mentions: [], text: "" };
 
+export function chatDraftStorageSuffix(channelId: string, rootMessageId?: string | null) {
+  return `${channelId}.${rootMessageId ?? "root"}`;
+}
+
 export function chatDraftStorageKeyPrefix(channelId: string) {
-  return `orf.chat.draft.${channelId}.`;
+  return resolveClientStorageKey("chatDraft", `${channelId}.`);
 }
 
 export function chatDraftStorageKey(channelId: string, rootMessageId?: string | null) {
-  return `${chatDraftStorageKeyPrefix(channelId)}${rootMessageId ?? "root"}`;
+  return resolveClientStorageKey("chatDraft", chatDraftStorageSuffix(channelId, rootMessageId));
 }
 
 export function hasStoredDraftForChannel(channelId: string) {
-  if (typeof window === "undefined") return false;
-  const prefix = chatDraftStorageKeyPrefix(channelId);
-  for (let index = 0; index < window.localStorage.length; index += 1) {
-    const key = window.localStorage.key(index);
-    if (key?.startsWith(prefix) && parseStoredDraft(window.localStorage.getItem(key)).text.trim()) {
-      return true;
-    }
-  }
-  return false;
+  return listStorageEntries("chatDraft", { suffixPrefix: `${channelId}.` })
+    .some((entry) => Boolean(parseStoredDraft(entry.value).text.trim()));
 }
 
 export function storedDraftChannelIds(channels: ChatChannel[]) {
@@ -115,16 +113,7 @@ export function storedDraftChannelIds(channels: ChatChannel[]) {
 }
 
 export function clearStoredDraftsForChannel(channelId: string) {
-  if (typeof window === "undefined") return 0;
-  const prefix = chatDraftStorageKeyPrefix(channelId);
-  let removed = 0;
-  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
-    const key = window.localStorage.key(index);
-    if (!key?.startsWith(prefix)) continue;
-    window.localStorage.removeItem(key);
-    removed += 1;
-  }
-  return removed;
+  return removeStorageByPrefix("chatDraft", { suffixPrefix: `${channelId}.` });
 }
 
 export function parseStoredDraft(raw: string | null): ChatDraft {

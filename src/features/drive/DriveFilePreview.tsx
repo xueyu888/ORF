@@ -6,6 +6,14 @@ import { ImageCopyButton } from "../../components/ImageCopyButton";
 import { IconButton } from "../../components/ui";
 import { readCachedAppearanceMode } from "../appearance/appearanceMode";
 import type { Drive, DrivePreviewKind } from "../../types/orf";
+import {
+  listStorageEntries,
+  readJsonStorage,
+  readStorage,
+  removeStorage,
+  writeJsonStorage,
+  writeStorage,
+} from "../../utils/clientStorage";
 import { OrfRichTextMarkdownViewer } from "../rich-text/OrfRichTextMarkdownViewer";
 import { drivePreviewKindLabel, drivePreviewUrl, formatDriveFileSize } from "./drivePresentation";
 import { driveMobileViewportQuery } from "./useDriveMobileViewport";
@@ -27,10 +35,8 @@ type DriveFilePreviewPayload = {
   theme: "dark" | "light";
 };
 
-const driveFilePreviewPayloadPrefix = "orf:drive-file-preview-popout:";
 const driveFilePreviewWindowName = "orf-drive-file-preview-popout";
 const driveFilePreviewPayloadMaxAgeMs = 12 * 60 * 60 * 1000;
-const driveFilePreviewFontSizeStorageKey = "orf.driveFilePreview.fontSizePx.v1";
 const driveFilePreviewFontSizeDefaultPx = 18;
 const driveFilePreviewFontSizeMinPx = 14;
 const driveFilePreviewFontSizeMaxPx = 26;
@@ -266,7 +272,9 @@ export function openDriveFilePreviewPopoutWindow(file: Drive) {
 
   try {
     cleanupStaleDriveFilePreviewPayloads();
-    window.localStorage.setItem(driveFilePreviewPayloadKey(popoutId), JSON.stringify(payload));
+    if (!writeJsonStorage("driveFilePreviewPopoutPayload", payload, { suffix: popoutId })) {
+      return false;
+    }
     const popout = window.open(
       `/drive/file-preview-popout/${encodeURIComponent(popoutId)}`,
       driveFilePreviewWindowName,
@@ -442,20 +450,14 @@ function drivePreviewFontSizeStyle(fontSizePx?: number): DrivePreviewFontSizeSty
 }
 
 function readStoredDrivePreviewFontSize() {
-  if (typeof window === "undefined") return driveFilePreviewFontSizeDefaultPx;
-  const rawValue = window.localStorage.getItem(driveFilePreviewFontSizeStorageKey);
+  const rawValue = readStorage("driveFilePreviewFontSize");
   if (!rawValue) return driveFilePreviewFontSizeDefaultPx;
   const value = Number(rawValue);
   return clampDrivePreviewFontSize(value);
 }
 
 function writeStoredDrivePreviewFontSize(value: number) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(driveFilePreviewFontSizeStorageKey, String(clampDrivePreviewFontSize(value)));
-  } catch {
-    // Preview font size is a local display preference; persistence is best-effort.
-  }
+  writeStorage("driveFilePreviewFontSize", String(clampDrivePreviewFontSize(value)));
 }
 
 function clampDrivePreviewFontSize(value: number) {
@@ -643,26 +645,21 @@ function normalizeDriveFilePreviewFile(value: unknown): Drive | null {
 }
 
 function readDriveFilePreviewPayload(popoutId?: string) {
-  if (!popoutId || typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(driveFilePreviewPayloadKey(popoutId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DriveFilePreviewPayload>;
-    const file = normalizeDriveFilePreviewFile(parsed.file);
-    const createdAt = typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
-    if (!file || Date.now() - createdAt > driveFilePreviewPayloadMaxAgeMs) {
-      removeDriveFilePreviewPayload(popoutId);
-      return null;
-    }
-    const theme: DriveFilePreviewPayload["theme"] = parsed.theme === "dark" ? "dark" : "light";
-    return {
-      createdAt,
-      file,
-      theme,
-    };
-  } catch {
+  if (!popoutId) return null;
+  const parsed = readJsonStorage<Partial<DriveFilePreviewPayload>>("driveFilePreviewPopoutPayload", { suffix: popoutId });
+  if (!parsed) return null;
+  const file = normalizeDriveFilePreviewFile(parsed.file);
+  const createdAt = typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
+  if (!file || Date.now() - createdAt > driveFilePreviewPayloadMaxAgeMs) {
+    removeDriveFilePreviewPayload(popoutId);
     return null;
   }
+  const theme: DriveFilePreviewPayload["theme"] = parsed.theme === "dark" ? "dark" : "light";
+  return {
+    createdAt,
+    file,
+    theme,
+  };
 }
 
 function currentDrivePreviewTheme() {
@@ -670,34 +667,27 @@ function currentDrivePreviewTheme() {
   return document.querySelector(".orf-app-shell")?.getAttribute("data-orf-appearance") === "dark" ? "dark" : "light";
 }
 
-function driveFilePreviewPayloadKey(popoutId: string) {
-  return `${driveFilePreviewPayloadPrefix}${popoutId}`;
-}
-
 function removeDriveFilePreviewPayload(popoutId: string) {
-  try {
-    window.localStorage.removeItem(driveFilePreviewPayloadKey(popoutId));
-  } catch {
-    // Temporary preview payload cleanup is best-effort.
-  }
+  removeStorage("driveFilePreviewPopoutPayload", { suffix: popoutId });
 }
 
 function cleanupStaleDriveFilePreviewPayloads() {
-  try {
-    const now = Date.now();
-    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
-      const key = window.localStorage.key(index);
-      if (!key?.startsWith(driveFilePreviewPayloadPrefix)) continue;
-      const raw = window.localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<DriveFilePreviewPayload>;
-      const createdAt = typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
-      if (!normalizeDriveFilePreviewFile(parsed.file) || now - createdAt > driveFilePreviewPayloadMaxAgeMs) {
-        window.localStorage.removeItem(key);
-      }
+  const now = Date.now();
+  for (const entry of listStorageEntries("driveFilePreviewPopoutPayload")) {
+    if (!entry.value) {
+      removeStorage("driveFilePreviewPopoutPayload", { suffix: entry.suffix });
+      continue;
     }
-  } catch {
-    // Temporary preview payload cleanup is best-effort.
+    let parsed: Partial<DriveFilePreviewPayload> | null = null;
+    try {
+      parsed = JSON.parse(entry.value) as Partial<DriveFilePreviewPayload>;
+    } catch {
+      parsed = null;
+    }
+    const createdAt = typeof parsed?.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
+    if (!normalizeDriveFilePreviewFile(parsed?.file) || now - createdAt > driveFilePreviewPayloadMaxAgeMs) {
+      removeStorage("driveFilePreviewPopoutPayload", { suffix: entry.suffix });
+    }
   }
 }
 
