@@ -1,8 +1,9 @@
 import type { FastifyInstance } from "fastify";
-import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
+import { createFeedbackSchemaGuard, type registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { asc, eq } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
+import { registerModuleSchemaGuard } from "../db/schemaGuard";
 import { env } from "../env";
 import { registerCommentTargetAdapter, type CommentTargetAdapter } from "../comments/commentTargetAdapters";
 import { registerDriveContextProvider, type DriveContextProvider } from "../drive/driveContextProviderRegistry";
@@ -11,6 +12,8 @@ import type { NotificationPresentationProvider } from "../notifications/contract
 import { registerFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 import { createOrfFeedbackPorts } from "./feedbackHostPorts";
 import { feedbackDailyDigestNotificationPort } from "./feedbackNotificationPort";
+
+registerModuleSchemaGuard(createFeedbackSchemaGuard());
 
 async function listActiveFeedbackDigestRecipients() {
   return db
@@ -82,6 +85,14 @@ export function createOrfFeedbackServerHost(
     references: {
       registerProvider(provider) {
         registerFeedbackReferenceProvider(provider);
+      },
+    },
+    schemaGuards: {
+      registerGuard(guard) {
+        if (guard.moduleId !== "feedback") {
+          throw new Error(`Unsupported feedback schema guard module ${guard.moduleId}.`);
+        }
+        registerModuleSchemaGuard(guard);
       },
     },
     driveContexts: {

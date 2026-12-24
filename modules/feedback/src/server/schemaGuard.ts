@@ -1,0 +1,307 @@
+import { sql } from "drizzle-orm";
+import type { ModuleSchemaGuard } from "@orf/module-protocol";
+import {
+  feedbackActivityTypeValues,
+  feedbackImpactValues,
+  feedbackPriorityValues,
+  feedbackRelationTypeValues,
+  feedbackResolutionValues,
+  feedbackStageValues,
+} from "../contracts";
+
+type NullableFlag = "YES" | "NO";
+
+export type FeedbackRuntimeSchemaColumn = {
+  columnName: string;
+  dataType?: string;
+  isNullable: NullableFlag | string;
+};
+
+export type FeedbackRuntimeTableColumn = FeedbackRuntimeSchemaColumn & {
+  tableName: string;
+};
+
+export type FeedbackRuntimeSchemaConstraint = {
+  constraintName: string;
+  definition: string;
+};
+
+export type FeedbackRuntimeSchemaSnapshot = {
+  columns: FeedbackRuntimeSchemaColumn[];
+  constraints: FeedbackRuntimeSchemaConstraint[];
+};
+
+export type FeedbackRuntimeEnumSnapshot = {
+  labels: string[];
+};
+
+type FeedbackTableManifest = {
+  readonly table: string;
+  readonly notNull?: readonly string[];
+  readonly nullable?: readonly string[];
+  readonly present?: readonly string[];
+  readonly forbidden?: readonly { readonly columns: readonly string[]; readonly messageSuffix: string }[];
+  readonly columnTypes?: Readonly<Record<string, { readonly expected: string; readonly message: string }>>;
+};
+
+export class FeedbackSchemaMismatchError extends Error {
+  readonly details: string[];
+
+  constructor(details: string[]) {
+    super(`Feedback module database schema is not migrated. ${details.join(" ")}`);
+    this.name = "FeedbackSchemaMismatchError";
+    this.details = details;
+  }
+}
+
+const feedbackRootManifest: FeedbackTableManifest = {
+  table: "feedback",
+  notNull: ["id", "team_id", "title", "description", "stage", "impact", "created_by", "version", "created_at", "updated_at"],
+  nullable: ["project_id"],
+  present: ["resolution", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
+  forbidden: [{
+    columns: ["linked_objective_id", "linked_result_id", "source", "phenomenon", "suggested_adjustment", "status", "owner", "owner_user_id"],
+    messageSuffix: "must be dropped; feedback lifecycle facts belong to the feedback module schema.",
+  }],
+};
+
+const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
+  {
+    table: "feedback_activity_events",
+    notNull: ["id", "team_id", "feedback_id", "activity_type", "payload", "sequence", "created_at"],
+    present: ["actor_user_id"],
+    forbidden: [{
+      columns: ["actor_name", "action", "metadata"],
+      messageSuffix: "must be dropped; activity facts use activity_type and payload.",
+    }],
+  },
+  {
+    table: "feedback_subscriptions",
+    notNull: ["team_id", "feedback_id", "user_id", "mode", "created_at", "updated_at"],
+  },
+  {
+    table: "feedback_report_attachments",
+    notNull: ["id", "team_id", "feedback_id", "object_key", "file_name", "mime_type", "file_size", "sort_order", "created_at"],
+    present: ["width", "height", "created_by", "source_comment_attachment_id"],
+  },
+];
+
+const feedbackPresenceTables = [
+  "feedback_cause_categories",
+  "feedback_relations",
+  "feedback_user_views",
+  "feedback_participants",
+  "feedback_event_dispatches",
+  "feedback_event_dispatch_recipients",
+  "feedback_import_batches",
+  "feedback_import_origins",
+] as const;
+
+const feedbackDailyDigestManifest: FeedbackTableManifest = {
+  table: "feedback_daily_digest_runs",
+  notNull: ["team_id", "assignee_user_id", "local_date", "status", "feedback_count", "attempts", "created_at", "updated_at"],
+  present: ["last_error", "notification_event_id"],
+  columnTypes: {
+    local_date: { expected: "date", message: "feedback_daily_digest_runs.local_date must use the date type." },
+  },
+};
+
+const feedbackExpectedEnums: Readonly<Record<string, readonly string[]>> = {
+  feedback_activity_type: feedbackActivityTypeValues,
+  feedback_impact: feedbackImpactValues,
+  feedback_priority: feedbackPriorityValues,
+  feedback_relation_type: feedbackRelationTypeValues,
+  feedback_resolution: feedbackResolutionValues,
+  feedback_stage: feedbackStageValues,
+};
+
+const feedbackTableNames = [
+  feedbackRootManifest.table,
+  ...feedbackCompanionManifests.map((manifest) => manifest.table),
+  ...feedbackPresenceTables,
+  feedbackDailyDigestManifest.table,
+] as const;
+
+const feedbackEnumNames = [...Object.keys(feedbackExpectedEnums), "feedback_status"] as const;
+
+function validateTableManifest(
+  columnsByName: ReadonlyMap<string, FeedbackRuntimeSchemaColumn>,
+  manifest: FeedbackTableManifest,
+): string[] {
+  const errors: string[] = [];
+  for (const columnName of manifest.notNull ?? []) {
+    const column = columnsByName.get(columnName);
+    if (!column) errors.push(`${manifest.table}.${columnName} is missing.`);
+    else if (column.isNullable !== "NO") errors.push(`${manifest.table}.${columnName} must be NOT NULL.`);
+  }
+  for (const columnName of manifest.nullable ?? []) {
+    const column = columnsByName.get(columnName);
+    if (!column) errors.push(`${manifest.table}.${columnName} is missing.`);
+    else if (column.isNullable !== "YES") errors.push(`${manifest.table}.${columnName} must be nullable.`);
+  }
+  for (const columnName of manifest.present ?? []) {
+    if (!columnsByName.has(columnName)) errors.push(`${manifest.table}.${columnName} is missing.`);
+  }
+  for (const rule of manifest.forbidden ?? []) {
+    for (const columnName of rule.columns) {
+      if (columnsByName.has(columnName)) errors.push(`${manifest.table}.${columnName} ${rule.messageSuffix}`);
+    }
+  }
+  for (const [columnName, typeRule] of Object.entries(manifest.columnTypes ?? {})) {
+    const column = columnsByName.get(columnName);
+    if (column?.dataType && column.dataType !== typeRule.expected) errors.push(typeRule.message);
+  }
+  return errors;
+}
+
+function groupColumnsByTable(columns: readonly FeedbackRuntimeTableColumn[]) {
+  const map = new Map<string, Map<string, FeedbackRuntimeTableColumn>>();
+  for (const column of columns) {
+    let tableColumns = map.get(column.tableName);
+    if (!tableColumns) {
+      tableColumns = new Map<string, FeedbackRuntimeTableColumn>();
+      map.set(column.tableName, tableColumns);
+    }
+    tableColumns.set(column.columnName, column);
+  }
+  return map;
+}
+
+function groupEnumRows(rows: readonly { enumName: string; label: string }[]) {
+  return rows.reduce<Record<string, FeedbackRuntimeEnumSnapshot>>((map, row) => {
+    const current = map[row.enumName] ?? { labels: [] };
+    current.labels.push(row.label);
+    map[row.enumName] = current;
+    return map;
+  }, {});
+}
+
+export function validateTeamFeedbackSchema(snapshot: FeedbackRuntimeSchemaSnapshot): string[] {
+  return validateTableManifest(new Map(snapshot.columns.map((column) => [column.columnName, column])), feedbackRootManifest);
+}
+
+export function validateFeedbackMetadataSubscriptionSchema(snapshot: { columns: FeedbackRuntimeTableColumn[] }): string[] {
+  const columnsByTable = groupColumnsByTable(snapshot.columns);
+  const errors = feedbackCompanionManifests.flatMap((manifest) =>
+    validateTableManifest(columnsByTable.get(manifest.table) ?? new Map(), manifest),
+  );
+  for (const tableName of feedbackPresenceTables) {
+    if (!columnsByTable.has(tableName)) errors.push(`${tableName} table is missing.`);
+  }
+  return errors;
+}
+
+export function validateFeedbackLifecycleEnums(snapshot: Record<string, FeedbackRuntimeEnumSnapshot>): string[] {
+  const errors: string[] = [];
+  for (const [enumName, expectedLabels] of Object.entries(feedbackExpectedEnums)) {
+    const actual = (snapshot[enumName]?.labels ?? []).join(",");
+    const wanted = expectedLabels.join(",");
+    if (actual !== wanted) errors.push(`${enumName} enum must be exactly ${wanted}; got ${actual}.`);
+  }
+  if (snapshot.feedback_status?.labels.length) {
+    errors.push("feedback_status enum must be dropped; feedback uses feedback_stage and feedback_resolution.");
+  }
+  return errors;
+}
+
+export function validateFeedbackDailyDigestRunSchema(snapshot: {
+  columns: FeedbackRuntimeTableColumn[];
+  constraints?: FeedbackRuntimeSchemaConstraint[];
+}): string[] {
+  const errors = validateTableManifest(new Map(snapshot.columns.map((column) => [column.columnName, column])), feedbackDailyDigestManifest);
+  const constraintByName = new Map(
+    (snapshot.constraints ?? []).map((constraint) => [constraint.constraintName, constraint.definition.toLowerCase()]),
+  );
+  const pkDefinition = constraintByName.get("feedback_daily_digest_runs_pk") ?? "";
+  for (const columnName of ["team_id", "assignee_user_id", "local_date"]) {
+    if (!pkDefinition.includes(columnName)) errors.push(`feedback_daily_digest_runs primary key must include ${columnName}.`);
+  }
+  const statusDefinition = constraintByName.get("feedback_daily_digest_runs_status_check") ?? "";
+  for (const status of ["pending", "sent", "failed"]) {
+    if (!statusDefinition.includes(`'${status}'`)) {
+      errors.push(`feedback_daily_digest_runs status ${status} is missing from the status guard.`);
+    }
+  }
+  for (const [constraintName, columnName] of [
+    ["feedback_daily_digest_runs_attempts_check", "attempts"],
+    ["feedback_daily_digest_runs_feedback_count_check", "feedback_count"],
+  ] as const) {
+    const definition = constraintByName.get(constraintName) ?? "";
+    if (!definition.includes(columnName) || !definition.includes(">= 0")) {
+      errors.push(`feedback_daily_digest_runs.${columnName} must have a non-negative check constraint.`);
+    }
+  }
+  return errors;
+}
+
+async function runSchemaQuery<T extends Record<string, unknown>>(database: unknown, queryText: string): Promise<T[]> {
+  if (database && typeof database === "object") {
+    if ("query" in database && typeof (database as { query?: unknown }).query === "function") {
+      const result = await (database as { query: (text: string) => Promise<{ rows: T[] }> }).query(queryText);
+      return result.rows;
+    }
+    if ("execute" in database && typeof (database as { execute?: unknown }).execute === "function") {
+      const result = await (database as { execute: (statement: ReturnType<typeof sql.raw>) => Promise<{ rows: T[] }> }).execute(
+        sql.raw(queryText),
+      );
+      return result.rows;
+    }
+  }
+  throw new Error("Unsupported database handle passed to feedback module schema guard.");
+}
+
+function sqlStringList(values: readonly string[]) {
+  return values.map((value) => `'${value}'`).join(", ");
+}
+
+export async function ensureFeedbackDatabaseSchemaReady(database: unknown): Promise<void> {
+  const columnsRows = await runSchemaQuery<FeedbackRuntimeTableColumn>(
+    database,
+    `select table_name as "tableName", column_name as "columnName", data_type as "dataType", is_nullable as "isNullable"
+     from information_schema.columns
+     where table_schema = current_schema() and table_name in (${sqlStringList(feedbackTableNames)})`,
+  );
+  const dailyDigestConstraints = await runSchemaQuery<FeedbackRuntimeSchemaConstraint>(
+    database,
+    `select con.conname as "constraintName", pg_get_constraintdef(con.oid) as "definition"
+     from pg_constraint con
+     join pg_class rel on rel.oid = con.conrelid
+     join pg_namespace nsp on nsp.oid = rel.relnamespace
+     where nsp.nspname = current_schema() and rel.relname = 'feedback_daily_digest_runs' and con.contype in ('p', 'c')`,
+  );
+  const enumRows = await runSchemaQuery<{ enumName: string; label: string }>(
+    database,
+    `select t.typname as "enumName", e.enumlabel as "label"
+     from pg_enum e
+     join pg_type t on t.oid = e.enumtypid
+     join pg_namespace nsp on nsp.oid = t.typnamespace
+     where nsp.nspname = current_schema() and t.typname in (${sqlStringList(feedbackEnumNames)})
+     order by t.typname, e.enumsortorder`,
+  );
+
+  const errors = [
+    ...validateTeamFeedbackSchema({
+      columns: columnsRows.filter((column) => column.tableName === "feedback"),
+      constraints: [],
+    }),
+    ...validateFeedbackMetadataSubscriptionSchema({
+      columns: columnsRows.filter((column) => column.tableName !== "feedback" && column.tableName !== "feedback_daily_digest_runs"),
+    }),
+    ...validateFeedbackLifecycleEnums(groupEnumRows(enumRows)),
+    ...validateFeedbackDailyDigestRunSchema({
+      columns: columnsRows.filter((column) => column.tableName === "feedback_daily_digest_runs"),
+      constraints: dailyDigestConstraints,
+    }),
+  ];
+  if (errors.length > 0) throw new FeedbackSchemaMismatchError(errors);
+}
+
+export function createFeedbackSchemaGuard(): ModuleSchemaGuard<unknown> {
+  return {
+    moduleId: "feedback",
+    protocolVersion: 1,
+    ensureReady(database) {
+      return ensureFeedbackDatabaseSchemaReady(database);
+    },
+  };
+}

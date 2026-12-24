@@ -3,6 +3,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   DriveContextProvider,
   DriveContextReference,
+  ModuleSchemaGuard,
   ModuleStopHandler,
   ServerModuleHandle,
   ServerModuleHealth,
@@ -41,6 +42,9 @@ import type {
   FeedbackApplicationDatabase,
   FeedbackServerApplicationPorts,
 } from "../server/applicationPorts";
+import {
+  createFeedbackSchemaGuard as createFeedbackModuleSchemaGuard,
+} from "../server/schemaGuard";
 
 type FeedbackServerDatabase = FeedbackApplicationDatabase & FeedbackReferenceDatabase & Pick<NodePgDatabase<any>, "select">;
 
@@ -70,6 +74,11 @@ export interface FeedbackPublicQueries {
 
 export type FeedbackModuleHealth = ServerModuleHealth<"feedback">;
 export type FeedbackModuleHandle = ServerModuleHandle<"feedback", FeedbackPublicQueries>;
+export type FeedbackSchemaGuard = ModuleSchemaGuard<unknown>;
+
+export function createFeedbackSchemaGuard(): FeedbackSchemaGuard {
+  return createFeedbackModuleSchemaGuard();
+}
 
 export function registerFeedbackServerModule(host: FeedbackServerHost): FeedbackModuleHandle {
   assertFeedbackServerHost(host);
@@ -79,6 +88,7 @@ export function registerFeedbackServerModule(host: FeedbackServerHost): Feedback
 
   try {
     host.references.registerProvider(createFeedbackReferenceProvider());
+    host.schemaGuards?.registerGuard(createFeedbackSchemaGuard());
     host.driveContexts.registerProvider(createFeedbackDriveContextProvider(host.ports.database));
     host.notificationKinds.registerProvider(createFeedbackNotificationPresentationProvider());
     host.commentTargets.registerTarget({

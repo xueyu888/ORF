@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  validateCommentTargetSchema,
   validateFeedbackDailyDigestRunSchema,
   validateFeedbackLifecycleEnums,
   validateFeedbackMetadataSubscriptionSchema,
   validateTeamFeedbackSchema,
+} from "@orf/feedback-module/testing";
+import {
+  validateCommentTargetSchema,
 } from "../server/db/schemaGuard";
 
 test("feedback schema requires nullable project ownership and rejects old metric bindings", () => {

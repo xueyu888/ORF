@@ -31,6 +31,13 @@ export {
   createFeedbackNotificationPresentationProvider,
 } from "../server/notificationPresentation";
 export {
+  createFeedbackSchemaGuard,
+  validateFeedbackDailyDigestRunSchema,
+  validateFeedbackLifecycleEnums,
+  validateFeedbackMetadataSubscriptionSchema,
+  validateTeamFeedbackSchema,
+} from "../server/schemaGuard";
+export {
   submitFeedbackFollowUp as submitFeedbackFollowUpForTesting,
 } from "../web/api";
 export {
