@@ -15,7 +15,7 @@ import {
   type GitLabOrfChatSettingsData,
 } from "../integrations/gitlab-orf-chat/settingsModel";
 import { gitLabOrfChatEventTypes } from "../integrations/gitlab-orf-chat/model";
-import type { ChatActor } from "../repositories/chatRepository";
+import type { ChatActor } from "../modules/chat";
 import { getRolePermissionKeysForScope } from "../repositories/permissionRepository";
 
 const channelParamsSchema = z.object({

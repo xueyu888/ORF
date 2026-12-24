@@ -12,8 +12,8 @@ import { startClientUpdatePushScheduler } from "./clientUpdates/clientUpdatePush
 import { startChatPushDeliveryWorker } from "./chat/chatPushDeliveryWorker";
 import { startChatSyncEventRetentionScheduler } from "./chat/chatSyncEventRetentionScheduler";
 import { registerOptionalIntegrations } from "./integrations";
-import { startNotificationDeliveryScheduler } from "./messageSystem/notificationDeliveryScheduler";
-import { deliverChatPushDelivery } from "./repositories/chatRepository";
+import { startNotificationDeliveryScheduler } from "./modules/notifications";
+import { deliverChatPushDelivery } from "./modules/chat";
 import { registerSettingsRoutes } from "./routes/settingsRoutes";
 import { registerNotificationRoutes } from "./routes/notificationRoutes";
 import { registerOrfReadRoutes } from "./routes/orfReadRoutes";
@@ -112,7 +112,8 @@ export async function buildServer(options: {
     service: "orf-api",
   }));
 
-  if (options.registerOptionalIntegrations ?? true) {
+  const optionalIntegrationsEnabled = options.registerOptionalIntegrations ?? true;
+  if (optionalIntegrationsEnabled) {
     registerOptionalIntegrations(app);
   }
   registerWorkLogCommentTargetAdapter();
@@ -128,7 +129,9 @@ export async function buildServer(options: {
   registerCommentRoutes(app);
   registerChatRoutes(app);
   registerDriveRoutes(app);
-  registerGitLabOrfChatRoutes(app);
+  if (optionalIntegrationsEnabled) {
+    registerGitLabOrfChatRoutes(app);
+  }
   const feedbackModule = registerFeedbackServerModule(createOrfFeedbackServerHost(app, { startBackgroundJobs }));
   registerLocalSettlementRoutes(app);
   registerOrfObjectiveRoutes(app);
