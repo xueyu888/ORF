@@ -3,6 +3,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import { PageScaffold } from "../components/PageScaffold";
 import { canShowFrontendPath } from "../config/frontendVisibility";
 import { systemManagementPages } from "../config/navigation";
+import { preloadRouteExperience } from "../routing/routePreload";
 import { useOrf } from "../state/OrfProvider";
 
 export function SystemManagementPage() {
@@ -16,6 +17,9 @@ export function SystemManagementPage() {
           <NavLink
             key={item.path}
             to={item.path}
+            onMouseEnter={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
+            onFocus={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
+            onTouchStart={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
             className={({ isActive }) => (isActive ? "orf-system-management-tab-active" : "")}
           >
             <item.icon className="h-4 w-4" />

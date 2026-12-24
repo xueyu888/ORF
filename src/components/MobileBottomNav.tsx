@@ -15,6 +15,7 @@ import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibili
 import { navItems } from "../config/navigation";
 import type { AppearanceMode } from "../features/appearance/appearanceMode";
 import { useWorkbenchNavigation } from "../features/workbench-navigation";
+import { preloadRouteExperience } from "../routing/routePreload";
 import { useOrf } from "../state/OrfProvider";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { Sheet } from "./primitives";
@@ -71,6 +72,10 @@ export function MobileBottomNav({
     : null;
   const userSubtitle = currentUser?.email || (currentUser?.role === "admin" ? "管理员" : "团队成员");
 
+  const preloadRoute = (path: string) => {
+    void preloadRouteExperience(path, { userId: currentUser?.id });
+  };
+
   const openRouteFromSheet = (path: string) => {
     setMoreOpen(false);
     workbenchNavigation.open(path, { source: "user" });
@@ -90,6 +95,9 @@ export function MobileBottomNav({
               key={item.path}
               to={item.path}
               aria-label={ariaLabel}
+              onTouchStart={() => preloadRoute(item.path)}
+              onMouseEnter={() => preloadRoute(item.path)}
+              onFocus={() => preloadRoute(item.path)}
               className={({ isActive }) => [
                 "orf-mobile-bottom-nav-item",
                 isActive ? "is-active" : "",
@@ -199,6 +207,9 @@ export function MobileBottomNav({
                       "orf-mobile-more-workspace-card",
                       active ? "is-active" : "",
                     ].join(" ")}
+                    onTouchStart={() => preloadRoute(item.path)}
+                    onMouseEnter={() => preloadRoute(item.path)}
+                    onFocus={() => preloadRoute(item.path)}
                     onClick={() => openRouteFromSheet(item.path)}
                   >
                     <span className="orf-mobile-more-workspace-icon" aria-hidden="true">
@@ -236,6 +247,9 @@ export function MobileBottomNav({
                   "orf-mobile-more-action-item",
                   location.pathname.startsWith("/settings") ? "is-active" : "",
                 ].join(" ")}
+                onTouchStart={() => preloadRoute("/settings")}
+                onMouseEnter={() => preloadRoute("/settings")}
+                onFocus={() => preloadRoute("/settings")}
                 onClick={() => openRouteFromSheet("/settings")}
               >
                 <Settings className="h-4 w-4" aria-hidden="true" />

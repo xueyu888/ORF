@@ -1,5 +1,5 @@
 import { lazy, type ComponentType } from "react";
-import { registeredWebModulePreloads } from "../config/webModuleRegistry";
+import { registeredWebModulePreloads, webModulePreloadForPath } from "../config/webModuleRegistry";
 
 type PageModule<TExport extends string, TComponent extends ComponentType> = Record<TExport, TComponent>;
 
@@ -45,6 +45,39 @@ export const ReportsPage = reports.Component;
 export const SystemManagementPage = system.Component;
 export const SystemSettingsPage = systemSettings.Component;
 export const WorkLogsPage = workLogs.Component;
+
+export function preloadRouteModule(pathname: string): Promise<unknown> {
+  const cleanPath = pathname.split(/[?#]/, 1)[0]?.replace(/\/+$/, "") || "/";
+
+  if (cleanPath === "/auth" || cleanPath.startsWith("/auth/")) return auth.preload();
+  if (cleanPath === "/" || cleanPath === "/bounties" || cleanPath.startsWith("/bounties/")) return bounties.preload();
+  if (cleanPath.startsWith("/tasks/objectives/") && cleanPath.endsWith("/loot")) return loot.preload();
+  if (cleanPath === "/tasks" || cleanPath.startsWith("/tasks/")) return tasks.preload();
+  if (cleanPath === "/work-logs" || cleanPath.startsWith("/work-logs/")) return workLogs.preload();
+  if (cleanPath === "/chat" || cleanPath.startsWith("/chat/")) return chat.preload();
+  if (cleanPath === "/resources" || cleanPath.startsWith("/resources/") || cleanPath === "/drive" || cleanPath.startsWith("/drive/")) {
+    return drive.preload();
+  }
+  if (cleanPath === "/reports" || cleanPath.startsWith("/reports/")) return reports.preload();
+  if (cleanPath === "/settings/system" || cleanPath === "/system/settings" || cleanPath.startsWith("/system/settings/")) {
+    return Promise.allSettled([system.preload(), systemSettings.preload()]);
+  }
+  if (cleanPath === "/settings" || cleanPath.startsWith("/settings/")) return personalSettings.preload();
+  if (cleanPath === "/system/members" || cleanPath.startsWith("/system/members/") || cleanPath === "/members") {
+    return Promise.allSettled([system.preload(), members.preload()]);
+  }
+  if (cleanPath === "/system/permissions" || cleanPath.startsWith("/system/permissions/") || cleanPath === "/permissions") {
+    return Promise.allSettled([system.preload(), permissions.preload()]);
+  }
+  if (cleanPath === "/system" || cleanPath.startsWith("/system/")) {
+    return Promise.allSettled([system.preload(), members.preload()]);
+  }
+
+  const modulePreload = webModulePreloadForPath(cleanPath);
+  if (modulePreload) return modulePreload;
+
+  return Promise.resolve();
+}
 
 export function preloadProductionRouteModules() {
   return Promise.allSettled([

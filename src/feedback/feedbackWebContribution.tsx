@@ -1,3 +1,8 @@
+import { Inbox } from "lucide-react";
+import {
+  canCreateTeamFeedback,
+  isFeedbackPath,
+} from "@orf/feedback-module/contracts";
 import {
   createFeedbackWebContribution,
   type FeedbackCommentDraft,
@@ -27,7 +32,7 @@ import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
 import { validOrfRichTextDraftAttachments, type OrfRichTextDraft } from "../features/rich-text/orfRichTextDraft";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { useOrf } from "../state/OrfProvider";
-import type { CommentAttachment } from "../types/orf";
+import type { CommentAttachment, OrfUser } from "../types/orf";
 import { feedbackChatReferenceCardRegistration } from "./feedbackChatReferenceCardProvider";
 
 const feedbackWebHost: FeedbackWebHost = {
@@ -85,6 +90,10 @@ const baseFeedbackWebContribution = createFeedbackWebContribution(feedbackWebHos
 
 export const feedbackWebContribution = {
   ...baseFeedbackWebContribution,
+  canCreate: (user: Pick<OrfUser, "role" | "status"> | null) => canCreateTeamFeedback(user),
+  matchesPath: isFeedbackPath,
+  navigationIcon: Inbox,
+  pageBackgroundScene: "page_feedback_background" as const,
   preload: () => Promise.allSettled([
     loadFeedbackHostCss(),
     ...(baseFeedbackWebContribution.preload ? [baseFeedbackWebContribution.preload()] : []),
@@ -102,7 +111,11 @@ export const feedbackWebContribution = {
   }),
   chatReferenceCards: [feedbackChatReferenceCardRegistration],
 } satisfies ReturnType<typeof createFeedbackWebContribution> & {
+  readonly canCreate: (user: Pick<OrfUser, "role" | "status"> | null) => boolean;
   readonly chatReferenceCards: readonly AnyChatReferenceCardRegistration[];
+  readonly matchesPath: (pathname: string) => boolean;
+  readonly navigationIcon: typeof Inbox;
+  readonly pageBackgroundScene: "page_feedback_background";
 };
 
 function FeedbackCommentBodyText({

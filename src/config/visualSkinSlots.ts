@@ -1,5 +1,5 @@
-import { isFeedbackPath } from "@orf/feedback-module/contracts";
 import type { PageVisualBackgroundScene, VisualBackgroundScene } from "../domain/settings/visualBackgrounds";
+import { webModulePageBackgroundScene } from "./webModuleRegistry";
 
 export type VisualSkinSlotKind = "login" | "chrome" | "page";
 export type VisualSkinPreviewShape = "login" | "topbar" | "sidebar" | "page";
@@ -43,7 +43,8 @@ export function pageVisualBackgroundSceneForPath(pathname: string): PageVisualBa
   if (pathname.startsWith("/work-logs")) return "page_work_logs_background";
   if (pathname.startsWith("/resources")) return "page_resources_background";
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "page_settings_background";
-  if (isFeedbackPath(pathname)) return "page_feedback_background";
+  const webModuleScene = webModulePageBackgroundScene(pathname);
+  if (webModuleScene) return webModuleScene;
   if (pathname.startsWith("/reports")) return "page_reports_background";
   if (pathname.startsWith("/system")) return "page_system_background";
   return "page_bounties_background";

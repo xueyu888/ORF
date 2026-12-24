@@ -14,15 +14,11 @@ import {
 import { registeredWebModules } from "./webModuleRegistry";
 import type { PermissionKey } from "./permissions";
 
-const webModuleNavigationIconById = {
-  feedback: Inbox,
-};
-
 function webModuleNavigationItems() {
   return registeredWebModules.map((module) => ({
     label: module.navigation.label,
     path: module.navigation.path,
-    icon: webModuleNavigationIconById[module.id as keyof typeof webModuleNavigationIconById] ?? Inbox,
+    icon: module.navigationIcon ?? Inbox,
   }));
 }
 

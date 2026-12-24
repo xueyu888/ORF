@@ -1,14 +1,20 @@
+import type { LucideIcon } from "lucide-react";
 import type {
   OrfWebModuleCommandItem,
   OrfWebModuleContribution,
 } from "@orf/module-protocol";
+import type { PageVisualBackgroundScene } from "../domain/settings/visualBackgrounds";
 import type { AnyChatReferenceCardRegistration } from "../features/chat/chatReferenceCardProvider";
 import type { OrfUser } from "../types/orf";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 
 type RegisteredWebModuleUser = Pick<OrfUser, "role" | "status">;
 type RegisteredWebModule = OrfWebModuleContribution<RegisteredWebModuleUser> & {
+  readonly canCreate?: (user: RegisteredWebModuleUser | null) => boolean;
   readonly chatReferenceCards?: readonly AnyChatReferenceCardRegistration[];
+  readonly matchesPath?: (pathname: string) => boolean;
+  readonly navigationIcon?: LucideIcon;
+  readonly pageBackgroundScene?: PageVisualBackgroundScene;
 };
 export type RegisteredWebModuleCommandItem = OrfWebModuleCommandItem;
 
@@ -51,4 +57,33 @@ export function requiredWebModuleAction(moduleId: string, action: string) {
     throw new Error(`Web module ${moduleId} must define action ${action}`);
   }
   return path;
+}
+
+function moduleMatchesPathname(module: RegisteredWebModule, pathname: string) {
+  if (module.matchesPath) return module.matchesPath(pathname);
+  const basePath = module.navigation.path;
+  return pathname === basePath || pathname.startsWith(`${basePath}/`) || module.breadcrumb(pathname) !== null;
+}
+
+export function webModuleMatchesPath(moduleId: string, pathname: string) {
+  const module = webModuleById(moduleId);
+  return module ? moduleMatchesPathname(module, pathname) : false;
+}
+
+export function webModuleForPath(pathname: string): RegisteredWebModule | null {
+  return registeredWebModules.find((module) => moduleMatchesPathname(module, pathname)) ?? null;
+}
+
+export function webModulePageBackgroundScene(pathname: string): PageVisualBackgroundScene | null {
+  return webModuleForPath(pathname)?.pageBackgroundScene ?? null;
+}
+
+export function webModulePreloadForPath(pathname: string): Promise<unknown> | null {
+  const preload = webModuleForPath(pathname)?.preload;
+  return preload ? preload() : null;
+}
+
+export function webModuleCanCreate(moduleId: string, user: RegisteredWebModuleUser | null) {
+  const module = webModuleById(moduleId);
+  return module?.canCreate ? module.canCreate(user) : false;
 }

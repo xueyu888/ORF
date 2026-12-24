@@ -12,6 +12,7 @@ import type { VisualBackgroundCrop } from "../domain/settings/visualBackgrounds"
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
 import type { AdaptiveMaterial } from "../features/appearance/material/materialTokens";
 import { AttentionWorkbar } from "../features/attention/AttentionWorkbar";
+import { preloadRouteExperience } from "../routing/routePreload";
 import { useOrf } from "../state/OrfProvider";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
@@ -128,6 +129,7 @@ export function Sidebar({
                 <SidebarLink
                   key={item.path}
                   item={item}
+                  onIntent={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
                   unreadCount={item.path === "/chat" ? chatUnreadSummary.totalUnreadCount : 0}
                 />
               ))}
@@ -176,6 +178,8 @@ export function Sidebar({
                   to="/settings"
                   className="orf-sidebar-user-menu-item"
                   role="menuitem"
+                  onMouseEnter={() => void preloadRouteExperience("/settings", { userId: currentUser?.id })}
+                  onFocus={() => void preloadRouteExperience("/settings", { userId: currentUser?.id })}
                   onClick={() => setUserMenuOpen(false)}
                 >
                   <Settings className="h-4 w-4" />
@@ -218,10 +222,12 @@ export function Sidebar({
 function SidebarLink({
   item,
   label = item.label,
+  onIntent,
   unreadCount = 0,
 }: {
   item: (typeof navItems)[number];
   label?: string;
+  onIntent?: () => void;
   unreadCount?: number;
 }) {
   const visibleUnreadCount = Math.max(0, unreadCount);
@@ -232,6 +238,8 @@ function SidebarLink({
       to={item.path}
       title={ariaLabel}
       aria-label={ariaLabel}
+      onMouseEnter={onIntent}
+      onFocus={onIntent}
       className={({ isActive }) =>
         [
           "orf-sidebar-link",

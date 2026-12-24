@@ -1,7 +1,6 @@
 import { BellRing, Flag, MessageSquarePlus, Search, Shield } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { type CSSProperties, useCallback, useEffect, useState } from "react";
-import { canCreateTeamFeedback } from "@orf/feedback-module/contracts";
 import { Sidebar } from "./Sidebar";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Button } from "./ui";
@@ -13,7 +12,7 @@ import { breadcrumb } from "./appShellBreadcrumb";
 import { orfAssetLibrary } from "../config/assetLibrary";
 import { hasPermission } from "../config/permissions";
 import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
-import { requiredWebModuleAction } from "../config/webModuleRegistry";
+import { requiredWebModuleAction, webModuleCanCreate, webModuleMatchesPath } from "../config/webModuleRegistry";
 import { AttentionDrawer } from "../features/attention/AttentionDrawer";
 import { SystemBroadcastBanner } from "../features/notifications/components/SystemBroadcastBanner";
 import { ClientUpdateCenterDialog } from "../features/client-updates/ClientUpdateCenterDialog";
@@ -53,7 +52,6 @@ import {
   dispatchPersonalPreferencesChanged,
   subscribePersonalPreferencesChanged,
 } from "../utils/personalPreferences";
-import { preloadProductionRouteExperience } from "../routing/routePreload";
 
 const shellMainMinimumWidthPx = 640;
 const shellCollapsedSidebarWidthPx = 76;
@@ -100,17 +98,6 @@ function AppShellFrame() {
   useEffect(() => {
     setDesktopChromeEnabled(isDesktopShellAvailable());
   }, []);
-
-  useEffect(() => {
-    if (!currentUserId) return undefined;
-    const preload = () => void preloadProductionRouteExperience();
-    if (typeof window.requestIdleCallback === "function") {
-      const idleRequest = window.requestIdleCallback(preload, { timeout: 2_500 });
-      return () => window.cancelIdleCallback(idleRequest);
-    }
-    const timer = window.setTimeout(preload, 1_000);
-    return () => window.clearTimeout(timer);
-  }, [currentUserId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -353,9 +340,9 @@ function AppShellFrame() {
     viewport: { width: shellBodyWidth, height: Math.max(1, viewportSize.height - 60) },
   });
   const canCreateObjective = hasPermission(currentUser, state.permissionRules, "objective.create");
-  const canCreateFeedback = canCreateTeamFeedback(currentUser);
+  const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
   const isBountyHall = !isChatPage && shellDisplayPath.startsWith("/bounties");
-  const isFeedbackPage = shellDisplayPath.startsWith("/feedback");
+  const isFeedbackPage = webModuleMatchesPath("feedback", shellDisplayPath);
   const mobilePrimaryAction = isFeedbackPage
     ? "feedback"
     : isBountyHall || shellDisplayPath.startsWith("/tasks")
