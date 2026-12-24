@@ -51,7 +51,7 @@
 
 成员本机接入共享 Ory / MinIO 时，使用根目录的 `orf-ory-minio-connect-*.tar.gz` 包里提供的安装脚本，把 `ORY_PUBLIC_URL`、`OBJECT_STORAGE_*` 和 `ORF_PUBLIC_CA_CERT` 统一写入 `.env`；不要手工猜 MinIO secret。
 
-维护脚本也不能内置真实密码。`scripts/rebuild-wechatvm.ps1` 需要通过 `-LocalPassword` 参数或 `WECHATVM_PASSWORD` 环境变量传入本地 VM 密码；其他 WeChat VM 维护脚本需要通过 `-Password` 参数或同一个环境变量传入密码。
+维护脚本也不能内置真实密码，所需凭据必须通过命令行参数或环境变量传入。
 
 ## Runtime Settings Storage
 
