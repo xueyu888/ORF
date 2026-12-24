@@ -341,9 +341,11 @@ async function checkFeedbackLegacyRemovalBoundary() {
   const checkedDirectories = [
     "server",
     "src",
-    "docs/project",
-    "docs/backend",
-    "docs/frontend",
+    "docs/architecture",
+    "docs/domains",
+    "docs/design",
+    "docs/decisions",
+    "docs/operations",
   ];
   const forbiddenPatterns = [
     { pattern: /\bPATCH\s+\/api\/feedback\/[^ \n]*\/status\b/, message: "must not document or implement the legacy feedback status API." },

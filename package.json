@@ -16,6 +16,7 @@
     "orf": "node scripts/with-public-ca.mjs node bin/orf.mjs",
     "cli:link": "node scripts/link-orf-cli.mjs",
     "check:env": "uv --version && node --version && npm --version",
+    "check:docs": "node scripts/check-docs.mjs",
     "check:feedback-boundaries": "node scripts/check-feedback-module-boundaries.mjs",
     "dev": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "dev:web": "vite --host 0.0.0.0 --port 5173 --strictPort",
