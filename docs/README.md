@@ -78,6 +78,5 @@ docs/
 | [前端显隐配置.md](./frontend/前端显隐配置.md) | 页面元素的显示条件 |
 | [ORF 自适应材质系统.md](./design/ORF%20自适应材质系统.md) | 背景与界面材质适配 |
 | [client-validation-env.md](./project/client-validation-env.md) | 客户端验证环境 |
-| [公网端口映射记录.md](./project/公网端口映射记录.md) | 公网端口映射记录 |
 | [2026-09-27-work-log-privacy.md](./testing/2026-09-27-work-log-privacy.md) | 工作日志权限验证记录 |
 | [2026-09-28-achievement-period-migration.md](./testing/2026-09-28-achievement-period-migration.md) | 成果月份迁移记录 |
