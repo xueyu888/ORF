@@ -3,9 +3,8 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList } from "node:net";
 import iconv from "iconv-lite";
-import type { ChatWebLinkTitle } from "../../src/domain/chatWebLinkTitle";
+import { parseWebTitleUrl, webLinkTitleTimeoutMs, type ChatWebLinkTitle } from "../../src/domain/chatWebLinkTitle";
 
-const requestTimeoutMs = 2_500;
 const maxHtmlBytes = 512 * 1024;
 const maxRedirects = 3;
 
@@ -45,17 +44,8 @@ type PageResponse =
   | { kind: "html"; body: Buffer; contentType: string }
   | { kind: "redirect"; location: string };
 
-function normalizedWebUrl(value: string) {
-  const url = new URL(value);
-  const expectedPort = url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : null;
-  if (!expectedPort || url.username || url.password || (url.port && url.port !== expectedPort)) {
-    throw new Error("Unsupported web title URL");
-  }
-  url.hash = "";
-  return url;
-}
-
 async function publicAddressFor(hostname: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   const addresses = await Promise.race([
     lookup(hostname, { all: true, verbatim: true }),
     new Promise<never>((_, reject) => {
@@ -97,19 +87,19 @@ async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse>
       const statusCode = response.statusCode ?? 0;
       const location = response.headers.location;
       if (statusCode >= 300 && statusCode < 400 && location) {
-        response.resume();
+        response.destroy();
         resolve({ kind: "redirect", location });
         return;
       }
       if (statusCode < 200 || statusCode >= 300) {
-        response.resume();
+        response.destroy();
         reject(new Error(`Web title request failed with status ${statusCode}`));
         return;
       }
 
       const contentType = String(response.headers["content-type"] ?? "");
       if (!/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/iu.test(contentType)) {
-        response.resume();
+        response.destroy();
         reject(new Error("Web title response is not HTML"));
         return;
       }
@@ -146,9 +136,10 @@ async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse>
 }
 
 async function loadHtml(initialUrl: string) {
-  const signal = AbortSignal.timeout(requestTimeoutMs);
-  let url = normalizedWebUrl(initialUrl);
+  const signal = AbortSignal.timeout(webLinkTitleTimeoutMs);
+  let url = parseWebTitleUrl(initialUrl);
   for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
+    if (!url) throw new Error("Unsupported web title URL");
     const response = await requestPage(url, signal);
     if (response.kind === "html") {
       return { ...response, url };
@@ -156,7 +147,7 @@ async function loadHtml(initialUrl: string) {
     if (redirectCount === maxRedirects) {
       throw new Error("Web title request redirected too many times");
     }
-    url = normalizedWebUrl(new URL(response.location, url).href);
+    url = parseWebTitleUrl(response.location, url);
   }
   throw new Error("Web title could not be loaded");
 }

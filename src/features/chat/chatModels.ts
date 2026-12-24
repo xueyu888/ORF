@@ -561,15 +561,14 @@ export function prependOlderFeedMessages(snapshot: ChatFeedSnapshot | undefined,
 
 export function rememberFeedScroll(
   snapshot: ChatFeedSnapshot | undefined,
+  channelId: string,
   scrollTop: number,
-  scrollAnchor = snapshot?.scrollAnchor ?? null,
-) {
-  return createFeedSnapshot({
-    ...snapshot,
-    hasScrollPosition: true,
-    scrollAnchor,
-    scrollTop: Math.max(0, scrollTop),
-  });
+  scrollAnchor: ChatFeedScrollAnchor | null,
+): ChatFeedSnapshot | null {
+  if (!snapshot || !scrollAnchor) return null;
+  const message = snapshot.messages.find((item) => item.id === scrollAnchor.messageId);
+  if (!message || message.channelId !== channelId || chatMessagePendingSend(message)) return null;
+  return { ...snapshot, hasScrollPosition: true, scrollAnchor, scrollTop: Math.max(0, scrollTop) };
 }
 
 export function buildUnreadAnchor(channel: ChatChannel, currentUserId?: string): UnreadAnchor | null {

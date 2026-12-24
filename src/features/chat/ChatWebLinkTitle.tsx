@@ -1,22 +1,35 @@
 import { useEffect, useState } from "react";
-import { firstWebLinkInChatMessage, type ChatWebLinkTitle } from "../../domain/chatWebLinkTitle";
+import { firstWebLinkInChatMessage, webLinkTitleTimeoutMs, type ChatWebLinkTitle } from "../../domain/chatWebLinkTitle";
 import { apiJson } from "../../state/apiClient";
 import type { ChatMessage } from "../../types/orf";
 
-const titleRequestTimeoutMs = 3_000;
-const titleRequests = new Map<string, Promise<ChatWebLinkTitle | null>>();
+const maxCachedTitles = 128;
+const unavailableTitleRetryMs = 30_000;
+type TitleRequest = { expiresAt: number; result: Promise<ChatWebLinkTitle | null> };
+const titleRequests = new Map<string, TitleRequest>();
 type ResolvedLinkTitle = { requestUrl: string; result: ChatWebLinkTitle };
 
 function loadTitle(url: string) {
   const existing = titleRequests.get(url);
-  if (existing) return existing;
+  if (existing && existing.expiresAt > Date.now()) return existing.result;
+  titleRequests.delete(url);
+  if (titleRequests.size >= maxCachedTitles) {
+    const oldest = titleRequests.keys().next().value;
+    if (oldest) titleRequests.delete(oldest);
+  }
 
   const query = new URLSearchParams({ url });
-  const request = apiJson<ChatWebLinkTitle>(`/api/chat/link-title?${query.toString()}`, {
-    signal: AbortSignal.timeout(titleRequestTimeoutMs),
-  }).catch(() => null);
+  const request: TitleRequest = {
+    expiresAt: Infinity,
+    result: apiJson<ChatWebLinkTitle>(`/api/chat/link-title?${query}`, {
+      signal: AbortSignal.timeout(webLinkTitleTimeoutMs + 2_000),
+    }).catch(() => {
+      request.expiresAt = Date.now() + unavailableTitleRetryMs;
+      return null;
+    }),
+  };
   titleRequests.set(url, request);
-  return request;
+  return request.result;
 }
 
 export function ChatWebLinkTitle({ message }: { message: ChatMessage }) {

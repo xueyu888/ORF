@@ -169,10 +169,11 @@ export function useChatFeedState({
     options: RememberActiveFeedScrollOptions = {},
   ) => {
     const element = messageScrollRef.current;
-    if (!channelId || !element) return;
-    const currentSnapshot = feedCacheRef.current.get(channelId);
+    if (!channelId || channelId !== activeChannelIdRef.current || !element) return;
     const scrollAnchor = readChatFeedScrollAnchor(element);
-    feedCacheRef.current.set(channelId, rememberFeedScroll(currentSnapshot, element.scrollTop, scrollAnchor));
+    const snapshot = rememberFeedScroll(feedCacheRef.current.get(channelId), channelId, element.scrollTop, scrollAnchor);
+    if (!snapshot) return;
+    feedCacheRef.current.set(channelId, snapshot);
     if (options.persistReadingPosition && scrollAnchor) {
       rememberChatFeedReadingPosition({
         channelId,
@@ -308,17 +309,6 @@ export function useChatFeedState({
     setFollowingLatest(true);
     requestScrollToLatest("auto");
   }, [requestScrollToLatest, setFollowingLatest]);
-
-  const loadReadingPositionWindow = useCallback(async (
-    channelId: string,
-    position: ChatFeedReadingPosition,
-    isCancelled: () => boolean,
-  ) => {
-    const response = await getChatMessageContext({ channelId, messageId: position.messageId, limit: chatMessagePageSize });
-    if (isCancelled()) return;
-    applyContextWindowToFeed(channelId, response, "context");
-    pendingReadingPositionScrollRef.current = position;
-  }, [applyContextWindowToFeed]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage) => {
     if (activeChannelIdRef.current === message.channelId) {
@@ -678,11 +668,25 @@ export function useChatFeedState({
         if (!cancelled) notify(latestError instanceof Error ? latestError.message : "加载消息失败");
       }
     };
-    const loadReadingPositionFallback = async (position: ChatFeedReadingPosition) => {
+    const restoreReadingPosition = async (position: ChatFeedReadingPosition) => {
       try {
-        await loadReadingPositionWindow(channelId, position, isCancelled);
-      } catch {
-        clearChatFeedReadingPosition(currentUserId, channelId);
+        const response = await getChatMessageContext({ channelId, messageId: position.messageId, limit: chatMessagePageSize });
+        if (cancelled) return;
+        applyContextWindowToFeed(channelId, response, "context");
+        pendingReadingPositionScrollRef.current = position;
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+          const snapshot = feedCacheRef.current.get(channelId);
+          if (snapshot?.scrollAnchor?.messageId === position.messageId) {
+            feedCacheRef.current.set(channelId, { ...snapshot, hasScrollPosition: false, scrollAnchor: null, scrollTop: 0 });
+          }
+          if (readChatFeedReadingPosition(currentUserId, channelId)?.messageId === position.messageId) {
+            clearChatFeedReadingPosition(currentUserId, channelId);
+          }
+        } else {
+          notify(error instanceof Error ? error.message : "恢复阅读位置失败");
+        }
         await loadLatestFallback();
       }
     };
@@ -718,7 +722,7 @@ export function useChatFeedState({
           }
           const fallbackPosition = readRestorableFeedPosition(channelId);
           if (fallbackPosition) {
-            await loadReadingPositionFallback(fallbackPosition);
+            await restoreReadingPosition(fallbackPosition);
             return;
           }
           await loadLatestFallback();
@@ -730,19 +734,9 @@ export function useChatFeedState({
       pendingReadingPositionScrollRef.current = openIntent.position;
       setMessagesLoading(false);
     } else if (openIntent.kind === "restore") {
-      void loadReadingPositionWindow(channelId, openIntent.position, isCancelled)
-        .catch((error) => {
-          if (cancelled) return;
-          if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
-            clearChatFeedReadingPosition(currentUserId, channelId);
-          } else {
-            notify(error instanceof Error ? error.message : "恢复阅读位置失败");
-          }
-          return loadLatestFallback();
-        })
-        .finally(() => {
-          if (!cancelled) setMessagesLoading(false);
-        });
+      void restoreReadingPosition(openIntent.position).finally(() => {
+        if (!cancelled) setMessagesLoading(false);
+      });
     } else if (openIntent.kind === "latest" && isFreshFeedSnapshot(cachedFeed)) {
       setMessagesLoading(false);
       if (shouldPreserveCachedWindow) {
@@ -763,9 +757,9 @@ export function useChatFeedState({
         });
     }
     return () => {
+      // The shared scroll element can already contain the next channel's messages.
       cancelled = true;
       cancelPendingReadReceipt();
-      rememberActiveFeedScroll(channelId, { persistReadingPosition: true });
     };
   }, [
     activeChannelId,
@@ -774,10 +768,8 @@ export function useChatFeedState({
     currentUserId,
     loadLatestMessages,
     loadLatestWindowForOpen,
-    loadReadingPositionWindow,
     notify,
     onThreadTarget,
-    rememberActiveFeedScroll,
     readRestorableFeedPosition,
     requestScrollToLatest,
     requestedMessageId,
