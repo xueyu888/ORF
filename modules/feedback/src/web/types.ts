@@ -1,10 +1,6 @@
 export type {
   FeedbackIssueReadModelData,
-  FeedbackDashboardSummary,
-  FeedbackDashboardSummaryItem,
   FeedbackReferenceSummary,
-  FeedbackReferenceCardData,
-  FeedbackReferenceCardQuery,
   FeedbackSubscription,
   FeedbackSubscriptionMode,
   FeedbackWebActivityItem,
@@ -21,7 +17,7 @@ export type {
   FeedbackWebUserSummary,
 } from "../contracts";
 
-export { emptyFeedbackDashboardSummary, emptyFeedbackIssueReadModelData } from "../contracts";
+export { emptyFeedbackIssueReadModelData } from "../contracts";
 
 export type FeedbackWebProjectChatChannel = {
   displayName: string;

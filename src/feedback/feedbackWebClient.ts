@@ -1,7 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  emptyFeedbackDashboardSummary,
-  type FeedbackDashboardSummary,
   type FeedbackReferenceCardData,
   type FeedbackReferenceCardQuery,
   type FeedbackReferenceSummary,
@@ -18,13 +15,6 @@ export class FeedbackWebApiError extends Error {
     this.url = url;
   }
 }
-
-type FeedbackDashboardSummaryHookState = {
-  data: FeedbackDashboardSummary;
-  error: string | null;
-  loading: boolean;
-  reload: () => Promise<void>;
-};
 
 export type {
   FeedbackReferenceCardData,
@@ -64,47 +54,6 @@ export async function getFeedbackReferences(input: {
     signal: input.signal,
   });
   return response.feedback;
-}
-
-export function useFeedbackDashboardSummary(enabled = true, reloadKey = ""): FeedbackDashboardSummaryHookState {
-  const load = useCallback(() => apiJson<FeedbackDashboardSummary>("/api/feedback/summary"), []);
-  const [data, setData] = useState<FeedbackDashboardSummary>(emptyFeedbackDashboardSummary);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestIdRef = useRef(0);
-
-  const reload = useCallback(async () => {
-    requestIdRef.current += 1;
-    const requestId = requestIdRef.current;
-    if (!enabled) {
-      setData(emptyFeedbackDashboardSummary);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const nextData = await load();
-      if (requestId !== requestIdRef.current) return;
-      setData(nextData);
-    } catch (loadError) {
-      if (requestId !== requestIdRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : "反馈摘要读取失败");
-      setData(emptyFeedbackDashboardSummary);
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [enabled, load]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload, reloadKey]);
-
-  return { data, error, loading, reload };
 }
 
 async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {

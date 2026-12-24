@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   getFeedbackAssignees,
-  getFeedbackDashboardSummary,
   getFeedbackIssueDetailReadModel,
   getFeedbackIssueReadModel,
   getFeedbackReferences,
@@ -12,9 +11,7 @@ import {
   mergeFeedbackIssueListReadModelPages,
 } from "./model/issueListPagination";
 import {
-  emptyFeedbackDashboardSummary,
   emptyFeedbackIssueReadModelData,
-  type FeedbackDashboardSummary,
   type FeedbackIssueReadModelData,
   type FeedbackReferenceSummary,
   type FeedbackWebUser,
@@ -34,8 +31,6 @@ type FeedbackReadLoaderState<T> = FeedbackReadHookState<T> & {
 
 type FeedbackIssueReadModelHookState = FeedbackReadHookState<FeedbackIssueReadModelData>;
 type FeedbackIssueReadModelLoaderState = FeedbackReadLoaderState<FeedbackIssueReadModelData>;
-
-type FeedbackDashboardSummaryHookState = FeedbackReadHookState<FeedbackDashboardSummary>;
 
 type FeedbackIssueListReadModelHookState = FeedbackIssueReadModelHookState & {
   hasMore: boolean;
@@ -107,11 +102,6 @@ export function useFeedbackIssueListReadModel(enabled = true, reloadKey = "", qu
 export function useFeedbackIssueDetailReadModel(feedbackId: string, enabled = true, reloadKey = ""): FeedbackIssueReadModelHookState {
   const load = useCallback(() => getFeedbackIssueDetailReadModel(feedbackId), [feedbackId]);
   return useFeedbackReadLoader(load, enabled && Boolean(feedbackId.trim()), reloadKey, emptyFeedbackIssueReadModelData, "反馈读取失败");
-}
-
-export function useFeedbackDashboardSummary(enabled = true, reloadKey = ""): FeedbackDashboardSummaryHookState {
-  const load = useCallback(() => getFeedbackDashboardSummary(), []);
-  return useFeedbackReadLoader(load, enabled, reloadKey, emptyFeedbackDashboardSummary, "反馈摘要读取失败");
 }
 
 export function useFeedbackAssigneeOptions(users: readonly FeedbackWebUser[], currentUser: FeedbackWebUser | null): FeedbackAssigneeOption[] {
