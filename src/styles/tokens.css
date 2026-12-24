@@ -265,7 +265,7 @@
   --orf-page-glow: #0e1115;
 }
 
-/* Pure CSS cascade for high-contrast display preference — zero !important needed
+/* Pure CSS cascade for high-contrast display preference — zero cascade overrides needed
    because light/dark theme tokens are never written as inline root styles. */
 :root[data-orf-display-contrast="high"] {
   --orf-border: color-mix(in srgb, var(--orf-text-primary) 28%, transparent);

@@ -1,3 +1,5 @@
+import "../styles/pages/chat.css";
+import "../styles/pages/chat-poll.css";
 import { clsx } from "clsx";
 import { MessageSquareText, RefreshCw } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";

@@ -728,6 +728,10 @@ export function ChatImagePopoutPage() {
   const [preview, setPreview] = useState<ChatAttachmentImagePreviewState | null>(() => readChatImagePopoutPreview(popoutId));
 
   useEffect(() => {
+    void import("../../styles/pages/chat.css");
+  }, []);
+
+  useEffect(() => {
     const attachment = preview ? currentChatAttachmentPreviewImage(preview) : null;
     document.title = attachment?.fileName ? `${attachment.fileName} - ORF` : "ORF 图片窗口";
   }, [preview]);

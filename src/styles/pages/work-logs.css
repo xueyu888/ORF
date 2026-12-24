@@ -1,193 +1,5 @@
 /* work-logs.css: owned styles only; global visual semantics come from design tokens. */
 
-.work-logs-view-tab,
-.work-log-reminder-date-list button,
-.work-log-reminder-primary,
-.work-log-reminder-secondary {
-  border-radius: var(--orf-radius-control);
-}
-.work-log-reminder-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--orf-layer-transient);
-  display: grid;
-  align-items: center;
-  justify-items: center;
-  padding: 24px;
-  background: rgba(3, 10, 18, 0.56);
-}
-
-.work-log-reminder-modal {
-  position: relative;
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr);
-  gap: 16px;
-  width: min(520px, 100%);
-  padding: 22px;
-  border: 1px solid var(--orf-border-strong);
-  border-radius: var(--orf-radius-card);
-  background: var(--orf-surface-elevated);
-  color: var(--orf-text-primary);
-  box-shadow: 0 28px 88px rgba(3, 10, 18, 0.34), 0 2px 10px rgba(3, 10, 18, 0.12);
-}
-
-.work-log-reminder-modal-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 1px solid var(--orf-border);
-  border-radius: 50%;
-  background: var(--orf-surface-control);
-  color: var(--orf-text-secondary);
-}
-
-.work-log-reminder-modal-close:hover {
-  border-color: var(--orf-accent-border);
-  background: var(--orf-surface-control-hover);
-  color: var(--orf-accent-text);
-}
-
-.work-log-reminder-modal-icon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-}
-
-.work-log-reminder-modal-content {
-  min-width: 0;
-  padding-right: 28px;
-}
-
-.work-log-reminder-modal-content h2 {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.25;
-  letter-spacing: 0;
-}
-
-.work-log-reminder-modal-content p {
-  margin: 8px 0 0;
-  color: var(--orf-text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.work-log-reminder-date-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-.work-log-reminder-date-list button {
-  min-height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--orf-accent-border);
-  border-radius: 999px;
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-  font-size: 14px;
-  font-weight: 750;
-  letter-spacing: 0;
-}
-
-.work-log-reminder-date-list button:hover {
-  background: var(--orf-surface-control-hover);
-}
-
-.work-log-reminder-modal-actions {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.work-log-reminder-primary,
-.work-log-reminder-secondary {
-  display: inline-flex;
-  min-height: 38px;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  border-radius: 999px;
-  padding: 0 14px;
-  font-size: 14px;
-  font-weight: 750;
-  letter-spacing: 0;
-}
-
-.work-log-reminder-primary {
-  border: 1px solid var(--orf-accent);
-  background: var(--orf-accent);
-  color: var(--orf-on-accent);
-}
-
-.work-log-reminder-primary:hover {
-  border-color: var(--orf-accent-text);
-  background: var(--orf-accent-text);
-}
-
-.work-log-reminder-secondary {
-  border: 1px solid var(--orf-border);
-  background: var(--orf-surface-control);
-  color: var(--orf-text-secondary);
-}
-
-.work-log-reminder-secondary:hover {
-  border-color: var(--orf-border-strong);
-  background: var(--orf-surface-control-hover);
-  color: var(--orf-text-primary);
-}
-
-.work-log-reminder-primary:disabled,
-.work-log-reminder-secondary:disabled,
-.work-log-reminder-modal-close:disabled {
-  cursor: wait;
-  opacity: 0.64;
-}
-
-@media (max-width: 640px) {
-
-.work-log-reminder-modal-backdrop {
-    align-items: end;
-    padding: 16px;
-  }
-
-.work-log-reminder-modal {
-    grid-template-columns: 1fr;
-    gap: 12px;
-    padding: 20px;
-  }
-
-.work-log-reminder-modal-content {
-    padding-right: 0;
-  }
-
-.work-log-reminder-modal-actions {
-    flex-direction: column-reverse;
-  }
-
-.work-log-reminder-primary,
-  .work-log-reminder-secondary {
-    width: 100%;
-  }
-}
-
-.work-logs-date-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .work-logs-date-control .orf-date-trigger {
   display: inline-flex;
   min-width: 162px;
@@ -198,44 +10,7 @@
   padding: 0 12px;
   border: 1px solid var(--orf-material-content-hairline);
   border-radius: var(--orf-radius-control);
-  background: var(--orf-material-content-control);
-  color: var(--orf-text-primary);
   font-size: 13px;
-  font-weight: 760;
-}
-
-.work-logs-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.work-logs-view-tabs {
-  display: inline-flex;
-  width: fit-content;
-  max-width: 100%;
-  align-items: center;
-  overflow-x: auto;
-}
-
-.work-logs-view-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  padding: 0 11px;
-  font-size: 13px;
-  white-space: nowrap;
-  transition:
-    background 160ms ease,
-    color 160ms ease;
-}
-
-.work-logs-view-tab:hover {
-  color: var(--orf-text-primary);
 }
 
 .work-logs-view-tab-icon {
@@ -269,15 +44,6 @@
   container-type: inline-size;
 }
 
-.work-logs-panel-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--orf-material-content-hairline);
-}
-
 .work-logs-panel-heading h2 {
   margin: 0;
   color: var(--orf-text-primary);
@@ -289,7 +55,6 @@
   margin: 4px 0 0;
   color: var(--orf-text-muted);
   font-size: 12px;
-  font-weight: 700;
 }
 
 .work-logs-editor-heading-actions {
@@ -305,15 +70,17 @@
   width: min(240px, 38vw);
   min-width: 178px;
   height: 48px;
-  grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   overflow: hidden;
   border: 1px solid var(--orf-border);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-card) 86%, transparent);
   color: var(--orf-text-secondary);
   padding: 7px 8px;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  border-color: color-mix(in srgb, var(--orf-material-content-hairline) 52%, var(--orf-workbench-hairline));
+  background: color-mix(in srgb, var(--orf-material-content-control) 78%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 42%, transparent);
 }
 
 .work-logs-ai-suggestion-slot[data-state="idle"],
@@ -347,33 +114,26 @@
   stroke-width: 2;
 }
 
-.work-logs-ai-suggestion-slot[data-state="suggested"] .work-logs-ai-suggestion-icon {
+.work-logs-ai-suggestion-slot[data-state="suggested"] .work-logs-ai-suggestion-icon,
+.work-logs-history-entry-active {
   border-color: var(--orf-accent-border);
   background: var(--orf-accent-soft);
 }
 
-.work-logs-ai-suggestion-slot div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-
 .work-logs-ai-suggestion-slot span,
-.work-logs-ai-suggestion-slot small,
-.work-logs-ai-suggestion-slot strong {
+.work-logs-ai-suggestion-slot small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.work-logs-ai-suggestion-slot span,
-.work-logs-ai-suggestion-slot small {
   color: var(--orf-text-muted);
   font-size: 11px;
   font-weight: 740;
 }
 
 .work-logs-ai-suggestion-slot strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--orf-text-primary);
   font-size: 13px;
   font-weight: 830;
@@ -385,7 +145,6 @@
   align-items: center;
   justify-content: center;
   border: 1px solid var(--orf-accent-border);
-  border-radius: 7px;
   background: var(--orf-bg-card);
   color: var(--orf-accent-text);
   padding: 0 10px;
@@ -400,13 +159,10 @@
 .work-logs-loading,
 .work-logs-empty {
   display: grid;
-  min-height: 220px;
   place-items: center;
   gap: 10px;
   color: var(--orf-text-muted);
   font-size: 13px;
-  font-weight: 750;
-  text-align: center;
 }
 
 .work-logs-error {
@@ -441,17 +197,6 @@
   margin: 0;
   color: var(--orf-text-muted);
   font-size: 12px;
-  font-weight: 820;
-}
-
-.work-logs-activity-entry {
-  display: grid;
-  grid-template-columns: 38px minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px;
-  border: 1px solid var(--orf-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
 }
 
 .work-logs-activity-avatar {
@@ -463,15 +208,11 @@
   min-width: 0;
 }
 
-.work-logs-activity-meta,
-.work-logs-activity-target {
+.work-logs-activity-meta {
   display: flex;
   min-width: 0;
   align-items: center;
   gap: 7px;
-}
-
-.work-logs-activity-meta {
   color: var(--orf-text-muted);
   font-size: 12px;
   font-weight: 720;
@@ -503,25 +244,14 @@
 }
 
 .work-logs-activity-target {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
   margin-top: 6px;
   color: var(--orf-accent-text);
   font-size: 12px;
   font-weight: 780;
-}
-
-.work-logs-activity-target em {
-  display: inline-flex;
-  height: 20px;
-  flex: 0 0 auto;
-  align-items: center;
-  padding: 0 7px;
-  border: 1px solid color-mix(in srgb, var(--orf-warning-text) 24%, transparent);
-  border-radius: 999px;
-  background: var(--orf-warning-bg);
-  color: var(--orf-warning-text);
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 820;
 }
 
 .work-logs-activity-target a,
@@ -546,15 +276,6 @@
   padding-top: 14px;
 }
 
-.work-logs-draft-entry {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--orf-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
-}
-
 .work-logs-entry-date-control {
   display: flex;
   min-width: 0;
@@ -562,9 +283,12 @@
   justify-content: space-between;
   gap: 12px;
   padding: 9px 10px;
-  border: 1px solid var(--orf-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-muted) 58%, transparent);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding-inline: 0;
+  border-bottom: 1px solid var(--orf-border);
+  padding-bottom: 10px;
 }
 
 .work-logs-entry-date-control[data-readonly="true"] {
@@ -579,22 +303,14 @@
   color: var(--orf-accent-text);
 }
 
-.work-logs-entry-date-label div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
-}
-
 .work-logs-entry-date-label span {
   color: var(--orf-text-primary);
   font-size: 13px;
-  font-weight: 800;
 }
 
 .work-logs-entry-date-label small {
   color: var(--orf-text-muted);
   font-size: 11px;
-  font-weight: 700;
 }
 
 .work-logs-entry-date-control .orf-date-trigger {
@@ -606,23 +322,14 @@
   gap: 7px;
   border: 1px solid var(--orf-border);
   border-radius: var(--orf-radius-control);
-  background: var(--orf-bg-card);
-  color: var(--orf-text-primary);
   padding: 0 10px;
   font-size: 12px;
-  font-weight: 780;
   font-variant-numeric: tabular-nums;
 }
 
 .work-logs-entry-date-control .orf-date-trigger:disabled {
   cursor: default;
   opacity: 0.72;
-}
-
-.work-logs-draft-entry-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .work-logs-category-select {
@@ -678,17 +385,6 @@
   font-weight: 820;
 }
 
-.work-logs-snapshot-note {
-  color: var(--orf-text-muted);
-  font-size: 12px;
-  font-weight: 720;
-}
-
-.work-logs-editor.orf-rich-text-editor {
-  border-color: var(--orf-border);
-  background: var(--orf-bg-card);
-}
-
 .work-logs-editor .orf-rich-text-editor-content {
   max-height: min(44vh, 480px);
   min-height: 168px;
@@ -708,12 +404,12 @@
   caret-color: var(--orf-text-primary);
 }
 
-.work-logs-editor.orf-rich-text-editor-with-template-overlay
-  .orf-rich-text-editor-content::selection {
+.work-logs-editor.orf-rich-text-editor-with-template-overlay .orf-rich-text-editor-content::selection {
   background: color-mix(in srgb, var(--orf-accent) 22%, transparent);
   color: transparent;
 }
 
+.work-logs-view-tab:hover,
 .work-logs-body-template-text {
   color: var(--orf-text-primary);
 }
@@ -736,6 +432,7 @@
   font-size: 12px;
   line-height: 1;
   white-space: nowrap;
+  font-weight: 600;
 }
 
 .work-logs-editor-template-action svg {
@@ -771,10 +468,6 @@
   line-height: 1;
 }
 
-.work-logs-editor-actions .orf-control::before {
-  display: none;
-}
-
 .work-logs-editor-actions .orf-action-button-ghost {
   padding: 0 12px;
   color: var(--orf-text-secondary);
@@ -792,41 +485,14 @@
   border: 1px solid var(--orf-accent-border);
   background: var(--orf-accent);
   color: var(--orf-on-accent);
-  box-shadow: 0 8px 18px color-mix(in srgb, var(--orf-accent) 18%, transparent);
   text-shadow: none;
-}
-
-.work-logs-editor-save-hint {
-  padding-top: 8px;
-  color: var(--orf-text-muted);
-  font-size: 12px;
-  line-height: 1.45;
-  text-align: right;
-}
-
-.work-logs-editor-actions .orf-action-button-primary:hover:not(:disabled) {
-  background: var(--orf-accent-hover);
-  box-shadow: 0 10px 22px color-mix(in srgb, var(--orf-accent) 22%, transparent);
-  transform: translateY(-1px);
+  box-shadow: none;
+  transform: none;
 }
 
 .work-logs-editor-actions .orf-action-button:disabled {
   transform: none;
   box-shadow: none;
-}
-
-.work-logs-history {
-  display: grid;
-  gap: 10px;
-}
-
-.work-logs-day-resources {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 4px;
-  border: 1px solid var(--orf-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
 }
 
 .work-logs-day-resources-heading {
@@ -843,24 +509,13 @@
   gap: 1px;
 }
 
-.work-logs-day-resources-heading strong,
-.work-logs-day-resources-heading small {
+.work-logs-day-resources-heading strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.work-logs-day-resources-heading strong {
   color: var(--orf-text-primary);
   font-size: 13px;
-  font-weight: 850;
-}
-
-.work-logs-day-resources-heading small {
-  color: var(--orf-text-muted);
-  font-size: 11px;
-  font-weight: 740;
 }
 
 .work-logs-day-resources-list {
@@ -887,24 +542,23 @@
   outline: 0;
 }
 
-.work-logs-day-resource-row span {
+.work-logs-ai-suggestion-slot div,
+.work-logs-entry-date-label div,
+.work-logs-day-resource-row span,
+.work-logs-team-user div,
+.work-logs-report-popover-header div {
   display: grid;
   min-width: 0;
   gap: 2px;
 }
 
-.work-logs-day-resource-row strong,
-.work-logs-day-resource-row small {
+.work-logs-day-resource-row strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.work-logs-day-resource-row strong {
   color: var(--orf-text-primary);
   font-size: 12.5px;
-  font-weight: 830;
 }
 
 .work-logs-day-resource-row:hover strong,
@@ -912,23 +566,13 @@
   color: var(--orf-accent-text);
 }
 
+.work-logs-day-resources-heading small,
 .work-logs-day-resource-row small {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   color: var(--orf-text-muted);
   font-size: 11px;
-  font-weight: 720;
-}
-
-.work-logs-day-resources-empty {
-  display: inline-flex;
-  min-height: 38px;
-  align-items: center;
-  gap: 7px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--orf-bg-muted) 68%, transparent);
-  color: var(--orf-text-muted);
-  padding: 0 10px;
-  font-size: 12px;
-  font-weight: 760;
 }
 
 .work-logs-day-resources-empty.is-error {
@@ -937,47 +581,18 @@
   color: var(--orf-danger-text);
 }
 
-.work-logs-history-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .work-logs-history-heading h3 {
   margin: 0;
   color: var(--orf-text-primary);
   font-size: 14px;
-  font-weight: 820;
 }
 
 .work-logs-history-heading span {
   color: var(--orf-text-muted);
   font-size: 12px;
-  font-weight: 760;
 }
 
-.work-logs-history-list {
-  display: grid;
-}
-
-.work-logs-history-entry {
-  padding: 11px;
-  border: 1px solid var(--orf-border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--orf-bg-card) 78%, transparent);
-}
-
-.work-logs-history-entry-active {
-  border-color: var(--orf-accent-border);
-  background: var(--orf-accent-soft);
-}
-
-.work-logs-history-entry-linked {
-  border-color: color-mix(in srgb, var(--orf-accent) 72%, var(--orf-border));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--orf-accent) 18%, transparent);
-}
-
+.work-logs-history-entry-linked,
 .work-logs-activity-entry-linked {
   border-color: color-mix(in srgb, var(--orf-accent) 72%, var(--orf-border));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--orf-accent) 18%, transparent);
@@ -998,6 +613,7 @@
   padding-right: 34px;
 }
 
+.work-logs-editor-actions .orf-control::before,
 .work-logs-entry-related-resources .orf-related-resource-row > svg:last-child {
   display: none;
 }
@@ -1103,18 +719,6 @@
   }
 }
 
-.work-logs-history-empty {
-  display: grid;
-  min-height: 84px;
-  place-items: center;
-  border: 1px dashed var(--orf-border-strong);
-  border-radius: 8px;
-  background: var(--orf-bg-muted);
-  color: var(--orf-text-muted);
-  font-size: 12px;
-  font-weight: 760;
-}
-
 .work-logs-report-panel {
   margin-top: 0;
 }
@@ -1145,15 +749,18 @@
   font-weight: 700;
 }
 
-.work-logs-report-controls,
-.work-logs-report-month-control,
-.work-logs-report-scope {
+.work-logs-date-control,
+.work-logs-draft-entry-header,
+.work-logs-report-month-control {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
 .work-logs-report-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -1175,6 +782,9 @@
 }
 
 .work-logs-report-scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 3px;
   border: 1px solid var(--orf-border);
   border-radius: var(--orf-radius-control);
@@ -1241,6 +851,8 @@
   padding-top: 16px;
 }
 
+.work-logs-toolbar,
+.work-logs-history-heading,
 .work-logs-personal-report-heading {
   display: flex;
   align-items: center;
@@ -1279,10 +891,6 @@
   text-align: center;
 }
 
-.work-logs-calendar-weekday:nth-child(7n) {
-  border-right: 0;
-}
-
 .work-logs-calendar-day {
   display: grid;
   min-height: 128px;
@@ -1294,6 +902,7 @@
   padding: 9px;
 }
 
+.work-logs-calendar-weekday:nth-child(7n),
 .work-logs-calendar-day:nth-child(7n) {
   border-right: 0;
 }
@@ -1368,6 +977,7 @@
   white-space: nowrap;
 }
 
+.work-logs-snapshot-note,
 .work-logs-calendar-empty-label {
   color: var(--orf-text-muted);
   font-size: 12px;
@@ -1379,13 +989,9 @@
   padding-top: 16px;
 }
 
-.work-logs-team-matrix,
-.work-logs-team-row {
+.work-logs-team-matrix {
   display: grid;
   min-width: max-content;
-}
-
-.work-logs-team-matrix {
   overflow: visible;
   border: 1px solid var(--orf-border);
   border-radius: 8px;
@@ -1393,25 +999,17 @@
 }
 
 .work-logs-team-row {
+  display: grid;
+  min-width: max-content;
   grid-column: 1 / -1;
 }
 
-.work-logs-team-matrix-corner,
-.work-logs-team-matrix-day,
-.work-logs-team-user,
-.work-logs-team-cell {
+.work-logs-team-matrix-corner {
   min-width: 0;
   border-right: 1px solid var(--orf-border);
   border-bottom: 1px solid var(--orf-border);
-}
-
-.work-logs-team-matrix-corner,
-.work-logs-team-matrix-day {
   min-height: 48px;
   background: var(--orf-bg-muted);
-}
-
-.work-logs-team-matrix-corner {
   position: sticky;
   left: 0;
   z-index: 2;
@@ -1424,6 +1022,11 @@
 }
 
 .work-logs-team-matrix-day {
+  min-width: 0;
+  border-right: 1px solid var(--orf-border);
+  border-bottom: 1px solid var(--orf-border);
+  min-height: 48px;
+  background: var(--orf-bg-muted);
   display: grid;
   place-items: center;
   gap: 1px;
@@ -1454,6 +1057,9 @@
 }
 
 .work-logs-team-user {
+  min-width: 0;
+  border-right: 1px solid var(--orf-border);
+  border-bottom: 1px solid var(--orf-border);
   position: sticky;
   left: 0;
   z-index: 1;
@@ -1464,12 +1070,6 @@
   padding: 8px 10px;
   background: var(--orf-bg-card);
   box-shadow: 10px 0 14px -14px color-mix(in srgb, var(--orf-text-primary) 28%, transparent);
-}
-
-.work-logs-team-user div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
 }
 
 .work-logs-team-user strong {
@@ -1491,6 +1091,9 @@
 }
 
 .work-logs-team-cell {
+  min-width: 0;
+  border-right: 1px solid var(--orf-border);
+  border-bottom: 1px solid var(--orf-border);
   display: grid;
   min-height: 52px;
   place-items: center;
@@ -1560,12 +1163,6 @@ button.work-logs-team-cell:focus-visible {
   gap: 12px;
   border-bottom: 1px solid var(--orf-border);
   padding: 10px 12px;
-}
-
-.work-logs-report-popover-header div {
-  display: grid;
-  min-width: 0;
-  gap: 2px;
 }
 
 .work-logs-report-popover-header strong {
@@ -1640,6 +1237,7 @@ button.work-logs-team-cell:focus-visible {
   flex: 0 0 auto;
 }
 
+.work-logs-activity-target em,
 .work-logs-report-popover-entry-meta em {
   display: inline-flex;
   height: 20px;
@@ -1662,26 +1260,16 @@ button.work-logs-team-cell:focus-visible {
   font-weight: 850;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
 
 .work-logs-date-control {
     width: 100%;
     flex-wrap: wrap;
   }
 
-.work-logs-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
 .work-logs-date-control .orf-date-picker {
     min-width: 0;
     flex: 1;
-  }
-
-.work-logs-date-control .orf-date-trigger {
-    width: 100%;
-    min-width: 0;
   }
 
 .work-logs-today-view {
@@ -1692,42 +1280,38 @@ button.work-logs-team-cell:focus-visible {
     padding: 14px;
   }
 
-.work-logs-editor-panel .work-logs-panel-heading,
-  .work-logs-editor-heading-actions {
+.work-logs-editor-heading-actions {
     align-items: stretch;
     flex-direction: column;
-  }
-
-.work-logs-editor-heading-actions {
     width: 100%;
   }
 
-.work-logs-ai-suggestion-slot {
+.work-logs-date-control .orf-date-trigger,
+.work-logs-ai-suggestion-slot,
+.work-logs-calendar-grid {
     width: 100%;
     min-width: 0;
   }
 
-.work-logs-draft-entry-header,
-  .work-logs-history-entry-header,
-  .work-logs-report-toolbar,
-  .work-logs-personal-report-heading {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
 .work-logs-history-actions,
-  .work-logs-report-controls {
+.work-logs-report-controls {
     flex-wrap: wrap;
     justify-content: flex-start;
   }
 
+.work-logs-toolbar,
+.work-logs-editor-panel .work-logs-panel-heading,
+.work-logs-draft-entry-header,
+.work-logs-history-entry-header,
+.work-logs-report-toolbar,
+.work-logs-personal-report-heading,
 .work-logs-entry-date-control {
     align-items: stretch;
     flex-direction: column;
   }
 
 .work-logs-entry-date-control .orf-date-picker,
-  .work-logs-entry-date-control .orf-date-trigger {
+.work-logs-entry-date-control .orf-date-trigger {
     width: 100%;
   }
 
@@ -1762,11 +1346,6 @@ button.work-logs-team-cell:focus-visible {
 
 .work-logs-personal-report {
     overflow-x: visible;
-  }
-
-.work-logs-calendar-grid {
-    width: 100%;
-    min-width: 0;
   }
 
 .work-logs-calendar-weekday {
@@ -1820,29 +1399,19 @@ button.work-logs-team-cell:focus-visible {
   }
 }
 
-.work-logs-date-control .orf-date-trigger,
-.work-logs-entry-date-control .orf-date-trigger {
-  border-color: var(--orf-border);
-  background: var(--orf-surface-control);
-  color: var(--orf-text-primary);
-  box-shadow: none;
-}
-
-.work-logs-view-tabs {
-  border-color: var(--orf-border);
-  box-shadow: none;
-}
-
-.work-logs-view-tabs {
-  gap: 2px;
-  overflow: hidden;
-  border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-control);
-  background: var(--orf-surface-control);
-  padding: 3px;
-}
-
 .work-logs-view-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0 11px;
+  font-size: 13px;
+  white-space: nowrap;
+  transition:
+    background 160ms ease,
+    color 160ms ease;
   height: 34px;
   border-radius: var(--orf-radius-control);
   color: var(--orf-text-muted);
@@ -1854,16 +1423,6 @@ button.work-logs-team-cell:focus-visible {
   background: var(--orf-surface-control-solid-hover);
 }
 
-.work-logs-view-tab-active {
-  background: var(--orf-surface-panel-solid);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--orf-text-primary) 8%, transparent);
-  color: var(--orf-accent-text);
-}
-
-.work-logs-panel-heading {
-  border-color: var(--orf-border);
-}
-
 .work-logs-panel-heading h2 {
   font-weight: 650;
 }
@@ -1873,36 +1432,40 @@ button.work-logs-team-cell:focus-visible {
   font-weight: 500;
 }
 
-.work-logs-draft-entry,
-.work-logs-activity-entry,
-.work-logs-day-resources,
 .work-logs-history-entry {
+  padding: 11px;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
 
-.work-logs-draft-entry,
+.work-logs-draft-entry {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-inline: 0;
+}
+
 .work-logs-activity-entry {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  grid-template-columns: 38px minmax(0, 1fr);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   padding-inline: 0;
 }
 
 .work-logs-activity-entry + .work-logs-activity-entry,
 .work-logs-history-entry + .work-logs-history-entry {
   border-top: 1px solid var(--orf-border);
-}
-
-.work-logs-entry-date-control {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  padding-inline: 0;
-}
-
-.work-logs-entry-date-control {
-  border-bottom: 1px solid var(--orf-border);
-  padding-bottom: 10px;
 }
 
 .work-logs-entry-date-label span,
@@ -1913,48 +1476,78 @@ button.work-logs-team-cell:focus-visible {
 }
 
 .work-logs-entry-date-label small,
-.work-logs-history-heading span,
-.work-logs-day-resources-heading small,
-.work-logs-day-resource-row small {
+.work-logs-history-heading span {
   font-weight: 500;
 }
 
-.work-logs-editor-actions .orf-action-button-primary,
+.work-logs-day-resources-heading small,
+.work-logs-day-resource-row small {
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
 .work-logs-editor-actions .orf-action-button-primary:hover:not(:disabled) {
+  background: var(--orf-accent-hover);
   box-shadow: none;
   transform: none;
 }
 
-.work-logs-editor-template-action {
-  font-weight: 600;
-}
-
 .work-logs-day-resources {
+  display: grid;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   margin: 0;
   border-bottom: 1px solid var(--orf-border);
   padding: 0 0 12px;
 }
 
 .work-logs-history {
+  display: grid;
+  gap: 10px;
   padding-top: 14px;
 }
 
 .work-logs-history-list {
+  display: grid;
   gap: 0;
 }
 
 .work-logs-empty,
 .work-logs-loading {
+  text-align: center;
   min-height: 200px;
   font-weight: 500;
 }
 
-.work-logs-day-resources-empty,
-.work-logs-history-empty {
+.work-logs-day-resources-empty {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--orf-bg-muted) 68%, transparent);
+  color: var(--orf-text-muted);
+  padding: 0 10px;
+  font-size: 12px;
+  min-height: 38px;
   font-weight: 500;
 }
 
-@media (max-width: 560px) {
+.work-logs-history-empty {
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--orf-border-strong);
+  border-radius: 8px;
+  background: var(--orf-bg-muted);
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  min-height: 84px;
+  font-weight: 500;
+}
+
+@media (max-width: 640px) {
 
 .work-logs-toolbar {
     align-items: stretch;
@@ -1966,16 +1559,21 @@ button.work-logs-team-cell:focus-visible {
   }
 }
 
-.work-logs-panel {
-  border-radius: var(--orf-radius-card);
-}
-
 .work-logs-editor-save-hint {
+  padding-top: 8px;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: right;
   font-weight: 600;
 }
 
 .work-logs-date-control .orf-date-trigger,
 .work-logs-entry-date-control .orf-date-trigger {
+  border-color: var(--orf-border);
+  background: var(--orf-surface-control);
+  color: var(--orf-text-primary);
+  box-shadow: none;
   font-weight: 600;
 }
 
@@ -1986,7 +1584,7 @@ button.work-logs-team-cell:focus-visible {
   }
 }
 
-@media (min-width: 901px) {
+@media (min-width: 961px) {
 
 .work-logs-today-view:has(> .work-logs-activity-panel .work-logs-empty) {
     grid-template-columns: minmax(320px, 0.62fr) minmax(520px, 1fr);
@@ -1997,37 +1595,17 @@ button.work-logs-team-cell:focus-visible {
   }
 }
 
-@media (max-width: 900px) {
-
-.work-logs-today-main {
-    order: 1;
-  }
-
-.work-logs-activity-panel {
-    order: 2;
-  }
-
-.work-logs-activity-panel .work-logs-empty {
-    min-height: 104px;
-    grid-template-columns: auto auto;
-    justify-content: center;
-  }
-}
-
-.work-logs-panel {
-  border-color: var(--orf-workbench-hairline);
-}
-
 /* Work-log scene material contract
    --------------------------------
    Work logs use an editorial hierarchy: a stable writing sheet over a softer
    ambient journal surface. Capsules are reserved for navigation, compact
    choices, status, and short actions rather than used as generic containers. */
+
 .orf-app-shell[data-page-scene="page_work_logs_background"] {
   --orf-bg-page: transparent;
+  background: var(--orf-bg-app);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"],
 .orf-app-shell[data-page-scene="page_work_logs_background"]::before {
   background: var(--orf-bg-app);
 }
@@ -2036,25 +1614,42 @@ button.work-logs-team-cell:focus-visible {
   background: transparent;
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-view-tabs,
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-date-control :is(.orf-date-trigger, .orf-control) {
+.work-logs-view-tabs {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-control);
+  padding: 3px;
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 64%, var(--orf-workbench-hairline));
   background: var(--orf-material-content-control);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 54%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-view-tab-active {
+.work-logs-date-control :is(.orf-date-trigger, .orf-control) {
+  border-color: color-mix(in srgb, var(--orf-material-content-hairline) 64%, var(--orf-workbench-hairline));
+  background: var(--orf-material-content-control);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 54%, transparent);
+}
+
+.work-logs-view-tab-active {
+  color: var(--orf-accent-text);
   background: color-mix(in srgb, var(--orf-material-floating) 91%, var(--orf-accent-soft));
   box-shadow: 0 5px 14px color-mix(in srgb, var(--orf-text-primary) 10%, transparent), inset 0 1px 0 var(--orf-material-content-shine);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-date-control > .orf-control:is(:hover, :focus-visible), .orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-date-control .orf-date-trigger:is(:hover, :focus-visible) {
+.work-logs-date-control > .orf-control:is(:hover, :focus-visible),
+.work-logs-date-control .orf-date-trigger:is(:hover, :focus-visible) {
   border-color: var(--orf-accent-border);
   background: var(--orf-surface-control-hover);
   box-shadow: 0 6px 16px color-mix(in srgb, var(--orf-text-primary) 10%, transparent), inset 0 1px 0 var(--orf-material-content-shine);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-panel {
+.work-logs-panel {
+  border-radius: var(--orf-radius-card);
   border-color: var(--orf-material-content-hairline);
   background:
     linear-gradient(126deg, color-mix(in srgb, var(--orf-material-content-shine) 15%, transparent), transparent 38%),
@@ -2062,42 +1657,40 @@ button.work-logs-team-cell:focus-visible {
   box-shadow: var(--orf-material-content-shadow);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-activity-panel {
+.work-logs-activity-panel {
   background:
     linear-gradient(126deg, color-mix(in srgb, var(--orf-material-content-shine) 13%, transparent), transparent 38%),
     var(--orf-material-content-tertiary);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-editor-panel {
+.work-logs-editor-panel {
   background:
     linear-gradient(126deg, color-mix(in srgb, var(--orf-material-content-shine) 17%, transparent), transparent 38%),
     var(--orf-material-content-primary);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-panel-heading {
+.work-logs-panel-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--orf-material-content-hairline);
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 54%, var(--orf-workbench-hairline));
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-editor.orf-rich-text-editor {
+.work-logs-editor.orf-rich-text-editor {
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 58%, var(--orf-workbench-hairline));
   background: var(--orf-material-content-primary);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 56%, transparent), 0 12px 28px color-mix(in srgb, var(--orf-text-primary) 7%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-editor :is(.orf-rich-text-toolbar, .orf-rich-text-footer) {
+.work-logs-editor :is(.orf-rich-text-toolbar, .orf-rich-text-footer) {
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 48%, var(--orf-workbench-hairline));
   background: color-mix(in srgb, var(--orf-material-content-secondary) 56%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] :is(
-  .work-logs-day-resources-empty,
-  .work-logs-history-empty,
-  .work-logs-activity-entry,
-  .work-logs-history-entry,
-  .work-logs-report-summary-card,
-  .work-logs-calendar-grid,
-  .work-logs-team-matrix
-) {
+.orf-app-shell[data-page-scene="page_work_logs_background"] :is( .work-logs-day-resources-empty, .work-logs-history-empty, .work-logs-activity-entry, .work-logs-history-entry, .work-logs-report-summary-card, .work-logs-calendar-grid, .work-logs-team-matrix ) {
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 46%, var(--orf-workbench-hairline));
   background: color-mix(in srgb, var(--orf-material-content-control) 76%, transparent);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 38%, transparent);
@@ -2108,13 +1701,7 @@ button.work-logs-team-cell:focus-visible {
   background: color-mix(in srgb, var(--orf-material-content-control) 72%, var(--orf-accent-soft));
 }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-ai-suggestion-slot {
-  border-color: color-mix(in srgb, var(--orf-material-content-hairline) 52%, var(--orf-workbench-hairline));
-  background: color-mix(in srgb, var(--orf-material-content-control) 78%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 42%, transparent);
-}
-
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-ai-suggestion-slot button {
+.work-logs-ai-suggestion-slot button {
   border-radius: var(--orf-radius-control);
 }
 
@@ -2139,15 +1726,26 @@ body:has(.orf-app-shell[data-page-scene="page_work_logs_background"]) .work-logs
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 40%, transparent);
 }
 
-@media (max-width: 900px) {
-  .orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-panel {
+@media (max-width: 960px) {
+
+.work-logs-today-main {
+    order: 1;
+  }
+
+.work-logs-activity-panel .work-logs-empty {
+    min-height: 104px;
+    grid-template-columns: auto auto;
+    justify-content: center;
+  }
+  .work-logs-panel {
     background:
       linear-gradient(128deg, color-mix(in srgb, var(--orf-material-content-shine) 15%, transparent), transparent 42%),
       var(--orf-material-content-primary);
     box-shadow: 0 16px 36px color-mix(in srgb, var(--orf-text-primary) 15%, transparent), inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 64%, transparent);
   }
 
-.orf-app-shell[data-page-scene="page_work_logs_background"] .work-logs-activity-panel {
+.work-logs-activity-panel {
+    order: 2;
     background:
       linear-gradient(128deg, color-mix(in srgb, var(--orf-material-content-shine) 13%, transparent), transparent 42%),
       var(--orf-material-content-tertiary);
@@ -2155,12 +1753,8 @@ body:has(.orf-app-shell[data-page-scene="page_work_logs_background"]) .work-logs
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .orf-app-shell[data-page-scene="page_work_logs_background"] :is(
-    .work-logs-panel,
-    .work-logs-report-popover,
-    .work-log-reminder-modal
-  ),
-    body:has(.orf-app-shell[data-page-scene="page_work_logs_background"]) :is(.orf-select-popover, .orf-date-popover) {
+  .orf-app-shell[data-page-scene="page_work_logs_background"] :is( .work-logs-panel, .work-logs-report-popover, .work-log-reminder-modal ),
+body:has(.orf-app-shell[data-page-scene="page_work_logs_background"]) :is(.orf-select-popover, .orf-date-popover) {
     background: var(--orf-surface-elevated);
   }
 }

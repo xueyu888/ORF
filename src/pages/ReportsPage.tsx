@@ -1,3 +1,4 @@
+import "../styles/pages/reports.css";
 import { isAchievementPeriod } from "../domain/achievementPeriod";
 import { Award, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Medal, Minus, Target, TrendingDown, TrendingUp, Trophy, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";

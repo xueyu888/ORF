@@ -1,3 +1,4 @@
+import "../styles/pages/loot.css";
 import { isAchievementPeriod, suggestedAchievementPeriod } from "../domain/achievementPeriod";
 import { ArrowLeft, CheckCircle2, Circle, ClipboardCheck, Send, XCircle } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";

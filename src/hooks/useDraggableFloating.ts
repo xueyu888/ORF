@@ -109,8 +109,8 @@ export function useDraggableFloating<T extends HTMLElement>({ disabled = false, 
 
   const style = useMemo<CSSProperties>(
     () => ({
-      transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
-    }),
+      "--orf-floating-transform": `translate3d(${offset.x}px, ${offset.y}px, 0)`,
+    }) as CSSProperties,
     [offset],
   );
 

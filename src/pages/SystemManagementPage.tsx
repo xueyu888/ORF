@@ -1,3 +1,4 @@
+import "../styles/pages/system-management.css";
 import { NavLink, Outlet } from "react-router-dom";
 import { PageScaffold } from "../components/PageScaffold";
 import { canShowFrontendPath } from "../config/frontendVisibility";

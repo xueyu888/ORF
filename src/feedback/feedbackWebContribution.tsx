@@ -74,8 +74,32 @@ const feedbackWebHost: FeedbackWebHost = {
   },
 };
 
+let feedbackHostCssPromise: Promise<unknown> | null = null;
+
+function loadFeedbackHostCss() {
+  feedbackHostCssPromise ??= import("../styles/pages/feedback.css");
+  return feedbackHostCssPromise;
+}
+
+const baseFeedbackWebContribution = createFeedbackWebContribution(feedbackWebHost);
+
 export const feedbackWebContribution = {
-  ...createFeedbackWebContribution(feedbackWebHost),
+  ...baseFeedbackWebContribution,
+  preload: () => Promise.allSettled([
+    loadFeedbackHostCss(),
+    ...(baseFeedbackWebContribution.preload ? [baseFeedbackWebContribution.preload()] : []),
+  ]),
+  routes: baseFeedbackWebContribution.routes.map((route) => {
+    const InnerPage = route.Page;
+    function FeedbackStyledRoute() {
+      void loadFeedbackHostCss();
+      return <InnerPage />;
+    }
+    return {
+      ...route,
+      Page: FeedbackStyledRoute,
+    };
+  }),
   chatReferenceCards: [feedbackChatReferenceCardRegistration],
 } satisfies ReturnType<typeof createFeedbackWebContribution> & {
   readonly chatReferenceCards: readonly AnyChatReferenceCardRegistration[];

@@ -1,3 +1,4 @@
+import "../styles/pages/work-logs.css";
 import { clsx } from "clsx";
 import {
   Activity,

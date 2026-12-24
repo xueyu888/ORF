@@ -4,13 +4,14 @@
    precise, while the surrounding material borrows colour and light from the
    configured scene. Cards remain reading surfaces; capsules are reserved for
    compact controls, filters, state and short actions. */
+
 .orf-app-shell[data-page-scene="page_feedback_background"] {
   --orf-bg-page: transparent;
   --feedback-signal: var(--orf-warning-text);
   --feedback-signal-soft: var(--orf-warning-bg);
+  background: var(--orf-bg-app);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"],
 .orf-app-shell[data-page-scene="page_feedback_background"]::before {
   background: var(--orf-bg-app);
 }
@@ -23,12 +24,7 @@
   color: var(--orf-text-primary);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-issue-header,
-  .feedback-issue-detail-header,
-  .feedback-index-header,
-  .feedback-create-header
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-header, .feedback-issue-detail-header, .feedback-index-header, .feedback-create-header ) {
   position: relative;
   margin-bottom: 16px;
   border: 1px solid var(--orf-material-content-hairline);
@@ -40,12 +36,7 @@
   box-shadow: var(--orf-material-content-shadow-soft);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-issue-header,
-  .feedback-issue-detail-header,
-  .feedback-index-header,
-  .feedback-create-header
-)::after {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-header, .feedback-issue-detail-header, .feedback-index-header, .feedback-create-header )::after {
   position: absolute;
   inset: 0;
   content: "";
@@ -54,48 +45,23 @@
   pointer-events: none;
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-issue-header > *,
-  .feedback-issue-detail-header > *,
-  .feedback-index-header > *,
-  .feedback-create-header > *
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-header > *, .feedback-issue-detail-header > *, .feedback-index-header > *, .feedback-create-header > * ) {
   position: relative;
   z-index: 1;
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-issue-title-block h1,
-  .feedback-issue-detail-title-block h2,
-  .feedback-index-title-block h1,
-  .feedback-create-heading h1
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-title-block h1, .feedback-issue-detail-title-block h2, .feedback-index-title-block h1, .feedback-create-heading h1 ) {
   letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-button,
-  .feedback-transfer-trigger,
-  .feedback-mobile-filter-toggle,
-  .feedback-issue-state-button,
-  .feedback-select select,
-  .feedback-text-input input,
-  .feedback-issue-sidebar-input,
-  .feedback-create-sidebar-field select,
-  .feedback-create-title-field input
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-button, .feedback-transfer-trigger, .feedback-mobile-filter-toggle, .feedback-issue-state-button, .feedback-select select, .feedback-text-input input, .feedback-issue-sidebar-input, .feedback-create-sidebar-field select, .feedback-create-title-field input ) {
   border-color: color-mix(in srgb, var(--orf-material-content-hairline) 54%, var(--orf-workbench-hairline));
   background: var(--orf-material-content-control);
   box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 48%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-button,
-  .feedback-transfer-trigger,
-  .feedback-mobile-filter-toggle,
-  .feedback-issue-state-button
-):is(:hover, :focus-visible) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-button, .feedback-transfer-trigger, .feedback-mobile-filter-toggle, .feedback-issue-state-button ):is(:hover, :focus-visible) {
   border-color: var(--orf-accent-border);
   background: color-mix(in srgb, var(--orf-material-content-control) 76%, var(--orf-accent-soft));
   color: var(--orf-accent-text);
@@ -119,13 +85,7 @@
   box-shadow: 0 8px 20px color-mix(in srgb, var(--orf-accent) 13%, transparent), inset 0 1px 0 color-mix(in srgb, var(--orf-material-content-shine) 54%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-project-chat-panel,
-  .feedback-index-toolbar,
-  .feedback-label-list,
-  .feedback-create-editor-card,
-  .feedback-create-sidebar
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-project-chat-panel, .feedback-index-toolbar, .feedback-label-list, .feedback-create-editor-card, .feedback-create-sidebar ) {
   border-color: var(--orf-material-content-hairline);
   border-radius: 18px;
   background:
@@ -134,19 +94,11 @@
   box-shadow: var(--orf-material-content-shadow);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page :is(
-  .feedback-issue-query-panel,
-  .feedback-issue-work-queue,
-  .feedback-issue-list
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page :is( .feedback-issue-query-panel, .feedback-issue-work-queue, .feedback-issue-list ) {
   border-color: var(--orf-material-content-hairline);
   background:
     linear-gradient(126deg, color-mix(in srgb, var(--orf-material-content-shine) 12%, transparent), transparent 40%),
     var(--orf-material-content-primary);
-}
-
-.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page .feedback-issue-query-panel {
-  box-shadow: var(--orf-material-content-shadow);
 }
 
 .orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page .feedback-issue-work-queue {
@@ -155,6 +107,7 @@
     var(--orf-material-content-primary);
 }
 
+.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page .feedback-issue-query-panel,
 .orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-page .feedback-issue-list {
   box-shadow: var(--orf-material-content-shadow);
 }
@@ -196,10 +149,7 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--orf-accent-soft) 80%, transparent), 0 0 14px color-mix(in srgb, var(--orf-accent) 42%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] :is(
-  .feedback-issue-list,
-  .feedback-label-list
-) > .feedback-empty-state {
+.orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-list, .feedback-label-list ) > .feedback-empty-state {
   min-height: 154px;
   justify-items: center;
   place-content: center;
@@ -224,11 +174,7 @@
   background: color-mix(in srgb, var(--orf-material-content-secondary) 42%, transparent);
 }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-detail-page :is(
-  .feedback-issue-original-card,
-  .feedback-issue-composer,
-  .feedback-issue-timeline
-) {
+.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-detail-page :is( .feedback-issue-original-card, .feedback-issue-composer, .feedback-issue-timeline ) {
   border-color: var(--orf-material-content-hairline);
   border-radius: 16px;
   background:
@@ -335,26 +281,11 @@
   font-weight: 650;
 }
 
-@media (max-width: 900px) {
-  .orf-app-shell[data-page-scene="page_feedback_background"] :is(
-    .feedback-issue-header,
-    .feedback-issue-detail-header,
-    .feedback-index-header,
-    .feedback-create-header
-  ) {
+@media (max-width: 960px) {
+  .orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-header, .feedback-issue-detail-header, .feedback-index-header, .feedback-create-header ) {
     gap: 12px;
     margin-bottom: 12px;
     padding: 12px;
-  }
-}
-
-@media (max-width: 720px) {
-  .orf-app-shell[data-page-scene="page_feedback_background"] :is(
-    .feedback-issue-header,
-    .feedback-issue-detail-header,
-    .feedback-index-header,
-    .feedback-create-header
-  ) {
     border-radius: 16px;
     background:
       linear-gradient(126deg, color-mix(in srgb, var(--orf-material-content-shine) 17%, transparent), transparent 44%),
@@ -368,11 +299,7 @@
       var(--orf-material-content-primary);
   }
 
-.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-detail-page :is(
-    .feedback-issue-original-card,
-    .feedback-issue-composer,
-    .feedback-issue-timeline
-  ) {
+.orf-app-shell[data-page-scene="page_feedback_background"] .feedback-issue-detail-page :is( .feedback-issue-original-card, .feedback-issue-composer, .feedback-issue-timeline ) {
     border-radius: 14px;
   }
 
@@ -390,27 +317,7 @@
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .orf-app-shell[data-page-scene="page_feedback_background"] :is(
-    .feedback-issue-header,
-    .feedback-issue-detail-header,
-    .feedback-index-header,
-    .feedback-create-header,
-    .feedback-project-chat-panel,
-    .feedback-issue-query-panel,
-    .feedback-issue-work-queue,
-    .feedback-issue-list,
-    .feedback-index-toolbar,
-    .feedback-label-list,
-    .feedback-issue-original-card,
-    .feedback-issue-composer,
-    .feedback-issue-timeline,
-    .feedback-issue-sidebar,
-    .feedback-create-editor-card,
-    .feedback-create-sidebar,
-    .feedback-transfer-popover,
-    .feedback-transfer-dialog,
-    .feedback-issue-inspector-dialog
-  ) {
+  .orf-app-shell[data-page-scene="page_feedback_background"] :is( .feedback-issue-header, .feedback-issue-detail-header, .feedback-index-header, .feedback-create-header, .feedback-project-chat-panel, .feedback-issue-query-panel, .feedback-issue-work-queue, .feedback-issue-list, .feedback-index-toolbar, .feedback-label-list, .feedback-issue-original-card, .feedback-issue-composer, .feedback-issue-timeline, .feedback-issue-sidebar, .feedback-create-editor-card, .feedback-create-sidebar, .feedback-transfer-popover, .feedback-transfer-dialog, .feedback-issue-inspector-dialog ) {
     background: var(--orf-surface-elevated);
   }
 }

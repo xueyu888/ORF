@@ -39,6 +39,12 @@ type DrivePreviewFontSizeStyle = CSSProperties & {
   "--orf-drive-preview-font-size"?: string;
 };
 
+function useEnsureDriveStyles() {
+  useEffect(() => {
+    void import("../../styles/pages/drive.css");
+  }, []);
+}
+
 export function DriveDocxPreview({
   className,
   compact,
@@ -50,6 +56,7 @@ export function DriveDocxPreview({
   file: Drive;
   fontSizePx?: number;
 }) {
+  useEnsureDriveStyles();
   const previewUrl = file.previewUrl ? drivePreviewUrl(file) : undefined;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const [state, setState] = useState<DriveDocxPreviewState>({ status: "loading" });
@@ -115,6 +122,7 @@ export function DriveDocxPreview({
 }
 
 export function DriveFilePreviewDialog({ file, onClose }: { file: Drive; onClose: () => void }) {
+  useEnsureDriveStyles();
   return (
     <div className="orf-drive-file-preview-backdrop" role="presentation" onMouseDown={onClose}>
       <DriveFilePreviewChrome
@@ -128,6 +136,7 @@ export function DriveFilePreviewDialog({ file, onClose }: { file: Drive; onClose
 }
 
 export function DriveFilePreviewPopoutPage() {
+  useEnsureDriveStyles();
   const { popoutId } = useParams<{ popoutId: string }>();
   const [payload] = useState<DriveFilePreviewPayload | null>(() => readDriveFilePreviewPayload(popoutId));
 

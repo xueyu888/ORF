@@ -5,14 +5,3 @@
 @import "./styles/overlays.css";
 @import "./styles/primitives.css";
 @import "./styles/shell.css";
-@import "./styles/pages/auth.css";
-@import "./styles/pages/challenge.css";
-@import "./styles/pages/work-logs.css";
-@import "./styles/pages/loot.css";
-@import "./styles/pages/drive.css";
-@import "./styles/pages/reports.css";
-@import "./styles/pages/settings.css";
-@import "./styles/pages/system-management.css";
-@import "./styles/pages/chat.css";
-@import "./styles/pages/chat-poll.css";
-@import "./styles/pages/feedback.css";

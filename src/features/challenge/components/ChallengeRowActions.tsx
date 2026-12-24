@@ -1,4 +1,5 @@
 import { clsx } from "clsx";
+import type { CSSProperties } from "react";
 import { ChevronDown, ChevronRight, Copy, Edit3, GripVertical, MessageSquare, Plus, Trash2, type LucideIcon } from "lucide-react";
 import { HIERARCHY_TREE_METRICS } from "../../../components/OrfHierarchyTree";
 import type { ChallengeRowAction, DragItem } from "../model/types";
@@ -229,7 +230,7 @@ export function DisclosureAction({
         onToggle();
       }}
       onPointerEnter={() => onActiveActionChange(actionId)}
-      style={left === undefined ? undefined : { left }}
+      style={left === undefined ? undefined : ({ "--orf-disclosure-left": `${left}px` } as CSSProperties)}
       title={label}
     >
       {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}

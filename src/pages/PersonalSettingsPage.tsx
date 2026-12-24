@@ -1,3 +1,4 @@
+import "../styles/pages/settings.css";
 import { BellRing, CircleAlert, Contrast, Loader2, Moon, Power, RotateCcw, Sun, Trash2, Type, Upload } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { ImagePreviewDialog } from "../components/ImagePreviewDialog";

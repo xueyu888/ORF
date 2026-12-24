@@ -1,40 +1,5 @@
 /* Authentication owns one visual contract. The background is atmospheric;
    the credential surface stays stable and readable in both appearances. */
-.orf-auth-loading-page {
-  display: grid;
-  min-height: 100vh;
-  place-items: center;
-  padding: 24px;
-  background: var(--orf-page-glow);
-}
-
-.orf-auth-loading-panel {
-  display: inline-flex;
-  max-width: min(100%, 420px);
-  align-items: center;
-  gap: 14px;
-  border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-card);
-  background: var(--orf-surface-panel);
-  box-shadow: var(--orf-shadow-card);
-  color: var(--orf-accent-text);
-  padding: 16px 18px;
-}
-
-.orf-auth-loading-title {
-  margin: 0;
-  color: var(--orf-text-primary);
-  font-size: 15px;
-  font-weight: 650;
-  line-height: 1.35;
-}
-
-.orf-auth-loading-copy {
-  margin-top: 4px;
-  color: var(--orf-text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
-}
 
 .orf-auth-page {
   position: relative;
@@ -48,9 +13,9 @@
   padding: 64px clamp(28px, 7vw, 112px);
   background: #2b8fd1;
   color: var(--orf-text-primary);
+  user-select: none;
 }
 
-.orf-auth-page,
 .orf-auth-page button,
 .orf-auth-page img {
   user-select: none;
@@ -60,8 +25,7 @@
   z-index: -3;
 }
 
-.orf-auth-hero-image,
-.orf-auth-logo-image {
+.orf-auth-hero-image {
   -webkit-user-drag: none;
 }
 
@@ -84,12 +48,8 @@
   -webkit-app-region: drag;
 }
 
-.orf-auth-desktop-chrome .orf-desktop-window-controls,
-.orf-auth-desktop-chrome .orf-desktop-window-control {
-  -webkit-app-region: no-drag;
-}
-
 .orf-auth-desktop-chrome .orf-desktop-window-controls {
+  -webkit-app-region: no-drag;
   margin-left: 0;
   border-color: transparent;
   background: transparent;
@@ -98,6 +58,7 @@
 }
 
 .orf-auth-desktop-chrome .orf-desktop-window-control {
+  -webkit-app-region: no-drag;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 50%;
   background: rgba(12, 48, 84, 0.34);
@@ -205,6 +166,7 @@
 }
 
 .orf-auth-logo-image {
+  -webkit-user-drag: none;
   display: block;
   width: auto;
   height: 76px;
@@ -302,14 +264,16 @@
   line-height: 1.1;
 }
 
-.orf-auth-saved-copy > span,
-.orf-auth-saved-copy > small {
+.orf-auth-saved-copy > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .orf-auth-saved-copy > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--orf-text-muted);
   font-size: 12px;
   font-weight: 500;
@@ -377,14 +341,14 @@
 .orf-auth-input:-webkit-autofill:focus {
   appearance: none;
   -webkit-appearance: none;
-  color: var(--orf-text-primary) !important;
+  color: var(--orf-text-primary);
   caret-color: var(--orf-text-primary);
-  font-family: inherit !important;
-  font-size: var(--orf-auth-input-font-size) !important;
-  font-weight: 500 !important;
-  line-height: var(--orf-auth-input-line-height) !important;
-  opacity: 1 !important;
-  -webkit-text-fill-color: var(--orf-text-primary) !important;
+  font-family: inherit;
+  font-size: var(--orf-auth-input-font-size);
+  font-weight: 500;
+  line-height: var(--orf-auth-input-line-height);
+  opacity: 1;
+  -webkit-text-fill-color: var(--orf-text-primary);
   transition: background-color 9999s ease-in-out 0s;
   box-shadow: 0 0 0 1000px transparent inset;
 }
@@ -406,13 +370,6 @@
 .orf-auth-eye:hover {
   background: var(--orf-accent-soft);
   color: var(--orf-accent-text);
-}
-
-@media (max-width: 760px) {
-  .orf-auth-eye {
-    width: 44px;
-    height: 44px;
-  }
 }
 
 .orf-auth-remember {
@@ -478,8 +435,7 @@
   font-weight: 600;
 }
 
-.orf-auth-submit-action.orf-action-button,
-.orf-auth-submit-action.orf-action-button:hover:not(:disabled) {
+.orf-auth-submit-action.orf-action-button {
   margin-top: 2px;
   border-color: var(--orf-accent);
   background: var(--orf-accent);
@@ -490,6 +446,12 @@
 }
 
 .orf-auth-submit-action.orf-action-button:hover:not(:disabled) {
+  margin-top: 2px;
+  border-color: var(--orf-accent);
+  box-shadow: none;
+  color: var(--orf-on-accent);
+  text-shadow: none;
+  transform: none;
   background: var(--orf-accent-hover);
 }
 
@@ -512,8 +474,7 @@
   font-weight: 500;
 }
 
-.orf-auth-mode-switch.orf-action-button,
-.orf-auth-mode-switch.orf-action-button:hover:not(:disabled) {
+.orf-auth-mode-switch.orf-action-button {
   border-color: var(--orf-border);
   background: var(--orf-surface-control);
   box-shadow: none;
@@ -523,6 +484,9 @@
 }
 
 .orf-auth-mode-switch.orf-action-button:hover:not(:disabled) {
+  box-shadow: none;
+  text-shadow: none;
+  transform: none;
   border-color: var(--orf-accent-border);
   background: color-mix(in srgb, var(--orf-accent-soft) 62%, var(--orf-surface-control-hover));
   color: var(--orf-accent-text);
@@ -532,19 +496,16 @@
   stroke-width: 1.8;
 }
 
-.orf-auth-page :where(
-  button,
-  a[href],
-  input:not(.orf-auth-input),
-  select,
-  textarea,
-  [tabindex]:not([tabindex="-1"])
-):focus-visible {
+.orf-auth-page :where( button, a[href], input:not(.orf-auth-input), select, textarea, [tabindex]:not([tabindex="-1"]) ):focus-visible {
   outline: 2px solid color-mix(in srgb, var(--orf-accent) 72%, white);
   outline-offset: 2px;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 960px) {
+  .orf-auth-eye {
+    width: 44px;
+    height: 44px;
+  }
   .orf-auth-page {
     justify-content: center;
     padding: 64px 24px 32px;
@@ -561,7 +522,7 @@
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
   .orf-auth-page {
     align-items: center;
     padding: 52px 14px 20px;
@@ -585,13 +546,13 @@
     font-size: 20px;
   }
 
-  .orf-auth-pill,
   .orf-auth-submit-action,
-  .orf-auth-mode-switch {
+.orf-auth-mode-switch {
     min-height: 46px;
   }
 
   .orf-auth-pill {
+    min-height: 46px;
     gap: 10px;
     padding: 0 10px 0 12px;
   }

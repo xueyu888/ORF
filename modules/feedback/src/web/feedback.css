@@ -17,12 +17,6 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
-.orf-feedback-workbench {
-  min-height: 100%;
-  padding: clamp(18px, 2.6vw, 32px);
-  color: var(--orf-text-primary);
-}
-
 .orf-feedback-workbench,
 .orf-feedback-workbench * {
   box-sizing: border-box;
@@ -45,7 +39,6 @@
   justify-content: center;
   gap: 7px;
   padding: 0 13px;
-  font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -78,12 +71,6 @@
 .feedback-button[data-variant="ghost"] {
   border-color: transparent;
   background: transparent;
-}
-
-.feedback-button:disabled,
-.feedback-select select:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
 }
 
 .feedback-badge {
@@ -144,25 +131,21 @@
   stroke-width: 1.8;
 }
 
-.feedback-empty-state h2,
-.feedback-empty-state p {
-  margin: 0;
-}
-
 .feedback-empty-state h2 {
+  margin: 0;
   color: var(--orf-text-primary);
   font-size: 15px;
   font-weight: 650;
 }
 
 .feedback-empty-state p {
+  margin: 0;
   color: var(--orf-text-muted);
 }
 
 .feedback-issue-header,
 .feedback-index-header,
-.feedback-create-header,
-.feedback-issue-detail-header {
+.feedback-create-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -180,8 +163,6 @@
 .feedback-issue-detail-title-block h2 {
   margin: 0;
   color: var(--orf-text-primary);
-  font-size: clamp(28px, 3vw, 40px);
-  line-height: 1.08;
 }
 
 .feedback-issue-header-counts,
@@ -203,8 +184,7 @@
   gap: 5px;
 }
 
-.feedback-issue-header-actions,
-.feedback-issue-detail-actions {
+.feedback-issue-header-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -213,6 +193,8 @@
 }
 
 .feedback-issue-detail-header {
+  display: flex;
+  justify-content: space-between;
   align-items: center;
   gap: 14px;
   margin-bottom: 14px;
@@ -246,6 +228,10 @@
 }
 
 .feedback-issue-detail-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   flex: 0 0 auto;
   gap: 4px;
 }
@@ -261,7 +247,7 @@
   border-color: color-mix(in srgb, var(--orf-accent) 58%, var(--orf-border));
   background: color-mix(in srgb, var(--orf-accent) 13%, var(--orf-bg-card));
   color: var(--orf-accent-text);
-  box-shadow: 0 8px 22px color-mix(in srgb, var(--orf-accent) 12%, transparent);
+  box-shadow: none;
 }
 
 .feedback-transfer-trigger span {
@@ -340,6 +326,8 @@
   color: var(--orf-accent-text);
 }
 
+.feedback-button:disabled,
+.feedback-select select:disabled,
 .feedback-transfer-popover button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -369,8 +357,7 @@
   box-shadow: var(--orf-shadow-card);
 }
 
-.feedback-transfer-dialog header,
-.feedback-transfer-dialog footer {
+.feedback-transfer-dialog header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -378,6 +365,10 @@
 }
 
 .feedback-transfer-dialog footer {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   position: sticky;
   bottom: -18px;
   z-index: 1;
@@ -387,12 +378,12 @@
   background: var(--orf-surface-elevated);
 }
 
-.feedback-transfer-dialog h2,
-.feedback-transfer-dialog p {
+.feedback-transfer-dialog h2 {
   margin: 0;
 }
 
 .feedback-transfer-dialog p {
+  margin: 0;
   margin-top: 5px;
   color: var(--orf-text-muted);
   font-size: 13px;
@@ -409,25 +400,17 @@
   padding: 14px;
 }
 
-.feedback-import-dropzone input {
-  display: none;
-}
-
 .feedback-import-dropzone div {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
 
-.feedback-import-dropzone strong,
 .feedback-import-dropzone span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.feedback-import-dropzone span {
   color: var(--orf-text-muted);
   font-size: 13px;
 }
@@ -462,16 +445,6 @@
   line-height: 1;
 }
 
-.feedback-import-field-mappings {
-  display: grid;
-  gap: 8px;
-}
-
-.feedback-import-field-mappings > strong {
-  color: var(--orf-text-primary);
-  font-size: 13px;
-}
-
 .feedback-import-field-mappings > div {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
@@ -492,30 +465,16 @@
   border-color: var(--orf-danger-border);
 }
 
-.feedback-import-field-mappings b,
-.feedback-import-field-mappings em {
+.feedback-import-field-mappings b {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.feedback-import-field-mappings b {
   color: var(--orf-text-primary);
   font-size: 12px;
 }
 
-.feedback-import-field-mappings em {
-  color: var(--orf-text-muted);
-  font-size: 12px;
-  font-style: normal;
-}
-
-.feedback-import-reference-mappings {
-  display: grid;
-  gap: 8px;
-}
-
+.feedback-import-field-mappings > strong,
 .feedback-import-reference-mappings > strong {
   color: var(--orf-text-primary);
   font-size: 13px;
@@ -538,20 +497,21 @@
   min-width: 0;
 }
 
-.feedback-import-reference-mappings b,
+.feedback-import-reference-mappings b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--orf-text-primary);
+  font-size: 13px;
+}
+
+.feedback-import-field-mappings em,
 .feedback-import-reference-mappings em {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.feedback-import-reference-mappings b {
-  color: var(--orf-text-primary);
-  font-size: 13px;
-}
-
-.feedback-import-reference-mappings em {
   color: var(--orf-text-muted);
   font-size: 12px;
   font-style: normal;
@@ -591,7 +551,8 @@
   background: var(--orf-danger-bg);
 }
 
-.feedback-import-messages p {
+.feedback-import-messages p,
+.feedback-issue-sidebar-empty {
   margin: 0;
   color: var(--orf-text-muted);
   font-size: 13px;
@@ -617,14 +578,8 @@
   text-decoration: none;
 }
 
-.feedback-project-chat-panel,
-.feedback-issue-query-panel,
-.feedback-issue-work-queue,
-.feedback-issue-list,
 .feedback-index-toolbar,
 .feedback-label-list,
-.feedback-issue-original-card,
-.feedback-issue-comment-card,
 .feedback-issue-composer,
 .feedback-issue-sidebar-block,
 .feedback-create-editor-card,
@@ -636,6 +591,10 @@
 }
 
 .feedback-project-chat-panel {
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
+  box-shadow: var(--orf-shadow-card);
   display: grid;
   grid-template-columns: auto 1fr auto;
   align-items: center;
@@ -651,12 +610,6 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-}
-
-.feedback-project-chat-summary span,
-.feedback-project-chat-list > span {
-  color: var(--orf-text-muted);
-  font-size: 13px;
 }
 
 .feedback-mobile-filter-toggle {
@@ -699,16 +652,16 @@
 }
 
 .feedback-issue-query-panel {
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
+  box-shadow: var(--orf-shadow-card);
   display: none;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
   gap: 10px;
   align-items: end;
   padding: 12px;
   margin-bottom: 12px;
-}
-
-.feedback-issue-query-panel[data-expanded="true"] {
-  display: grid;
 }
 
 .feedback-issue-query-panel .feedback-text-input {
@@ -726,27 +679,20 @@
   min-width: 0;
 }
 
-.feedback-select label,
-.feedback-text-input label {
-  color: var(--orf-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .feedback-select select,
 .feedback-text-input input {
   width: 100%;
   padding: 0 11px;
 }
 
-.feedback-issue-work-queue,
-.feedback-issue-state-tabs {
+.feedback-issue-work-queue {
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
+  box-shadow: var(--orf-shadow-card);
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.feedback-issue-work-queue {
   padding: 10px;
   margin-bottom: 12px;
 }
@@ -777,6 +723,10 @@
 }
 
 .feedback-issue-list {
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
+  box-shadow: var(--orf-shadow-card);
   overflow: hidden;
 }
 
@@ -790,7 +740,13 @@
   border-bottom: 1px solid color-mix(in srgb, var(--orf-border) 65%, transparent);
 }
 
-.feedback-issue-match-count,
+.feedback-project-chat-summary span,
+.feedback-project-chat-list > span,
+.feedback-issue-match-count {
+  color: var(--orf-text-muted);
+  font-size: 13px;
+}
+
 .feedback-label-list-head span {
   color: var(--orf-text-muted);
   font-size: 13px;
@@ -806,20 +762,19 @@
   border-top: 1px solid color-mix(in srgb, var(--orf-border) 56%, transparent);
   color: var(--orf-text-muted);
   font-size: 13px;
-  font-weight: 700;
 }
 
 .feedback-issue-list-footer .feedback-button {
   min-width: 104px;
 }
 
+.feedback-issue-query-panel[data-expanded="true"],
 .feedback-issue-rows,
 .feedback-label-rows {
   display: grid;
 }
 
-.feedback-issue-row,
-.feedback-label-row {
+.feedback-issue-row {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) minmax(150px, 220px);
   gap: 12px;
@@ -829,18 +784,19 @@
   text-decoration: none;
 }
 
+.feedback-label-row {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--orf-border) 52%, transparent);
+  color: inherit;
+  text-decoration: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .feedback-issue-row:hover,
 .feedback-label-row:hover {
   background: color-mix(in srgb, var(--orf-accent) 6%, transparent);
-}
-
-.feedback-issue-row-icon {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  color: var(--orf-text-muted);
 }
 
 .feedback-issue-row-icon[data-open="true"] {
@@ -877,7 +833,6 @@
   color: var(--orf-text-primary);
   font-size: 15px;
   line-height: 1.35;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -899,8 +854,6 @@
   -webkit-line-clamp: 2;
 }
 
-.feedback-issue-meta,
-.feedback-issue-row-side,
 .feedback-issue-side-stat,
 .feedback-issue-assignee {
   display: flex;
@@ -909,6 +862,9 @@
 }
 
 .feedback-issue-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
   margin-top: 8px;
   color: var(--orf-text-muted);
@@ -917,6 +873,9 @@
 }
 
 .feedback-issue-row-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   justify-content: flex-end;
   flex-wrap: wrap;
   color: var(--orf-text-muted);
@@ -932,7 +891,6 @@
 }
 
 .feedback-issue-thread,
-.feedback-issue-sidebar,
 .feedback-create-main {
   display: grid;
   gap: 12px;
@@ -941,6 +899,10 @@
 
 .feedback-issue-original-card,
 .feedback-issue-comment-card {
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--orf-bg-card) 82%, transparent);
+  box-shadow: var(--orf-shadow-card);
   display: grid;
   grid-template-columns: 34px minmax(0, 1fr);
   gap: 10px;
@@ -978,11 +940,6 @@
   transform: translateY(0);
 }
 
-.feedback-issue-comment-header time {
-  color: var(--orf-text-muted);
-  font-size: 12px;
-}
-
 .feedback-issue-comment-body {
   color: var(--orf-text-primary);
   line-height: 1.6;
@@ -1006,11 +963,6 @@
   line-height: 1.35;
 }
 
-.feedback-report-editor {
-  display: grid;
-  gap: 8px;
-}
-
 .feedback-report-editor textarea {
   width: 100%;
   min-height: 160px;
@@ -1025,16 +977,15 @@
   outline: 0;
 }
 
-.feedback-report-editor textarea:focus-visible {
-  border-color: var(--orf-accent-border);
-  box-shadow: var(--orf-focus-ring);
-}
-
+.feedback-select label,
+.feedback-text-input label,
+.feedback-issue-comment-header time,
 .feedback-report-editor small {
   color: var(--orf-text-muted);
   font-size: 12px;
 }
 
+.feedback-issue-state-tabs,
 .feedback-report-editor > div {
   display: flex;
   flex-wrap: wrap;
@@ -1075,19 +1026,8 @@
   transition: min-height 160ms ease;
 }
 
-.feedback-issue-composer:is(
-  [data-follow-up-command-active="true"],
-  :focus-within,
-  :has(.orf-rich-text-editor-content:not(:placeholder-shown))
-) .orf-rich-text-editor-content {
+.feedback-issue-composer:is( [data-follow-up-command-active="true"], :focus-within, :has(.orf-rich-text-editor-content:not(:placeholder-shown)) ) .orf-rich-text-editor-content {
   min-height: 92px;
-}
-
-.feedback-issue-composer:not([data-follow-up-command-active="true"]):not(:focus-within):not(:has(.orf-rich-text-editor-content:not(:placeholder-shown))) :is(
-  .orf-rich-text-toolbar,
-  .orf-rich-text-footer
-) {
-  display: none;
 }
 
 .feedback-follow-up-controls {
@@ -1132,6 +1072,7 @@
   box-shadow: var(--orf-focus-ring);
 }
 
+.feedback-import-dropzone strong,
 .feedback-follow-up-trigger span {
   min-width: 0;
   overflow: hidden;
@@ -1241,6 +1182,7 @@
   font: inherit;
 }
 
+.feedback-report-editor textarea:focus-visible,
 .feedback-follow-up-details :is(select, input):focus {
   border-color: var(--orf-accent-border);
   box-shadow: var(--orf-focus-ring);
@@ -1341,8 +1283,7 @@
 }
 
 .feedback-issue-sidebar-input,
-.feedback-create-sidebar-field select,
-.feedback-create-title-field input {
+.feedback-create-sidebar-field select {
   width: 100%;
   min-height: 36px;
   border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
@@ -1374,12 +1315,6 @@ textarea.feedback-issue-sidebar-input {
   gap: 8px;
 }
 
-.feedback-issue-sidebar-empty {
-  margin: 0;
-  color: var(--orf-text-muted);
-  font-size: 13px;
-}
-
 .feedback-issue-sidebar-choice-list {
   display: grid;
   gap: 7px;
@@ -1393,6 +1328,9 @@ textarea.feedback-issue-sidebar-input {
   font-size: 13px;
 }
 
+.feedback-import-field-mappings,
+.feedback-import-reference-mappings,
+.feedback-report-editor,
 .feedback-issue-sidebar-links,
 .feedback-issue-relation-form {
   display: grid;
@@ -1434,13 +1372,20 @@ textarea.feedback-issue-sidebar-input {
 }
 
 .feedback-create-title-field input {
+  width: 100%;
+  border: 1px solid color-mix(in srgb, var(--orf-border) 72%, transparent);
+  border-radius: var(--orf-radius-control);
+  background: color-mix(in srgb, var(--orf-bg-card) 78%, transparent);
+  color: var(--orf-text-primary);
+  font: inherit;
+  padding: 8px 10px;
+  outline: none;
   min-height: 48px;
   font-size: 24px;
   font-weight: 700;
 }
 
-.feedback-create-editor-card,
-.feedback-create-sidebar {
+.feedback-create-editor-card {
   padding: 14px;
 }
 
@@ -1470,14 +1415,16 @@ textarea.feedback-issue-sidebar-input {
   font-size: 13px;
 }
 
-.feedback-create-draft-notice span,
-.feedback-create-draft-hint {
+.feedback-create-draft-notice span {
   color: var(--orf-text-muted);
   font-size: 12px;
   line-height: 1.55;
 }
 
 .feedback-create-draft-hint {
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  line-height: 1.55;
   margin: 0;
 }
 
@@ -1495,7 +1442,12 @@ textarea.feedback-issue-sidebar-input {
   font-weight: 600;
 }
 
-.feedback-create-sidebar,
+.feedback-create-sidebar {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+
 .feedback-create-sidebar-field {
   display: grid;
   gap: 10px;
@@ -1554,10 +1506,6 @@ textarea.feedback-issue-sidebar-input {
   overflow: hidden;
 }
 
-.feedback-label-row {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
 .feedback-label-main {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr);
@@ -1588,7 +1536,7 @@ textarea.feedback-issue-sidebar-input {
 }
 
 html[data-orf-display-ready="true"] .feedback-issue-comment-body {
-  font-size: var(--orf-content-font-size) !important;
+  font-size: var(--orf-content-font-size);
 }
 
 html[data-orf-display-density="compact"] .feedback-issue-thread {
@@ -1600,205 +1548,16 @@ html[data-orf-display-density="comfortable"] .feedback-issue-thread {
 }
 
 html[data-orf-display-contrast="high"] .feedback-issue-row {
-  border-color: var(--orf-border-strong) !important;
+  border-color: var(--orf-border-strong);
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1279px) {
   .feedback-issue-query-panel {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .feedback-issue-detail-layout,
-  .feedback-create-layout {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 720px) {
-  .orf-app-shell:has(.feedback-create-page) .orf-shell-body,
-  .orf-app-shell:has(.feedback-issue-detail-page) .orf-shell-body {
-    padding-bottom: 0;
-  }
-
-  .orf-app-shell:has(.feedback-create-page),
-  .orf-app-shell:has(.feedback-issue-detail-page) {
-    --orf-content-bg-bottom: 0px;
-  }
-
-  .orf-app-shell:has(.feedback-create-page) .orf-mobile-bottom-nav,
-  .orf-app-shell:has(.feedback-issue-detail-page) .orf-mobile-bottom-nav {
-    display: none;
-  }
-
-  .orf-feedback-workbench {
-    padding: 14px;
-  }
-
-  .feedback-issue-header,
-  .feedback-index-header,
-  .feedback-create-header,
-  .feedback-issue-detail-header {
-    display: grid;
-  }
-
-  .feedback-issue-header-actions,
-  .feedback-issue-detail-actions {
-    justify-content: stretch;
-  }
-
-  .feedback-create-draft-notice {
-    display: grid;
-  }
-
-  .feedback-create-body-field {
-    --orf-rich-text-editor-min-height: min(160px, 40dvh);
-  }
-
-  .feedback-button,
-  .feedback-select select,
-  .feedback-text-input input,
-  .feedback-issue-sidebar-input,
-  .feedback-create-sidebar-field select {
-    min-height: 44px;
-  }
-
-  .feedback-issue-back-link,
-  .feedback-create-back-link,
-  .feedback-issue-index-link,
-  .feedback-project-chat-link,
-  .feedback-project-chat-actions a {
-    min-height: 40px;
-  }
-
-  .orf-feedback-workbench .orf-rich-text-tool-button {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-  }
-
-  .feedback-transfer-menu,
-  .feedback-transfer-trigger,
-  .feedback-issue-header-actions .feedback-button,
-  .feedback-issue-detail-actions .feedback-button,
-  .feedback-create-submit-row .feedback-button {
-    width: 100%;
-  }
-
-  .feedback-transfer-popover {
-    left: 0;
-    right: auto;
-    width: 100%;
-  }
-
-  .feedback-transfer-dialog-backdrop {
-    align-items: end;
-    padding: 14px 0 0;
-  }
-
-  .feedback-transfer-dialog {
-    width: 100%;
-    min-height: 0;
-    max-height: calc(100dvh - 14px);
-    align-content: start;
-    border-right: 1px solid var(--orf-border);
-    border-bottom: 0;
-    border-left: 1px solid var(--orf-border);
-    border-radius: 20px 20px 0 0;
-  }
-
-  .feedback-transfer-dialog footer,
-  .feedback-import-dropzone {
-    grid-template-columns: 1fr;
-    display: grid;
-  }
-
-  .feedback-transfer-dialog footer {
-    background: var(--orf-surface-elevated);
-    box-shadow: 0 -12px 24px color-mix(in srgb, #020617 10%, transparent);
-  }
-
-  .feedback-transfer-dialog header {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-  }
-
-  .feedback-import-summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .feedback-import-summary span {
-    min-height: 52px;
-    padding: 8px;
-  }
-
-  .feedback-import-summary strong {
-    font-size: 16px;
-  }
-
-  .feedback-import-preflight {
-    padding-bottom: 104px;
-  }
-
-  .feedback-import-field-mappings > div {
-    max-height: 214px;
-    overflow: auto;
-  }
-
-  .feedback-import-reference-mappings label {
-    grid-template-columns: 1fr;
-  }
-
-  .feedback-mobile-filter-toggle {
-    width: 100%;
-    min-height: 40px;
-    margin-bottom: 10px;
-    padding: 0 12px;
-  }
-
-  .feedback-issue-query-panel {
-    display: none;
-    grid-template-columns: 1fr;
-  }
-
-  .feedback-issue-query-panel .feedback-text-input {
-    grid-column: 1;
-  }
-
-  .feedback-issue-query-panel[data-expanded="true"] {
-    display: grid;
-  }
-
-  .feedback-issue-list-head,
-  .feedback-issue-list-footer {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .feedback-issue-list-footer .feedback-button {
-    width: 100%;
-  }
-
-  .feedback-project-chat-panel,
-  .feedback-issue-row,
-  .feedback-label-row {
-    grid-template-columns: 1fr;
-  }
-
-  .feedback-issue-row-side {
-    justify-content: flex-start;
-  }
-
-  .feedback-issue-row-title-line {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .feedback-issue-row-title-line h2 {
-    white-space: normal;
-  }
-
-  .feedback-index-toolbar {
+.feedback-create-layout {
     grid-template-columns: 1fr;
   }
 }
@@ -1806,9 +1565,6 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
 /* Feedback detail owns one inspector surface. The discussion remains the page
    scroll source; metadata scrolls independently on desktop and opens as a
    dedicated sheet on mobile. */
-.feedback-issue-inspector-trigger {
-  display: none;
-}
 
 .feedback-issue-sidebar {
   display: grid;
@@ -1891,7 +1647,11 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   font-weight: 600;
 }
 
-.feedback-issue-related-resources > summary::-webkit-details-marker {
+.feedback-import-dropzone input,
+.feedback-issue-composer:not([data-follow-up-command-active="true"]):not(:focus-within):not(:has(.orf-rich-text-editor-content:not(:placeholder-shown))) :is( .orf-rich-text-toolbar, .orf-rich-text-footer ),
+.feedback-issue-inspector-trigger,
+.feedback-issue-related-resources > summary::-webkit-details-marker,
+.feedback-issue-page .feedback-issue-title-block h1 {
   display: none;
 }
 
@@ -1920,7 +1680,7 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   border-bottom: 0;
 }
 
-@media (min-width: 1121px) {
+@media (min-width: 1280px) {
   .feedback-issue-sidebar {
     position: sticky;
     top: calc(var(--orf-topbar-height) + 16px);
@@ -1936,15 +1696,185 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   }
 }
 
-@media (max-width: 720px) {
+@media (max-width: 960px) {
+  .orf-app-shell:has(.feedback-create-page) .orf-shell-body,
+.orf-app-shell:has(.feedback-issue-detail-page) .orf-shell-body {
+    padding-bottom: 0;
+  }
+
+  .orf-app-shell:has(.feedback-create-page),
+.orf-app-shell:has(.feedback-issue-detail-page) {
+    --orf-content-bg-bottom: 0px;
+  }
+
+  .orf-app-shell:has(.feedback-create-page) .orf-mobile-bottom-nav,
+.orf-app-shell:has(.feedback-issue-detail-page) .orf-mobile-bottom-nav {
+    display: none;
+  }
+
+  .orf-feedback-workbench {
+    padding: 14px;
+  }
+
+  .feedback-issue-header-actions {
+    justify-content: stretch;
+  }
+
+  .feedback-create-body-field {
+    --orf-rich-text-editor-min-height: min(160px, 40dvh);
+  }
+
+  .feedback-button,
+.feedback-select select,
+.feedback-text-input input,
+.feedback-issue-sidebar-input,
+.feedback-create-sidebar-field select {
+    min-height: 44px;
+  }
+
+  .feedback-issue-back-link,
+.feedback-create-back-link,
+.feedback-issue-index-link,
+.feedback-project-chat-link,
+.feedback-project-chat-actions a {
+    min-height: 40px;
+  }
+
+  .orf-feedback-workbench .orf-rich-text-tool-button {
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+  }
+
+  .feedback-transfer-popover {
+    left: 0;
+    right: auto;
+    width: 100%;
+  }
+
+  .feedback-transfer-dialog-backdrop {
+    align-items: end;
+    padding: 14px 0 0;
+  }
+
+  .feedback-transfer-dialog {
+    width: 100%;
+    min-height: 0;
+    max-height: calc(100dvh - 14px);
+    align-content: start;
+    border-right: 1px solid var(--orf-border);
+    border-bottom: 0;
+    border-left: 1px solid var(--orf-border);
+    border-radius: 20px 20px 0 0;
+  }
+
+  .feedback-transfer-dialog footer,
+.feedback-import-dropzone {
+    grid-template-columns: 1fr;
+    display: grid;
+  }
+
+  .feedback-transfer-dialog footer {
+    background: var(--orf-surface-elevated);
+    box-shadow: 0 -12px 24px color-mix(in srgb, #020617 10%, transparent);
+  }
+
+  .feedback-transfer-dialog header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  .feedback-import-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .feedback-import-summary span {
+    min-height: 52px;
+    padding: 8px;
+  }
+
+  .feedback-import-summary strong {
+    font-size: 16px;
+  }
+
+  .feedback-import-preflight {
+    padding-bottom: 104px;
+  }
+
+  .feedback-import-field-mappings > div {
+    max-height: 214px;
+    overflow: auto;
+  }
+
+  .feedback-mobile-filter-toggle {
+    width: 100%;
+    min-height: 40px;
+    margin-bottom: 10px;
+    padding: 0 12px;
+  }
+
+  .feedback-issue-query-panel {
+    display: none;
+    grid-template-columns: 1fr;
+  }
+
+  .feedback-issue-query-panel .feedback-text-input {
+    grid-column: 1;
+  }
+
+  .feedback-issue-header,
+.feedback-index-header,
+.feedback-create-header,
+.feedback-issue-detail-header,
+.feedback-create-draft-notice,
+.feedback-issue-query-panel[data-expanded="true"] {
+    display: grid;
+  }
+
+  .feedback-issue-list-head,
+.feedback-issue-list-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .feedback-transfer-menu,
+.feedback-transfer-trigger,
+.feedback-issue-header-actions .feedback-button,
+.feedback-create-submit-row .feedback-button,
+.feedback-issue-list-footer .feedback-button {
+    width: 100%;
+  }
+
+  .feedback-issue-row-side {
+    justify-content: flex-start;
+  }
+
+  .feedback-issue-row-title-line {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .feedback-issue-row-title-line h2 {
+    white-space: normal;
+  }
+
+  .feedback-import-reference-mappings label,
+.feedback-project-chat-panel,
+.feedback-issue-row,
+.feedback-label-row,
+.feedback-index-toolbar {
+    grid-template-columns: 1fr;
+  }
   .feedback-issue-detail-actions {
+    justify-content: stretch;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 7px;
   }
 
   .feedback-issue-detail-actions .feedback-button,
-  .feedback-issue-inspector-trigger {
+.feedback-issue-inspector-trigger {
     display: inline-flex;
     min-width: 0;
     width: 100%;
@@ -2020,6 +1950,8 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
 /* Clear-workbench continuation: the inbox is one issues surface rather than
    three stacked cards, while detail pages keep only their primary columns. */
 .orf-feedback-workbench {
+  min-height: 100%;
+  color: var(--orf-text-primary);
   padding: clamp(16px, 2vw, 24px);
 }
 
@@ -2033,9 +1965,6 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
 
 /* The app shell already owns the page-level heading. Keep inbox state and
    actions here without repeating the same title in the content canvas. */
-.feedback-issue-page .feedback-issue-title-block h1 {
-  display: none;
-}
 
 .feedback-issue-page .feedback-issue-header-counts {
   min-height: 36px;
@@ -2048,33 +1977,33 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   font-weight: 500;
 }
 
-.feedback-issue-page .feedback-issue-query-panel,
-.feedback-issue-page .feedback-issue-work-queue,
-.feedback-issue-page .feedback-issue-list {
+.feedback-issue-page .feedback-issue-query-panel {
+  margin-bottom: 0;
+  border-color: var(--orf-border);
+  background: var(--orf-surface-panel);
+  backdrop-filter: none;
+  border-radius: 14px 14px 0 0;
+  box-shadow: var(--orf-shadow-card);
+}
+
+.feedback-issue-page .feedback-issue-work-queue {
   margin-bottom: 0;
   border-color: var(--orf-border);
   border-radius: 0;
   background: var(--orf-surface-panel);
   box-shadow: none;
   backdrop-filter: none;
-}
-
-.feedback-issue-page .feedback-issue-query-panel {
-  border-radius: 14px 14px 0 0;
-  box-shadow: var(--orf-shadow-card);
-}
-
-.feedback-issue-page .feedback-issue-work-queue,
-.feedback-issue-page .feedback-issue-list {
   border-top: 0;
-}
-
-.feedback-issue-page .feedback-issue-work-queue {
   gap: 14px;
   padding: 0 12px;
 }
 
 .feedback-issue-page .feedback-issue-list {
+  margin-bottom: 0;
+  border-color: var(--orf-border);
+  background: var(--orf-surface-panel);
+  backdrop-filter: none;
+  border-top: 0;
   border-radius: 0 0 14px 14px;
   box-shadow: var(--orf-shadow-card);
 }
@@ -2127,35 +2056,30 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   padding-block: 12px;
 }
 
-.feedback-issue-row-title-line h2,
-.feedback-issue-match-count,
-.feedback-issue-list-footer,
-.feedback-select label,
-.feedback-text-input label {
+.feedback-issue-row-title-line h2 {
+  text-overflow: ellipsis;
   font-weight: 600;
 }
 
 .feedback-issue-row-icon {
+  display: grid;
+  color: var(--orf-text-muted);
+  position: relative;
+  place-items: center;
   width: 24px;
   height: 24px;
 }
 
-.feedback-button {
-  font-weight: 600;
-}
-
+.feedback-issue-match-count,
+.feedback-issue-list-footer,
+.feedback-select label,
+.feedback-text-input label,
+.feedback-button,
 .orf-feedback-workbench strong {
   font-weight: 600;
 }
 
-.feedback-transfer-trigger {
-  box-shadow: none;
-}
-
-.feedback-issue-detail-page :is(
-  .feedback-issue-original-card,
-  .feedback-issue-composer
-) {
+.feedback-issue-detail-page :is( .feedback-issue-original-card, .feedback-issue-composer ) {
   border-color: var(--orf-border);
   background: var(--orf-surface-panel-solid);
   box-shadow: var(--orf-shadow-card);
@@ -2167,7 +2091,7 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   box-shadow: var(--orf-shadow-card);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 960px) {
   .orf-feedback-workbench {
     padding: 12px;
   }
@@ -2208,19 +2132,13 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
     padding: 10px;
   }
 
-  .feedback-issue-composer .orf-comment-composer > :first-child {
-    display: none;
-  }
-
-  .feedback-issue-composer .orf-comment-composer > * {
+  .feedback-issue-composer .orf-comment-composer > *,
+.feedback-issue-composer .orf-comment-rich-text-field {
     grid-column: 1;
   }
 
-  .feedback-issue-composer .orf-comment-rich-text-field {
-    grid-column: 1;
-  }
-
-  .feedback-issue-composer .orf-comment-hint {
+  .feedback-issue-composer .orf-comment-composer > :first-child,
+.feedback-issue-composer .orf-comment-hint {
     display: none;
   }
 
@@ -2247,7 +2165,7 @@ html[data-orf-display-contrast="high"] .feedback-issue-row {
   }
 
   .feedback-issue-original-card,
-  .feedback-issue-comment-card {
+.feedback-issue-comment-card {
     grid-template-columns: 28px minmax(0, 1fr);
     gap: 8px;
     padding: 12px;

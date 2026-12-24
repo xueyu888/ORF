@@ -1,3 +1,4 @@
+import "../styles/pages/auth.css";
 import { Check, Eye, EyeOff, LockKeyhole, Mail, Trash2, User } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";

@@ -1,3 +1,4 @@
+import "../styles/pages/system-management.css";
 import { clsx } from "clsx";
 import { Save, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";

@@ -1,3 +1,5 @@
+import "../styles/pages/settings.css";
+import "../styles/pages/system-management.css";
 import { clsx } from "clsx";
 import { Check, GitBranch, Loader2, MessageSquare, MessageSquareWarning, Palette, Plus, Power, RefreshCw, Settings2, Trash2, Upload, type LucideIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useState } from "react";

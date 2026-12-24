@@ -83,7 +83,7 @@
   color: var(--orf-accent-text);
 }
 
-@media (max-width: 720px) {
+@media (max-width: 960px) {
   .bounty-hall-tabs {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
