@@ -21,6 +21,8 @@ export function BountyObjectiveList({
   now,
   onOpenChallengeWork,
   onOpenObjective,
+  onPeekBounty,
+  peekObjectiveId = null,
   processingBountyId,
   showDeclinedApplicationState = false,
   onAction,
@@ -31,6 +33,8 @@ export function BountyObjectiveList({
   now: Date;
   onOpenChallengeWork: (objectiveId: string) => void;
   onOpenObjective?: (objectiveId: string) => void;
+  onPeekBounty?: (objectiveId: string) => void;
+  peekObjectiveId?: string | null;
   processingBountyId: string | null;
   showDeclinedApplicationState?: boolean;
   onAction: (item: BountyItem, action: ChallengeAction) => void;
@@ -69,6 +73,8 @@ export function BountyObjectiveList({
             onOpenChallengeWork={onOpenChallengeWork}
             onOpenMetricDetail={(result) => setMetricDetailTarget({ objectiveId: item.objective.id, resultId: result.id })}
             onOpenObjective={onOpenObjective}
+            onPeekBounty={onPeekBounty}
+            peekSelected={item.objective.id === peekObjectiveId}
             processing={processingBountyId === item.objective.id}
             showDeclinedApplicationState={showDeclinedApplicationState}
             onAction={(action) => onAction(item, action)}
@@ -93,6 +99,8 @@ function BountyListRow({
   onOpenChallengeWork,
   onOpenMetricDetail,
   onOpenObjective,
+  onPeekBounty,
+  peekSelected,
   processing,
   showDeclinedApplicationState,
   onAction,
@@ -105,6 +113,8 @@ function BountyListRow({
   onOpenChallengeWork: (objectiveId: string) => void;
   onOpenMetricDetail: (result: Result) => void;
   onOpenObjective?: (objectiveId: string) => void;
+  onPeekBounty?: (objectiveId: string) => void;
+  peekSelected: boolean;
   processing: boolean;
   showDeclinedApplicationState: boolean;
   onAction: (action: ChallengeAction) => void;
@@ -112,13 +122,14 @@ function BountyListRow({
   const currentApplication = currentUserApplication(item, currentUserId, { includeDeclined: showDeclinedApplicationState });
   const canApply = item.isRecruitment || canApplyForObjectiveChallenge(item.objective);
   const openable = Boolean(onOpenObjective);
+  const peekable = Boolean(onPeekBounty);
   const visibleObjectiveDescription = objectiveDescriptionText(item.objective.description);
   const showObjectiveDefiner = item.source === "memberProposed" && Boolean(item.definer);
   const hasRevealedObjectiveInfo = Boolean(visibleObjectiveDescription || showObjectiveDefiner);
   const rowAriaLabel = [
     item.objective.title,
+    peekable ? "点击查看详情抽屉" : null,
     openable ? "双击打开挑战页目标" : null,
-    hasRevealedObjectiveInfo ? "单击、移入或聚焦后显示补充信息" : null,
   ]
     .filter(Boolean)
     .join("，");
@@ -126,16 +137,30 @@ function BountyListRow({
   const openChallengeWork = () => onOpenChallengeWork(item.objective.id);
   const handleRowClick = (event: ReactMouseEvent<HTMLElement>) => {
     event.currentTarget.focus();
+    if (!peekable) return;
+    if (window.getSelection()?.toString().trim()) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest("button, a, input, select, textarea, [role='button']")
+    ) {
+      return;
+    }
+    onPeekBounty?.(item.objective.id);
   };
   const handleRowDoubleClick = () => {
     if (!openable) return;
     openObjective();
   };
   const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (!openable || (event.key !== "Enter" && event.key !== " ")) return;
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
 
     event.preventDefault();
-    openObjective();
+    if (peekable) {
+      onPeekBounty?.(item.objective.id);
+    } else if (openable) {
+      openObjective();
+    }
   };
 
   return (
@@ -144,6 +169,8 @@ function BountyListRow({
       data-bounty-objective-id={item.objective.id}
       data-linked-target={active ? "true" : undefined}
       data-open-target={openable ? "true" : undefined}
+      data-peek-selected={peekSelected ? "true" : undefined}
+      data-peekable={peekable ? "true" : undefined}
       tabIndex={0}
       aria-label={rowAriaLabel}
       onClick={handleRowClick}

@@ -7,29 +7,38 @@ import { BountyButton, BountyEmptyState } from "../features/bounty-hall/BountyHa
 import { BountyHallTabs } from "../features/bounty-hall/components/BountyHallTabs";
 import { BountyObjectiveList } from "../features/bounty-hall/components/BountyObjectiveList";
 import { BountyOverview } from "../features/bounty-hall/components/BountyOverview";
+import { BountyPeekDrawer } from "../features/bounty-hall/components/BountyPeekDrawer";
 import { BountyToolbar } from "../features/bounty-hall/components/BountyToolbar";
 import { ChallengeConfirmModal } from "../features/bounty-hall/components/ChallengeConfirmModal";
 import { useMinuteNow } from "../features/bounty-hall/hooks/useMinuteNow";
 import {
-  bountyHallFilterPreferenceFromRecord,
   bountyHallFilterPreferenceKey,
-  bountyHallFilterPreferenceToRecord,
   defaultBountyHallSortKey,
-  type BountyHallFilterPreference,
 } from "../features/bounty-hall/model/bountyHallFilterPreferences";
 import {
   bountyTargetElement,
-  buildHallItemBuckets,
   buildHallItems,
   compareByUrgency,
   compareHallItems,
-  defaultHallTab,
-  hallTabs,
-  preferredHallTabForBountyItem,
   searchableBountyText,
 } from "../features/bounty-hall/model/bountyHallItems";
 import { bountyCycleLabel } from "../features/bounty-hall/model/bountyHallSummary";
-import type { BountyItem, ChallengeConfirmTarget, HallTab, SortKey } from "../features/bounty-hall/model/bountyHallTypes";
+import type { BountyItem, ChallengeConfirmTarget, SortKey } from "../features/bounty-hall/model/bountyHallTypes";
+import {
+  bountyHallViewPreferenceFromRecord,
+  bountyHallViewPreferenceToRecord,
+  bountyPrimaryViews,
+  bountyStatusSubFilterForItem,
+  bountyStatusSubFilterLabel,
+  bountyStatusSubFiltersForView,
+  buildBountyPrimaryViewBuckets,
+  defaultBountyPrimaryView,
+  filterBountyItemsByStatusSubFilter,
+  preferredPrimaryViewForBountyItem,
+  type BountyHallViewPreference,
+  type BountyPrimaryView,
+  type BountyStatusSubFilter,
+} from "../features/bounty-hall/model/bountyHallViews";
 import { challengePathForTarget, parseChallengeTargetHash } from "../features/challenge/model/challengeLinks";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { getUserPreferences, saveUserPreferences } from "../state/apiClient";
@@ -60,7 +69,9 @@ export function BountyHallPage() {
   });
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>(defaultBountyHallSortKey);
-  const [activeTab, setActiveTab] = useState<HallTab>(defaultHallTab);
+  const [activeView, setActiveView] = useState<BountyPrimaryView>(defaultBountyPrimaryView);
+  const [statusFilter, setStatusFilter] = useState<BountyStatusSubFilter | null>(null);
+  const [peekObjectiveId, setPeekObjectiveId] = useState<string | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<ChallengeConfirmTarget | null>(null);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [processingBountyId, setProcessingBountyId] = useState<string | null>(null);
@@ -73,16 +84,17 @@ export function BountyHallPage() {
     return target?.type === "objective" ? target.id : null;
   }, [location.hash]);
 
-  const applyBountyHallFilterPreference = useCallback((preference: BountyHallFilterPreference) => {
-    setActiveTab(preference.tab);
+  const applyBountyHallFilterPreference = useCallback((preference: BountyHallViewPreference) => {
+    setActiveView(preference.view);
+    setStatusFilter(preference.statusFilter);
     setSortKey(preference.sortKey);
   }, []);
 
-  const persistBountyHallFilterPreference = useCallback((preference: BountyHallFilterPreference) => {
+  const persistBountyHallFilterPreference = useCallback((preference: BountyHallViewPreference) => {
     if (!currentUserId) return;
     void saveUserPreferences({
       filterPreferences: {
-        [bountyHallFilterPreferenceKey]: bountyHallFilterPreferenceToRecord(preference),
+        [bountyHallFilterPreferenceKey]: bountyHallViewPreferenceToRecord(preference),
       },
     }).catch(() => undefined);
   }, [currentUserId]);
@@ -98,7 +110,7 @@ export function BountyHallPage() {
       .then((preferences) => {
         if (cancelled || filterPreferenceTouchedRef.current || linkedBountyObjectiveId) return;
         applyBountyHallFilterPreference(
-          bountyHallFilterPreferenceFromRecord(preferences.filterPreferences[bountyHallFilterPreferenceKey]),
+          bountyHallViewPreferenceFromRecord(preferences.filterPreferences[bountyHallFilterPreferenceKey]),
         );
       })
       .catch(() => undefined);
@@ -124,21 +136,46 @@ export function BountyHallPage() {
     const objectives = hallItems.map((item) => item.objective);
     return objectives.length > 0 ? objectives : objectiveOptions;
   }, [hallItems, objectiveOptions]);
-  const hallItemBuckets = useMemo(() => buildHallItemBuckets(hallItems, currentUserId), [currentUserId, hallItems]);
-  const tabbedHallItems = hallItemBuckets[activeTab];
-  const activeTabLabel = hallTabs.find((tab) => tab.key === activeTab)?.label ?? "全部";
+  const primaryViewBuckets = useMemo(
+    () => buildBountyPrimaryViewBuckets(hallItems, currentUserId),
+    [currentUserId, hallItems],
+  );
+  const activeViewItems = primaryViewBuckets[activeView];
+  const statusOptions = useMemo(
+    () => bountyStatusSubFiltersForView(activeView, activeViewItems),
+    [activeView, activeViewItems],
+  );
+  const openCount = useMemo(
+    () => hallItems.filter((item) => bountyStatusSubFilterForItem(item) === "open").length,
+    [hallItems],
+  );
+  const activeViewLabel = statusFilter
+    ? bountyStatusSubFilterLabel(statusFilter)
+    : bountyPrimaryViews.find((view) => view.key === activeView)?.label ?? "全部";
 
   const filteredHallItems = useMemo(() => {
+    const statusScoped = filterBountyItemsByStatusSubFilter(activeViewItems, statusFilter);
     const normalizedQuery = query.trim().toLowerCase();
-    const filtered = tabbedHallItems.filter((item) => {
+    const filtered = statusScoped.filter((item) => {
       const queryMatch = !normalizedQuery || searchableBountyText(item).includes(normalizedQuery);
       return queryMatch;
     });
 
     return [...filtered].sort((left, right) => compareHallItems(left, right, sortKey));
-  }, [query, sortKey, tabbedHallItems]);
+  }, [activeViewItems, query, sortKey, statusFilter]);
 
-  const hasFilters = Boolean(query.trim());
+  const peekItem = useMemo(
+    () => (peekObjectiveId ? hallItems.find((item) => item.objective.id === peekObjectiveId) ?? null : null),
+    [hallItems, peekObjectiveId],
+  );
+
+  useEffect(() => {
+    if (peekObjectiveId && !peekItem) {
+      setPeekObjectiveId(null);
+    }
+  }, [peekItem, peekObjectiveId]);
+
+  const hasFilters = Boolean(query.trim() || statusFilter !== null);
 
   const updateQuery = (next: string) => {
     filterPreferenceTouchedRef.current = true;
@@ -148,25 +185,34 @@ export function BountyHallPage() {
   const updateSortKey = (next: SortKey) => {
     filterPreferenceTouchedRef.current = true;
     setSortKey(next);
-    persistBountyHallFilterPreference({ sortKey: next, tab: activeTab });
+    persistBountyHallFilterPreference({ sortKey: next, statusFilter, view: activeView });
   };
 
-  const updateActiveTab = (next: HallTab) => {
+  const updateActiveView = (next: BountyPrimaryView) => {
     filterPreferenceTouchedRef.current = true;
-    setActiveTab(next);
-    persistBountyHallFilterPreference({ sortKey, tab: next });
+    setActiveView(next);
+    setStatusFilter(null);
+    persistBountyHallFilterPreference({ sortKey, statusFilter: null, view: next });
+  };
+
+  const updateStatusFilter = (next: BountyStatusSubFilter | null) => {
+    filterPreferenceTouchedRef.current = true;
+    setStatusFilter(next);
+    persistBountyHallFilterPreference({ sortKey, statusFilter: next, view: activeView });
   };
 
   useEffect(() => {
     if (!linkedBountyObjectiveId) return;
     setQuery("");
+    setStatusFilter(null);
   }, [linkedBountyObjectiveId]);
 
   useEffect(() => {
     if (!linkedBountyObjectiveId) return;
     const linkedItem = hallItems.find((item) => item.objective.id === linkedBountyObjectiveId);
     if (linkedItem) {
-      setActiveTab(preferredHallTabForBountyItem(linkedItem, currentUserId));
+      setActiveView(preferredPrimaryViewForBountyItem(linkedItem, currentUserId));
+      setStatusFilter(null);
     }
   }, [currentUserId, hallItems, linkedBountyObjectiveId]);
 
@@ -187,7 +233,9 @@ export function BountyHallPage() {
   const clearFilters = () => {
     filterPreferenceTouchedRef.current = true;
     setQuery("");
+    setStatusFilter(null);
     setMobileFiltersOpen(false);
+    persistBountyHallFilterPreference({ sortKey, statusFilter: null, view: activeView });
   };
 
   const applyChallenge = async (item: BountyItem, reason: string) => {
@@ -206,7 +254,8 @@ export function BountyHallPage() {
     const ok = await applyForBounty(item.objective.id, reason);
     setProcessingBountyId(null);
     if (ok) {
-      setActiveTab("related");
+      setActiveView("related");
+      setStatusFilter(null);
       await refreshBountyData();
       setConfirmTarget(null);
     }
@@ -224,6 +273,7 @@ export function BountyHallPage() {
   };
 
   const openChallengeTarget = (objectiveId: string) => {
+    setPeekObjectiveId(null);
     navigate(challengePathForTarget({ id: objectiveId, type: "objective" }));
   };
 
@@ -233,7 +283,7 @@ export function BountyHallPage() {
         publicCount={hallItems.length}
         cycle={bountyCycleLabel(pageObjectives)}
         challengerCount={hallItems.reduce((sum, item) => sum + item.challengers.length, 0)}
-        openCount={hallItemBuckets.open.length}
+        openCount={openCount}
         recruitmentCount={recruitmentItems.length}
       />
 
@@ -250,18 +300,18 @@ export function BountyHallPage() {
 
           <div className="bounty-command-header">
             <BountyHallTabs
-              activeTab={activeTab}
+              activeStatusFilter={statusFilter}
+              activeView={activeView}
               counts={{
-                all: hallItemBuckets.all.length,
-                open: hallItemBuckets.open.length,
-                frozen: hallItemBuckets.frozen.length,
-                submitted: hallItemBuckets.submitted.length,
-                revisionRequired: hallItemBuckets.revisionRequired.length,
-                accepted: hallItemBuckets.accepted.length,
-                settled: hallItemBuckets.settled.length,
-                related: hallItemBuckets.related.length,
+                all: primaryViewBuckets.all.length,
+                inProgress: primaryViewBuckets.inProgress.length,
+                pendingAction: primaryViewBuckets.pendingAction.length,
+                related: primaryViewBuckets.related.length,
+                completed: primaryViewBuckets.completed.length,
               }}
-              onChange={updateActiveTab}
+              onStatusFilterChange={updateStatusFilter}
+              onViewChange={updateActiveView}
+              statusSubFilters={statusOptions}
             />
             <button
               type="button"
@@ -291,21 +341,35 @@ export function BountyHallPage() {
           <BountyObjectiveList
             activeObjectiveId={linkedBountyObjectiveId}
             currentUserId={currentUserId}
-            showDeclinedApplicationState={activeTab === "related"}
+            showDeclinedApplicationState={activeView === "related"}
             items={filteredHallItems}
             now={now}
             onOpenChallengeWork={openChallengeTarget}
             onOpenObjective={canOpenChallengeTarget ? openChallengeTarget : undefined}
+            onPeekBounty={(objectiveId) => setPeekObjectiveId(objectiveId)}
+            peekObjectiveId={peekObjectiveId}
             processingBountyId={processingBountyId}
             onAction={(item, action) => setConfirmTarget({ action, blocked: challengeActionsBlocked, item })}
           />
         ) : (
           <BountyEmptyState
-            title={loadingBounties ? "正在加载悬赏大厅" : hasFilters ? "没有符合条件的悬赏目标" : `${activeTabLabel}暂无悬赏目标`}
-            description={loadingBounties ? "正在读取悬赏大厅专用接口。" : hasFilters ? "调整搜索或筛选条件后再查看。" : "公开悬赏的开放、冻结、验收和结算状态会在这里延续展示；与你有关的目标会进入我的相关。"}
+            title={loadingBounties ? "正在加载悬赏大厅" : hasFilters ? "没有符合条件的悬赏目标" : `${activeViewLabel}暂无悬赏目标`}
+            description={loadingBounties ? "正在读取悬赏大厅专用接口。" : hasFilters ? "调整搜索或状态筛选条件后再查看。" : "公开悬赏的进行中、待处理和已完结目标会在这里延续展示；与你有关的目标会进入我的相关。"}
           />
         )}
       </section>
+
+      <BountyPeekDrawer
+        canOpenChallengeTarget={canOpenChallengeTarget}
+        currentUser={currentUser}
+        item={peekItem}
+        now={now}
+        onAction={(item, action) => setConfirmTarget({ action, blocked: challengeActionsBlocked, item })}
+        onClose={() => setPeekObjectiveId(null)}
+        onNavigate={(path) => navigate(path)}
+        processing={Boolean(peekItem && processingBountyId === peekItem.objective.id)}
+        showDeclinedApplicationState={activeView === "related"}
+      />
 
       {confirmTarget && (
         <ChallengeConfirmModal
