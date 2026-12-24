@@ -1,17 +1,6 @@
 /* foundation.css: owned styles only; global visual semantics come from design tokens. */
 
 :root {
-  /* applyDesignTokens installs the complete light or dark palette before the
-     React tree renders. CSS only owns display controls that are not part of
-     the light or dark design-token contract. */
-  --orf-content-font-size: 14px;
-  --orf-control-density-scale: 1;
-  --orf-density-scale: 1;
-  --orf-interface-font-size: 14px;
-  --orf-mobile-bottom-nav-height: calc(66px + env(safe-area-inset-bottom));
-  --orf-root-font-size: 16px;
-  --orf-row-density-scale: 1;
-  --orf-workbench-zoom-scale: 1;
   font-family:
     "Segoe UI Variable Text",
     "Segoe UI Variable",
@@ -21,17 +10,6 @@
   font-variant-numeric: tabular-nums;
   background: var(--orf-bg-app);
   color: var(--orf-text-primary);
-}
-
-html[data-orf-display-contrast="high"] {
-  --orf-border: color-mix(in srgb, var(--orf-text-primary) 28%, transparent) !important;
-  --orf-border-strong: color-mix(in srgb, var(--orf-text-primary) 48%, transparent) !important;
-  --orf-text-secondary: color-mix(in srgb, var(--orf-text-primary) 88%, transparent) !important;
-  --orf-text-muted: color-mix(in srgb, var(--orf-text-primary) 74%, transparent) !important;
-  --orf-text-faint: color-mix(in srgb, var(--orf-text-primary) 62%, transparent) !important;
-  --orf-accent-border: color-mix(in srgb, var(--orf-accent) 68%, var(--orf-text-primary) 32%) !important;
-  --orf-bg-row-hover: color-mix(in srgb, var(--orf-accent) 18%, transparent) !important;
-  --orf-shadow-card: 0 0 0 1px var(--orf-border), 0 20px 52px rgba(0, 0, 0, 0.2) !important;
 }
 
 * {

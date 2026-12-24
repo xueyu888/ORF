@@ -1172,8 +1172,8 @@ button.bounty-result-preview-item:focus-visible {
   background: rgba(3, 10, 18, 0.58);
   color: var(--orf-text-primary);
   padding: 24px;
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .bounty-modal-card {

@@ -166,9 +166,43 @@ function AppShellFrame() {
   }, [desktopChromeEnabled, displayPreferences]);
 
   useEffect(() => {
-    const updateViewportSize = () => setViewportSize({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener("resize", updateViewportSize);
-    return () => window.removeEventListener("resize", updateViewportSize);
+    let debounceTimer: number | null = null;
+    let rafId: number | null = null;
+
+    const commitViewportSize = () => {
+      rafId = null;
+      const nextWidth = window.innerWidth;
+      const nextHeight = window.innerHeight;
+      setViewportSize((current) => (
+        current.width === nextWidth && current.height === nextHeight
+          ? current
+          : { width: nextWidth, height: nextHeight }
+      ));
+    };
+
+    const scheduleViewportSizeUpdate = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+        }
+        rafId = window.requestAnimationFrame(commitViewportSize);
+      }, 120);
+    };
+
+    window.addEventListener("resize", scheduleViewportSizeUpdate, { passive: true });
+    return () => {
+      window.removeEventListener("resize", scheduleViewportSizeUpdate);
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -328,8 +362,8 @@ function AppShellFrame() {
           data-orf-appearance={appearanceMode}
           data-desktop-chrome={desktopChromeEnabled ? "true" : "false"}
           data-desktop-compact={compactDesktopChrome ? "true" : "false"}
-          data-display-contrast={displayPreferences.contrast}
-          data-display-density={displayPreferences.density}
+          data-orf-display-contrast={displayPreferences.contrast}
+          data-orf-display-density={displayPreferences.density}
           data-sidebar-collapsed={effectiveSidebarCollapsed ? "true" : "false"}
           data-resizing-shell-sidebar={shellSidebarResize.resizing ? "true" : "false"}
           style={shellStyle}

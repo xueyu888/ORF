@@ -604,8 +604,8 @@
   place-items: center;
   background: color-mix(in srgb, var(--orf-bg-page) 32%, rgba(9, 18, 24, 0.56));
   padding: 24px;
-  -webkit-backdrop-filter: blur(8px) saturate(1.04);
-  backdrop-filter: blur(8px) saturate(1.04);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .orf-chat-poll-details {
@@ -880,8 +880,8 @@
     display: block;
     border: 0;
     background: var(--orf-chat-overlay);
-    -webkit-backdrop-filter: blur(7px) saturate(1.04);
-    backdrop-filter: blur(7px) saturate(1.04);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 
   .orf-chat-poll-composer-dialog {

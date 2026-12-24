@@ -4989,8 +4989,8 @@ button.orf-chat-image-attachment {
   display: grid;
   place-items: center;
   background: var(--orf-chat-overlay);
-  -webkit-backdrop-filter: blur(6px) saturate(1.04);
-  backdrop-filter: blur(6px) saturate(1.04);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   padding: 20px;
 }
 

@@ -397,9 +397,9 @@
 }
 
 .bounty-modal {
-  background: rgba(2, 6, 12, 0.42);
-  -webkit-backdrop-filter: blur(14px) saturate(1.08);
-  backdrop-filter: blur(14px) saturate(1.08);
+  background: rgba(2, 6, 12, 0.48);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .bounty-modal-card {
@@ -408,8 +408,8 @@
     linear-gradient(135deg, color-mix(in srgb, var(--orf-material-content-shine) 22%, transparent), transparent 46%),
     var(--orf-material-modal);
   box-shadow: var(--orf-material-content-shadow);
-  -webkit-backdrop-filter: blur(32px) saturate(1.1);
-  backdrop-filter: blur(32px) saturate(1.1);
+  -webkit-backdrop-filter: blur(24px) saturate(1.08);
+  backdrop-filter: blur(24px) saturate(1.08);
 }
 
 .bounty-modal-head,
@@ -424,8 +424,8 @@
     linear-gradient(135deg, color-mix(in srgb, var(--orf-material-content-shine) 18%, transparent), transparent 52%),
     var(--orf-material-content-control);
   box-shadow: var(--orf-material-content-shadow-soft);
-  -webkit-backdrop-filter: blur(28px) saturate(1.08);
-  backdrop-filter: blur(28px) saturate(1.08);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 body:has(.orf-app-shell[data-bounty-hall="true"]) .orf-select-option {

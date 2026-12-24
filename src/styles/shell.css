@@ -1018,11 +1018,12 @@
 }
 
 .orf-sidebar-collapsed .orf-sidebar-brand {
+  height: auto;
+  min-height: var(--orf-sidebar-header-height);
   flex-direction: column;
   justify-content: center;
-  gap: 10px;
-  padding-right: 0;
-  padding-left: 0;
+  gap: 8px;
+  padding: 10px 0;
 }
 
 .orf-sidebar-workspace {

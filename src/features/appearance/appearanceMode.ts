@@ -41,10 +41,7 @@ export function cacheConfirmedAppearanceMode(userId: string, appearanceMode: App
 
 export function applyAppearanceModeToDocument(appearanceMode: AppearanceMode) {
   if (typeof document === "undefined") return;
-  const root = document.documentElement;
-  root.setAttribute("data-orf-appearance", appearanceMode);
-  root.style.colorScheme = appearanceMode;
-  applyDesignTokens(appearanceMode, root);
+  applyDesignTokens(appearanceMode, document.documentElement);
 }
 
 export function initializeAppearanceMode() {

@@ -64,7 +64,7 @@ export function displayPreferenceCssVariables(preferences: UserDisplayPreference
     "--orf-root-font-size": `${rootFontSize.toFixed(3)}px`,
     "--orf-row-height": `${(48 * scales.row).toFixed(2)}px`,
     "--orf-row-density-scale": String(scales.row),
-    "--orf-sidebar-header-height": `${(100 * scales.control).toFixed(2)}px`,
+    "--orf-sidebar-header-height": `${(60 * scales.control).toFixed(2)}px`,
     "--orf-tree-indent": `${(28 * scales.generic).toFixed(2)}px`,
     "--orf-workbench-zoom-scale": String(workbenchZoomScale(preferences.workbenchZoomLevel)),
   } satisfies Record<(typeof displayCssVariableNames)[number], string>;
