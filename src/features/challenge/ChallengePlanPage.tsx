@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { ObjectiveLifecycleStepper } from "../../components/ObjectiveLifecycleStepper";
+import { actionButtonClassName } from "../../components/ui";
 import { canShowFrontend } from "../../config/frontendVisibility";
 import { hasPermission } from "../../config/permissions";
+import { latestObjectiveTrialReview } from "../../domain/orfTrialReview";
 import { getUserPreferences, saveUserPreferences } from "../../state/apiClient";
 import { useOrf } from "../../state/OrfProvider";
 import type { OrfProject, OrfState, Result } from "../../types/orf";
@@ -36,7 +39,8 @@ import {
   type ChallengeStatusFilterSelection,
 } from "./model/challengeFilters";
 import { parseChallengeTargetHash, type ChallengeUrlTarget } from "./model/challengeLinks";
-import type { DraftReturnContext } from "./model/objectiveCreationSession";
+import { draftObjectiveId, type DraftReturnContext } from "./model/objectiveCreationSession";
+import { workbenchActionForObjective } from "./model/orfFlowCapabilities";
 import { unassignedObjectiveProjectName } from "./model/projectGroups";
 import type { ChallengeCommentTarget, ChallengeScope, ChallengeTarget, ObjectiveNode } from "./model/types";
 
@@ -62,6 +66,7 @@ export function ChallengePlanPage() {
   const [metricInspectorCollapsed, setMetricInspectorCollapsed] = useState(false);
   const [metricInspectorDirty, setMetricInspectorDirty] = useState(false);
   const [pendingSelectedMetricId, setPendingSelectedMetricId] = useState<string | null>(null);
+  const [dismissedLinkedStepperKey, setDismissedLinkedStepperKey] = useState<string | null>(null);
   const appliedDefaultCollapsedObjectiveIdsRef = useRef<Set<string>>(new Set());
   const handledObjectiveCreationEntryRef = useRef(false);
   const appliedLinkedTargetRef = useRef<string | null>(null);
@@ -413,6 +418,45 @@ export function ChallengePlanPage() {
   const selectedMetric = selectedMetricId ? challengeState.results.find((item) => item.id === selectedMetricId) ?? null : null;
   const pendingSelectedMetric = pendingSelectedMetricId ? challengeState.results.find((item) => item.id === pendingSelectedMetricId) ?? null : null;
   const selectedMetricObjective = selectedMetric ? challengeState.objectives.find((item) => item.id === selectedMetric.objectiveId) : undefined;
+  const linkedTargetKey = linkedChallengeTarget ? challengeAnchorIdForLinkedTarget(linkedChallengeTarget) : null;
+  const linkedFocusedObjective = useMemo(() => {
+    if (!linkedChallengeTarget || !linkedTargetKey || dismissedLinkedStepperKey === linkedTargetKey) return null;
+    const objectiveId = objectiveIdForLinkedChallengeTarget(linkedChallengeTarget, challengeState);
+    if (!objectiveId || objectiveId === draftObjectiveId) return null;
+    return displayedGroups.find((group) => group.objective.id === objectiveId)?.objective ?? null;
+  }, [challengeState, dismissedLinkedStepperKey, displayedGroups, linkedChallengeTarget, linkedTargetKey]);
+
+  const focusedLifecycleObjective =
+    mobileViewport && mobileFocusedGroup && mobileFocusedGroup.objective.id !== draftObjectiveId
+      ? mobileFocusedGroup.objective
+      : selectedMetric && !metricInspectorCollapsed && selectedMetricObjective && selectedMetricObjective.id !== draftObjectiveId
+        ? selectedMetricObjective
+        : linkedFocusedObjective;
+
+  const canDismissFocusedLifecycle = Boolean(
+    focusedLifecycleObjective &&
+      linkedTargetKey &&
+      focusedLifecycleObjective.id === linkedFocusedObjective?.id &&
+      !(mobileViewport && mobileFocusedGroup) &&
+      !(selectedMetric && !metricInspectorCollapsed && selectedMetricObjective?.id === focusedLifecycleObjective.id),
+  );
+
+  const focusedTrialReview = focusedLifecycleObjective
+    ? latestObjectiveTrialReview(focusedLifecycleObjective.id, challengeState.objectiveTrialReviews)
+    : null;
+  const focusedWorkbenchAction = focusedLifecycleObjective
+    ? workbenchActionForObjective({
+        objective: focusedLifecycleObjective,
+        currentUser,
+        settlementEvents: settlementEventsForObjective(focusedLifecycleObjective.id),
+        today,
+        trialReviews: challengeState.objectiveTrialReviews,
+      })
+    : null;
+  const focusedWorkbenchActionLabel =
+    focusedWorkbenchAction?.kind === "submitPeerReview"
+      ? peerReviewActionLabel(focusedLifecycleObjective?.id ?? "") ?? focusedWorkbenchAction.label
+      : focusedWorkbenchAction?.label;
 
   const applyPendingMetricSelection = () => {
     if (!pendingSelectedMetricId) return;
@@ -537,6 +581,31 @@ export function ChallengePlanPage() {
             <>
               {mobileViewport && mobileFocusedGroup ? (
                 <MobileChallengeFocusBar objectiveTitle={mobileFocusedGroup.objective.title} onBack={() => setMobileFocusedObjectiveId(null)} />
+              ) : null}
+              {focusedLifecycleObjective ? (
+                <div className="orf-challenge-lifecycle-slot">
+                  <ObjectiveLifecycleStepper
+                    contextLabel={mobileViewport && mobileFocusedGroup ? undefined : focusedLifecycleObjective.title}
+                    density="compact"
+                    objective={focusedLifecycleObjective}
+                    onDismiss={
+                      canDismissFocusedLifecycle && linkedTargetKey
+                        ? () => setDismissedLinkedStepperKey(linkedTargetKey)
+                        : undefined
+                    }
+                    primaryAction={
+                      focusedWorkbenchAction ? (
+                        <Link
+                          className={actionButtonClassName({ size: "sm", variant: "primary" })}
+                          to={focusedWorkbenchAction.to}
+                        >
+                          {focusedWorkbenchActionLabel}
+                        </Link>
+                      ) : null
+                    }
+                    trialReviewStatus={focusedTrialReview?.status ?? null}
+                  />
+                </div>
               ) : null}
               <ChallengeTree
                 emptyText={emptyText}

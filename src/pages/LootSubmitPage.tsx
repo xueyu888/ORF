@@ -1,7 +1,8 @@
 import "../styles/pages/loot.css";
-import { ArrowLeft, Circle, ClipboardCheck } from "lucide-react";
+import { ArrowLeft, ChevronDown, Circle, ClipboardCheck } from "lucide-react";
 import { useMemo } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import { ObjectiveLifecycleStepper } from "../components/ObjectiveLifecycleStepper";
 import { PageScaffold } from "../components/PageScaffold";
 import { Card, actionButtonClassName } from "../components/ui";
 import {
@@ -17,6 +18,7 @@ import {
   canRequestObjectiveTrialReview,
   canReviewObjectiveTrialReview,
   latestObjectiveTrialReview,
+  objectiveTrialReviewStatusLabel,
 } from "../domain/orfTrialReview";
 import { canViewObjectiveRecord } from "../features/challenge/model/objectiveVisibility";
 import { canSubmitObjectivePeerReview } from "../features/challenge/model/orfFlowCapabilities";
@@ -28,6 +30,7 @@ import {
 import { LootSubmissionStage } from "../features/loot/LootSubmissionStage";
 import { PeerEvaluationStage } from "../features/loot/PeerEvaluationStage";
 import { SettlementStage } from "../features/loot/SettlementStage";
+import { formatSummaryTime } from "../features/loot/shared";
 import {
   TrialReviewStage,
   TrialReviewSummaryCard,
@@ -205,6 +208,12 @@ export function LootSubmitPage() {
             ? "提交战利品"
             : "战利品进度";
 
+  const trialSummaryActiveContext =
+    activeStage === "trialReview" || activeStage === "submit";
+  const showHistoricalLatestLoot = Boolean(
+    latestLoot && !canReview && !canSettle && !canPeerReview,
+  );
+
   const handleReturnToTasks = () => navigate("/tasks");
 
   return (
@@ -237,17 +246,43 @@ export function LootSubmitPage() {
               </span>
             </div>
           </div>
+          <div className="orf-loot-stepper-slot">
+            <ObjectiveLifecycleStepper
+              activeStageHint={activeStage}
+              challengerCount={challengerAllocationTargets.length}
+              density="default"
+              objective={objective}
+              trialReviewStatus={latestTrialReview?.status ?? null}
+            />
+          </div>
         </Card>
 
-        {latestLoot && !canReview && !canSettle && !canPeerReview && (
-          <LatestLootSummaryCard latestLoot={latestLoot} results={results} />
-        )}
-
-        {latestTrialReview && (
-          <TrialReviewSummaryCard
-            latestTrialReview={latestTrialReview}
-            results={results}
-          />
+        {latestTrialReview && trialSummaryActiveContext && (
+          <details className="orf-lifecycle-disclosure" open>
+            <summary className="orf-lifecycle-disclosure-summary">
+              <span className="orf-lifecycle-disclosure-summary-main">
+                <span className="orf-lifecycle-disclosure-title">
+                  试验收记录与反馈
+                </span>
+                <span className="orf-lifecycle-disclosure-meta">
+                  {objectiveTrialReviewStatusLabel(latestTrialReview.status)} ·{" "}
+                  {formatSummaryTime(
+                    latestTrialReview.reviewedAt ?? latestTrialReview.requestedAt,
+                  )}
+                </span>
+              </span>
+              <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
+                <span>折叠</span>
+                <ChevronDown />
+              </span>
+            </summary>
+            <div className="orf-lifecycle-disclosure-body">
+              <TrialReviewSummaryCard
+                latestTrialReview={latestTrialReview}
+                results={results}
+              />
+            </div>
+          </details>
         )}
 
         {activeStage === "review" && latestLoot ? (
@@ -324,6 +359,57 @@ export function LootSubmitPage() {
             message={inactiveActionMessage}
             results={results}
           />
+        )}
+
+        {showHistoricalLatestLoot && latestLoot && (
+          <details className="orf-lifecycle-disclosure">
+            <summary className="orf-lifecycle-disclosure-summary">
+              <span className="orf-lifecycle-disclosure-summary-main">
+                <span className="orf-lifecycle-disclosure-title">
+                  历史正式提交记录
+                </span>
+                <span className="orf-lifecycle-disclosure-meta">
+                  {latestLoot.submittedBy} ·{" "}
+                  {formatSummaryTime(latestLoot.submittedAt)}
+                </span>
+              </span>
+              <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
+                <span>展开</span>
+                <ChevronDown />
+              </span>
+            </summary>
+            <div className="orf-lifecycle-disclosure-body">
+              <LatestLootSummaryCard latestLoot={latestLoot} results={results} />
+            </div>
+          </details>
+        )}
+
+        {latestTrialReview && !trialSummaryActiveContext && (
+          <details className="orf-lifecycle-disclosure">
+            <summary className="orf-lifecycle-disclosure-summary">
+              <span className="orf-lifecycle-disclosure-summary-main">
+                <span className="orf-lifecycle-disclosure-title">
+                  历史试验收记录
+                </span>
+                <span className="orf-lifecycle-disclosure-meta">
+                  {objectiveTrialReviewStatusLabel(latestTrialReview.status)} ·{" "}
+                  {formatSummaryTime(
+                    latestTrialReview.reviewedAt ?? latestTrialReview.requestedAt,
+                  )}
+                </span>
+              </span>
+              <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
+                <span>展开</span>
+                <ChevronDown />
+              </span>
+            </summary>
+            <div className="orf-lifecycle-disclosure-body">
+              <TrialReviewSummaryCard
+                latestTrialReview={latestTrialReview}
+                results={results}
+              />
+            </div>
+          </details>
         )}
       </div>
     </PageScaffold>
