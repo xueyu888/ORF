@@ -4,7 +4,7 @@ import { chatNotificationPreviewText } from "../../src/domain/chatNotificationPr
 import { chatMessageTargetPath } from "../../src/domain/chatNavigation";
 import { pool } from "../db/client";
 import {
-  E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+  e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
   visibleSystemNotificationMessageSql,
 } from "../notifications/notificationIsolationPolicy";
@@ -42,7 +42,7 @@ export async function publishChatMessageCreatedRealtime(input: {
       WHERE members.channel_id = $3
         AND ${visibilitySql}
     `,
-    [input.teamId, input.message.id, input.channel.id, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+    [input.teamId, input.message.id, input.channel.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
   );
   const preview = chatNotificationPreviewText(input.message);
   const isHumanDirectMessage = input.channel.type === "direct" && !input.channel.systemKind;

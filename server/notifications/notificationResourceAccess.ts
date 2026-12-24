@@ -1,4 +1,4 @@
-import type { NotificationEventInput } from "../repositories/notificationRepository";
+import type { NotificationEventInput } from "./notificationEventModel";
 import { resolveWorkLogAccess } from "../workLogs/workLogAccess";
 import { audienceVisibleSql, workLogAudienceSql } from "../access/resourceAudience";
 

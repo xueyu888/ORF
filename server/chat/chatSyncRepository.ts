@@ -10,7 +10,7 @@ import {
   type ChatSyncResponse,
 } from "../../src/domain/chatSync";
 import {
-  E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+  e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
   visibleSystemNotificationMessageSql,
 } from "../notifications/notificationIsolationPolicy";
@@ -117,7 +117,7 @@ async function visibleEventSequences(actor: ChatActor, rows: RawChatSyncEventRow
       actor.id,
       rows.map((row) => row.seq),
       chatSyncEventTypes.filter(isPrivateChatSyncEvent),
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );

@@ -59,6 +59,26 @@ export type NotificationRecipientInput = {
   userId: string;
 };
 
+export type NotificationEventInput = {
+  actorName: string;
+  actorUserId?: string | null;
+  body: string;
+  kind: NotificationKind;
+  metadata?: Record<string, string>;
+  recipientFacts?: readonly NotificationRecipientInput[];
+  recipientUserIds: string[];
+  replyTargetId?: string | null;
+  replyTargetType?: CommentTargetType | null;
+  sourceEventKey?: string | null;
+  stream: NotificationStream;
+  systemReference?: NotificationSystemReferenceInput | null;
+  targetHref: string;
+  targetId: string;
+  targetType: NotificationTargetType;
+  teamId: string;
+  title: string;
+};
+
 export type NotificationRecipientFact = {
   attentionLevel: NotificationRecipientAttentionLevel;
   deliveryClass: NotificationRecipientDeliveryClass;

@@ -15,14 +15,16 @@ import {
   notificationChatDeliveryId,
   resolveNotificationRecipients,
   type NotificationDeliveryStatus,
+  type NotificationEventInput,
   type NotificationRecipientFact,
   type NotificationRecipientInput,
   type NotificationSystemReferenceInput,
 } from "../notifications/notificationEventModel";
 import {
-  E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+  e2eNotificationActorNameSqlPattern,
   e2eNotificationRecipientVisibilitySql,
   isE2eNotificationActorName,
+  isE2eNotificationIsolationEnabled,
   normalizedE2eNotificationViewerEmails,
 } from "../notifications/notificationIsolationPolicy";
 import { publishRealtimeNotification } from "../realtime/realtimeEventBus";
@@ -31,25 +33,7 @@ import { makeId, nowIso } from "./chatRepositoryModel";
 import type { RuntimeScope } from "./runtimeScope";
 import { runtimeScopeStorageId } from "./runtimeScope";
 
-export type NotificationEventInput = {
-  actorName: string;
-  actorUserId?: string | null;
-  body: string;
-  kind: NotificationKind;
-  metadata?: Record<string, string>;
-  recipientFacts?: readonly NotificationRecipientInput[];
-  recipientUserIds: string[];
-  replyTargetId?: string | null;
-  replyTargetType?: CommentTargetType | null;
-  sourceEventKey?: string | null;
-  stream: NotificationStream;
-  systemReference?: NotificationSystemReferenceInput | null;
-  targetHref: string;
-  targetId: string;
-  targetType: NotificationTargetType;
-  teamId: string;
-  title: string;
-};
+export type { NotificationEventInput } from "../notifications/notificationEventModel";
 
 type NotificationEventRow = {
   actor_avatar_object_key: string | null;
@@ -207,7 +191,7 @@ async function insertNotificationEvent(client: PoolClient, input: NotificationEv
     actorName,
     actorUserId: input.actorUserId,
   });
-  const isolatedE2eActor = isE2eNotificationActorName(actorIsolationName);
+  const isolatedE2eActor = isE2eNotificationIsolationEnabled() && isE2eNotificationActorName(actorIsolationName);
   await client.query(
     `
       INSERT INTO notification_events (
@@ -280,7 +264,7 @@ async function insertNotificationEvent(client: PoolClient, input: NotificationEv
         recipients.map((recipient) => recipient.attentionLevel),
         createdAt,
         actorIsolationName,
-        E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+        e2eNotificationActorNameSqlPattern(),
         normalizedE2eNotificationViewerEmails(),
       ],
     );
@@ -547,7 +531,7 @@ async function notificationReceiptProjection(input: { notificationId: string; us
       teamId,
       input.userId,
       input.notificationId,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -602,7 +586,7 @@ export async function listNotificationsForUser(userId: string, scope: RuntimeSco
       teamId,
       userId,
       Math.max(1, Math.min(100, limit)),
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -635,7 +619,7 @@ export async function getUnreadNotificationCount(userId: string, scope: RuntimeS
           viewerEmailsParam: "$4",
         })}
     `,
-    [teamId, userId, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+    [teamId, userId, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
   );
   return Number(rows[0]?.count ?? 0);
 }
@@ -706,7 +690,7 @@ export async function markAllNotificationsRead(userId: string, scope: RuntimeSco
       userId,
       readAt,
       stream ?? null,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );

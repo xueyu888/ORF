@@ -3,7 +3,7 @@ import type { ChatMessageSystemMetadata, NotificationStream } from "../../src/ty
 import { pool } from "../db/client";
 import { ensureOrfChatBotActor } from "../integrations/orf-chat-delivery";
 import {
-  E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+  e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
   visibleSystemNotificationMessageSql,
 } from "../notifications/notificationIsolationPolicy";
@@ -394,7 +394,7 @@ export async function listReadNotificationProjectionEventIds(
       input.teamId,
       input.channelId,
       input.readThroughAt,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       input.actor.id,
       normalizedE2eNotificationViewerEmails(),
     ],
@@ -428,7 +428,7 @@ export async function findNotificationProjectionEventIdForMessage(
       input.teamId,
       input.channelId,
       input.messageId,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       input.actor.id,
       normalizedE2eNotificationViewerEmails(),
     ],

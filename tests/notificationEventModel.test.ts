@@ -13,9 +13,13 @@ import {
 } from "../server/notifications/notificationEventModel";
 import {
   canReceiveE2eActorNotification,
+  e2eNotificationActorNameSqlPattern,
   isE2eNotificationActor,
   isE2eNotificationActorName,
+  isE2eNotificationIsolationEnabled,
+  normalizedE2eNotificationViewerEmails,
   notificationActorIsolationName,
+  parseE2eNotificationViewerEmails,
   shouldSuppressE2eActorNotificationForRecipient,
 } from "../server/notifications/notificationIsolationPolicy";
 import { notificationPolicy } from "../server/notifications/policies/registry";
@@ -543,29 +547,59 @@ test("feedback assignee digest is a personal notification without reply target",
   });
 });
 
-test("E2E actor notification isolation is based on actor name and recipient identity", () => {
+test("E2E actor notification isolation is controlled by env vars and defaults to disabled", () => {
+  assert.equal(isE2eNotificationIsolationEnabled({}), false);
+  assert.deepEqual(normalizedE2eNotificationViewerEmails({}), []);
+  assert.equal(e2eNotificationActorNameSqlPattern({}), null);
+
+  const enabledEnv = {
+    ORF_E2E_NOTIFICATION_ISOLATION_ENABLED: "true",
+    ORF_E2E_NOTIFICATION_VIEWER_EMAILS: " Observer-A@example.com , observer-b@example.com; observer-a@example.com ",
+  };
+  assert.equal(isE2eNotificationIsolationEnabled(enabledEnv), true);
+  assert.equal(e2eNotificationActorNameSqlPattern(enabledEnv), "%E2E%");
+  assert.deepEqual(normalizedE2eNotificationViewerEmails(enabledEnv), [
+    "observer-a@example.com",
+    "observer-b@example.com",
+  ]);
+  assert.deepEqual(parseE2eNotificationViewerEmails(" , \n "), []);
+
   assert.equal(isE2eNotificationActorName("ORF Member Review E2E"), true);
-  assert.equal(isE2eNotificationActorName("tangyl"), false);
+  assert.equal(isE2eNotificationActorName("普通成员"), false);
   assert.equal(notificationActorIsolationName({ fallbackActorName: "Displayed E2E", userName: "普通用户" }), "普通用户");
   assert.equal(notificationActorIsolationName({ fallbackActorName: "System E2E", userName: "" }), "System E2E");
   assert.equal(isE2eNotificationActor({ fallbackActorName: "Displayed E2E", userName: "普通用户" }), false);
   assert.equal(isE2eNotificationActor({ fallbackActorName: "System E2E", userName: "" }), true);
 
-  assert.equal(canReceiveE2eActorNotification({ email: "tangyl@sdrising.com", name: "唐" }), true);
-  assert.equal(canReceiveE2eActorNotification({ email: "zrx831@gmail.com", name: "张" }), true);
-  assert.equal(canReceiveE2eActorNotification({ email: "member@example.com", name: "ORF E2E Member" }), true);
-  assert.equal(canReceiveE2eActorNotification({ email: "member@example.com", name: "普通成员" }), false);
+  const allowlist = normalizedE2eNotificationViewerEmails(enabledEnv);
+  assert.equal(canReceiveE2eActorNotification({ email: "observer-a@example.com", name: "观察员甲" }, allowlist), true);
+  assert.equal(canReceiveE2eActorNotification({ email: "OBSERVER-B@example.com", name: "观察员乙" }, allowlist), true);
+  assert.equal(canReceiveE2eActorNotification({ email: "member@example.com", name: "ORF E2E Member" }, allowlist), true);
+  assert.equal(canReceiveE2eActorNotification({ email: "member@example.com", name: "普通成员" }, allowlist), false);
+  assert.equal(canReceiveE2eActorNotification({ email: "observer-a@example.com", name: "观察员甲" }, []), false);
 
   assert.equal(shouldSuppressE2eActorNotificationForRecipient({
     actorName: "ORF E2E Bot",
+    enabled: false,
     recipient: { email: "member@example.com", name: "普通成员" },
-  }), true);
-  assert.equal(shouldSuppressE2eActorNotificationForRecipient({
-    actorName: "tangyl",
-    recipient: { email: "member@example.com", name: "普通成员" },
+    viewerEmails: allowlist,
   }), false);
   assert.equal(shouldSuppressE2eActorNotificationForRecipient({
     actorName: "ORF E2E Bot",
-    recipient: { email: "tangyl@sdrising.com", name: "唐" },
+    enabled: true,
+    recipient: { email: "member@example.com", name: "普通成员" },
+    viewerEmails: allowlist,
+  }), true);
+  assert.equal(shouldSuppressE2eActorNotificationForRecipient({
+    actorName: "普通成员",
+    enabled: true,
+    recipient: { email: "member@example.com", name: "普通成员" },
+    viewerEmails: allowlist,
+  }), false);
+  assert.equal(shouldSuppressE2eActorNotificationForRecipient({
+    actorName: "ORF E2E Bot",
+    enabled: true,
+    recipient: { email: "observer-a@example.com", name: "观察员甲" },
+    viewerEmails: allowlist,
   }), false);
 });

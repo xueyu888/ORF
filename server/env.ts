@@ -51,6 +51,8 @@ const envSchema = z.object({
   ORF_CLIENT_UPDATE_DOWNLOAD_BASE_URL: optionalUrl,
   ORF_CLIENT_UPDATE_PUBLISH_SECRET: optionalSecret,
   ORF_NOTIFICATION_DELIVERY_RETRY_INTERVAL_MS: z.coerce.number().int().positive().default(60 * 1000),
+  ORF_E2E_NOTIFICATION_ISOLATION_ENABLED: booleanString("false"),
+  ORF_E2E_NOTIFICATION_VIEWER_EMAILS: z.string().trim().optional().default(""),
   ORF_CHAT_PUSH_RETRY_INTERVAL_MS: z.coerce.number().int().positive().default(15 * 1000),
   ORF_REESTIMATE_AUTO_FREEZE_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
   ORF_CLIENT_UPDATE_BROADCAST_SECRET: optionalSecret,

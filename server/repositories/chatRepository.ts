@@ -58,7 +58,7 @@ import {
   type ChatPushDeliveryResult,
 } from "../chat/chatPushDeliveryModel";
 import {
-  E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+  e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
   visibleSystemNotificationMessageSql,
 } from "../notifications/notificationIsolationPolicy";
@@ -234,7 +234,7 @@ async function loadDisplayableChannelRows(actor: ChatActor, input: { channelId?:
   const params: unknown[] = [
     teamId,
     actor.id,
-    E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+    e2eNotificationActorNameSqlPattern(),
     normalizedE2eNotificationViewerEmails(),
   ];
   const channelFilter = input.channelId ? "AND c.id = $5" : "";
@@ -391,7 +391,7 @@ async function loadChannelReadModel(channelIds: string[], actor: ChatActor, clie
           AND ${visibleChatMessageSql("m", "$2", "$3", "$4")}
         ORDER BY channel_id, created_at DESC
       `,
-      [channelIds, actor.id, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+      [channelIds, actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
     ),
     () => client.query<{
       channel_id: string;
@@ -438,7 +438,7 @@ async function loadChannelReadModel(channelIds: string[], actor: ChatActor, clie
         actor.id,
         `%orf-user:${actor.id}%`,
         CHAT_BROADCAST_MENTION_SQL_PATTERN,
-        E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+        e2eNotificationActorNameSqlPattern(),
         normalizedE2eNotificationViewerEmails(),
       ],
     ),
@@ -1007,7 +1007,7 @@ async function getRawMessage(actor: ChatActor, messageId: string, client: Databa
         AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
       LIMIT 1
     `,
-    [teamId, messageId, actor.id, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+    [teamId, messageId, actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
   );
   return rows[0] ?? null;
 }
@@ -1370,7 +1370,7 @@ export async function getChatUnreadSummary(actor: ChatActor): Promise<ChatUnread
       actor.id,
       `%orf-user:${actor.id}%`,
       CHAT_BROADCAST_MENTION_SQL_PATTERN,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -1416,7 +1416,7 @@ export async function listChatMessages(input: { before?: string; channelId: stri
     input.channelId,
     limit,
     actor.id,
-    E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+    e2eNotificationActorNameSqlPattern(),
     normalizedE2eNotificationViewerEmails(),
   ];
   const beforeClause = input.before ? "AND m.created_at < $7" : "";
@@ -1503,7 +1503,7 @@ export async function getChatMessageContext(
       rootMessageId,
       radius + 1,
       actor.id,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -1556,7 +1556,7 @@ async function getChatMainUnreadContext(
       lastReadAt,
       manuallyUnread,
       actor.id,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -1596,7 +1596,7 @@ async function findFirstUnreadThreadMention(channelId: string, actor: ChatActor)
       actor.id,
       `%orf-user:${actor.id}%`,
       CHAT_BROADCAST_MENTION_SQL_PATTERN,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -1832,7 +1832,7 @@ export async function listChatThreads(actor: ChatActor): Promise<Outcome<{ threa
       actor.id,
       `%orf-user:${actor.id}%`,
       CHAT_BROADCAST_MENTION_SQL_PATTERN,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -2800,7 +2800,7 @@ export async function listPinnedChatMessages(channelId: string, actor: ChatActor
       channelId,
       storageTeamId(actor),
       actor.id,
-      E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+      e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
@@ -2830,7 +2830,7 @@ export async function listSavedChatMessages(actor: ChatActor): Promise<Outcome<{
       ORDER BY s.saved_at DESC
       LIMIT 100
     `,
-    [teamId, actor.id, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+    [teamId, actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
   );
   const messages = await buildMessages(rows, actor);
   const uniqueChannelRows = await listVisibleChannelRows(actor);
@@ -2958,7 +2958,7 @@ export async function advanceChatChannelReadState(
         teamId,
         `%orf-user:${actor.id}%`,
         CHAT_BROADCAST_MENTION_SQL_PATTERN,
-        E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN,
+        e2eNotificationActorNameSqlPattern(),
         normalizedE2eNotificationViewerEmails(),
       ],
     );
@@ -3231,7 +3231,7 @@ export async function getChatAttachmentContent(
         AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
       LIMIT 1
     `,
-    [attachmentId, storageTeamId(actor), actor.id, E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN, normalizedE2eNotificationViewerEmails()],
+    [attachmentId, storageTeamId(actor), actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
   );
   const row = rows[0];
   if (!row || row.deleted_at) return { status: "notFound" };
@@ -3326,7 +3326,7 @@ export async function searchChatMessages(
   const visibilityClause = visibleChatMessageSql(
     "m",
     "$2",
-    pushParam(E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN),
+    pushParam(e2eNotificationActorNameSqlPattern()),
     pushParam(normalizedE2eNotificationViewerEmails()),
   );
   type SearchRow = MessageRow & {

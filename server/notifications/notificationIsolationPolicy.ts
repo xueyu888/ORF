@@ -1,11 +1,7 @@
 import { notificationResourceVisibleSql } from "./notificationResourceAccess";
+
 export const E2E_NOTIFICATION_ACTOR_NAME_MARKER = "E2E";
 export const E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN = `%${E2E_NOTIFICATION_ACTOR_NAME_MARKER}%`;
-
-export const E2E_NOTIFICATION_VIEWER_EMAILS = [
-  "tangyl@sdrising.com",
-  "zrx831@gmail.com",
-] as const;
 
 export type NotificationParticipantIdentity = {
   email?: string | null;
@@ -17,12 +13,46 @@ export type NotificationActorIdentity = {
   userName?: string | null;
 };
 
+export type E2eNotificationIsolationConfig = {
+  enabled: boolean;
+  viewerEmails: string[];
+};
+
+type EnvSource = Readonly<Record<string, string | undefined>>;
+
 function normalizeEmail(email: string | null | undefined) {
   return email?.trim().toLowerCase() ?? "";
 }
 
-export function normalizedE2eNotificationViewerEmails() {
-  return E2E_NOTIFICATION_VIEWER_EMAILS.map((email) => normalizeEmail(email));
+export function parseE2eNotificationViewerEmails(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const emails: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.split(/[\s,;]+/)) {
+    const normalized = normalizeEmail(entry);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    emails.push(normalized);
+  }
+  return emails;
+}
+
+export function resolveE2eNotificationIsolationConfig(envSource: EnvSource = process.env): E2eNotificationIsolationConfig {
+  const enabled = envSource.ORF_E2E_NOTIFICATION_ISOLATION_ENABLED?.trim().toLowerCase() === "true";
+  const viewerEmails = parseE2eNotificationViewerEmails(envSource.ORF_E2E_NOTIFICATION_VIEWER_EMAILS);
+  return { enabled, viewerEmails };
+}
+
+export function isE2eNotificationIsolationEnabled(envSource: EnvSource = process.env): boolean {
+  return resolveE2eNotificationIsolationConfig(envSource).enabled;
+}
+
+export function normalizedE2eNotificationViewerEmails(envSource: EnvSource = process.env): string[] {
+  return resolveE2eNotificationIsolationConfig(envSource).viewerEmails;
+}
+
+export function e2eNotificationActorNameSqlPattern(envSource: EnvSource = process.env): string | null {
+  return isE2eNotificationIsolationEnabled(envSource) ? E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN : null;
 }
 
 export function isE2eNotificationActorName(name: string | null | undefined) {
@@ -37,16 +67,25 @@ export function isE2eNotificationActor(identity: NotificationActorIdentity) {
   return isE2eNotificationActorName(notificationActorIsolationName(identity));
 }
 
-export function canReceiveE2eActorNotification(participant: NotificationParticipantIdentity) {
-  return normalizedE2eNotificationViewerEmails().includes(normalizeEmail(participant.email))
+export function canReceiveE2eActorNotification(
+  participant: NotificationParticipantIdentity,
+  viewerEmails: readonly string[] = normalizedE2eNotificationViewerEmails(),
+) {
+  const email = normalizeEmail(participant.email);
+  return (email !== "" && viewerEmails.some((allowed) => normalizeEmail(allowed) === email))
     || isE2eNotificationActorName(participant.name);
 }
 
 export function shouldSuppressE2eActorNotificationForRecipient(input: {
   actorName?: string | null;
+  enabled?: boolean;
   recipient: NotificationParticipantIdentity;
+  viewerEmails?: readonly string[];
 }) {
-  return isE2eNotificationActorName(input.actorName) && !canReceiveE2eActorNotification(input.recipient);
+  const enabled = input.enabled ?? isE2eNotificationIsolationEnabled();
+  if (!enabled) return false;
+  return isE2eNotificationActorName(input.actorName)
+    && !canReceiveE2eActorNotification(input.recipient, input.viewerEmails);
 }
 
 export function e2eNotificationRecipientVisibilitySql(input: {
@@ -57,9 +96,10 @@ export function e2eNotificationRecipientVisibilitySql(input: {
   viewerEmailsParam: string;
 }) {
   return `(
-    ${input.actorNameSql} NOT ILIKE ${input.actorNamePatternParam}
+    ${input.actorNamePatternParam}::text IS NULL
+    OR ${input.actorNameSql} NOT ILIKE ${input.actorNamePatternParam}::text
     OR lower(coalesce(${input.recipientEmailSql}, '')) = ANY(${input.viewerEmailsParam}::text[])
-    OR ${input.recipientNameSql} ILIKE ${input.actorNamePatternParam}
+    OR ${input.recipientNameSql} ILIKE ${input.actorNamePatternParam}::text
   )`;
 }
 
