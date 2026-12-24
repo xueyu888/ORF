@@ -444,10 +444,10 @@ test("Windows Toast renderer uses one escaped circular sender-avatar contract", 
 });
 
 test("Win11 unified desktop Toast uses short chat duration without forcing attention Toast duration", () => {
-  const desktopMainSource = readFileSync(new URL("../clients/desktop/main.cjs", import.meta.url), "utf8");
+  const desktopToastSource = readFileSync(new URL("../clients/desktop/src/toastService.cjs", import.meta.url), "utf8");
   const chatDeliverySource = readFileSync(new URL("../src/features/chat/chatNativeNotificationDelivery.ts", import.meta.url), "utf8");
-  const desktopToastPayloadSource = desktopMainSource.match(/function desktopToastPayload\(input, clientUrl\) \{[\s\S]*?\n\}/)?.[0] ?? "";
-  const windowsDesktopToastSource = desktopMainSource.match(/function windowsDesktopToastXml\(payload\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+  const desktopToastPayloadSource = desktopToastSource.match(/function desktopToastPayload\(input, clientUrl\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+  const windowsDesktopToastSource = desktopToastSource.match(/function windowsDesktopToastXml\(payload\) \{[\s\S]*?\n\}/)?.[0] ?? "";
 
   assert.doesNotMatch(chatDeliverySource, /duration:\s*"long"/);
   assert.match(desktopToastPayloadSource, /source === "chat" \? "short" : undefined/);
@@ -968,7 +968,7 @@ test("Win11 app icon stays transparent while attention owns the numeric badge", 
 });
 
 test("Win11 desktop shell composes one top-right numeric badge for separate taskbar and tray sizes", () => {
-  const source = readFileSync(new URL("../clients/desktop/main.cjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../clients/desktop/src/trayAttention.cjs", import.meta.url), "utf8");
 
   assert.match(source, /DESKTOP_TASKBAR_ICON_BITMAP_SIZE = 32/);
   assert.match(source, /DESKTOP_TRAY_ICON_BITMAP_SIZE = 16/);
@@ -980,7 +980,7 @@ test("Win11 desktop shell composes one top-right numeric badge for separate task
 });
 
 test("Win11 desktop windows wait for their first rendered frame before becoming visible", () => {
-  const source = readFileSync(new URL("../clients/desktop/main.cjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../clients/desktop/src/windowManager.cjs", import.meta.url), "utf8");
 
   assert.match(source, /function createMainWindow[\s\S]*?show: false,[\s\S]*?mainWindow\.once\("ready-to-show", \(\) => revealDesktopWindow\(mainWindow\)\)/);
   assert.match(source, /function driveFilePreviewPopoutBrowserWindowOptions[\s\S]*?show: false,/);

@@ -21,6 +21,7 @@ const installerIncludeSource = path.resolve(repoRoot, "clients/desktop/installer
 const mainSource = path.resolve(repoRoot, "clients/desktop/main.cjs");
 const notificationRendererSource = path.resolve(repoRoot, "clients/desktop/notification-renderer.cjs");
 const preloadSource = path.resolve(repoRoot, "clients/desktop/preload.cjs");
+const desktopSrcSource = path.resolve(repoRoot, "clients/desktop/src");
 const updateInstallerSource = path.resolve(repoRoot, "clients/desktop/update-installer.cjs");
 const desktopAppIconSource = path.resolve(repoRoot, "src/assets/brand/orf-app-icon.png");
 const desktopBrandMarkSource = path.resolve(repoRoot, "src/assets/brand/orf-mark.png");
@@ -29,6 +30,7 @@ const rgbaPngTarget = path.resolve(tempRoot, "rgba-png.cjs");
 const mainTarget = path.resolve(tempRoot, "main.cjs");
 const notificationRendererTarget = path.resolve(tempRoot, "notification-renderer.cjs");
 const preloadTarget = path.resolve(tempRoot, "preload.cjs");
+const desktopSrcTarget = path.resolve(tempRoot, "src");
 const updateInstallerTarget = path.resolve(tempRoot, "update-installer.cjs");
 const packageTarget = path.resolve(tempRoot, "package.json");
 const configTarget = path.resolve(tempRoot, "electron-builder.json");
@@ -58,6 +60,7 @@ const builderConfig = {
     "package.json",
     "preload.cjs",
     "rgba-png.cjs",
+    "src/**/*.cjs",
     "update-installer.cjs",
   ],
   asar: true,
@@ -123,6 +126,10 @@ try {
   fs.copyFileSync(mainSource, mainTarget);
   fs.copyFileSync(notificationRendererSource, notificationRendererTarget);
   fs.copyFileSync(preloadSource, preloadTarget);
+  fs.cpSync(desktopSrcSource, desktopSrcTarget, {
+    filter: (sourcePath) => fs.statSync(sourcePath).isDirectory() || sourcePath.endsWith(".cjs"),
+    recursive: true,
+  });
   fs.copyFileSync(updateInstallerSource, updateInstallerTarget);
   fs.writeFileSync(packageTarget, `${JSON.stringify(appPackage, null, 2)}\n`);
   fs.writeFileSync(configTarget, `${JSON.stringify(builderConfig, null, 2)}\n`);
