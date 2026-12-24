@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
 import { env } from "../env";
+import { getWithTransientRetry } from "../http/getWithTransientRetry";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { registerUser } from "../users/registerUser";
 
@@ -314,12 +315,11 @@ export async function getAuthenticatedOrfUser(cookie: string | undefined): Promi
     return null;
   }
 
-  const response = await fetchOry(oryPublicUrl("/sessions/whoami"), {
-    headers: {
-      accept: "application/json",
-      ...authHeaders(cookie),
-    },
-  });
+  const response = await getWithTransientRetry(
+    oryPublicUrl("/sessions/whoami"),
+    { accept: "application/json", ...authHeaders(cookie) },
+    ORY_REQUEST_TIMEOUT_MS,
+  );
 
   if (response.status === 401 || response.status === 403) {
     return null;

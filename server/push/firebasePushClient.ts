@@ -5,7 +5,6 @@ import { request as httpsRequest } from "node:https";
 import { URL } from "node:url";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { env } from "../env";
-import { PUSH_PROVIDER_TIMEOUT_MS } from "./pushTransportPolicy";
 
 export type FcmPushMessage = {
   body: string;
@@ -31,7 +30,6 @@ type FirebaseServiceAccount = {
 };
 
 type PushProviderHttpResponse = {
-  bodyText: string;
   data: unknown;
   statusCode: number;
 };
@@ -45,9 +43,11 @@ const firebaseMessagingScope = "https://www.googleapis.com/auth/firebase.messagi
 const firebaseOauthGrantType = "urn:ietf:params:oauth:grant-type:jwt-bearer";
 const googleOauthTokenUrl = "https://oauth2.googleapis.com/token";
 const maxFcmConcurrentRequests = 8;
+const providerTimeoutMs = 25_000;
 const tokenRefreshSkewMs = 60_000;
 
 let accessTokenCache: { expiresAtMs: number; token: string } | undefined;
+let tokenRefresh: Promise<string> | undefined;
 let firebaseHttpAgent: Agent | undefined;
 let serviceAccountCache: FirebaseServiceAccount | undefined;
 
@@ -61,14 +61,6 @@ export function isFirebasePushConfigured() {
 }
 
 export async function sendFcmPushMessage(input: FcmPushMessage): Promise<FcmPushResult> {
-  return sendFcmPushMessageWithMode(input, false);
-}
-
-export async function validateFcmPushMessage(input: FcmPushMessage): Promise<FcmPushResult> {
-  return sendFcmPushMessageWithMode(input, true);
-}
-
-async function sendFcmPushMessageWithMode(input: FcmPushMessage, validateOnly: boolean): Promise<FcmPushResult> {
   if (!isFirebasePushConfigured()) {
     return { failureCount: 0, invalidTokens: [], successCount: 0 };
   }
@@ -76,41 +68,37 @@ async function sendFcmPushMessageWithMode(input: FcmPushMessage, validateOnly: b
   const tokens = Array.from(new Set(input.tokens.map((token) => token.trim()).filter(Boolean)));
   const invalidTokens: string[] = [];
   let successCount = 0;
-  let failureCount = 0;
+  let transportError: Error | undefined;
 
   for (let index = 0; index < tokens.length; index += maxFcmConcurrentRequests) {
     const chunk = tokens.slice(index, index + maxFcmConcurrentRequests);
-    const results = await Promise.all(chunk.map((token) => sendFcmHttpV1Token(input, token, validateOnly)));
-    results.forEach((result, resultIndex) => {
-      if (result.success) {
+    const results = await Promise.allSettled(chunk.map((token) => sendFcmHttpV1Token(input, token)));
+    results.forEach((result, i) => {
+      if (result.status === "rejected") {
+        transportError ??= result.reason instanceof Error ? result.reason : new Error("FCM transport failed");
+      } else if (result.value.success) {
         successCount += 1;
-        return;
-      }
-      failureCount += 1;
-      if (result.invalidToken) {
-        invalidTokens.push(chunk[resultIndex] ?? "");
+      } else if (result.value.invalidToken) {
+        invalidTokens.push(chunk[i]);
       }
     });
   }
 
-  return {
-    failureCount,
-    invalidTokens: invalidTokens.filter(Boolean),
-    successCount,
-  };
+  // A retry covers every device of the recipient. Never replay an accepted notification.
+  if (transportError && successCount === 0) throw transportError;
+  return { failureCount: tokens.length - successCount, invalidTokens, successCount };
 }
 
 export async function withPushProviderDeadline<T>(
-  operation: Promise<T> | ((signal: AbortSignal) => Promise<T>),
+  operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
 ): Promise<T> {
   const controller = new AbortController();
   const timeoutError = new Error(`Push provider timed out after ${timeoutMs}ms.`);
   let timer: NodeJS.Timeout | undefined;
-  const operationPromise = typeof operation === "function" ? operation(controller.signal) : operation;
   try {
     return await Promise.race([
-      operationPromise,
+      operation(controller.signal),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           controller.abort(timeoutError);
@@ -120,16 +108,14 @@ export async function withPushProviderDeadline<T>(
     ]);
   } finally {
     if (timer) clearTimeout(timer);
-    operationPromise.catch(() => undefined);
   }
 }
 
-async function sendFcmHttpV1Token(input: FcmPushMessage, token: string, validateOnly: boolean): Promise<FcmHttpV1TokenResult> {
+async function sendFcmHttpV1Token(input: FcmPushMessage, token: string): Promise<FcmHttpV1TokenResult> {
   const serviceAccount = resolveFirebaseServiceAccount();
   const accessToken = await getFirebaseAccessToken(serviceAccount);
-  const response = await postProviderJson({
-    body: {
-      ...(validateOnly ? { validate_only: true } : {}),
+  const response = await postProvider({
+    body: JSON.stringify({
       message: {
         token,
         notification: {
@@ -146,7 +132,7 @@ async function sendFcmHttpV1Token(input: FcmPushMessage, token: string, validate
           },
         },
       },
-    },
+    }),
     headers: {
       authorization: `Bearer ${accessToken}`,
       "content-type": "application/json;charset=utf-8",
@@ -158,7 +144,7 @@ async function sendFcmHttpV1Token(input: FcmPushMessage, token: string, validate
     return { invalidToken: false, success: true };
   }
   if (response.statusCode === 401 || response.statusCode === 403) {
-    accessTokenCache = undefined;
+    if (accessTokenCache?.token === accessToken) accessTokenCache = undefined;
     throw new Error(`FCM HTTP v1 authorization failed with status ${response.statusCode}.`);
   }
   return {
@@ -173,9 +159,16 @@ async function getFirebaseAccessToken(serviceAccount: FirebaseServiceAccount) {
     return accessTokenCache.token;
   }
 
+  tokenRefresh ??= refreshFirebaseAccessToken(serviceAccount, nowMs).finally(() => {
+    tokenRefresh = undefined;
+  });
+  return tokenRefresh;
+}
+
+async function refreshFirebaseAccessToken(serviceAccount: FirebaseServiceAccount, nowMs: number) {
   const tokenUri = serviceAccount.token_uri?.trim() || googleOauthTokenUrl;
   const assertion = signFirebaseServiceAccountJwt(serviceAccount, tokenUri, new Date(nowMs));
-  const response = await postProviderForm({
+  const response = await postProvider({
     body: new URLSearchParams({
       grant_type: firebaseOauthGrantType,
       assertion,
@@ -223,96 +216,29 @@ function base64UrlJson(value: Record<string, unknown>) {
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");
 }
 
-async function postProviderJson(input: { body: unknown; headers: Record<string, string>; url: string }) {
-  return withPushProviderDeadline(
-    (signal) => sendProviderRequest({
-      body: JSON.stringify(input.body),
-      headers: input.headers,
-      signal,
-      url: input.url,
-    }),
-    PUSH_PROVIDER_TIMEOUT_MS,
-  );
-}
-
-async function postProviderForm(input: { body: string; headers: Record<string, string>; url: string }) {
-  return withPushProviderDeadline(
-    (signal) => sendProviderRequest({
-      body: input.body,
-      headers: input.headers,
-      signal,
-      url: input.url,
-    }),
-    PUSH_PROVIDER_TIMEOUT_MS,
-  );
-}
-
-function sendProviderRequest(input: {
-  body: string;
-  headers: Record<string, string>;
-  signal: AbortSignal;
-  url: string;
-}): Promise<PushProviderHttpResponse> {
-  return new Promise((resolve, reject) => {
-    if (input.signal.aborted) {
-      reject(abortReason(input.signal));
-      return;
-    }
-
-    const endpoint = new URL(input.url);
-    const bodyBuffer = Buffer.from(input.body, "utf8");
-    const request = httpsRequest({
+function postProvider(input: { body: string; headers: Record<string, string>; url: string }) {
+  return withPushProviderDeadline((signal) => new Promise<PushProviderHttpResponse>((resolve, reject) => {
+    const request = httpsRequest(new URL(input.url), {
       agent: resolveFirebaseHttpAgent(),
       headers: {
         ...input.headers,
         accept: "application/json",
-        "content-length": String(bodyBuffer.length),
+        "content-length": String(Buffer.byteLength(input.body)),
       },
-      hostname: endpoint.hostname,
       method: "POST",
-      path: `${endpoint.pathname}${endpoint.search}`,
-      port: endpoint.port ? Number(endpoint.port) : 443,
-      protocol: endpoint.protocol,
+      signal,
     }, (response) => {
       const chunks: Buffer[] = [];
-      response.on("data", (chunk) => {
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-      });
-      response.on("end", () => {
-        settle(() => {
-          const bodyText = Buffer.concat(chunks).toString("utf8");
-          resolve({
-            bodyText,
-            data: parseJsonResponseBody(bodyText),
-            statusCode: response.statusCode ?? 0,
-          });
-        });
-      });
-      response.on("error", (error) => settle(() => reject(error)));
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.once("end", () => resolve({
+        data: parseJsonResponseBody(Buffer.concat(chunks).toString("utf8")),
+        statusCode: response.statusCode ?? 0,
+      }));
+      response.once("error", reject);
     });
-
-    let settled = false;
-    const cleanup = () => input.signal.removeEventListener("abort", abort);
-    const settle = (finish: () => void) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      finish();
-    };
-    const abort = () => {
-      const reason = abortReason(input.signal);
-      settle(() => reject(reason));
-      request.destroy(reason);
-    };
-
-    request.on("error", (error) => settle(() => reject(error)));
-    input.signal.addEventListener("abort", abort, { once: true });
-    if (input.signal.aborted) {
-      abort();
-      return;
-    }
-    request.end(bodyBuffer);
-  });
+    request.once("error", reject);
+    request.end(input.body);
+  }), providerTimeoutMs);
 }
 
 function parseJsonResponseBody(bodyText: string) {
@@ -322,10 +248,6 @@ function parseJsonResponseBody(bodyText: string) {
   } catch {
     return null;
   }
-}
-
-function abortReason(signal: AbortSignal) {
-  return signal.reason instanceof Error ? signal.reason : new Error("Push provider request aborted.");
 }
 
 function fcmSendUrl(projectId: string) {
@@ -367,7 +289,7 @@ function resolveFirebaseHttpAgent(): Agent | undefined {
   if (!proxyUrl) return undefined;
 
   try {
-    firebaseHttpAgent = new HttpsProxyAgent(proxyUrl);
+    firebaseHttpAgent = new HttpsProxyAgent(proxyUrl, { keepAlive: true });
     return firebaseHttpAgent;
   } catch (error) {
     throw new Error(`Invalid Firebase HTTP proxy configuration: ${error instanceof Error ? error.message : String(error)}`);

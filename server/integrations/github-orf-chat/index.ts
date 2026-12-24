@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { getWithTransientRetry } from "../../http/getWithTransientRetry";
 import { getDefaultRuntimeScope, runtimeScopeStorageId } from "../../repositories/runtimeScope";
 import {
   ensureOrfChatBotActor,
@@ -707,23 +708,21 @@ function githubApiHeaders(config: GitHubOrfChatConfig) {
   return headers;
 }
 
-async function assertGitHubApiOk(response: Response, message: string) {
-  if (response.ok) {
-    return;
+async function getGitHubApiJson(config: GitHubOrfChatConfig, url: URL, message: string): Promise<unknown> {
+  const response = await getWithTransientRetry(url, githubApiHeaders(config), 10_000);
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new GitHubApiError(`${message} with HTTP ${response.status}`, response.status, body);
   }
-
-  const body = await response.text().catch(() => "");
-  throw new GitHubApiError(`${message} with HTTP ${response.status}`, response.status, body);
+  return response.json();
 }
 
 async function fetchGitHubBranches(config: GitHubOrfChatConfig) {
   const url = new URL(`${config.GITHUB_API_URL}/repos/${config.GITHUB_REPOSITORY_FULL_NAME}/branches`);
   url.searchParams.set("per_page", "100");
 
-  const response = await fetch(url, { headers: githubApiHeaders(config) });
-  await assertGitHubApiOk(response, "GitHub branches fetch failed");
-
-  return githubApiBranchesSchema.parse(await response.json()).map((branch) => branch.name);
+  const branches = await getGitHubApiJson(config, url, "GitHub branches fetch failed");
+  return githubApiBranchesSchema.parse(branches).map((branch) => branch.name);
 }
 
 async function fetchLatestGitHubCommits(config: GitHubOrfChatConfig, branch: string) {
@@ -731,10 +730,8 @@ async function fetchLatestGitHubCommits(config: GitHubOrfChatConfig, branch: str
   url.searchParams.set("sha", branch);
   url.searchParams.set("per_page", String(config.GITHUB_SYNC_LOOKBACK));
 
-  const response = await fetch(url, { headers: githubApiHeaders(config) });
-  await assertGitHubApiOk(response, `GitHub commits fetch failed for ${branch}`);
-
-  return githubApiCommitsSchema.parse(await response.json());
+  const commits = await getGitHubApiJson(config, url, `GitHub commits fetch failed for ${branch}`);
+  return githubApiCommitsSchema.parse(commits);
 }
 
 async function fetchOpenGitHubIssues(config: GitHubOrfChatConfig) {
@@ -744,10 +741,8 @@ async function fetchOpenGitHubIssues(config: GitHubOrfChatConfig) {
   url.searchParams.set("direction", "desc");
   url.searchParams.set("per_page", String(Math.min(config.GITHUB_ISSUES_SYNC_LOOKBACK, 100)));
 
-  const response = await fetch(url, { headers: githubApiHeaders(config) });
-  await assertGitHubApiOk(response, "GitHub issues fetch failed");
-
-  return githubApiIssuesSchema.parse(await response.json()).filter((issue) => !issue.pull_request);
+  const issues = await getGitHubApiJson(config, url, "GitHub issues fetch failed");
+  return githubApiIssuesSchema.parse(issues).filter((issue) => !issue.pull_request);
 }
 
 function shouldUseGitFallback(error: unknown): error is GitHubApiError {
