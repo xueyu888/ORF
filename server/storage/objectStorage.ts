@@ -6,12 +6,18 @@ import {
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
+  S3ServiceException,
   UploadPartCommand,
   type CompletedPart,
 } from "@aws-sdk/client-s3";
 import type { Readable } from "node:stream";
 import { byteRangeRequestHeader, type ByteRangeSegment } from "@orf/module-protocol";
 import { env } from "../env";
+
+export function isObjectStorageFullError(error: unknown): boolean {
+  return error instanceof S3ServiceException &&
+    (error.name === "XMinioStorageFull" || error.$metadata.httpStatusCode === 507);
+}
 
 export type StoredObject = {
   body: Readable;

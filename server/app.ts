@@ -7,6 +7,7 @@ import { registerAuthRoutes, requireAuthenticatedApi } from "./auth/routes";
 import { databaseUnavailablePayload, isDatabaseUnavailableError } from "./db/errors";
 import { assertRuntimeDatabaseSchema, databaseSchemaMismatchPayload, isDatabaseSchemaMismatchError } from "./db/schemaGuard";
 import { env } from "./env";
+import { isObjectStorageFullError } from "./storage/objectStorage";
 import { startClientUpdatePushScheduler } from "./clientUpdates/clientUpdatePushScheduler";
 import { startChatPushDeliveryWorker } from "./chat/chatPushDeliveryWorker";
 import { startLegacyRealtimeDeliveryRetention } from "./chat/chatLegacyRealtimeDeliveryRetention";
@@ -67,7 +68,7 @@ export async function buildServer(options: {
     },
   });
 
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       return reply.code(400).send({ error: "Bad Request", issues: error.issues });
     }
@@ -82,6 +83,11 @@ export async function buildServer(options: {
 
     if (statusCode === 503) {
       return reply.code(503).send({ error: error instanceof Error ? error.message : "Service Unavailable" });
+    }
+
+    if (isObjectStorageFullError(error)) {
+      request.log.error({ err: error }, "Object storage is full");
+      return reply.code(507).send({ error: "附件存储空间不足，请联系管理员释放空间后重试。" });
     }
 
     if (isDatabaseUnavailableError(error)) {

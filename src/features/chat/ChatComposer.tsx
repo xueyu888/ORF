@@ -93,6 +93,7 @@ export function ChatComposer({
   const hasSendableDraft = draft.text.trim().length > 0 || uploadedAttachments.length > 0;
   const draftStorageKey = useMemo(() => chatDraftStorageKey(channelId, rootMessageId), [channelId, rootMessageId]);
   const attachmentDraftCacheRef = useRef(new Map<string, ChatAttachmentDraftItem[]>());
+  const activeUploadsRef = useRef(new Map<string, AbortController>());
   const attachmentItemsRef = useRef<ChatAttachmentDraftItem[]>([]);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const activeDraftStorageKeyRef = useRef(draftStorageKey);
@@ -190,10 +191,11 @@ export function ChatComposer({
     if (draftClearSignal === handledDraftClearSignalRef.current.signal) return;
     handledDraftClearSignalRef.current = { channelId, signal: draftClearSignal };
     const prefix = chatDraftStorageKeyPrefix(channelId);
-    for (const key of Array.from(attachmentDraftCacheRef.current.keys())) {
-      if (key.startsWith(prefix)) attachmentDraftCacheRef.current.set(key, []);
+    for (const [key, items] of attachmentDraftCacheRef.current) {
+      if (!key.startsWith(prefix)) continue;
+      for (const item of items) activeUploadsRef.current.get(item.clientId)?.abort();
+      attachmentDraftCacheRef.current.delete(key);
     }
-    attachmentDraftCacheRef.current.set(draftStorageKey, []);
     attachmentItemsRef.current = [];
     setDraft(emptyDraft);
     setAttachmentItems([]);
@@ -213,13 +215,21 @@ export function ChatComposer({
     onDraftStateChange?.(channelId, Boolean(draft.text.trim() || attachmentItems.length > 0));
   }, [attachmentItems.length, channelId, draft, draftStorageKey, onDraftStateChange]);
 
-  const uploadDraftAttachment = async (clientId: string, file: File, uploadChannelId: string, uploadDraftStorageKey: string) => {
+  const removeAttachment = (clientId: string) => {
+    activeUploadsRef.current.get(clientId)?.abort();
+    updateAttachmentItemsForDraftKey(draftStorageKey, (items) => removeAttachmentDraftItem(items, clientId));
+  };
+
+  const uploadDraftAttachment = async (clientId: string, file: File) => {
+    const controller = new AbortController();
+    activeUploadsRef.current.set(clientId, controller);
     try {
       const response = await uploadChatAttachment({
-        channelId: uploadChannelId,
+        channelId,
         file,
+        signal: controller.signal,
         onProgress: (progress) => {
-          updateAttachmentItemsForDraftKey(uploadDraftStorageKey, (items) => progressAttachmentDraftItem(items, clientId, {
+          updateAttachmentItemsForDraftKey(draftStorageKey, (items) => progressAttachmentDraftItem(items, clientId, {
             loadedBytes: progress.loadedBytes,
             percent: progress.percent,
             totalBytes: progress.totalBytes,
@@ -227,13 +237,16 @@ export function ChatComposer({
           }));
         },
       });
-      updateAttachmentItemsForDraftKey(uploadDraftStorageKey, (items) => completeAttachmentDraftItem(items, clientId, response.attachment));
+      updateAttachmentItemsForDraftKey(draftStorageKey, (items) => completeAttachmentDraftItem(items, clientId, response.attachment));
     } catch (uploadError) {
+      if (controller.signal.aborted) return;
       const message = uploadError instanceof Error ? uploadError.message : "上传附件失败";
-      updateAttachmentItemsForDraftKey(uploadDraftStorageKey, (items) => failAttachmentDraftItem(items, clientId, message));
-      if (activeDraftStorageKeyRef.current === uploadDraftStorageKey) {
+      updateAttachmentItemsForDraftKey(draftStorageKey, (items) => failAttachmentDraftItem(items, clientId, message));
+      if (activeDraftStorageKeyRef.current === draftStorageKey) {
         setError(message);
       }
+    } finally {
+      activeUploadsRef.current.delete(clientId);
     }
   };
 
@@ -249,21 +262,14 @@ export function ChatComposer({
     setError(files.length > filesToUpload.length ? "一次最多添加 10 个附件，已忽略多余文件" : "");
     const uploads = filesToUpload.map((file) => ({ file, item: createAttachmentDraftItem(file) }));
     updateAttachmentItemsForDraftKey(draftStorageKey, (items) => [...items, ...uploads.map((upload) => upload.item)]);
-    const uploadChannelId = channelId;
-    const uploadDraftStorageKey = draftStorageKey;
-    void Promise.all(uploads.map((upload) => uploadDraftAttachment(
-      upload.item.clientId,
-      upload.file,
-      uploadChannelId,
-      uploadDraftStorageKey,
-    )));
+    for (const { item, file } of uploads) void uploadDraftAttachment(item.clientId, file);
   };
 
   const retryUpload = (item: ChatAttachmentDraftItem) => {
     if (disabled || item.status !== "failed") return;
     setError("");
     updateAttachmentItemsForDraftKey(draftStorageKey, (items) => retryAttachmentDraftItem(items, item.clientId));
-    void uploadDraftAttachment(item.clientId, item.file, channelId, draftStorageKey);
+    void uploadDraftAttachment(item.clientId, item.file);
   };
 
   const handleFiles = (event: ChangeEvent<HTMLInputElement>) => {
@@ -368,7 +374,7 @@ export function ChatComposer({
                     <RotateCcw className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button type="button" onClick={() => updateAttachmentItemsForDraftKey(draftStorageKey, (items) => removeAttachmentDraftItem(items, item.clientId))} title="移除附件" aria-label="移除附件">
+                <button type="button" onClick={() => removeAttachment(item.clientId)} title="移除附件" aria-label="移除附件">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </span>

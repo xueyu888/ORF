@@ -479,9 +479,10 @@ export async function apiRequest(path: string, init?: RequestInit): Promise<void
 function uploadFormDataJson<T>(
   path: string,
   formData: FormData,
-  options: { method?: "POST" | "PUT" | "PATCH"; onProgress?: (progress: ApiUploadProgress) => void } = {},
+  options: { method?: "POST" | "PUT" | "PATCH"; onProgress?: (progress: ApiUploadProgress) => void; signal?: AbortSignal } = {},
 ): Promise<T> {
   return new Promise((resolve, reject) => {
+    options.signal?.throwIfAborted();
     const xhr = new XMLHttpRequest();
     xhr.open(options.method ?? "POST", path);
     xhr.withCredentials = true;
@@ -510,6 +511,11 @@ function uploadFormDataJson<T>(
     };
     xhr.onerror = () => reject(new ApiError(0, path, "网络请求失败"));
     xhr.onabort = () => reject(new ApiError(0, path, "上传已取消"));
+    if (options.signal) {
+      const abort = () => xhr.abort();
+      options.signal.addEventListener("abort", abort, { once: true });
+      xhr.onloadend = () => options.signal?.removeEventListener("abort", abort);
+    }
     xhr.send(formData);
   });
 }
@@ -945,13 +951,18 @@ export async function setChatThreadFollowRequest(rootMessageId: string, followin
   });
 }
 
-export async function uploadChatAttachment(input: { channelId: string; file: File; onProgress?: (progress: ApiUploadProgress) => void }) {
+export async function uploadChatAttachment(input: {
+  channelId: string;
+  file: File;
+  onProgress?: (progress: ApiUploadProgress) => void;
+  signal?: AbortSignal;
+}) {
   const formData = new FormData();
   formData.set("file", input.file);
   return uploadFormDataJson<ChatAttachmentUploadResponse>(
     `/api/chat/channels/${encodeURIComponent(input.channelId)}/attachments`,
     formData,
-    { onProgress: input.onProgress },
+    { onProgress: input.onProgress, signal: input.signal },
   );
 }
 
