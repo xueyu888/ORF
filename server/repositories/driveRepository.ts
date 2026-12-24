@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { driveNodeVisibleSql } from "../drive/driveAccess";
 import { resolveWorkLogAccess } from "../workLogs/workLogAccess";
 import { Readable } from "node:stream";
@@ -648,8 +649,8 @@ async function listChildren(parentNodeId: string, teamId: string, viewerId: stri
   return rows.map(driveNodeDto);
 }
 
-async function getDriveNodeById(nodeId: string, teamId: string, viewerId: string, options: { includeDeleted?: boolean } = {}) {
-  const { rows } = await pool.query<DriveRow>(
+async function getDriveNodeById(nodeId: string, teamId: string, viewerId: string, options: { includeDeleted?: boolean; client?: PoolClient } = {}) {
+  const { rows } = await (options.client ?? pool).query<DriveRow>(
     `
       SELECT n.id, n.parent_id, n.node_type, n.name, n.created_by, creator.name AS created_by_name,
              n.created_at, n.updated_at, n.deleted_at,
@@ -868,8 +869,8 @@ export async function listDriveChildren(
   });
 }
 
-async function listDriveFileVersions(fileId: string, teamId: string) {
-  const { rows } = await pool.query<DriveFileVersionRow>(
+async function listDriveFileVersions(fileId: string, teamId: string, client: PoolClient | typeof pool = pool) {
+  const { rows } = await client.query<DriveFileVersionRow>(
     `
       SELECT v.id, v.file_id, v.version_number, v.file_name, v.mime_type, v.file_size,
              v.preview_kind, v.preview_object_key, v.preview_mime_type, v.preview_file_size, v.preview_generated_at, v.preview_error,
@@ -1273,6 +1274,39 @@ export async function createDriveFolder(
   }
 }
 
+type StagedDriveUpload = { objectKey: string; previewObjectKey: string | null };
+
+async function commitDriveWrite<T>(
+  write: (client: PoolClient) => Promise<Outcome<T>>,
+  stagedUpload?: StagedDriveUpload,
+): Promise<Outcome<T>> {
+  let client: PoolClient | undefined;
+  try {
+    client = await pool.connect();
+    await client.query("begin");
+    const result = await write(client);
+    if (result.status !== "ok") {
+      await client.query("rollback");
+      return result;
+    }
+    // After COMMIT is sent, a lost response cannot prove the objects are unreferenced.
+    stagedUpload = undefined;
+    await client.query("commit");
+    return result;
+  } catch (error) {
+    await client?.query("rollback").catch(() => undefined);
+    if (error instanceof Error && "code" in error && error.code === "23505") return { status: "conflict" };
+    throw error;
+  } finally {
+    client?.release();
+    if (stagedUpload) {
+      for (const key of [stagedUpload.objectKey, stagedUpload.previewObjectKey]) {
+        if (key) await objectStorage.deleteObject(key).catch((error) => console.error("Failed to remove uncommitted drive upload", { key, error }));
+      }
+    }
+  }
+}
+
 export async function uploadDriveFile(
   input: {
     body: Readable;
@@ -1328,184 +1362,164 @@ export async function uploadDriveFile(
     throw error;
   }
   const now = nowIso();
-  let persisted = false;
-  try {
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      const { rows } = await client.query<DriveRow>(
-        `
-          WITH inserted_node AS (
-            INSERT INTO drive_nodes (id, team_id, parent_id, node_type, name, created_by, updated_by, created_at, updated_at)
-            VALUES ($1, $2, $3, 'file', $4, $5, $5, $6, $6)
-            RETURNING id, parent_id, node_type, name, created_by, created_at, updated_at
-          ),
-          inserted_file AS (
-            INSERT INTO drive_files (
-              id, node_id, team_id, object_key, file_name, mime_type, file_size, preview_kind,
-              preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
-              width, height, created_by, created_at
-            )
-            SELECT $7, inserted_node.id, $2, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $5, $6
-            FROM inserted_node
-            RETURNING id, node_id, file_name, mime_type, file_size, preview_kind,
-                      preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
-                      width, height
-          ),
-          inserted_version AS (
-            INSERT INTO drive_file_versions (
-              id, team_id, file_id, node_id, version_number, object_key, file_name, mime_type, file_size, preview_kind,
-              preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
-              width, height, created_by, created_at
-            )
-            SELECT $20, $2, inserted_file.id, inserted_node.id, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $5, $6
-            FROM inserted_node
-            INNER JOIN inserted_file ON inserted_file.node_id = inserted_node.id
-            RETURNING file_id, version_number
+  const result = await commitDriveWrite<{ node: DriveNode }>(async (client) => {
+    const { rows } = await client.query<DriveRow>(
+      `
+        WITH inserted_node AS (
+          INSERT INTO drive_nodes (id, team_id, parent_id, node_type, name, created_by, updated_by, created_at, updated_at)
+          VALUES ($1, $2, $3, 'file', $4, $5, $5, $6, $6)
+          RETURNING id, parent_id, node_type, name, created_by, created_at, updated_at
+        ),
+        inserted_file AS (
+          INSERT INTO drive_files (
+            id, node_id, team_id, object_key, file_name, mime_type, file_size, preview_kind,
+            preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
+            width, height, created_by, created_at
           )
-          SELECT inserted_node.id, inserted_node.parent_id, inserted_node.node_type, inserted_node.name,
-                 inserted_node.created_by, creator.name AS created_by_name, inserted_node.created_at, inserted_node.updated_at,
-                 inserted_file.id AS file_id, inserted_file.file_name, inserted_file.mime_type, inserted_file.file_size,
-                 inserted_file.preview_kind, inserted_file.preview_object_key, inserted_file.preview_mime_type,
-                 inserted_file.preview_file_size, inserted_file.preview_generated_at, inserted_file.preview_error,
-                 inserted_file.width, inserted_file.height,
-                 1 AS version_count, inserted_version.version_number AS latest_version_number
+          SELECT $7, inserted_node.id, $2, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $5, $6
+          FROM inserted_node
+          RETURNING id, node_id, file_name, mime_type, file_size, preview_kind,
+                    preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
+                    width, height
+        ),
+        inserted_version AS (
+          INSERT INTO drive_file_versions (
+            id, team_id, file_id, node_id, version_number, object_key, file_name, mime_type, file_size, preview_kind,
+            preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
+            width, height, created_by, created_at
+          )
+          SELECT $20, $2, inserted_file.id, inserted_node.id, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $5, $6
           FROM inserted_node
           INNER JOIN inserted_file ON inserted_file.node_id = inserted_node.id
-          INNER JOIN inserted_version ON inserted_version.file_id = inserted_file.id
-          LEFT JOIN users creator ON creator.id = inserted_node.created_by
+          RETURNING file_id, version_number
+        )
+        SELECT inserted_node.id, inserted_node.parent_id, inserted_node.node_type, inserted_node.name,
+               inserted_node.created_by, creator.name AS created_by_name, inserted_node.created_at, inserted_node.updated_at,
+               inserted_file.id AS file_id, inserted_file.file_name, inserted_file.mime_type, inserted_file.file_size,
+               inserted_file.preview_kind, inserted_file.preview_object_key, inserted_file.preview_mime_type,
+               inserted_file.preview_file_size, inserted_file.preview_generated_at, inserted_file.preview_error,
+               inserted_file.width, inserted_file.height,
+               1 AS version_count, inserted_version.version_number AS latest_version_number
+        FROM inserted_node
+        INNER JOIN inserted_file ON inserted_file.node_id = inserted_node.id
+        INNER JOIN inserted_version ON inserted_version.file_id = inserted_file.id
+        LEFT JOIN users creator ON creator.id = inserted_node.created_by
+      `,
+      [
+        nodeId,
+        teamId,
+        parent.id,
+        fileName,
+        actor.id,
+        now,
+        fileId,
+        objectKey,
+        fileName,
+        metadata.mimeType,
+        stored.contentLength,
+        metadata.previewKind,
+        metadata.previewObjectKey,
+        metadata.previewMimeType,
+        metadata.previewFileSize,
+        metadata.previewGeneratedAt,
+        metadata.previewError,
+        metadata.width,
+        metadata.height,
+        versionId,
+      ],
+    );
+    const nodeRow = rows[0];
+    if (!nodeRow) return { status: "invalid" };
+    await recordDriveEvent(client, {
+      action: "file_uploaded",
+      actorUserId: actor.id,
+      metadata: {
+        fileId,
+        fileName,
+        fileSize: stored.contentLength,
+        parentNodeId: parent.id,
+        previewKind: metadata.previewKind,
+        versionNumber: 1,
+      },
+      nodeId,
+      teamId,
+      timestamp: now,
+    });
+    if (audienceId) {
+      await client.query("UPDATE drive_nodes SET audience_id = $2 WHERE id = $1", [nodeId, audienceId]);
+    }
+    if (input.contextLink) {
+      const label = input.contextLink.label?.trim() || null;
+      await client.query(
+        `
+          INSERT INTO drive_node_context_links (id, team_id, node_id, context_type, context_id, label, created_by, created_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          ON CONFLICT (team_id, node_id, context_type, context_id)
+          DO UPDATE SET label = EXCLUDED.label
         `,
         [
-          nodeId,
+          makeId("drive-context-link"),
           teamId,
-          parent.id,
-          fileName,
+          nodeId,
+          input.contextLink.contextType,
+          input.contextLink.contextId,
+          label,
           actor.id,
           now,
-          fileId,
-          objectKey,
-          fileName,
-          metadata.mimeType,
-          stored.contentLength,
-          metadata.previewKind,
-          metadata.previewObjectKey,
-          metadata.previewMimeType,
-          metadata.previewFileSize,
-          metadata.previewGeneratedAt,
-          metadata.previewError,
-          metadata.width,
-          metadata.height,
-          versionId,
         ],
       );
-      const nodeRow = rows[0];
-      if (!nodeRow) {
-        await client.query("rollback").catch(() => undefined);
-        return { status: "invalid" };
-      }
       await recordDriveEvent(client, {
-        action: "file_uploaded",
+        action: "context_linked",
         actorUserId: actor.id,
         metadata: {
-          fileId,
-          fileName,
-          fileSize: stored.contentLength,
-          parentNodeId: parent.id,
-          previewKind: metadata.previewKind,
-          versionNumber: 1,
+          contextId: input.contextLink.contextId,
+          contextTitle,
+          contextType: input.contextLink.contextType,
+          label,
         },
         nodeId,
         teamId,
         timestamp: now,
       });
-      if (audienceId) {
-        await client.query("UPDATE drive_nodes SET audience_id = $2 WHERE id = $1", [nodeId, audienceId]);
-      }
-      if (input.contextLink) {
-        const label = input.contextLink.label?.trim() || null;
-        await client.query(
-          `
-            INSERT INTO drive_node_context_links (id, team_id, node_id, context_type, context_id, label, created_by, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            ON CONFLICT (team_id, node_id, context_type, context_id)
-            DO UPDATE SET label = EXCLUDED.label
-          `,
-          [
-            makeId("drive-context-link"),
-            teamId,
-            nodeId,
-            input.contextLink.contextType,
-            input.contextLink.contextId,
-            label,
-            actor.id,
-            now,
-          ],
-        );
+    }
+    if (input.channelId) {
+      const { rows: chatLinkRows } = await client.query<{ id: string }>(
+        `
+          INSERT INTO chat_channel_drive_links (id, team_id, channel_id, node_id, label, is_default_upload_target, created_by, created_at, updated_at)
+          VALUES ($1, $2, $3, $4, NULL, false, $5, $6, $6)
+          ON CONFLICT (channel_id, node_id) DO NOTHING
+          RETURNING id
+        `,
+        [makeId("chat-drive-link"), teamId, input.channelId, nodeId, actor.id, now],
+      );
+      if (chatLinkRows.length > 0) {
         await recordDriveEvent(client, {
-          action: "context_linked",
+          action: "chat_linked",
           actorUserId: actor.id,
           metadata: {
-            contextId: input.contextLink.contextId,
-            contextTitle,
-            contextType: input.contextLink.contextType,
-            label,
+            channelId: input.channelId,
+            isDefaultUploadTarget: false,
+            label: null,
+            via: "chatUpload",
           },
           nodeId,
           teamId,
           timestamp: now,
         });
       }
-      if (input.channelId) {
-        const { rows: chatLinkRows } = await client.query<{ id: string }>(
-          `
-            INSERT INTO chat_channel_drive_links (id, team_id, channel_id, node_id, label, is_default_upload_target, created_by, created_at, updated_at)
-            VALUES ($1, $2, $3, $4, NULL, false, $5, $6, $6)
-            ON CONFLICT (channel_id, node_id) DO NOTHING
-            RETURNING id
-          `,
-          [makeId("chat-drive-link"), teamId, input.channelId, nodeId, actor.id, now],
-        );
-        if (chatLinkRows.length > 0) {
-          await recordDriveEvent(client, {
-            action: "chat_linked",
-            actorUserId: actor.id,
-            metadata: {
-              channelId: input.channelId,
-              isDefaultUploadTarget: false,
-              label: null,
-              via: "chatUpload",
-            },
-            nodeId,
-            teamId,
-            timestamp: now,
-          });
-        }
-      }
-      await client.query("commit");
-      persisted = true;
-      const node = driveNodeDto(nodeRow);
-      const announcementMessage = input.channelId
-        ? await announceDriveFileUpload(input.channelId, node, actor).catch(() => null)
-        : null;
-      return ok({ announcementMessage, node });
-    } catch (error) {
-      await client.query("rollback").catch(() => undefined);
-      if (error instanceof Error && "code" in error && error.code === "23505") {
-      await objectStorage.deleteObject(objectKey).catch(() => undefined);
-      if (metadata.previewObjectKey) await objectStorage.deleteObject(metadata.previewObjectKey).catch(() => undefined);
-      return { status: "conflict" };
-      }
-      throw error;
-    } finally {
-      client.release();
     }
-  } catch (error) {
-    if (!persisted) {
-      await objectStorage.deleteObject(objectKey).catch(() => undefined);
-      if (metadata.previewObjectKey) await objectStorage.deleteObject(metadata.previewObjectKey).catch(() => undefined);
-    }
-    throw error;
-  }
+    return ok({ node: driveNodeDto(nodeRow) });
+  }, { objectKey, previewObjectKey: metadata.previewObjectKey });
+  if (result.status !== "ok") return result;
+
+  const { node } = result;
+  const announcementMessage = input.channelId
+    ? await announceDriveFileUpload(input.channelId, node, actor).catch((error) => {
+        console.error("Drive upload announcement failed", { nodeId, error });
+        return null;
+      })
+    : null;
+  return ok({ announcementMessage, node });
 }
 
 async function announceDriveFileUpload(channelId: string, node: DriveNode, actor: ChatActor) {
@@ -1589,9 +1603,7 @@ export async function restoreDriveNode(
   if (!existing || !existing.deletedAt || existing.parentId === null) return { status: "notFound" };
 
   const now = nowIso();
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
+  return commitDriveWrite<{ node: DriveNode; restoredNodeIds: string[] }>(async (client) => {
     const { rows } = await client.query<{ id: string }>(
       `
         WITH RECURSIVE target_nodes AS (
@@ -1621,10 +1633,7 @@ export async function restoreDriveNode(
       `,
       [input.nodeId, teamId, now, actor.id],
     );
-    if (rows.length === 0) {
-      await client.query("rollback").catch(() => undefined);
-      return { status: "notFound" };
-    }
+    if (rows.length === 0) return { status: "notFound" };
     await recordDriveEvent(client, {
       action: "node_restored",
       actorUserId: actor.id,
@@ -1633,17 +1642,10 @@ export async function restoreDriveNode(
       teamId,
       timestamp: now,
     });
-    await client.query("commit");
-    const node = await getDriveNodeById(input.nodeId, teamId, actor.id);
+    const node = await getDriveNodeById(input.nodeId, teamId, actor.id, { client });
     if (!node) return { status: "notFound" };
     return ok({ node, restoredNodeIds: rows.map((row) => row.id) });
-  } catch (error) {
-    await client.query("rollback").catch(() => undefined);
-    if (error instanceof Error && "code" in error && error.code === "23505") return { status: "conflict" };
-    throw error;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export async function getDriveFileVersions(
@@ -1669,7 +1671,6 @@ export async function uploadDriveFileVersion(
   if (!file) return { status: "notFound" };
 
   const versionId = makeId("drive-version");
-  const nextVersion = Number(file.latest_version_number ?? 0) + 1;
   const objectKey = `drive-files/${safePathSegment(teamId)}/${file.id}/versions/${versionId}/${safePathSegment(uploadedFileName)}`;
   const declaredMimeType = normalizeMimeType(input.mimeType);
   let stored: { contentLength: number; peeked: Buffer };
@@ -1702,113 +1703,24 @@ export async function uploadDriveFileVersion(
     await objectStorage.deleteObject(objectKey).catch(() => undefined);
     throw error;
   }
-  const now = nowIso();
-  let persisted = false;
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
-    await client.query(
-      `
-        INSERT INTO drive_file_versions (
-          id, team_id, file_id, node_id, version_number, object_key, file_name, mime_type, file_size, preview_kind,
-          preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
-          width, height, created_by, created_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-      `,
-      [
-        versionId,
-        teamId,
-        file.id,
-        file.node_id,
-        nextVersion,
-        objectKey,
-        uploadedFileName,
-        metadata.mimeType,
-        stored.contentLength,
-        metadata.previewKind,
-        metadata.previewObjectKey,
-        metadata.previewMimeType,
-        metadata.previewFileSize,
-        metadata.previewGeneratedAt,
-        metadata.previewError,
-        metadata.width,
-        metadata.height,
-        actor.id,
-        now,
-      ],
-    );
-    await client.query(
-      `
-        UPDATE drive_files
-        SET object_key = $3,
-            file_name = $4,
-            mime_type = $5,
-            file_size = $6,
-            preview_kind = $7,
-            preview_object_key = $8,
-            preview_mime_type = $9,
-            preview_file_size = $10,
-            preview_generated_at = $11,
-            preview_error = $12,
-            width = $13,
-            height = $14
-        WHERE id = $1 AND team_id = $2
-      `,
-      [
-        file.id,
-        teamId,
-        objectKey,
-        uploadedFileName,
-        metadata.mimeType,
-        stored.contentLength,
-        metadata.previewKind,
-        metadata.previewObjectKey,
-        metadata.previewMimeType,
-        metadata.previewFileSize,
-        metadata.previewGeneratedAt,
-        metadata.previewError,
-        metadata.width,
-        metadata.height,
-      ],
-    );
-    await client.query(
-      "UPDATE drive_nodes SET updated_at = $3, updated_by = $4 WHERE id = $1 AND team_id = $2",
-      [file.node_id, teamId, now, actor.id],
-    );
-    await recordDriveEvent(client, {
-      action: "file_version_uploaded",
-      actorUserId: actor.id,
-      metadata: {
-        fileId: file.id,
-        fileName: uploadedFileName,
-        fileSize: stored.contentLength,
-        previewKind: metadata.previewKind,
-        versionNumber: nextVersion,
-      },
-      nodeId: file.node_id,
-      teamId,
-      timestamp: now,
-    });
-    await client.query("commit");
-    persisted = true;
-    const [node, versions] = await Promise.all([
-      getDriveNodeById(file.node_id, teamId, actor.id),
-      listDriveFileVersions(file.id, teamId),
-    ]);
-    if (!node) return { status: "notFound" };
-    return ok({ node, versions });
-  } catch (error) {
-    await client.query("rollback").catch(() => undefined);
-    if (!persisted) {
-      await objectStorage.deleteObject(objectKey).catch(() => undefined);
-      if (metadata.previewObjectKey) await objectStorage.deleteObject(metadata.previewObjectKey).catch(() => undefined);
-    }
-    if (error instanceof Error && "code" in error && error.code === "23505") return { status: "conflict" };
-    throw error;
-  } finally {
-    client.release();
-  }
+  return appendDriveVersion(file, actor, {
+    action: "file_version_uploaded",
+    versionId,
+    content: {
+      object_key: objectKey,
+      file_name: uploadedFileName,
+      file_size: stored.contentLength,
+      mime_type: metadata.mimeType,
+      preview_kind: metadata.previewKind,
+      preview_object_key: metadata.previewObjectKey,
+      preview_mime_type: metadata.previewMimeType,
+      preview_file_size: metadata.previewFileSize,
+      preview_generated_at: metadata.previewGeneratedAt,
+      preview_error: metadata.previewError,
+      width: metadata.width,
+      height: metadata.height,
+    },
+  });
 }
 
 export async function restoreDriveFileVersion(
@@ -1835,74 +1747,51 @@ export async function restoreDriveFileVersion(
   );
   const version = rows[0];
   if (!version) return { status: "notFound" };
+  return appendDriveVersion(file, actor, { action: "file_version_restored", content: version });
+}
+
+type DriveVersionSource =
+  | {
+      action: "file_version_uploaded";
+      versionId: string;
+      content: Omit<DriveFileVersionContentRow, "created_at" | "created_by" | "created_by_name" | "file_id" | "id" | "version_number">;
+    }
+  | { action: "file_version_restored"; content: DriveFileVersionContentRow };
+
+async function appendDriveVersion(file: DriveMutableFileRow, actor: ChatActor, source: DriveVersionSource) {
+  const teamId = file.team_id;
+  const version = source.content;
+  const versionId = source.action === "file_version_uploaded" ? source.versionId : makeId("drive-version");
+  const staged = source.action === "file_version_uploaded"
+    ? { objectKey: version.object_key, previewObjectKey: version.preview_object_key ?? null }
+    : undefined;
   const nextVersion = Number(file.latest_version_number ?? 0) + 1;
   const now = nowIso();
-  const client = await pool.connect();
-  try {
-    await client.query("begin");
+  return commitDriveWrite<{ node: DriveNode; versions: DriveFileVersion[] }>(async (client) => {
     await client.query(
       `
-        INSERT INTO drive_file_versions (
-          id, team_id, file_id, node_id, version_number, object_key, file_name, mime_type, file_size, preview_kind,
-          preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
-          width, height, created_by, created_at
+        WITH added AS (
+          INSERT INTO drive_file_versions (
+            id, team_id, file_id, node_id, version_number, object_key, file_name, mime_type, file_size, preview_kind,
+            preview_object_key, preview_mime_type, preview_file_size, preview_generated_at, preview_error,
+            width, height, created_by, created_at
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+          RETURNING *
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+        UPDATE drive_files f
+        SET object_key = v.object_key, file_name = v.file_name, mime_type = v.mime_type, file_size = v.file_size,
+            preview_kind = v.preview_kind, preview_object_key = v.preview_object_key, preview_mime_type = v.preview_mime_type,
+            preview_file_size = v.preview_file_size, preview_generated_at = v.preview_generated_at,
+            preview_error = v.preview_error, width = v.width, height = v.height
+        FROM added v
+        WHERE f.id = v.file_id AND f.team_id = v.team_id
       `,
       [
-        makeId("drive-version"),
-        teamId,
-        file.id,
-        file.node_id,
-        nextVersion,
-        version.object_key,
-        version.file_name,
-        version.mime_type,
-        Number(version.file_size),
-        version.preview_kind,
-        version.preview_object_key,
-        version.preview_mime_type,
-        version.preview_file_size === undefined || version.preview_file_size === null ? null : Number(version.preview_file_size),
-        version.preview_generated_at,
-        version.preview_error,
-        version.width,
-        version.height,
-        actor.id,
-        now,
-      ],
-    );
-    await client.query(
-      `
-        UPDATE drive_files
-        SET object_key = $3,
-            file_name = $4,
-            mime_type = $5,
-            file_size = $6,
-            preview_kind = $7,
-            preview_object_key = $8,
-            preview_mime_type = $9,
-            preview_file_size = $10,
-            preview_generated_at = $11,
-            preview_error = $12,
-            width = $13,
-            height = $14
-        WHERE id = $1 AND team_id = $2
-      `,
-      [
-        file.id,
-        teamId,
-        version.object_key,
-        version.file_name,
-        version.mime_type,
-        Number(version.file_size),
-        version.preview_kind,
-        version.preview_object_key,
-        version.preview_mime_type,
-        version.preview_file_size === undefined || version.preview_file_size === null ? null : Number(version.preview_file_size),
-        version.preview_generated_at,
-        version.preview_error,
-        version.width,
-        version.height,
+        versionId, teamId, file.id, file.node_id, nextVersion,
+        version.object_key, version.file_name, version.mime_type, version.file_size, version.preview_kind,
+        version.preview_object_key, version.preview_mime_type, version.preview_file_size, version.preview_generated_at,
+        version.preview_error, version.width, version.height, actor.id, now,
       ],
     );
     await client.query(
@@ -1910,32 +1799,24 @@ export async function restoreDriveFileVersion(
       [file.node_id, teamId, now, actor.id],
     );
     await recordDriveEvent(client, {
-      action: "file_version_restored",
+      action: source.action,
       actorUserId: actor.id,
       metadata: {
         fileId: file.id,
-        restoredFromVersionId: version.id,
-        restoredFromVersionNumber: Number(version.version_number),
         versionNumber: nextVersion,
+        ...(source.action === "file_version_restored"
+          ? { restoredFromVersionId: source.content.id, restoredFromVersionNumber: Number(source.content.version_number) }
+          : { fileName: version.file_name, fileSize: version.file_size, previewKind: version.preview_kind }),
       },
       nodeId: file.node_id,
       teamId,
       timestamp: now,
     });
-    await client.query("commit");
-    const [node, versions] = await Promise.all([
-      getDriveNodeById(file.node_id, teamId, actor.id),
-      listDriveFileVersions(file.id, teamId),
-    ]);
+    const node = await getDriveNodeById(file.node_id, teamId, actor.id, { client });
     if (!node) return { status: "notFound" };
+    const versions = await listDriveFileVersions(file.id, teamId, client);
     return ok({ node, versions });
-  } catch (error) {
-    await client.query("rollback").catch(() => undefined);
-    if (error instanceof Error && "code" in error && error.code === "23505") return { status: "conflict" };
-    throw error;
-  } finally {
-    client.release();
-  }
+  }, staged);
 }
 
 async function resolveDriveContext(teamId: string, contextType: DriveContextType, contextId: string) {
