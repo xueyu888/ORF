@@ -27,11 +27,16 @@ const weakValues = new Set([
 ]);
 
 async function main() {
+  for (const retiredFlag of ["--ory-port", "--storage-port", "--runtime-public"]) {
+    if (process.argv.includes(retiredFlag)) {
+      throw new Error(
+        `Flag ${retiredFlag} has been retired: public-gateway no longer exposes Ory (18443) or MinIO (19443); Ory and MinIO are loopback-only (127.0.0.1:4433 / 127.0.0.1:9000).`,
+      );
+    }
+  }
+
   const publicIp = await resolvePublicIp();
-  const externalOryPort = readArg("--ory-port") ?? "18443";
-  const externalStoragePort = readArg("--storage-port") ?? "19443";
   const externalDatabasePort = readArg("--database-port");
-  const runtimePublic = hasFlag("--runtime-public");
 
   if (net.isIP(publicIp) === 0) {
     throw new Error(`Invalid public IP: ${publicIp}`);
@@ -41,11 +46,9 @@ async function main() {
   const next = new Map(env.entries);
 
   set(next, "ORF_PUBLIC_IP", publicIp);
-  set(next, "ORY_PUBLIC_EXTERNAL_PORT", externalOryPort);
-  set(next, "OBJECT_STORAGE_EXTERNAL_PORT", externalStoragePort);
-  set(next, "ORY_PUBLIC_URL", runtimePublic ? `https://${publicIp}:${externalOryPort}` : "http://127.0.0.1:4433");
+  set(next, "ORY_PUBLIC_URL", "http://127.0.0.1:4433");
   set(next, "OBJECT_STORAGE_DRIVER", "s3");
-  set(next, "OBJECT_STORAGE_ENDPOINT", runtimePublic ? `https://${publicIp}:${externalStoragePort}` : "http://127.0.0.1:9000");
+  set(next, "OBJECT_STORAGE_ENDPOINT", "http://127.0.0.1:9000");
   set(next, "ORF_PUBLIC_CA_CERT", path.join(rootDir, "infra", "public-ip", "bootstrap-certs", "fullchain.pem"));
   set(next, "OBJECT_STORAGE_REGION", env.values.OBJECT_STORAGE_REGION ?? "us-east-1");
   set(next, "OBJECT_STORAGE_BUCKET", env.values.OBJECT_STORAGE_BUCKET ?? "orf-comment-attachments");
@@ -67,7 +70,7 @@ async function main() {
 
   writeEnvFile(envFile, env.lines, next);
   console.log(`Configured public IP endpoints in .env for ${publicIp}.`);
-  console.log(runtimePublic ? "Runtime endpoints were configured for a remote-member/public path." : "Runtime endpoints were configured for the server host local/LAN path.");
+  console.log("Runtime Ory and MinIO endpoints were configured for loopback-only local access (127.0.0.1:4433 / 127.0.0.1:9000).");
   console.log("Generated or preserved strong Ory and MinIO secrets; values were not printed.");
   if (databaseNames.length > 0) {
     console.log(`Updated database endpoint host/port for ${databaseNames.join(", ")}; credentials were not printed.`);
@@ -76,10 +79,6 @@ async function main() {
   } else {
     console.log("Database endpoint was not changed; pass --database-port <port> when preparing a remote-member .env.");
   }
-}
-
-function hasFlag(name) {
-  return process.argv.includes(name);
 }
 
 function readArg(name) {
