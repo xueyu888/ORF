@@ -29,8 +29,8 @@ import {
   updateChatDriveLink,
   uploadDriveFile,
   uploadDriveFileVersion,
-} from "../repositories/driveRepository";
-import type { ChatActor } from "../repositories/chatRepository";
+} from "../modules/drive";
+import type { ChatActor } from "../modules/chat";
 
 const channelIdParamsSchema = z.object({ channelId: z.string().min(1) });
 const nodeParamsSchema = z.object({ nodeId: z.string().min(1) });
