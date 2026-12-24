@@ -81,7 +81,7 @@ Bucket: orf-comment-attachments
 
 上传大小分两层：`ORF_INFRA_UPLOAD_MAX_BYTES` 是 Web / MinIO 网关和后端 multipart 的基础设施承载上限，默认 10GiB；`OBJECT_STORAGE_UPLOAD_MAX_BYTES` 只管头像、背景等小文件链路；聊天附件上限属于系统设置 `chat.attachmentMaxBytes`，反馈原始报告附件总上限属于 `feedback.attachmentMaxBytes`，两者默认均为 2GiB。反馈评论附件复用反馈上限并走流式上传。
 
-无域名公网 IP 部署见 [公网 IP 共享基础设施](./public-ip-infra.md)。日常公网入口只暴露 `8443`、`18443`、`19443` 和 `54321`；`80/443` 只在重试公网 CA 证书时临时开放。Ory Admin 和 MinIO Console 不映射公网。
+无域名公网 IP 部署见 [公网 IP 共享基础设施](./public-ip-infra.md)。`public-gateway` 日常公网入口只暴露 `8443`，不暴露 `18443`（Ory Public）和 `19443`（MinIO S3）；`80/443` 只在重试公网 CA 证书时临时开放。Ory 和 MinIO 仅绑定本机地址供后端访问。
 
 停止：
 

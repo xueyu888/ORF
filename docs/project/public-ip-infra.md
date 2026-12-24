@@ -9,11 +9,9 @@
 | 用途 | 公网端口 | 内部端口 | 说明 |
 | --- | ---: | ---: | --- |
 | ORF Web | `8443` | `8443` | ORF 前端稳定入口，使用 DuckDNS 域名证书，Nginx 直接服务 `dist` 构建产物，`/api` 同源转发到本机后端。 |
-| Ory Public | `18443` | `18443` | ORF 后端访问 Ory Public API。 |
-| MinIO S3 API | `19443` | `19443` | ORF 后端访问 S3-compatible API。 |
 | PostgreSQL | `54321` | `5432` | 远程开发机和成员环境直连共享 ORF 数据库；必须使用 TLS、最小权限账号和 PostgreSQL 自身的 `pg_hba.conf` 访问控制。 |
 
-基础设施上传承载上限由 `ORF_INFRA_UPLOAD_MAX_BYTES` 统一配置，默认 `10737418240`。`scripts/prepare-public-ip-infra.mjs` 会用它生成 ORF Web `/api` 入口和 MinIO S3 入口的 `client_max_body_size`，不能再为 Web 和 MinIO 分别手写不同上限。聊天附件业务上限属于系统设置 `chat.attachmentMaxBytes`，默认 2GiB，不能超过基础设施承载上限。
+基础设施上传承载上限由 `ORF_INFRA_UPLOAD_MAX_BYTES` 统一配置，默认 `10737418240`。`scripts/prepare-public-ip-infra.mjs` 会用它生成 ORF Web `/api` 入口的 `client_max_body_size`。聊天附件业务上限属于系统设置 `chat.attachmentMaxBytes`，默认 2GiB，不能超过基础设施承载上限。
 
 当前路由器公网 IP 是 `125.70.13.137`。远程成员机器的 `DATABASE_URL`、`ORY_PUBLIC_URL` 和 `OBJECT_STORAGE_ENDPOINT` 必须以这个地址为事实源；DuckDNS A 记录也应指向这个地址。
 
@@ -25,27 +23,26 @@
 
 | 端口 | 服务 | 原因 |
 | ---: | --- | --- |
+| `4433` / `18443` | Ory Public | 仅由本机 ORF 后端经 `127.0.0.1:4433` 访问，不经公网网关暴露。 |
 | `4434` | Ory Admin | 管理口，只允许本机访问。 |
-| `9000` | MinIO 原始 API | 必须经 HTTPS 反向代理。 |
+| `9000` / `19443` | MinIO 原始 API | 仅由本机 ORF 后端经 `127.0.0.1:9000` 访问，不经公网网关暴露。 |
 | `9001` | MinIO Console | 管理后台，不常驻公网。 |
 
 ## 2. 服务边界
 
-`docker-compose.ory.yml` 和 `docker-compose.minio.yml` 只把原始服务端口绑定到 `127.0.0.1`。公网入口统一由 `docker-compose.public.yml` 的 `public-gateway` 暴露：
+`docker-compose.ory.yml` 和 `docker-compose.minio.yml` 只把原始服务端口绑定到 `127.0.0.1`。公网网关 `docker-compose.public.yml` 的 `public-gateway` 只暴露 `8443`：
 
 ```text
-public-gateway:18443 -> kratos:4433
-public-gateway:19443 -> minio:9000
 public-gateway:8443 -> ORF dist in Nginx + /api backend on host
 router:54321 -> Windows PostgreSQL on 199.199.199.8:5432
 acme-http-gateway:80/443 -> ACME challenge only
 ```
 
-这样 Ory Admin 和 MinIO Console 不会因为路由器端口映射或局域网访问而意外暴露。PostgreSQL 允许远程成员直连，但只能暴露数据库服务端口，不能暴露 PostgreSQL 管理工具或 Windows 远程管理入口。
+这样 Ory Public、Ory Admin、MinIO API 和 MinIO Console 不会经由 `public-gateway` 暴露到公网。PostgreSQL 允许远程成员直连，但只能暴露数据库服务端口，不能暴露 PostgreSQL 管理工具或 Windows 远程管理入口。
 
 `docker-compose.public.yml` 还保留 `acme-http-gateway`。它只在运行证书脚本时临时发布 `80/443`，脚本结束后自动移除。
 
-公网组合中的每个容器使用 Docker `json-file` 日志，每份上限 50 MiB，最多保留 5 份（含当前文件）。改动轮转配置后需要重建对应容器。重建前先归档并校验需要保留的日志。网关对 API 和 MinIO 的代理响应禁用临时文件，避免大文件下载占用容器所在磁盘。
+公网组合中的每个容器使用 Docker `json-file` 日志，每份上限 50 MiB，最多保留 5 份（含当前文件）。改动轮转配置后需要重建对应容器。重建前先归档并校验需要保留的日志。网关对 API 的代理响应禁用临时文件，避免大文件下载占用容器所在磁盘。
 
 ## 3. 初始化
 
@@ -219,7 +216,7 @@ curl --cacert .orf/shared-infra/certs/orf-public-ca.crt https://199.199.199.8:19
 
 ## 6. 安全约束
 
-1. 日常发布 `8443`、`18443`、`19443` 和 `54321`。
+1. `public-gateway` 日常仅发布 `8443`，不监听 `18443`（Ory Public）和 `19443`（MinIO S3）。
 2. `80/443` 仅在手工重试公网 CA 证书时临时开放。
 3. PostgreSQL 必须保持 TLS、强密码、最小权限用户和 `pg_hba.conf` 限制；不得暴露超级用户账号。
 4. MinIO bucket 保持私有；浏览器不直接访问对象存储。

@@ -30,8 +30,6 @@ function main() {
   }
   const gatewayCertIps = collectGatewayCertIps(publicIp, env);
 
-  const oryPort = env.ORY_PUBLIC_EXTERNAL_PORT ?? "18443";
-  const storagePort = env.OBJECT_STORAGE_EXTERNAL_PORT ?? "19443";
   const webPort = env.ORF_WEB_EXTERNAL_PORT ?? "8443";
   const webDomain = normalizeWebDomain(env.ORF_DUCKDNS_DOMAIN ?? env.ORF_WEB_DOMAIN ?? process.env.ORF_DUCKDNS_DOMAIN ?? process.env.ORF_WEB_DOMAIN);
   const backendUpstream = env.ORF_BACKEND_UPSTREAM ?? process.env.ORF_BACKEND_UPSTREAM ?? "http://host.docker.internal:8787";
@@ -43,7 +41,7 @@ function main() {
 
   ensureBootstrapCertificate(publicIp, gatewayCertIps);
   writeSslSnippet();
-  writeNginxConfig({ backendUpstream, infraUploadMaxBytes, oryPort, publicIp, storagePort, webDomain, webPort });
+  writeNginxConfig({ backendUpstream, infraUploadMaxBytes, publicIp, webDomain, webPort });
 
   console.log(`Prepared public IP gateway config for ${publicIp}.`);
 }
@@ -217,7 +215,7 @@ function writeSslSnippet() {
   );
 }
 
-function writeNginxConfig({ backendUpstream, infraUploadMaxBytes, oryPort, publicIp, storagePort, webDomain, webPort }) {
+function writeNginxConfig({ backendUpstream, infraUploadMaxBytes, publicIp, webDomain, webPort }) {
   const cert = activeCertPaths(publicIp);
   const webCert = activeWebCertPaths(webDomain, publicIp);
   const webServerName = webDomain ?? "_";
@@ -314,47 +312,6 @@ function writeNginxConfig({ backendUpstream, infraUploadMaxBytes, oryPort, publi
       "  location / {",
       "    add_header Cache-Control \"no-store, must-revalidate\" always;",
       "    try_files $uri $uri/ /index.html;",
-      "  }",
-      "}",
-      "",
-      "server {",
-      `  listen ${oryPort} ssl;`,
-      "  server_name _;",
-      `  ssl_certificate ${cert.fullchain};`,
-      `  ssl_certificate_key ${cert.privateKey};`,
-      "  include /etc/nginx/snippets/orf-ssl.conf;",
-      "  client_max_body_size 1m;",
-      "",
-      "  location / {",
-      "    proxy_http_version 1.1;",
-      "    proxy_set_header Host $http_host;",
-      "    proxy_set_header X-Real-IP $remote_addr;",
-      "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
-      "    proxy_set_header X-Forwarded-Proto https;",
-      "    proxy_pass http://kratos:4433;",
-      "  }",
-      "}",
-      "",
-      "server {",
-      `  listen ${storagePort} ssl;`,
-      "  server_name _;",
-      `  ssl_certificate ${cert.fullchain};`,
-      `  ssl_certificate_key ${cert.privateKey};`,
-      "  include /etc/nginx/snippets/orf-ssl.conf;",
-      `  client_max_body_size ${uploadMaxBodySize};`,
-      "",
-      "  location / {",
-      "    proxy_http_version 1.1;",
-      "    proxy_request_buffering off;",
-      "    proxy_max_temp_file_size 0;",
-      "    proxy_set_header Host $http_host;",
-      "    proxy_set_header X-Real-IP $remote_addr;",
-      "    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
-      "    proxy_set_header X-Forwarded-Proto https;",
-      "    proxy_connect_timeout 300s;",
-      "    proxy_send_timeout 300s;",
-      "    proxy_read_timeout 300s;",
-      "    proxy_pass http://minio:9000;",
       "  }",
       "}",
       "",
