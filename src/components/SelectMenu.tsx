@@ -20,36 +20,87 @@ type PopoverPosition = {
   top: number;
 };
 
-export function SelectMenu<Value extends string>({
-  ariaLabel,
-  className,
-  disabled = false,
-  leadingIcon,
-  onChange,
-  onSearchQueryChange,
-  options,
-  placeholder = "请选择",
-  searchable = false,
-  searchPlaceholder = "搜索选项",
-  stopPropagation = false,
-  title,
-  value,
-  variant = "filter",
-}: {
+type SelectControlProps<Value extends string> = {
   ariaLabel: string;
   className?: string;
   disabled?: boolean;
   leadingIcon?: ReactNode;
-  onChange: (value: Value) => void;
-  onSearchQueryChange?: (query: string) => void;
   options: Array<SelectOption<Value>>;
-  placeholder?: string;
   searchable?: boolean;
   searchPlaceholder?: string;
   stopPropagation?: boolean;
   title?: string;
-  value: Value;
   variant?: "filter" | "chip";
+};
+
+export function SelectMenu<Value extends string>({
+  value, onChange, placeholder = "请选择", ...props
+}: SelectControlProps<Value> & {
+  value: Value;
+  onChange: (value: Value) => void;
+  onSearchQueryChange?: (query: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <SelectControl
+      {...props}
+      selectedLabel={props.options.find((option) => option.value === value)?.label ?? placeholder}
+      selectedValues={new Set([value])}
+      onSelect={(next) => { if (next !== value) onChange(next); }}
+    />
+  );
+}
+
+export function MultiSelectMenu<Value extends string>({
+  allValue, values, onChange, placeholder = "请选择", ...props
+}: SelectControlProps<Value> & {
+  allValue?: Value;
+  values: readonly Value[];
+  onChange: (values: Value[]) => void;
+  placeholder?: string;
+}) {
+  function toggle(value: Value) {
+    if (allValue && value === allValue) return onChange([]);
+    const next = new Set(values);
+    if (next.has(value)) next.delete(value);
+    else next.add(value);
+    if (allValue) next.delete(allValue);
+    onChange(Array.from(next));
+  }
+
+  return (
+    <SelectControl
+      {...props}
+      multiselect
+      selectedLabel={multiSelectLabel({ allValue, options: props.options, placeholder, values })}
+      selectedValues={new Set(values.length === 0 && allValue ? [allValue] : values)}
+      onSelect={toggle}
+    />
+  );
+}
+
+function SelectControl<Value extends string>({
+  ariaLabel,
+  className,
+  disabled = false,
+  leadingIcon,
+  multiselect = false,
+  onSelect,
+  onSearchQueryChange,
+  options,
+  searchable = false,
+  searchPlaceholder = "搜索选项",
+  selectedLabel,
+  selectedValues,
+  stopPropagation = false,
+  title,
+  variant = "filter",
+}: SelectControlProps<Value> & {
+  multiselect?: boolean;
+  onSelect: (value: Value) => void;
+  onSearchQueryChange?: (query: string) => void;
+  selectedLabel: string;
+  selectedValues: ReadonlySet<Value>;
 }) {
   const [open, setOpen] = useState(false);
   const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null);
@@ -58,10 +109,7 @@ export function SelectMenu<Value extends string>({
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const menuId = useId();
-  const selected = options.find((option) => option.value === value);
-  const selectedLabel = selected?.label ?? placeholder;
   const visibleOptions = searchable ? filterSelectOptions(options, searchQuery) : options;
-  const selectedValues = new Set<Value>([value]);
 
   const updateSearchQuery = useCallback((query: string) => {
     setSearchQuery(query);
@@ -138,7 +186,8 @@ export function SelectMenu<Value extends string>({
 
   useEffect(() => {
     if (!open || !searchable) return;
-    window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(frame);
   }, [open, searchable]);
 
   useLayoutEffect(() => {
@@ -149,26 +198,19 @@ export function SelectMenu<Value extends string>({
     }
   }, [open, searchable, searchQuery, selectedLabel, variant, visibleOptions.length]);
 
-  const selectOption = useCallback((option: SelectOption<Value>) => {
+  function selectOption(option: SelectOption<Value>) {
     if (option.disabled || disabled) return;
-    updateSearchQuery("");
-    setOpen(false);
-    if (option.value !== value) {
-      onChange(option.value);
+    if (!multiselect) {
+      updateSearchQuery("");
+      setOpen(false);
     }
-  }, [disabled, onChange, updateSearchQuery, value]);
-
-  const setPopoverElement = useCallback(
-    (node: HTMLDivElement | null) => {
-      popoverRef.current = node;
-    },
-    [],
-  );
+    onSelect(option.value);
+  }
 
   return (
     <div
       ref={rootRef}
-      className={clsx("orf-select-menu", `orf-select-menu-${variant}`, open && "orf-select-menu-open", disabled && "orf-select-menu-disabled", className)}
+      className={clsx("orf-select-menu", multiselect && "orf-select-menu-multi", `orf-select-menu-${variant}`, open && "orf-select-menu-open", disabled && "orf-select-menu-disabled", className)}
       data-no-row-edit={stopPropagation ? "true" : undefined}
       onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
       onDoubleClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
@@ -196,218 +238,18 @@ export function SelectMenu<Value extends string>({
       <SelectPopover
         ariaLabel={ariaLabel}
         menuId={menuId}
+        multiselect={multiselect}
         onSelect={selectOption}
         onSearchQueryChange={updateSearchQuery}
         open={open}
         options={options}
-        popoverRef={setPopoverElement}
+        popoverRef={popoverRef}
         position={popoverPosition}
         searchable={searchable}
         searchInputRef={searchInputRef}
         searchPlaceholder={searchPlaceholder}
         searchQuery={searchQuery}
         selectedValues={selectedValues}
-        visibleOptions={visibleOptions}
-        variant={variant}
-      />
-    </div>
-  );
-}
-
-export function MultiSelectMenu<Value extends string>({
-  allValue,
-  ariaLabel,
-  className,
-  disabled = false,
-  leadingIcon,
-  onChange,
-  options,
-  placeholder = "请选择",
-  searchable = false,
-  searchPlaceholder = "搜索选项",
-  stopPropagation = false,
-  title,
-  values,
-  variant = "filter",
-}: {
-  allValue?: Value;
-  ariaLabel: string;
-  className?: string;
-  disabled?: boolean;
-  leadingIcon?: ReactNode;
-  onChange: (values: Value[]) => void;
-  options: Array<SelectOption<Value>>;
-  placeholder?: string;
-  searchable?: boolean;
-  searchPlaceholder?: string;
-  stopPropagation?: boolean;
-  title?: string;
-  values: readonly Value[];
-  variant?: "filter" | "chip";
-}) {
-  const [open, setOpen] = useState(false);
-  const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null);
-  const [searchQuery, setSearchQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const menuId = useId();
-  const selectedValues = new Set(values);
-  const visibleOptions = searchable ? filterSelectOptions(options, searchQuery) : options;
-  const selectedLabel = multiSelectLabel({ allValue, options, placeholder, values });
-
-  const updateSearchQuery = useCallback((query: string) => {
-    setSearchQuery(query);
-  }, []);
-
-  const updatePopoverPosition = () => {
-    const trigger = rootRef.current;
-    if (!trigger || typeof window === "undefined") return;
-
-    const viewportPadding = 12;
-    const popoverGap = 7;
-    const triggerRect = trigger.getBoundingClientRect();
-    const fallbackWidth = searchable ? Math.max(triggerRect.width, 188) : variant === "filter" ? Math.max(triggerRect.width, 144) : 108;
-    const popoverWidth = popoverRef.current?.offsetWidth ?? fallbackWidth;
-    const searchHeight = searchable ? 46 : 0;
-    const fallbackHeight = Math.min(360, Math.max(132, options.length * 32 + 12 + searchHeight));
-    const popoverHeight = popoverRef.current?.offsetHeight ?? fallbackHeight;
-    const belowTop = triggerRect.bottom + popoverGap;
-    const belowSpace = window.innerHeight - belowTop - viewportPadding;
-    const aboveSpace = triggerRect.top - popoverGap - viewportPadding;
-    const placement = belowSpace < Math.min(popoverHeight, 180) && aboveSpace > belowSpace ? "top" : "bottom";
-    const maxHeight = Math.max(searchable ? 156 : 112, Math.min(searchable ? 360 : 320, placement === "top" ? aboveSpace : belowSpace));
-    const top = placement === "top"
-      ? Math.max(viewportPadding, triggerRect.top - popoverGap - Math.min(popoverHeight, maxHeight))
-      : Math.min(belowTop, window.innerHeight - viewportPadding - Math.min(popoverHeight, maxHeight));
-    const left = Math.min(
-      Math.max(viewportPadding, triggerRect.left),
-      Math.max(viewportPadding, window.innerWidth - viewportPadding - popoverWidth),
-    );
-
-    setPopoverPosition({
-      left,
-      maxHeight,
-      minWidth: fallbackWidth,
-      placement,
-      top,
-    });
-  };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
-        setOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    const syncPosition = () => updatePopoverPosition();
-
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("resize", syncPosition);
-    window.addEventListener("scroll", syncPosition, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("resize", syncPosition);
-      window.removeEventListener("scroll", syncPosition, true);
-    };
-  }, [open, options.length, searchable, variant]);
-
-  useEffect(() => {
-    if (!open && searchQuery) {
-      updateSearchQuery("");
-    }
-  }, [open, searchQuery, updateSearchQuery]);
-
-  useEffect(() => {
-    if (!open || !searchable) return;
-    window.requestAnimationFrame(() => searchInputRef.current?.focus());
-  }, [open, searchable]);
-
-  useLayoutEffect(() => {
-    if (open) {
-      updatePopoverPosition();
-    } else {
-      setPopoverPosition(null);
-    }
-  }, [open, searchable, searchQuery, selectedLabel, variant, visibleOptions.length]);
-
-  const selectOption = useCallback((option: SelectOption<Value>) => {
-    if (option.disabled || disabled) return;
-    if (allValue && option.value === allValue) {
-      onChange([]);
-      return;
-    }
-
-    const next = new Set(values);
-    if (next.has(option.value)) {
-      next.delete(option.value);
-    } else {
-      next.add(option.value);
-    }
-    if (allValue) next.delete(allValue);
-    onChange(Array.from(next));
-  }, [allValue, disabled, onChange, values]);
-
-  const setPopoverElement = useCallback(
-    (node: HTMLDivElement | null) => {
-      popoverRef.current = node;
-    },
-    [],
-  );
-
-  return (
-    <div
-      ref={rootRef}
-      className={clsx("orf-select-menu", "orf-select-menu-multi", `orf-select-menu-${variant}`, open && "orf-select-menu-open", disabled && "orf-select-menu-disabled", className)}
-      data-no-row-edit={stopPropagation ? "true" : undefined}
-      onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
-      onDoubleClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
-    >
-      <button
-        aria-controls={open ? menuId : undefined}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-label={ariaLabel}
-        className={clsx("orf-select-trigger", variant === "filter" && "orf-floating-control")}
-        disabled={disabled}
-        onClick={() => {
-          if (!open) {
-            updatePopoverPosition();
-          }
-          setOpen((current) => !current);
-        }}
-        title={title}
-        type="button"
-      >
-        {leadingIcon && <span className="orf-select-icon" aria-hidden="true">{leadingIcon}</span>}
-        <span className="orf-select-value">{selectedLabel}</span>
-        <ChevronDown className="orf-select-chevron" aria-hidden="true" />
-      </button>
-      <SelectPopover
-        ariaLabel={ariaLabel}
-        menuId={menuId}
-        multiselect
-        onSelect={selectOption}
-        onSearchQueryChange={updateSearchQuery}
-        open={open}
-        options={options}
-        popoverRef={setPopoverElement}
-        position={popoverPosition}
-        searchable={searchable}
-        searchInputRef={searchInputRef}
-        searchPlaceholder={searchPlaceholder}
-        searchQuery={searchQuery}
-        selectedValues={selectedValues.size > 0 ? selectedValues : allValue ? new Set<Value>([allValue]) : selectedValues}
         visibleOptions={visibleOptions}
         variant={variant}
       />
@@ -476,7 +318,7 @@ function SelectPopover<Value extends string>({
   onSearchQueryChange: (query: string) => void;
   open: boolean;
   options: Array<SelectOption<Value>>;
-  popoverRef: (node: HTMLDivElement | null) => void;
+  popoverRef: RefObject<HTMLDivElement | null>;
   position: PopoverPosition | null;
   searchable: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;

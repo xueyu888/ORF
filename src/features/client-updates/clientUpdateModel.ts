@@ -92,7 +92,20 @@ export function compareReleaseVersions(left: string, right: string) {
   if (leftVersion.prerelease === rightVersion.prerelease) return 0;
   if (!leftVersion.prerelease) return 1;
   if (!rightVersion.prerelease) return -1;
-  return leftVersion.prerelease.localeCompare(rightVersion.prerelease);
+  const leftParts = leftVersion.prerelease.split(".");
+  const rightParts = rightVersion.prerelease.split(".");
+  for (let i = 0; i < Math.min(leftParts.length, rightParts.length); i++) {
+    const a = leftParts[i];
+    const b = rightParts[i];
+    if (a === b) continue;
+    const numericA = /^\d+$/.test(a);
+    const numericB = /^\d+$/.test(b);
+    if (numericA !== numericB) return numericA ? -1 : 1;
+    if (!numericA) return a < b ? -1 : 1;
+    const diff = BigInt(a) - BigInt(b);
+    if (diff !== 0n) return diff < 0n ? -1 : 1;
+  }
+  return leftParts.length - rightParts.length;
 }
 
 export function normalizeReleaseVersion(value: string) {
