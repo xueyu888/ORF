@@ -1,3 +1,4 @@
+import { backgroundImageMimeType, isBackgroundImageFile, validateBackgroundImage, writeBackgroundImage } from "./backgroundImageFiles";
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
@@ -28,7 +29,6 @@ import {
   backgroundStorageScenePathSchema,
   backgroundSceneSchema,
   backgroundSceneConfigSchema,
-  isSupportedVisualBackgroundImage,
   listVisualBackgrounds,
   parseBackgroundId,
   type BackgroundSceneConfig,
@@ -40,9 +40,7 @@ import {
 } from "./communityBackgrounds";
 import { ensurePrivateSettingsStorage, privateUserSettingsDirectory } from "./settingsStorage";
 
-const imageExtensions = new Set([".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"]);
 const allowedLandingPaths = new Set(["/bounties", "/tasks", "/chat", "/feedback", "/reports"]);
-const maxUploadSize = 10 * 1024 * 1024;
 const maxPersonalBackgroundsPerUser = 20;
 let personalSettingsMutationQueue: Promise<void> = Promise.resolve();
 
@@ -217,90 +215,6 @@ async function updateUserPreferences<T>(userId: string, mutator: (preferences: U
   return mutation;
 }
 
-function mimeTypeFromFileName(fileName: string) {
-  const extension = path.extname(fileName).toLowerCase();
-  switch (extension) {
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".png":
-      return "image/png";
-    case ".webp":
-      return "image/webp";
-    case ".gif":
-      return "image/gif";
-    case ".avif":
-      return "image/avif";
-    default:
-      return "application/octet-stream";
-  }
-}
-
-function extensionFromMimeType(mimeType: string) {
-  switch (mimeType) {
-    case "image/jpeg":
-      return ".jpg";
-    case "image/png":
-      return ".png";
-    case "image/webp":
-      return ".webp";
-    case "image/gif":
-      return ".gif";
-    case "image/avif":
-      return ".avif";
-    default:
-      return "";
-  }
-}
-
-function sanitizeFileName(fileName: string, mimeType: string) {
-  const parsed = path.parse(fileName);
-  const fallbackExtension = extensionFromMimeType(mimeType);
-  const extension = imageExtensions.has(parsed.ext.toLowerCase()) ? parsed.ext.toLowerCase() : fallbackExtension;
-  const safeBase = parsed.name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^a-z0-9._-]/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 72);
-
-  return `${safeBase || "background"}${extension || ".png"}`;
-}
-
-function uploadFileNameCandidate(fileName: string, attempt: number) {
-  if (attempt === 0) {
-    return fileName;
-  }
-
-  const parsed = path.parse(fileName);
-  return `${parsed.name}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}${parsed.ext}`;
-}
-
-function isFileExistsError(error: unknown) {
-  return typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "EEXIST";
-}
-
-async function writeUniqueUploadFile(directory: string, fileName: string, buffer: Buffer) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const candidate = uploadFileNameCandidate(fileName, attempt);
-    const filePath = path.join(directory, candidate);
-
-    try {
-      await writeFile(filePath, buffer, { flag: "wx" });
-      return { fileName: candidate, filePath };
-    } catch (error) {
-      if (isFileExistsError(error)) {
-        continue;
-      }
-      throw error;
-    }
-  }
-
-  throw new Error("file already exists");
-}
-
 function parsePersonalBackgroundId(id: string) {
   let decodedId: string;
   try {
@@ -334,7 +248,7 @@ async function scanPersonalBackgrounds(userId: string, scene: CanonicalBackgroun
     images.push(
       ...(await Promise.all(
         entries
-          .filter((entry) => entry.isFile() && imageExtensions.has(path.extname(entry.name).toLowerCase()))
+          .filter((entry) => entry.isFile() && isBackgroundImageFile(entry.name))
           .sort((first, second) => first.name.localeCompare(second.name))
           .map(async (entry) => {
             const filePath = path.join(directory, entry.name);
@@ -346,7 +260,7 @@ async function scanPersonalBackgrounds(userId: string, scene: CanonicalBackgroun
               fileName: entry.name,
               url: personalBackgroundUrl(storageScene, entry.name),
               fileKey: id,
-              mimeType: mimeTypeFromFileName(entry.name),
+              mimeType: backgroundImageMimeType(entry.name),
               fileSize: fileStat.size,
               isDefault: false,
               createdAt: fileStat.birthtime.toISOString(),
@@ -523,19 +437,14 @@ export async function readPersonalBackgroundForCommunityCopy(userId: string, id:
     sourcePersonalBackgroundId,
     scene: parsed.scene,
     fileName: parsed.fileName,
-    mimeType: mimeTypeFromFileName(parsed.fileName),
+    mimeType: backgroundImageMimeType(parsed.fileName),
     buffer: await readFile(filePath),
   };
 }
 
 export async function saveUploadedPersonalBackground(input: { userId: string; scene: CanonicalBackgroundScene; fileName: string; mimeType: string; buffer: Buffer }) {
   const scene = backgroundSceneSchema.parse(input.scene);
-  if (!isSupportedVisualBackgroundImage(input.mimeType, input.buffer)) {
-    throw new Error("invalid file type");
-  }
-  if (input.buffer.length > maxUploadSize) {
-    throw new Error("file too large");
-  }
+  validateBackgroundImage(input);
 
   const existing = await scanPersonalBackgrounds(input.userId, scene);
   if (existing.length >= maxPersonalBackgroundsPerUser) {
@@ -543,8 +452,7 @@ export async function saveUploadedPersonalBackground(input: { userId: string; sc
   }
 
   const directory = personalBackgroundDir(input.userId, scene);
-  await mkdir(directory, { recursive: true });
-  const { fileName, filePath } = await writeUniqueUploadFile(directory, sanitizeFileName(input.fileName, input.mimeType), input.buffer);
+  const { fileName, filePath } = await writeBackgroundImage(directory, input);
   const fileStat = await stat(filePath);
   const id = personalBackgroundId(scene, fileName);
 
@@ -595,7 +503,7 @@ export async function getPersonalBackgroundFile(userId: string, sceneRaw: string
 
   return {
     stream: createReadStream(filePath),
-    mimeType: mimeTypeFromFileName(parsed.fileName),
+    mimeType: backgroundImageMimeType(parsed.fileName),
   };
 }
 
