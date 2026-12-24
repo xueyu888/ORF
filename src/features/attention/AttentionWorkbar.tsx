@@ -5,7 +5,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkbenchNavigation } from "../workbench-navigation";
-import { useOrf } from "../../state/OrfProvider";
+import { useAttentionRealtime, useUiFeedbackActions } from "../../state/contexts";
 import {
   AttentionDrawer,
   attentionLevelLabel,
@@ -17,7 +17,8 @@ import type { AttentionItem } from "./attentionTypes";
 const fallbackAttentionTargetPath = "/chat/system/personalNotifications";
 
 export function AttentionWorkbar({ collapsed }: { collapsed: boolean }) {
-  const { attentionState, markAllNotificationsRead, markNotificationRead, notify } = useOrf();
+  const { attentionState, markAllNotificationsRead, markNotificationRead } = useAttentionRealtime();
+  const { notify } = useUiFeedbackActions();
   const workbenchNavigation = useWorkbenchNavigation();
   const [open, setOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);

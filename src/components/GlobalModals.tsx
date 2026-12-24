@@ -7,11 +7,11 @@ import {
   isObjectiveAssignedChallenger,
   isObjectiveChallenger,
 } from "../domain/orfObjectiveParticipants";
-import { useOrf } from "../state/OrfProvider";
+import { useOrfDomainData, useUiFeedback, useUiFeedbackActions } from "../state/contexts";
 import { Button, Field, IconButton } from "./ui";
 
 function ModalFrame({ title, children, size = "md" }: { title: string; children: ReactNode; size?: "md" | "lg" }) {
-  const { closeModal } = useOrf();
+  const { closeModal } = useUiFeedbackActions();
   const drag = useDraggableFloating<HTMLDivElement>({ resetKey: title });
 
   useEffect(() => {
@@ -50,7 +50,7 @@ function ModalFrame({ title, children, size = "md" }: { title: string; children:
 }
 
 export function GlobalModals() {
-  const { modal } = useOrf();
+  const { modal } = useUiFeedback();
 
   if (modal.type === "newResult") return <NewResultModal objectiveId={modal.objectiveId} source={modal.source} />;
   if (modal.type === "recruitChallengers") return <AssignChallengersModal key={`${modal.objectiveId}:recruit`} mode="recruit" objectiveId={modal.objectiveId} />;
@@ -59,7 +59,8 @@ export function GlobalModals() {
 }
 
 function AssignChallengersModal({ mode, objectiveId }: { mode: "recruit" | "reinforce"; objectiveId?: string }) {
-  const { state, closeModal, recruitObjectiveChallengers, reinforceObjectiveChallengers } = useOrf();
+  const { closeModal } = useUiFeedbackActions();
+  const { state, recruitObjectiveChallengers, reinforceObjectiveChallengers } = useOrfDomainData();
   const objective = state.objectives.find((item) => item.id === objectiveId);
   const candidates = objective
     ? state.users.filter(
@@ -132,7 +133,8 @@ function hasBlankRequiredValues(values: string[]) {
 }
 
 function NewResultModal({ objectiveId, source = "managerDefined" }: { objectiveId?: string; source?: "managerDefined" | "memberProposed" }) {
-  const { state, createResult, closeModal, notify } = useOrf();
+  const { closeModal, notify } = useUiFeedbackActions();
+  const { state, createResult } = useOrfDomainData();
   const [selectedObjectiveId, setSelectedObjectiveId] = useState(objectiveId ?? state.objectives[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);

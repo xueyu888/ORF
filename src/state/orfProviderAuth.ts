@@ -31,10 +31,29 @@ function persistAuthenticatedUser(user: OrfUser, setState: Dispatch<SetStateActi
   });
 }
 
-async function fetchCurrentAuthSession() {
+export async function fetchCurrentAuthSession() {
   return apiJson<AuthSession>("/api/auth/session", {
     signal: AbortSignal.timeout(AUTH_SESSION_TIMEOUT_MS),
   });
+}
+
+export async function authenticateWithPasswordRequest(
+  path: "/api/auth/login" | "/api/auth/registration",
+  body: unknown,
+): Promise<AuthResult> {
+  try {
+    const session = await apiJson<AuthSession>(path, {
+      method: "POST",
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(AUTH_PASSWORD_TIMEOUT_MS),
+    });
+    if (!session.authenticated) {
+      return { ok: false, message: "认证服务没有返回登录会话" };
+    }
+    return { ok: true, user: session.user };
+  } catch (error) {
+    return { ok: false, message: authFailureMessage(error, path === "/api/auth/login" ? "login" : "registration") };
+  }
 }
 
 export function authFailureMessage(error: unknown, action: "login" | "registration") {

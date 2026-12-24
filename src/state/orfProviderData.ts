@@ -1,9 +1,9 @@
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
-import { apiJson, getCurrentUserAccess, type CurrentUserAccessData, type PermissionRulesResponse, type ReportsPageData, type TaskManagementData, type UsersResponse } from "./apiClient";
-import { normalizeState } from "./orfStateSnapshot";
+import { apiJson, type CurrentUserAccessData, type PermissionRulesResponse, type TaskManagementData, type UsersResponse } from "./apiClient";
+import { loadEmptyOrfStateSnapshot, normalizeState } from "./orfStateSnapshot";
 import { taskManagementPathForRole } from "./orfDataLoading";
 import { mergeUserDisplayProfiles, userDisplayProfilesFromUsers } from "../domain/userDisplayProfile";
-import { loadReportsPage, reportsPageSnapshot } from "./readModelQueries";
+import { invalidateReportsPage } from "./readModelQueries";
 import { getDesktopSystemIdleSnapshot, getDesktopWindowState, isDesktopShellAvailable } from "../features/desktop/desktopShellRuntime";
 import { readBrowserDocumentAttentionSnapshot } from "../features/interaction/appAttentionState";
 import { getRealtimeClientId } from "../features/realtime/realtimeClientId";
@@ -50,10 +50,7 @@ interface OrfDataStateOptions {
   currentUserRole: UserRole | null;
   isApproved: boolean;
   isAuthenticated: boolean;
-  loadReportsData: boolean;
-  refreshNotifications: () => Promise<void>;
-  resetNotificationState: () => void;
-  setReportsData: Dispatch<SetStateAction<ReportsPageData | null>>;
+  onSyncCurrentUser?: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
   setState: Dispatch<SetStateAction<OrfState>>;
 }
 
@@ -132,10 +129,7 @@ export function useOrfDataState({
   currentUserRole,
   isApproved,
   isAuthenticated,
-  loadReportsData,
-  refreshNotifications,
-  resetNotificationState,
-  setReportsData,
+  onSyncCurrentUser,
   setState,
 }: OrfDataStateOptions) {
   const [dataReady, setDataReady] = useState(false);
@@ -146,38 +140,22 @@ export function useOrfDataState({
 
   useEffect(() => {
     if (loadedIdentityRef.current === authUserId) return;
+    const previousIdentity = loadedIdentityRef.current;
     loadedReadModelsRef.current.clear();
     loadedIdentityRef.current = authUserId;
-    setReportsData(null);
+    if (previousIdentity !== null) {
+      setState(loadEmptyOrfStateSnapshot());
+    }
     setDataReady(false);
-  }, [authUserId, setReportsData]);
+  }, [authUserId, setState]);
 
   const applyTaskManagementData = useCallback(
     (data: TaskManagementData) => {
       setState((current) => mergeTaskManagementData(current, data));
-      setReportsData(null);
-    },
-    [setReportsData, setState],
-  );
-
-  const applyReportsPageData = useCallback(
-    (data: ReportsPageData) => {
-      setReportsData(data);
-    },
-    [setReportsData],
-  );
-
-  const applyCurrentUserAccess = useCallback(
-    (data: CurrentUserAccessData) => {
-      setState((current) => mergeCurrentUserAccess(current, data));
+      invalidateReportsPage();
     },
     [setState],
   );
-
-  const refreshCurrentUserAccess = useCallback(async () => {
-    const data = await getCurrentUserAccess();
-    applyCurrentUserAccess(data);
-  }, [applyCurrentUserAccess]);
 
   const refreshTaskManagementData = useCallback(async () => {
     const data = await apiJson<TaskManagementData>(taskManagementPathForRole(currentUserRole));
@@ -186,29 +164,17 @@ export function useOrfDataState({
     setDataReady(true);
   }, [applyTaskManagementData, currentUserRole]);
 
-  const refreshReportsData = useCallback(async () => {
-    const data = await loadReportsPage({ force: true });
-    applyReportsPageData(data);
-    loadedReadModelsRef.current.add("reports");
-  }, [applyReportsPageData]);
-
-  const applyPermissionRules = useCallback(
-    (data: PermissionRulesResponse) => {
-      setState((current) => mergePermissionRules(current, data));
-    },
-    [setState],
-  );
-
-  const refreshPermissionRules = useCallback(async () => {
-    const data = await apiJson<PermissionRulesResponse>("/api/permissions");
-    applyPermissionRules(data);
-  }, [applyPermissionRules]);
-
   const applyUsers = useCallback(
     (data: UsersResponse) => {
       setState((current) => mergeUsers(current, data));
+      if (authUserId && onSyncCurrentUser) {
+        const updatedCurrentUser = data.users.find((user) => user.id === authUserId);
+        if (updatedCurrentUser) {
+          onSyncCurrentUser(updatedCurrentUser, { ignorePresenceOnly: true });
+        }
+      }
     },
-    [setState],
+    [authUserId, onSyncCurrentUser, setState],
   );
 
   const usersRequestVersion = useRef(0);
@@ -235,39 +201,10 @@ export function useOrfDataState({
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) {
       loadedReadModelsRef.current.clear();
-      resetNotificationState();
-      setReportsData(null);
       setDataReady(false);
       return;
     }
 
-    let cancelled = false;
-    setDataReady(false);
-    void getCurrentUserAccess()
-      .then((data) => {
-        if (!cancelled) {
-          applyCurrentUserAccess(data);
-        }
-      })
-      .catch(() => undefined);
-    void refreshNotifications().catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    applyCurrentUserAccess,
-    authReady,
-    authUserId,
-    isAuthenticated,
-    isApproved,
-    refreshNotifications,
-    resetNotificationState,
-    setReportsData,
-  ]);
-
-  useEffect(() => {
-    if (!authReady || !isAuthenticated || !isApproved) return;
     const readModelKey = `task-management:${currentUserRole ?? "unknown"}`;
     if (loadedReadModelsRef.current.has(readModelKey)) {
       setDataReady(true);
@@ -292,32 +229,11 @@ export function useOrfDataState({
   }, [
     applyTaskManagementData,
     authReady,
+    authUserId,
     currentUserRole,
     isApproved,
     isAuthenticated,
   ]);
-
-  useEffect(() => {
-    if (!authReady || !isAuthenticated || !isApproved || !loadReportsData) return;
-    if (loadedReadModelsRef.current.has("reports")) return;
-    const cached = reportsPageSnapshot();
-    if (cached) {
-      applyReportsPageData(cached);
-      loadedReadModelsRef.current.add("reports");
-    }
-    let cancelled = false;
-    void loadReportsPage()
-      .then((data) => {
-        if (!cancelled) {
-          applyReportsPageData(data);
-          loadedReadModelsRef.current.add("reports");
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [applyReportsPageData, authReady, isApproved, isAuthenticated, loadReportsData]);
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) {
@@ -391,9 +307,6 @@ export function useOrfDataState({
     applyCommentThread,
     applyRemovedCommentThread,
     dataReady,
-    refreshCurrentUserAccess,
-    refreshPermissionRules,
-    refreshReportsData,
     refreshTaskManagementData,
     refreshUsers,
   };

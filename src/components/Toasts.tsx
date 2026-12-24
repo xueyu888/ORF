@@ -1,8 +1,8 @@
 import { X } from "lucide-react";
-import { useOrf } from "../state/OrfProvider";
+import { useUiFeedback } from "../state/contexts";
 
 export function Toasts() {
-  const { toasts, removeToast } = useOrf();
+  const { toasts, dismissToast } = useUiFeedback();
 
   return (
     <div className="orf-toast-stack" role="status" aria-live="polite">
@@ -13,7 +13,7 @@ export function Toasts() {
           <button
             type="button"
             aria-label="关闭提示"
-            onClick={() => removeToast(toast.id)}
+            onClick={() => dismissToast(toast.id)}
             className="orf-text-muted orf-hover-text orf-toast-card-close"
           >
             <X className="h-4 w-4" />

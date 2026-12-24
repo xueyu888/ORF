@@ -1,0 +1,330 @@
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { clearChatFeedSessionCache } from "../../features/chat/chatFeedSessionCache";
+import { revokeOrfPushNotifications } from "../../features/push/orfPushRegistration";
+import { clearWorkbenchNavigationMemory } from "../../features/workbench-navigation";
+import type { OrfState, OrfUser } from "../../types/orf";
+import { clearUserScopedStorage } from "../../utils/clientStorage";
+import { subscribePersonalPreferencesChanged } from "../../utils/personalPreferences";
+import { clearPreparedVisualBackgrounds } from "../../utils/visualBackgrounds";
+import {
+  API_AUTHENTICATION_EXPIRED_EVENT,
+  apiJson,
+  apiRequest,
+  getCurrentUserAccess,
+  getUserPreferences,
+  type PermissionRulesResponse,
+} from "../apiClient";
+import {
+  type ApiAuthenticationExpiryConfirmation,
+  type AuthResult,
+  authenticateWithPasswordRequest,
+  authFailureMessage,
+  fetchCurrentAuthSession,
+} from "../orfProviderAuth";
+import { clearReadModelCache } from "../readModelCache";
+import { useSetToastEnabled, useUiFeedbackActions } from "./UiFeedbackContext";
+
+export interface AuthSessionContextValue {
+  authUserId: string | null;
+  currentUser: OrfUser | null;
+  permissionRules: OrfState["permissionRules"];
+  authConnectionError: string | null;
+  authReady: boolean;
+  isAuthenticated: boolean;
+  isApproved: boolean;
+  isAdmin: boolean;
+  login: (email: string, password: string) => Promise<AuthResult>;
+  loginWithPassword: (email: string, password: string) => Promise<AuthResult>;
+  registerWithPassword: (input: { name: string; email: string; password: string }) => Promise<AuthResult>;
+  logout: () => void;
+  refreshSession: () => Promise<void>;
+  refreshCurrentUserAccess: () => Promise<void>;
+  refreshPermissionRules: () => Promise<void>;
+}
+
+export interface AuthSessionSyncValue {
+  syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
+  syncPermissionRules: (rules: OrfState["permissionRules"]) => void;
+  clearSessionIfUserMatches: (userId: string) => void;
+}
+
+const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
+const AuthSessionSyncContext = createContext<AuthSessionSyncValue | null>(null);
+
+function sameSessionUserProfile(left: OrfUser | null, right: OrfUser) {
+  if (!left) return false;
+  return left.id === right.id
+    && left.name === right.name
+    && left.email === right.email
+    && left.role === right.role
+    && left.status === right.status
+    && (left.avatarUrl ?? null) === (right.avatarUrl ?? null);
+}
+
+export function AuthSessionProvider({ children }: { children: ReactNode }) {
+  const { notify } = useUiFeedbackActions();
+  const setToastEnabled = useSetToastEnabled();
+  const [currentUser, setCurrentUser] = useState<OrfUser | null>(null);
+  const [permissionRules, setPermissionRules] = useState<OrfState["permissionRules"]>([]);
+  const [authReady, setAuthReady] = useState(false);
+  const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
+  const authenticationExpiryConfirmationRef = useRef<Promise<void> | null>(null);
+  const currentUserRef = useRef<OrfUser | null>(null);
+  currentUserRef.current = currentUser;
+
+  const authUserId = currentUser?.id ?? null;
+  const isAuthenticated = currentUser !== null;
+  const isApproved = currentUser?.status === "active";
+  const isAdmin = currentUser?.role === "admin";
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const session = await fetchCurrentAuthSession();
+      setAuthConnectionError(null);
+      if (!session.authenticated) {
+        setCurrentUser(null);
+        setPermissionRules([]);
+        return;
+      }
+      setCurrentUser(session.user);
+    } catch (error) {
+      setAuthConnectionError(authFailureMessage(error, "login"));
+      setCurrentUser(null);
+      setPermissionRules([]);
+    } finally {
+      setAuthReady(true);
+    }
+  }, []);
+
+  const confirmApiAuthenticationExpired = useCallback(async (): Promise<ApiAuthenticationExpiryConfirmation> => {
+    try {
+      const session = await fetchCurrentAuthSession();
+      setAuthConnectionError(null);
+      if (!session.authenticated) {
+        setCurrentUser(null);
+        setPermissionRules([]);
+        return "expired";
+      }
+      setCurrentUser(session.user);
+      return "authenticated";
+    } catch (error) {
+      setAuthConnectionError(authFailureMessage(error, "login"));
+      return "unavailable";
+    }
+  }, []);
+
+  const authenticate = useCallback(
+    async (path: "/api/auth/login" | "/api/auth/registration", body: unknown): Promise<AuthResult> => {
+      const result = await authenticateWithPasswordRequest(path, body);
+      if (result.ok) {
+        setCurrentUser(result.user);
+        setAuthConnectionError(null);
+      }
+      return result;
+    },
+    [],
+  );
+
+  const loginWithPassword = useCallback(
+    (email: string, password: string) => authenticate("/api/auth/login", { email, password }),
+    [authenticate],
+  );
+
+  const registerWithPassword = useCallback(
+    (input: { name: string; email: string; password: string }) => authenticate("/api/auth/registration", input),
+    [authenticate],
+  );
+
+  const refreshCurrentUserAccess = useCallback(async () => {
+    const data = await getCurrentUserAccess();
+    setCurrentUser(data.user);
+    setPermissionRules(data.permissionRules);
+  }, []);
+
+  const refreshPermissionRules = useCallback(async () => {
+    const data = await apiJson<PermissionRulesResponse>("/api/permissions");
+    setPermissionRules(data.permissionRules);
+  }, []);
+
+  const logout = useCallback(() => {
+    setCurrentUser(null);
+    setPermissionRules([]);
+    clearReadModelCache();
+    clearChatFeedSessionCache();
+    clearPreparedVisualBackgrounds();
+    clearUserScopedStorage();
+    clearWorkbenchNavigationMemory();
+    void Promise.resolve(revokeOrfPushNotifications())
+      .catch(() => undefined)
+      .finally(() => apiRequest("/api/auth/logout", { method: "POST" }))
+      .finally(() => {
+        window.location.assign("/auth");
+      });
+  }, []);
+
+  const syncCurrentUser = useCallback((user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => {
+    setCurrentUser((current) => {
+      if (!current || current.id !== user.id) return current;
+      if (options?.ignorePresenceOnly && sameSessionUserProfile(current, user)) {
+        return current;
+      }
+      return user;
+    });
+  }, []);
+
+  const syncPermissionRules = useCallback((rules: OrfState["permissionRules"]) => {
+    setPermissionRules(rules);
+  }, []);
+
+  const clearSessionIfUserMatches = useCallback((userId: string) => {
+    if (currentUserRef.current?.id === userId) {
+      setCurrentUser(null);
+      setPermissionRules([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (!authReady || !isAuthenticated || !isApproved) {
+      if (!isAuthenticated) {
+        setPermissionRules([]);
+      }
+      return undefined;
+    }
+
+    let cancelled = false;
+    void getCurrentUserAccess()
+      .then((data) => {
+        if (!cancelled) {
+          setCurrentUser(data.user);
+          setPermissionRules(data.permissionRules);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUserId, isApproved, isAuthenticated]);
+
+  useEffect(() => {
+    if (!authReady || !isAuthenticated || !isApproved || !authUserId) {
+      setToastEnabled(true);
+      return undefined;
+    }
+
+    let cancelled = false;
+    const refreshPersonalPreferences = () => {
+      void getUserPreferences({ userId: authUserId })
+        .then((preferences) => {
+          if (!cancelled) {
+            setToastEnabled(preferences.notificationDisplay.toastEnabled);
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    refreshPersonalPreferences();
+    const unsubscribe = subscribePersonalPreferencesChanged(refreshPersonalPreferences);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [authReady, authUserId, isApproved, isAuthenticated, setToastEnabled]);
+
+  useEffect(() => {
+    const handleAuthenticationExpired = () => {
+      if (authenticationExpiryConfirmationRef.current) {
+        return;
+      }
+
+      authenticationExpiryConfirmationRef.current = confirmApiAuthenticationExpired()
+        .then((result) => {
+          if (result === "expired") {
+            notify("登录已失效，请重新登录。");
+          } else if (result === "unavailable") {
+            notify("登录状态暂时无法确认，请稍后重试。");
+          }
+        })
+        .finally(() => {
+          authenticationExpiryConfirmationRef.current = null;
+        });
+    };
+
+    window.addEventListener(API_AUTHENTICATION_EXPIRED_EVENT, handleAuthenticationExpired);
+    return () => window.removeEventListener(API_AUTHENTICATION_EXPIRED_EVENT, handleAuthenticationExpired);
+  }, [confirmApiAuthenticationExpired, notify]);
+
+  const syncValue = useMemo<AuthSessionSyncValue>(
+    () => ({
+      clearSessionIfUserMatches,
+      syncCurrentUser,
+      syncPermissionRules,
+    }),
+    [clearSessionIfUserMatches, syncCurrentUser, syncPermissionRules],
+  );
+
+  const value = useMemo<AuthSessionContextValue>(
+    () => ({
+      authConnectionError,
+      authReady,
+      authUserId,
+      currentUser,
+      isAdmin,
+      isApproved,
+      isAuthenticated,
+      login: loginWithPassword,
+      loginWithPassword,
+      logout,
+      permissionRules,
+      refreshCurrentUserAccess,
+      refreshPermissionRules,
+      refreshSession,
+      registerWithPassword,
+    }),
+    [
+      authConnectionError,
+      authReady,
+      authUserId,
+      currentUser,
+      isAdmin,
+      isApproved,
+      isAuthenticated,
+      loginWithPassword,
+      logout,
+      permissionRules,
+      refreshCurrentUserAccess,
+      refreshPermissionRules,
+      refreshSession,
+      registerWithPassword,
+    ],
+  );
+
+  return (
+    <AuthSessionSyncContext.Provider value={syncValue}>
+      <AuthSessionContext.Provider value={value}>
+        {children}
+      </AuthSessionContext.Provider>
+    </AuthSessionSyncContext.Provider>
+  );
+}
+
+export function useAuthSession(): AuthSessionContextValue {
+  const context = useContext(AuthSessionContext);
+  if (!context) {
+    throw new Error("useAuthSession must be used inside AuthSessionProvider");
+  }
+  return context;
+}
+
+export function useAuthSessionSync(): AuthSessionSyncValue {
+  const context = useContext(AuthSessionSyncContext);
+  if (!context) {
+    throw new Error("useAuthSessionSync must be used inside AuthSessionProvider");
+  }
+  return context;
+}

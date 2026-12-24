@@ -8,7 +8,7 @@ import { canShowFrontend, canShowFrontendPath, type FrontendVisibilityKey } from
 import { systemManagementPages } from "./config/navigation";
 import { registeredWebModuleRoutes } from "./config/webModuleRegistry";
 import { readLastWorkbenchLocationHref } from "./features/workbench-navigation";
-import { useOrf } from "./state/OrfProvider";
+import { useAuthSession } from "./state/contexts";
 import {
   AuthPage,
   BountyHallPage,
@@ -97,7 +97,7 @@ export function App() {
 }
 
 function AuthRoute() {
-  const { authConnectionError, authReady, currentUser, isAuthenticated, isApproved } = useOrf();
+  const { authConnectionError, authReady, currentUser, isAuthenticated, isApproved } = useAuthSession();
   if (authReady && !isAuthenticated && authConnectionError) {
     return <BackendUnavailableScreen detail={authConnectionError} />;
   }
@@ -106,7 +106,7 @@ function AuthRoute() {
 }
 
 function RequireAuth() {
-  const { authConnectionError, authReady, currentUser, isAuthenticated, isApproved, logout } = useOrf();
+  const { authConnectionError, authReady, currentUser, isAuthenticated, isApproved, logout } = useAuthSession();
   if (!authReady) {
     return <AuthLoadingScreen />;
   }
@@ -208,12 +208,12 @@ function approvalStateCopy(status: string) {
 }
 
 function RequireFrontendVisibility({ children, visibilityKey }: { children: ReactNode; visibilityKey: FrontendVisibilityKey }) {
-  const { currentUser } = useOrf();
+  const { currentUser } = useAuthSession();
   return canShowFrontend(currentUser, visibilityKey) ? children : <Navigate to="/bounties" replace />;
 }
 
 function SystemManagementIndexRedirect() {
-  const { currentUser } = useOrf();
+  const { currentUser } = useAuthSession();
   const target = systemManagementPages.find((item) => canShowFrontendPath(currentUser, item.path))?.path ?? "/bounties";
   return <Navigate to={target} replace />;
 }

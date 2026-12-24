@@ -1,7 +1,6 @@
 import { type Dispatch, type SetStateAction, useMemo } from "react";
 import {
   apiJson,
-  apiRequest,
   deleteCurrentUserAvatarRequest,
   type PermissionRulesResponse,
   uploadCurrentUserAvatarRequest,
@@ -10,20 +9,17 @@ import {
 import { mergePermissionRules, mergeUsers } from "./orfProviderData";
 import { avatarMutationFailureMessage, userMutationFailureMessage } from "./orfProviderMutationMessages";
 import { mergeUserDisplayProfiles } from "../domain/userDisplayProfile";
-import type { AuthResult } from "./orfProviderAuth";
 import type { OrfState, OrfUser, UserRole } from "../types/orf";
 
-type AuthenticateWithPassword = (path: "/api/auth/login" | "/api/auth/registration", body: unknown) => Promise<AuthResult>;
-
 interface UserActionOptions {
-  authenticateWithPassword: AuthenticateWithPassword;
   authUserId: string | null;
-  beforeLogout?: () => Promise<void>;
+  clearSessionIfUserMatches: (userId: string) => void;
   notify: (message: string) => void;
   refreshPermissionRules: () => Promise<void>;
   refreshUsers: () => Promise<void>;
-  setAuthUserId: Dispatch<SetStateAction<string | null>>;
   setState: Dispatch<SetStateAction<OrfState>>;
+  syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
+  syncPermissionRules: (rules: OrfState["permissionRules"]) => void;
 }
 
 function mergeUser(state: OrfState, user: OrfUser): OrfState {
@@ -37,14 +33,14 @@ function mergeUser(state: OrfState, user: OrfUser): OrfState {
 }
 
 export function useOrfProviderUserActions({
-  authenticateWithPassword,
   authUserId,
-  beforeLogout,
+  clearSessionIfUserMatches,
   notify,
   refreshPermissionRules,
   refreshUsers,
-  setAuthUserId,
   setState,
+  syncCurrentUser,
+  syncPermissionRules,
 }: UserActionOptions) {
   return useMemo(
     () => ({
@@ -63,12 +59,11 @@ export function useOrfProviderUserActions({
           return false;
         }
       },
-      loginWithPassword: (email: string, password: string) => authenticateWithPassword("/api/auth/login", { email, password }),
-      registerWithPassword: (input: { name: string; email: string; password: string }) => authenticateWithPassword("/api/auth/registration", input),
       uploadCurrentUserAvatar: async (file: File) => {
         try {
           const data = await uploadCurrentUserAvatarRequest(file);
           setState((current) => mergeUser(current, data.user));
+          syncCurrentUser(data.user);
           notify("头像已更新");
           return true;
         } catch (error) {
@@ -80,21 +75,13 @@ export function useOrfProviderUserActions({
         try {
           const data = await deleteCurrentUserAvatarRequest();
           setState((current) => mergeUser(current, data.user));
+          syncCurrentUser(data.user);
           notify("头像已删除");
           return true;
         } catch (error) {
           notify(avatarMutationFailureMessage(error, "头像删除失败"));
           return false;
         }
-      },
-      logout: () => {
-        setAuthUserId(null);
-        void Promise.resolve(beforeLogout?.())
-          .catch(() => undefined)
-          .finally(() => apiRequest("/api/auth/logout", { method: "POST" }))
-          .finally(() => {
-            window.location.assign("/auth");
-          });
       },
       updateUser: async (userId: string, input: { name: string; email: string; role: UserRole }) => {
         try {
@@ -103,6 +90,10 @@ export function useOrfProviderUserActions({
             body: JSON.stringify(input),
           });
           setState((current) => mergeUsers(current, data));
+          if (authUserId === userId) {
+            const updatedCurrentUser = data.users.find((user) => user.id === userId);
+            if (updatedCurrentUser) syncCurrentUser(updatedCurrentUser);
+          }
           notify("用户已更新");
           return true;
         } catch (error) {
@@ -131,9 +122,7 @@ export function useOrfProviderUserActions({
           const data = await apiJson<UsersResponse>(`/api/users/${encodeURIComponent(userId)}`, { method: "DELETE" });
           setState((current) => mergeUsers(current, data));
           notify("用户已删除");
-          if (authUserId === userId) {
-            setAuthUserId(null);
-          }
+          clearSessionIfUserMatches(userId);
           return true;
         } catch (error) {
           notify(userMutationFailureMessage(error, "用户删除失败"));
@@ -196,6 +185,7 @@ export function useOrfProviderUserActions({
             body: JSON.stringify({ permissionRules: rules }),
           });
           setState((current) => mergePermissionRules(current, data));
+          syncPermissionRules(data.permissionRules);
           notify("角色权限已保存");
           return true;
         } catch {
@@ -205,6 +195,15 @@ export function useOrfProviderUserActions({
         }
       },
     }),
-    [authUserId, authenticateWithPassword, beforeLogout, notify, refreshPermissionRules, refreshUsers, setAuthUserId, setState],
+    [
+      authUserId,
+      clearSessionIfUserMatches,
+      notify,
+      refreshPermissionRules,
+      refreshUsers,
+      setState,
+      syncCurrentUser,
+      syncPermissionRules,
+    ],
   );
 }

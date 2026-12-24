@@ -13,7 +13,7 @@ import { VisualMaterialLayer } from "../features/appearance/material/VisualMater
 import type { AdaptiveMaterial } from "../features/appearance/material/materialTokens";
 import { AttentionWorkbar } from "../features/attention/AttentionWorkbar";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { useOrf } from "../state/OrfProvider";
+import { useAttentionRealtime, useAuthSession } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Avatar } from "./ui";
@@ -43,7 +43,8 @@ export function Sidebar({
   onCollapsedChange: (collapsed: boolean) => void;
   onOpenClientUpdateCenter: () => void;
 }) {
-  const { chatUnreadSummary, currentUser, logout } = useOrf();
+  const { currentUser, logout } = useAuthSession();
+  const { chatUnreadSummary } = useAttentionRealtime();
   const visibleGroups = sidebarGroups
     .map((group) => ({ ...group, items: group.items.filter((item) => canShowFrontendPath(currentUser, item.path)) }))
     .filter((group) => group.items.length > 0);

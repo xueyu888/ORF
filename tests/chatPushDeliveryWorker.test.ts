@@ -226,7 +226,7 @@ test("active chat push modules contain no realtime outbox path", () => {
   const channelRealtime = readFileSync(new URL("../server/chat/chatChannelRealtime.ts", import.meta.url), "utf8");
   const realtimeTypes = readFileSync(new URL("../src/types/realtime.ts", import.meta.url), "utf8");
   const chatPage = readFileSync(new URL("../src/pages/ChatPage.tsx", import.meta.url), "utf8");
-  const provider = readFileSync(new URL("../src/state/OrfProvider.tsx", import.meta.url), "utf8");
+  const provider = readFileSync(new URL("../src/state/contexts/AttentionRealtimeContext.tsx", import.meta.url), "utf8");
   assert.match(outbox, /INSERT INTO chat_push_deliveries/);
   assert.doesNotMatch(`${outbox}\n${worker}`, /transport|chat_message_deliveries|realtime/i);
   assert.doesNotMatch(`${app}\n${repository}`, /chatMessageDelivery|publishPersonalizedMessageRealtimeEvent/);

@@ -11,7 +11,7 @@ import {
 import { useMemo, useState } from "react";
 import { Button } from "../../components/ui";
 import { EmptyState, Sheet, type SheetSide } from "../../components/primitives";
-import { useOrf } from "../../state/OrfProvider";
+import { useAttentionRealtime, useUiFeedbackActions } from "../../state/contexts";
 import { useWorkbenchNavigation } from "../workbench-navigation";
 import type { AttentionItem, AttentionLevel } from "./attentionTypes";
 
@@ -64,7 +64,8 @@ export function AttentionDrawer({
   open: boolean;
   side?: SheetSide;
 }) {
-  const { attentionState, markAllNotificationsRead, markNotificationRead, notify } = useOrf();
+  const { attentionState, markAllNotificationsRead, markNotificationRead } = useAttentionRealtime();
+  const { notify } = useUiFeedbackActions();
   const workbenchNavigation = useWorkbenchNavigation();
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [openingItemId, setOpeningItemId] = useState<string | null>(null);

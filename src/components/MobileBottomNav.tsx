@@ -16,7 +16,7 @@ import { navItems } from "../config/navigation";
 import type { AppearanceMode } from "../features/appearance/appearanceMode";
 import { useWorkbenchNavigation } from "../features/workbench-navigation";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { useOrf } from "../state/OrfProvider";
+import { useAttentionRealtime, useAuthSession } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { Sheet } from "./primitives";
 import { Avatar } from "./ui";
@@ -52,7 +52,8 @@ export function MobileBottomNav({
 }) {
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
-  const { attentionState, chatUnreadSummary, currentUser, logout } = useOrf();
+  const { currentUser, logout } = useAuthSession();
+  const { attentionState, chatUnreadSummary } = useAttentionRealtime();
   const [moreOpen, setMoreOpen] = useState(false);
   const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
 

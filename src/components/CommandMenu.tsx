@@ -14,7 +14,7 @@ import {
   visibleObjectiveIdsForUser,
 } from "../features/challenge/model/objectiveVisibility";
 import { useDraggableFloating } from "../hooks/useDraggableFloating";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession, useOrfDomainData } from "../state/contexts";
 import { commandTypeLabel } from "../utils/labels";
 
 type CommandMenuItem =
@@ -24,7 +24,8 @@ type CommandMenuItem =
 
 export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
   const workbenchNavigation = useWorkbenchNavigation();
-  const { currentUser, state } = useOrf();
+  const { currentUser, permissionRules } = useAuthSession();
+  const { state } = useOrfDomainData();
   const [query, setQuery] = useState("");
   const [webModuleCommandItems, setWebModuleCommandItems] = useState<RegisteredWebModuleCommandItem[]>([]);
   const drag = useDraggableFloating<HTMLDivElement>({ disabled: !open, resetKey: open ? "open" : "closed" });
@@ -67,7 +68,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
     const commandItems = quickCommands
       .filter((item) =>
         item.kind === "action"
-          ? hasPermission(currentUser, state.permissionRules, item.permission as PermissionKey)
+          ? hasPermission(currentUser, permissionRules, item.permission as PermissionKey)
           : canShowFrontendPath(currentUser, item.path),
       )
       .map((item) =>

@@ -47,7 +47,7 @@ import {
   defaultVisualMaterialPreferences,
 } from "../domain/settings/visualBackgrounds";
 import { getUserPreferences, saveUserPreferences } from "../state/apiClient";
-import { useOrf } from "../state/OrfProvider";
+import { useAttentionRealtime, useAuthSession, useUiFeedbackActions } from "../state/contexts";
 import {
   dispatchPersonalPreferencesChanged,
   subscribePersonalPreferencesChanged,
@@ -65,7 +65,7 @@ function clampShellSidebarWidth(width: number, viewportWidth: number) {
 }
 
 export function AppShell() {
-  const { currentUser } = useOrf();
+  const { currentUser } = useAuthSession();
   return (
     <WorkbenchNavigationProvider currentUserId={currentUser?.id ?? null}>
       <AppShellFrame />
@@ -76,7 +76,9 @@ export function AppShell() {
 function AppShellFrame() {
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
-  const { attentionState, currentUser, dismissSystemBroadcast, notify, state, systemBroadcasts } = useOrf();
+  const { currentUser, permissionRules } = useAuthSession();
+  const { attentionState, dismissSystemBroadcast, systemBroadcasts } = useAttentionRealtime();
+  const { notify } = useUiFeedbackActions();
   const currentUserId = currentUser?.id ?? null;
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileAttentionOpen, setMobileAttentionOpen] = useState(false);
@@ -339,7 +341,7 @@ function AppShellFrame() {
     unfocused: !windowFocused,
     viewport: { width: shellBodyWidth, height: Math.max(1, viewportSize.height - 60) },
   });
-  const canCreateObjective = hasPermission(currentUser, state.permissionRules, "objective.create");
+  const canCreateObjective = hasPermission(currentUser, permissionRules, "objective.create");
   const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
   const isBountyHall = !isChatPage && shellDisplayPath.startsWith("/bounties");
   const isFeedbackPage = webModuleMatchesPath("feedback", shellDisplayPath);
