@@ -14,6 +14,10 @@ import {
 } from "../workLogEditorModel";
 import { WorkLogMarkdown } from "./WorkLogEntryPrimitives";
 import {
+  WorkLogTeamReportMobileCards,
+  useWorkLogTeamMobileViewport,
+} from "./WorkLogTeamReportMobileCards";
+import {
   dateRangeValues,
   formatActivityTime,
   shortWeekdayLabel,
@@ -155,6 +159,7 @@ export function WorkLogTeamReportMatrix({
   cellsByKey,
   report,
 }: WorkLogTeamReportMatrixProps) {
+  const isMobileViewport = useWorkLogTeamMobileViewport();
   const { closeReportCell, openCell, openReportCell } =
     useWorkLogReportCellPopover();
   const model = useMemo(
@@ -162,18 +167,30 @@ export function WorkLogTeamReportMatrix({
     [cellsByKey, report],
   );
 
+  useEffect(() => {
+    if (isMobileViewport && openCell) {
+      closeReportCell();
+    }
+  }, [closeReportCell, isMobileViewport, openCell]);
+
   return (
     <div className="work-logs-team-report">
-      <WorkLogTeamMatrixDesktopGrid
-        model={model}
-        onOpenCell={openReportCell}
-        report={report}
-      />
-      {openCell && (
-        <WorkLogReportCellPopover
-          onClose={closeReportCell}
-          state={openCell}
-        />
+      {isMobileViewport ? (
+        <WorkLogTeamReportMobileCards model={model} report={report} />
+      ) : (
+        <>
+          <WorkLogTeamMatrixDesktopGrid
+            model={model}
+            onOpenCell={openReportCell}
+            report={report}
+          />
+          {openCell && (
+            <WorkLogReportCellPopover
+              onClose={closeReportCell}
+              state={openCell}
+            />
+          )}
+        </>
       )}
     </div>
   );
