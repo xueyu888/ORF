@@ -27,5 +27,5 @@ export async function getDefaultRuntimeScopeForUser(userId: string): Promise<Run
     .orderBy(asc(teamMembers.teamId))
     .limit(1);
 
-  return membership ? runtimeScope(membership.id) : getDefaultRuntimeScope();
+  return membership ? runtimeScope(membership.id) : null;
 }
