@@ -414,3 +414,575 @@
     width: 100%;
   }
 }
+
+/* Command Menu Palette (Linear-grade desktop dialog + mobile bottom sheet).
+   Compound selectors intentionally outweigh shell.css single-class defaults cleanly in cascade.
+   Strictly single-layer blur on dialog surface only; never nested backdrop-filter. */
+.orf-command-menu-backdrop.orf-command-palette-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--orf-layer-modal);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(12vh, 96px) 16px 24px;
+  background: rgba(6, 13, 20, 0.56);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.orf-command-menu-dialog.orf-command-palette-dialog {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(640px, 100%);
+  max-width: 640px;
+  max-height: min(74dvh, 580px);
+  overflow: hidden;
+  border: 1px solid var(--orf-border-strong);
+  border-radius: 16px;
+  background: var(--orf-material-modal);
+  color: var(--orf-text-primary);
+  box-shadow: var(--orf-material-content-shadow);
+  outline: 0;
+  -webkit-backdrop-filter: blur(22px) saturate(1.08);
+  backdrop-filter: blur(22px) saturate(1.08);
+}
+
+.orf-command-palette-grabber {
+  display: none;
+  width: 38px;
+  height: 4px;
+  margin: 10px auto 2px;
+  border-radius: 999px;
+  background: var(--orf-border-strong);
+}
+
+.orf-command-palette-dialog .orf-command-menu-header {
+  display: flex;
+  min-height: 54px;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--orf-border);
+  padding: 10px 12px 10px 16px;
+  background: transparent;
+}
+
+.orf-command-palette-search-icon {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  color: var(--orf-text-muted);
+}
+
+.orf-command-palette-dialog .orf-command-menu-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--orf-text-primary);
+  font-size: 15px;
+  font-weight: 450;
+  line-height: 1.4;
+  outline: none;
+}
+
+.orf-command-palette-dialog .orf-command-menu-input::placeholder {
+  color: var(--orf-text-faint);
+}
+
+.orf-command-palette-clear {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  color: var(--orf-text-muted);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.orf-command-palette-clear:hover {
+  background: var(--orf-surface-control-hover);
+  color: var(--orf-text-primary);
+}
+
+.orf-command-palette-clear:focus-visible,
+.orf-command-palette-dialog .orf-command-menu-close:focus-visible,
+.orf-command-palette-empty-action:focus-visible {
+  outline: 2px solid var(--orf-accent-border);
+  outline-offset: 2px;
+}
+
+.orf-command-palette-clear-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.orf-command-palette-shortcut-pill {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--orf-border);
+  border-radius: 6px;
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.orf-command-palette-dialog .orf-command-menu-close {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  color: var(--orf-text-muted);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.orf-command-palette-dialog .orf-command-menu-close:hover {
+  background: var(--orf-surface-control-hover);
+  color: var(--orf-text-primary);
+}
+
+.orf-command-palette-close-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.orf-command-palette-dialog .orf-command-menu-list {
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+}
+
+.orf-command-palette-group {
+  display: grid;
+  gap: 2px;
+}
+
+.orf-command-palette-group + .orf-command-palette-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--orf-workbench-hairline);
+}
+
+.orf-command-palette-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px 4px;
+}
+
+.orf-command-palette-group-title {
+  color: var(--orf-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+}
+
+.orf-command-palette-group-count {
+  color: var(--orf-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.orf-command-palette-group-items {
+  display: grid;
+  gap: 2px;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--orf-text-primary);
+  text-align: left;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-active,
+.orf-command-palette-dialog .orf-command-menu-item[aria-selected="true"] {
+  border-color: var(--orf-accent-border);
+  background: var(--orf-accent-soft);
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-danger.is-active,
+.orf-command-palette-dialog .orf-command-menu-item.is-danger[aria-selected="true"] {
+  border-color: var(--orf-danger-border);
+  background: var(--orf-danger-bg);
+}
+
+.orf-command-palette-item-main {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.orf-command-palette-item-icon {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--orf-surface-control);
+  color: var(--orf-text-secondary);
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-active .orf-command-palette-item-icon {
+  background: var(--orf-accent);
+  color: var(--orf-on-accent);
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-danger .orf-command-palette-item-icon {
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-danger.is-active .orf-command-palette-item-icon {
+  background: var(--orf-danger-text);
+  color: var(--orf-on-accent);
+}
+
+.orf-command-palette-icon-svg {
+  width: 15px;
+  height: 15px;
+}
+
+.orf-command-palette-item-copy {
+  display: grid;
+  flex: 1 1 0%;
+  min-width: 0;
+  gap: 1px;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--orf-text-primary);
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-danger .orf-command-menu-item-label {
+  color: var(--orf-danger-text);
+}
+
+.orf-command-palette-item-subtitle {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  font-weight: 450;
+  line-height: 1.3;
+}
+
+.orf-command-palette-item-trailing {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.orf-command-palette-item-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--orf-accent-border);
+  border-radius: 999px;
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item-type {
+  flex: 0 0 auto;
+  margin-left: 0;
+  border: 1px solid var(--orf-border);
+  border-radius: 999px;
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-muted);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-active .orf-command-menu-item-type {
+  border-color: var(--orf-accent-border);
+  color: var(--orf-accent-text);
+}
+
+.orf-command-palette-item-enter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--orf-accent-text);
+  opacity: 0;
+  transition: opacity 110ms ease;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-active .orf-command-palette-item-enter {
+  opacity: 1;
+}
+
+.orf-command-palette-dialog .orf-command-menu-item.is-danger.is-active .orf-command-palette-item-enter {
+  color: var(--orf-danger-text);
+}
+
+.orf-command-palette-enter-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.orf-command-palette-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 10px;
+  color: var(--orf-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.orf-command-palette-status-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--orf-accent-text);
+  animation: orf-spin 1s linear infinite;
+}
+
+.orf-command-palette-dialog .orf-command-menu-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 36px 20px;
+  text-align: center;
+}
+
+.orf-command-palette-empty-icon {
+  display: inline-grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+}
+
+.orf-command-palette-empty-svg {
+  width: 18px;
+  height: 18px;
+}
+
+.orf-command-palette-empty-title {
+  color: var(--orf-text-primary);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.orf-command-palette-empty-description {
+  max-width: 340px;
+  color: var(--orf-text-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.orf-command-palette-empty-action {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8px;
+  padding: 0 14px;
+  border: 1px solid var(--orf-accent-border);
+  border-radius: var(--orf-radius-control);
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+
+.orf-command-palette-empty-action:hover {
+  background: var(--orf-surface-control-hover);
+}
+
+.orf-command-palette-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-top: 1px solid var(--orf-border);
+  background: var(--orf-surface-control-solid);
+  padding: 8px 14px;
+  color: var(--orf-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.orf-command-palette-hints {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.orf-command-palette-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orf-command-palette-kbd {
+  display: inline-flex;
+  min-width: 18px;
+  height: 18px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  border: 1px solid var(--orf-border);
+  border-radius: 5px;
+  background: var(--orf-surface-elevated);
+  color: var(--orf-text-secondary);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.orf-command-palette-summary {
+  flex: 0 0 auto;
+  color: var(--orf-text-faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+@media (max-width: 640px) {
+  .orf-command-menu-backdrop.orf-command-palette-backdrop {
+    align-items: flex-end;
+    padding: 12px 0 0;
+  }
+
+  .orf-command-menu-dialog.orf-command-palette-dialog {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    width: 100%;
+    max-width: 100%;
+    max-height: min(88dvh, calc(100dvh - 12px));
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: 20px 20px 0 0;
+  }
+
+  .orf-command-palette-grabber {
+    display: block;
+  }
+
+  .orf-command-palette-dialog .orf-command-menu-header {
+    min-height: 56px;
+    padding: 8px 8px 8px 16px;
+    gap: 8px;
+  }
+
+  .orf-command-palette-dialog .orf-command-menu-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .orf-command-palette-clear,
+  .orf-command-palette-dialog .orf-command-menu-close {
+    width: 44px;
+    height: 44px;
+  }
+
+  .orf-command-palette-shortcut-pill,
+  .orf-command-palette-item-enter,
+  .orf-command-palette-footer {
+    display: none;
+  }
+
+  .orf-command-palette-dialog .orf-command-menu-list {
+    padding: 8px 10px max(16px, env(safe-area-inset-bottom));
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .orf-command-palette-group-header {
+    padding: 6px 8px 4px;
+  }
+
+  .orf-command-palette-dialog .orf-command-menu-item {
+    min-height: 48px;
+    padding: 10px 12px;
+    border-radius: 12px;
+  }
+
+  .orf-command-palette-item-icon {
+    width: 32px;
+    height: 32px;
+  }
+
+  .orf-command-palette-empty-action {
+    min-height: 44px;
+    padding: 0 18px;
+  }
+}
+
+:root[data-orf-display-contrast="high"] .orf-command-menu-dialog.orf-command-palette-dialog {
+  background: var(--orf-surface-elevated);
+  border-color: var(--orf-border-strong);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .orf-command-menu-dialog.orf-command-palette-dialog {
+    background: var(--orf-surface-elevated);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
