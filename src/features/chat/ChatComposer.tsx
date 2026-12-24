@@ -50,6 +50,7 @@ type ChatComposerProps = {
   draftClearSignal?: number;
   disabled?: boolean;
   feedbackItems?: readonly ChatFeedbackReference[];
+  textReferences?: readonly ChatFeedbackReference[];
   focusSignal?: number;
   mentionableUsers: ChatUser[];
   onDraftStateChange?: (channelId: string, hasComposerDraft: boolean) => void;
@@ -69,6 +70,7 @@ export function ChatComposer({
   draftClearSignal,
   disabled,
   feedbackItems = [],
+  textReferences,
   focusSignal,
   mentionableUsers,
   onDraftStateChange,
@@ -281,9 +283,10 @@ export function ChatComposer({
     if (files.length === 0) return;
     uploadFiles(files);
   };
+  const resolvedTextReferences = textReferences ?? feedbackItems;
   const transformPastedText = useCallback(
-    (text: string) => formatPastedFeedbackLinks(text, feedbackItems),
-    [feedbackItems],
+    (text: string) => formatPastedFeedbackLinks(text, resolvedTextReferences),
+    [resolvedTextReferences],
   );
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -405,7 +408,7 @@ export function ChatComposer({
         className="orf-chat-composer-box"
         disabled={disabled}
         draft={draft}
-        feedbackItems={feedbackItems}
+        feedbackItems={resolvedTextReferences}
         focusSignal={focusSignal}
         mentionableUsers={mentionableUsers}
         onChange={setDraft}

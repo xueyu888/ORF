@@ -32,6 +32,7 @@ type ChatRightPanelProps = {
   driveSelectionRequest?: ChatDriveResourceSelectionRequest | null;
   editingMessageId?: string | null;
   feedbackItems?: readonly ChatFeedbackReference[];
+  textReferences?: readonly ChatFeedbackReference[];
   memberSearchFocusSignal?: number;
   onAddMembers: (userIds: string[]) => Promise<void>;
   onAnnouncementMessage: (message: ChatMessage) => void;
@@ -89,6 +90,7 @@ type ChatRightPanelProps = {
 };
 
 export function ChatRightPanel(props: ChatRightPanelProps) {
+  const resolvedTextReferences = props.textReferences ?? props.feedbackItems;
   const infoTitle = chatChannelInfoLabel(props.channel);
   const title =
     props.activePanel === "thread" ? "话题"
@@ -114,7 +116,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
             currentUserId={props.currentUserId}
             draftClearSignal={props.draftClearSignal}
             editingMessageId={props.editingMessageId}
-            feedbackItems={props.feedbackItems}
+            feedbackItems={resolvedTextReferences}
             focusMessageId={props.threadFocusMessageId}
             composerFocusSignal={props.threadComposerFocusSignal}
             onAttachmentPreview={props.onAttachmentPreview}
@@ -153,7 +155,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       )}
       {props.activePanel === "search" && (
         <ChatSearchPanel
-          feedbackItems={props.feedbackItems}
+          feedbackItems={resolvedTextReferences}
           currentUserId={props.currentUserId}
           onOpenResult={props.onOpenResult}
           onSearch={props.onSearch}
@@ -174,7 +176,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       {props.activePanel === "threads" && (
         <ChatThreadInboxPanel
           currentUserId={props.currentUserId}
-          feedbackItems={props.feedbackItems}
+          feedbackItems={resolvedTextReferences}
           loading={props.threadSummariesLoading}
           onOpenThread={props.onOpenThreadSummary}
           renderMessageBody={props.renderMessageBody}
@@ -184,7 +186,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       )}
       {(props.activePanel === "pins" || props.activePanel === "saved") && (
         <ChatCollectionPanel
-          feedbackItems={props.feedbackItems}
+          feedbackItems={resolvedTextReferences}
           currentUserId={props.currentUserId}
           kind={props.activePanel}
           loading={props.collectionLoading}

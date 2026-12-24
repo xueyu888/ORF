@@ -21,6 +21,7 @@ type ChatMessageFeedProps = {
   currentUserId?: string;
   editingMessageId?: string | null;
   feedbackItems?: readonly ChatFeedbackReference[];
+  textReferences?: readonly ChatFeedbackReference[];
   focusMessageId: string | null;
   hasNewerMessages: boolean;
   hasOlderMessages: boolean;
@@ -72,6 +73,7 @@ export function ChatMessageFeed({
   currentUserId,
   editingMessageId,
   feedbackItems,
+  textReferences,
   focusMessageId,
   hasNewerMessages,
   hasOlderMessages,
@@ -127,7 +129,7 @@ export function ChatMessageFeed({
           canDeleteAnyMessage={canDeleteAnyMessage}
           currentUserId={currentUserId}
           editingMessageId={editingMessageId}
-          feedbackItems={feedbackItems}
+          feedbackItems={textReferences ?? feedbackItems}
           focusMessageId={focusMessageId}
           hasOlderMessages={hasOlderMessages}
           loadingOlderMessages={loadingOlderMessages}
@@ -180,6 +182,7 @@ function MessageList({
   currentUserId,
   editingMessageId,
   feedbackItems,
+  textReferences,
   focusMessageId,
   hasOlderMessages,
   loadingOlderMessages,

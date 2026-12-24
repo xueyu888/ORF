@@ -2,6 +2,7 @@ import {
   feedbackImpactLabel,
   feedbackIssueDisplayId,
   feedbackIssueHref,
+  feedbackIssueIdsFromText,
   feedbackLifecycleLabel,
   feedbackNotificationCardReferenceV1Schema,
   feedbackPriorityLabel,
@@ -12,6 +13,7 @@ import {
 import {
   FeedbackWebApiError,
   getFeedbackReferenceCard,
+  getFeedbackReferences,
   type FeedbackReferenceCardData,
 } from "./feedbackWebClient";
 import { CircleDot, MessageSquare, Paperclip } from "lucide-react";
@@ -247,6 +249,8 @@ export const feedbackChatReferenceCardRegistration: ChatReferenceCardRegistratio
   cacheKey: (reference) => reference.kind === "comment"
     ? `feedback:${reference.feedbackId}:comment:${reference.commentMessageId}`
     : `feedback:${reference.feedbackId}:activity:${reference.activityId}`,
+  extractReferenceIds: (text) => feedbackIssueIdsFromText(text),
+  fetchReferences: (ids, options) => getFeedbackReferences({ ids, signal: options?.signal }),
   placeholder: feedbackReferencePlaceholder,
   provider: {
     namespace: "feedback",

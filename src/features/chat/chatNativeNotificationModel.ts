@@ -1,5 +1,7 @@
 import type { ChatRealtimeEvent } from "../../types/realtime";
-import type { AttentionLevel } from "../attention/attentionTypes";
+import type { AttentionLevel, ChatRealtimeAttentionIntent } from "../attention/attentionTypes";
+
+export type { ChatRealtimeAttentionIntent };
 
 export type ChatNativeNotificationSkipReason =
   | "active_channel"
@@ -27,15 +29,6 @@ export type ChatNativeNotificationPayload = {
     name: string;
     userId?: string | null;
   };
-  targetPath: string;
-  title: string;
-};
-
-export type ChatRealtimeAttentionIntent = {
-  body: string;
-  createdAt: string;
-  eventId: string;
-  kind: "chat.direct" | "chat.mention";
   targetPath: string;
   title: string;
 };

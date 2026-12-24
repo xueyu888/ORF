@@ -4,13 +4,13 @@ import type {
   WorkLogReminderState,
 } from "../../types/orf";
 import type { AppAttentionState } from "../interaction/appAttentionState";
-import type { ChatRealtimeAttentionIntent } from "../chat/chatNativeNotificationModel";
 import {
   attentionLevelRank,
   emptyAttentionState,
   type AttentionItem,
   type AttentionLevel,
   type AttentionState,
+  type ChatRealtimeAttentionIntent,
 } from "./attentionTypes";
 
 type BuildAttentionStateInput = {

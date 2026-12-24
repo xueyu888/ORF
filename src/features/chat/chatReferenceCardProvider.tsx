@@ -16,6 +16,11 @@ import {
 export type ChatReferenceCardNoticeTone = "loading" | "warning";
 export type ChatReferenceCardAttachmentPreviewKind = AttachmentPreviewKind;
 
+export type ChatTextReferenceSummary = {
+  readonly id: string;
+  readonly title: string;
+};
+
 export type ChatReferenceCardAttachment = {
   readonly contentUrl?: string | null;
   readonly downloadUrl: string;
@@ -58,6 +63,11 @@ export interface ChatReferenceCardProvider<TReference> {
 
 export type ChatReferenceCardRegistration<TReference> = {
   readonly cacheKey?: (reference: TReference) => string;
+  readonly extractReferenceIds?: (text: string) => readonly string[];
+  readonly fetchReferences?: (
+    ids: readonly string[],
+    options?: { signal?: AbortSignal },
+  ) => Promise<readonly ChatTextReferenceSummary[]>;
   readonly placeholder: (reference: TReference) => ChatReferenceCardModel;
   readonly provider: ChatReferenceCardProvider<TReference>;
   readonly referenceFromMessage?: (message: ChatMessage) => TReference | null;
@@ -68,6 +78,11 @@ export type AnyChatReferenceCardRegistration = ChatReferenceCardRegistration<any
 
 export type RegisteredChatReferenceCardRegistration = {
   readonly cacheKey?: (reference: unknown) => string;
+  readonly extractReferenceIds?: (text: string) => readonly string[];
+  readonly fetchReferences?: (
+    ids: readonly string[],
+    options?: { signal?: AbortSignal },
+  ) => Promise<readonly ChatTextReferenceSummary[]>;
   readonly placeholder: (reference: unknown) => ChatReferenceCardModel;
   readonly provider: ChatReferenceCardProvider<unknown>;
   readonly referenceFromMessage?: (message: ChatMessage) => unknown | null;
@@ -99,6 +114,8 @@ export function defineChatReferenceCardRegistration<TReference>(
     cacheKey: cacheKey
       ? (reference) => cacheKey(parseReference(reference))
       : undefined,
+    extractReferenceIds: registration.extractReferenceIds,
+    fetchReferences: registration.fetchReferences,
     placeholder: (reference) => registration.placeholder(parseReference(reference)),
     provider: {
       namespace: registration.provider.namespace,
@@ -418,4 +435,38 @@ export function renderChatSystemMessageBodyFromRegistrations(
     }
   }
   return undefined;
+}
+
+export function extractChatTextReferenceIdsByNamespace(
+  texts: readonly (string | null | undefined)[],
+  registrations: readonly RegisteredChatReferenceCardRegistration[],
+): Map<string, string[]> {
+  const result = new Map<string, string[]>();
+  for (const registration of registrations) {
+    if (!registration.extractReferenceIds || !registration.fetchReferences) continue;
+    const ids = new Set<string>();
+    for (const text of texts) {
+      if (!text) continue;
+      for (const id of registration.extractReferenceIds(text)) {
+        const normalized = id.trim();
+        if (normalized) ids.add(normalized);
+      }
+    }
+    if (ids.size > 0) {
+      result.set(registration.provider.namespace, Array.from(ids).sort());
+    }
+  }
+  return result;
+}
+
+export function mergeChatTextReferences(
+  ...groups: ReadonlyArray<readonly ChatTextReferenceSummary[]>
+): ChatTextReferenceSummary[] {
+  const byId = new Map<string, ChatTextReferenceSummary>();
+  for (const group of groups) {
+    for (const item of group) {
+      byId.set(item.id, { id: item.id, title: item.title });
+    }
+  }
+  return Array.from(byId.values());
 }

@@ -2,6 +2,15 @@ export type AttentionLevel = "none" | "badge" | "toast" | "flash" | "urgent";
 
 export type AttentionSource = "chat" | "notification" | "worklog";
 
+export type ChatRealtimeAttentionIntent = {
+  body: string;
+  createdAt: string;
+  eventId: string;
+  kind: "chat.direct" | "chat.mention";
+  targetPath: string;
+  title: string;
+};
+
 export type AttentionItem = {
   body: string;
   createdAt: string;

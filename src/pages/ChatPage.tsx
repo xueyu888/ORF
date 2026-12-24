@@ -25,12 +25,8 @@ import { chatPresenceProtocolUpgradeMessage, hasChatPresenceProtocolMismatch } f
 import { chatRealtimeReconciliationScope } from "../features/chat/chatRealtimeReconciliation";
 import { resetChatNativeNotificationViewState, setChatNativeNotificationViewState } from "../features/chat/chatNativeNotificationViewState";
 import { renderChatSystemMessageBody, renderChatSystemReferenceCard } from "../features/chat/chatSystemReferenceCards";
+import { useChatTextReferences } from "../features/chat/chatReferenceCardRegistry";
 import { requestClientUpdateCenterOpen } from "../features/client-updates/clientUpdateCenterEvents";
-import { feedbackIssueIdsFromText } from "@orf/feedback-module/contracts";
-import {
-  getFeedbackReferences,
-  type FeedbackReferenceSummary,
-} from "../feedback/feedbackWebClient";
 import {
   chatMessageSendStatus,
   chatMessagePendingSend,
@@ -93,8 +89,6 @@ import {
   type ChatChannel,
   type ChatMessage,
   type ChatSearchResult,
-  type ChatThread,
-  type ChatThreadSummary,
   type ChatUser,
 } from "../types/orf";
 
@@ -151,45 +145,6 @@ function mentionableUsersForChannel(channel: ChatChannel | null, users: ChatUser
   return allUsers.filter((user) => memberIds.has(user.id));
 }
 
-type FeedbackReference = FeedbackReferenceSummary;
-
-function addFeedbackIdsFromMessage(ids: Set<string>, message: ChatMessage | null | undefined) {
-  if (!message?.body) return;
-  for (const feedbackId of feedbackIssueIdsFromText(message.body)) {
-    ids.add(feedbackId);
-  }
-}
-
-function collectFeedbackIdsFromSearchResults(ids: Set<string>, results: readonly ChatSearchResult[]) {
-  for (const result of results) {
-    addFeedbackIdsFromMessage(ids, result.message);
-  }
-}
-
-function collectFeedbackIdsFromThread(ids: Set<string>, thread: ChatThread | null) {
-  if (!thread) return;
-  addFeedbackIdsFromMessage(ids, thread.rootMessage);
-  for (const reply of thread.replies) {
-    addFeedbackIdsFromMessage(ids, reply);
-  }
-}
-
-function collectFeedbackIdsFromThreadSummaries(ids: Set<string>, summaries: readonly ChatThreadSummary[]) {
-  for (const summary of summaries) {
-    addFeedbackIdsFromMessage(ids, summary.rootMessage);
-  }
-}
-
-function mergeFeedbackReferences(...groups: Array<readonly FeedbackReference[]>) {
-  const byId = new Map<string, FeedbackReference>();
-  for (const group of groups) {
-    for (const item of group) {
-      byId.set(item.id, { id: item.id, title: item.title });
-    }
-  }
-  return Array.from(byId.values());
-}
-
 export function ChatPage() {
   const routeParams = useParams();
   const routeSystemConversationId = isSystemConversationId(routeParams.systemConversationId)
@@ -212,7 +167,6 @@ export function ChatPage() {
   const [bootstrap, setBootstrap] = useState<ChatBootstrap | null>(() => initialBootstrapRef.current ?? null);
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [channels, setChannels] = useState<ChatChannel[]>(() => sortChannels(initialBootstrapRef.current?.channels ?? [], currentUser?.id));
-  const [feedbackReferences, setFeedbackReferences] = useState<FeedbackReference[]>([]);
   const [loading, setLoading] = useState(() => initialBootstrapRef.current === undefined);
   const [channelQuery, setChannelQuery] = useState("");
   const [modal, setModal] = useState<"channel" | "conversation" | null>(null);
@@ -606,44 +560,13 @@ export function ChatPage() {
     };
   }, [feedPrefetchChannelKey, prefetchChannelMessages]);
 
-  const visibleFeedbackReferenceIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const message of messages) {
-      addFeedbackIdsFromMessage(ids, message);
-    }
-    collectFeedbackIdsFromThread(ids, thread);
-    collectFeedbackIdsFromSearchResults(ids, searchResults);
-    collectFeedbackIdsFromSearchResults(ids, collectionResults);
-    collectFeedbackIdsFromThreadSummaries(ids, threadSummaries);
-    return Array.from(ids).sort();
-  }, [collectionResults, messages, searchResults, thread, threadSummaries]);
-  const visibleFeedbackReferenceKey = visibleFeedbackReferenceIds.join("\n");
-  const feedbackLinkItems = useMemo(
-    () => mergeFeedbackReferences(feedbackReferences),
-    [feedbackReferences],
-  );
-  const feedbackLinkItemsById = useMemo(
-    () => new Map(feedbackLinkItems.map((item) => [item.id, item])),
-    [feedbackLinkItems],
-  );
-
-  useEffect(() => {
-    if (!visibleFeedbackReferenceKey) return undefined;
-    const missingFeedbackIds = visibleFeedbackReferenceIds.filter((feedbackId) => !feedbackLinkItemsById.has(feedbackId));
-    if (missingFeedbackIds.length === 0) return undefined;
-
-    let cancelled = false;
-    void getFeedbackReferences({ ids: missingFeedbackIds })
-      .then((feedback) => {
-        if (cancelled || feedback.length === 0) return;
-        setFeedbackReferences((items) => mergeFeedbackReferences(items, feedback));
-      })
-      .catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [feedbackLinkItemsById, visibleFeedbackReferenceIds, visibleFeedbackReferenceKey]);
+  const resolvedTextReferences = useChatTextReferences({
+    collectionResults,
+    messages,
+    searchResults,
+    thread,
+    threadSummaries,
+  });
 
   const applyMessageEffects = useCallback((message: ChatMessage) => {
     applyThreadMessage(message);
@@ -1428,7 +1351,7 @@ export function ChatPage() {
               canPin={canManageActiveChannel}
               currentUserId={currentUser?.id}
               editingMessageId={editingMessage?.id ?? null}
-              feedbackItems={feedbackLinkItems}
+              textReferences={resolvedTextReferences}
               focusMessageId={focusMessageId ?? locatedMessageId}
               hasNewerMessages={hasNewerMessages}
               hasOlderMessages={hasOlderMessages}
@@ -1474,7 +1397,7 @@ export function ChatPage() {
               channelId={activeChannel.id}
               draftClearSignal={draftClearSignalsByChannelId[activeChannel.id] ?? 0}
               disabled={!bootstrap.permissions.canWrite || Boolean(activeChannel.systemKind)}
-              feedbackItems={feedbackLinkItems}
+              textReferences={resolvedTextReferences}
               mentionableUsers={activeMentionableUsers}
               onDraftStateChange={handleDraftStateChange}
               onCreatePoll={handleCreatePoll}
@@ -1517,7 +1440,7 @@ export function ChatPage() {
           draftClearSignal={draftClearSignalsByChannelId[(rightPanelChannel ?? activeChannel).id] ?? 0}
           driveSelectionRequest={driveSelectionRequest}
           editingMessageId={editingMessage?.id ?? null}
-          feedbackItems={feedbackLinkItems}
+          textReferences={resolvedTextReferences}
           memberSearchFocusSignal={memberSearchFocusSignal}
           onDraftStateChange={handleDraftStateChange}
           onAddMembers={async (userIds) => {
