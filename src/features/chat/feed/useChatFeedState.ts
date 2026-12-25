@@ -256,19 +256,28 @@ export function useChatFeedState({
     }
   }, [windowOwnerKey]);
 
+  const hasPendingMainPositioning = useCallback((channelId: string) => Boolean(
+    pendingUnreadScrollRef.current?.channelId === channelId ||
+    pendingMessageScrollRef.current?.channelId === channelId ||
+    pendingReadingPositionScrollRef.current?.channelId === channelId,
+  ), []);
+
+  const clearPendingPositioningForUserLatest = useCallback((options: { consumeRequestedMessage?: boolean } = {}) => {
+    const hadPendingMessageScroll = Boolean(pendingMessageScrollRef.current);
+    pendingMessageScrollRef.current = null;
+    pendingReadingPositionScrollRef.current = null;
+    pendingUnreadScrollRef.current = null;
+    if (options.consumeRequestedMessage && hadPendingMessageScroll) {
+      onRequestedMessageConsumed();
+    }
+  }, [onRequestedMessageConsumed]);
+
   const canGrantLatestWindowReadEligibility = useCallback((
     channelId: string,
     options: { explicitUserLatest?: boolean; visibleMessagesChanged: boolean },
   ) => {
     if (!options.visibleMessagesChanged) return false;
-    if (
-      !options.explicitUserLatest && (
-        requestedMessageIdRef.current ||
-        pendingUnreadScrollRef.current?.channelId === channelId ||
-        pendingMessageScrollRef.current?.channelId === channelId ||
-        pendingReadingPositionScrollRef.current?.channelId === channelId
-      )
-    ) {
+    if (!options.explicitUserLatest && (requestedMessageIdRef.current || hasPendingMainPositioning(channelId))) {
       return false;
     }
     if (
@@ -281,7 +290,7 @@ export function useChatFeedState({
       return false;
     }
     return true;
-  }, [windowOwnerKey]);
+  }, [hasPendingMainPositioning, windowOwnerKey]);
 
   const loadLatestWindowForOpen = useCallback(async (
     channelId: string,
@@ -311,20 +320,29 @@ export function useChatFeedState({
     channelId: string,
     latestMessages: ChatMessage[],
     behavior: ScrollBehavior,
-    options: { explicitUserLatest?: boolean } = {},
+    options: { commitLatestViewport?: boolean; explicitUserLatest?: boolean } = {},
   ) => {
     if (activeChannelIdRef.current !== channelId) return;
     const viewport = readViewportSnapshot();
-    const scrollAnchor = viewport.mode === "browsingHistory"
+    const pendingPositioning =
+      !options.commitLatestViewport &&
+      !options.explicitUserLatest &&
+      (hasPendingMainPositioning(channelId) || Boolean(requestedMessageIdRef.current));
+    const commitLatest =
+      Boolean(options.commitLatestViewport || options.explicitUserLatest) ||
+      (viewport.mode === "followingLatest" && !pendingPositioning);
+    const scrollAnchor = !commitLatest && !pendingPositioning && viewport.mode === "browsingHistory"
       ? readChatFeedScrollAnchor(messageScrollRef.current)
       : null;
     const currentSnapshot = feedCacheRef.current.get(channelId);
-    const reconciliation = viewport.mode === "followingLatest"
+    const reconciliation = commitLatest
       ? {
           snapshot: replaceFeedMessages(currentSnapshot, latestMessages),
           visibleMessagesChanged: true,
         }
-      : reconcileFeedLatestWindow(currentSnapshot, latestMessages);
+      : reconcileFeedLatestWindow(currentSnapshot, latestMessages, chatMessagePageSize, {
+          preserveVisibleWindow: pendingPositioning,
+        });
     if (
       canGrantLatestWindowReadEligibility(channelId, {
         explicitUserLatest: options.explicitUserLatest,
@@ -336,7 +354,7 @@ export function useChatFeedState({
     feedCacheRef.current.set(channelId, reconciliation.snapshot);
     applySnapshotToActiveFeed(channelId, reconciliation.snapshot);
 
-    if (viewport.mode === "followingLatest") {
+    if (commitLatest) {
       requestScrollToLatest(behavior);
       return;
     }
@@ -352,6 +370,7 @@ export function useChatFeedState({
     applySnapshotToActiveFeed,
     canGrantLatestWindowReadEligibility,
     grantWindowReadEligibility,
+    hasPendingMainPositioning,
     readViewportSnapshot,
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
@@ -382,14 +401,13 @@ export function useChatFeedState({
     if (!channelId) return;
     if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
     const explicitUserLatest = Boolean(options.explicitUserLatest);
+    const commitToLatest = explicitUserLatest || Boolean(options.requiredMessageId);
     const loadId = explicitUserLatest
       ? claimFeedWindowOwnership()
       : feedWindowLoadIdRef.current;
     const isStale = () => feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId;
-    if (explicitUserLatest) {
-      pendingMessageScrollRef.current = null;
-      pendingReadingPositionScrollRef.current = null;
-      pendingUnreadScrollRef.current = null;
+    if (commitToLatest) {
+      clearPendingPositioningForUserLatest();
     }
     const startViewport = readViewportSnapshot();
     const hasExpiredLatestIntent = () => readViewportSnapshot().revision !== startViewport.revision;
@@ -411,7 +429,7 @@ export function useChatFeedState({
           })
         ) {
           grantWindowReadEligibility(channelId, { clearStandardOpenIntent: explicitUserLatest });
-          if (explicitUserLatest && requestedMessageIdRef.current) {
+          if (commitToLatest && requestedMessageIdRef.current) {
             onRequestedMessageConsumed();
           }
         }
@@ -434,10 +452,12 @@ export function useChatFeedState({
       const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
       if (isStale()) return;
       const keepExplicitLatestIntent = explicitUserLatest && !hasExpiredLatestIntent();
-      if (keepExplicitLatestIntent) {
+      const keepCommitLatestIntent = commitToLatest && !hasExpiredLatestIntent();
+      if (keepCommitLatestIntent) {
         setFollowingLatest(true);
       }
       applyLatestMessagesToViewport(channelId, response.messages, behavior, {
+        commitLatestViewport: keepCommitLatestIntent,
         explicitUserLatest: keepExplicitLatestIntent,
       });
     } catch (error) {
@@ -447,7 +467,7 @@ export function useChatFeedState({
     } finally {
       if (!isStale()) {
         setMessagesLoading(false);
-        if (explicitUserLatest && requestedMessageIdRef.current) {
+        if (commitToLatest && requestedMessageIdRef.current) {
           onRequestedMessageConsumed();
         }
       }
@@ -457,6 +477,7 @@ export function useChatFeedState({
     applySnapshotToActiveFeed,
     canGrantLatestWindowReadEligibility,
     claimFeedWindowOwnership,
+    clearPendingPositioningForUserLatest,
     grantWindowReadEligibility,
     isFeedViewportOwnershipCurrent,
     notify,
@@ -1015,8 +1036,11 @@ export function useChatFeedState({
     options: { viewportOwnership?: ChatFeedViewportOwnership } = {},
   ) => {
     if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
+    const channelId = activeChannelIdRef.current;
+    const hasLoadedWindow = Boolean(channelId && loadedChannelWindowIdRef.current === windowOwnerKey(channelId));
+    clearPendingPositioningForUserLatest({ consumeRequestedMessage: hasLoadedWindow });
     requestScrollToLatest(behavior);
-  }, [isFeedViewportOwnershipCurrent, requestScrollToLatest]);
+  }, [clearPendingPositioningForUserLatest, isFeedViewportOwnershipCurrent, requestScrollToLatest, windowOwnerKey]);
 
   const loadLatestOrScroll = useCallback(() => {
     const channelId = activeChannelIdRef.current;
@@ -1024,9 +1048,10 @@ export function useChatFeedState({
     if (hasNewerMessages || windowNotReady) {
       void loadLatestMessages("smooth", { explicitUserLatest: true });
     } else {
+      clearPendingPositioningForUserLatest({ consumeRequestedMessage: true });
       requestScrollToLatest("smooth");
     }
-  }, [hasNewerMessages, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
+  }, [clearPendingPositioningForUserLatest, hasNewerMessages, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
 
   const activeFeedSnapshot = activeChannelId ? feedCacheRef.current.get(activeChannelId) : undefined;
   const displayedMessages = !activeChannelId

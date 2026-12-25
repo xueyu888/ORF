@@ -111,7 +111,7 @@ export function useChatFeedAnchorController({
     handleScroll: handleLatestStickinessScroll,
     isLatestScrollPending,
     readViewportSnapshot,
-    requestScrollToLatest: requestLatestStickinessScroll,
+    requestScrollToLatest,
     runProgrammaticScroll,
     setFollowingLatest,
     subscribeLayoutChanges,
@@ -123,22 +123,6 @@ export function useChatFeedAnchorController({
     scrollKey: messages,
     scrollRef: messageScrollRef,
   });
-
-  const requestScrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
-    if (pendingMessageScrollRef.current) {
-      pendingMessageScrollRef.current = null;
-      onRequestedMessageConsumed();
-    }
-    pendingReadingPositionScrollRef.current = null;
-    pendingUnreadScrollRef.current = null;
-    requestLatestStickinessScroll(behavior);
-  }, [
-    onRequestedMessageConsumed,
-    pendingMessageScrollRef,
-    pendingReadingPositionScrollRef,
-    pendingUnreadScrollRef,
-    requestLatestStickinessScroll,
-  ]);
 
   const cancelPendingAnchorLayoutRestore = useCallback(() => {
     pendingAnchorLayoutRestoreCancelRef.current?.();

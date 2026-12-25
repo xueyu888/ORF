@@ -8,6 +8,7 @@ import {
 import {
   applyFeedMessage,
   buildUnreadAnchor,
+  chatMessagePendingSend,
   chatUnreadControlKind,
   createPendingChatMessage,
   hasMainFeedUnread,
@@ -4016,23 +4017,52 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(promoted?.hasNewerMessages, false);
   assert.equal(promoted?.hasOlderMessages, true);
 
-  // R13-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile or turns into confirmed in historical window
+  // R13-P2-02 & R14-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile,
+  // strips already-confirmed pending placeholders, and preserves still-unconfirmed pending messages
+  const pendingAuthor = { avatarUrl: null, email: "me@example.com", id: currentUserId, name: "我", presence: { active: true, connected: true, lastActiveAt: "2026-07-11T00:03:01.000Z", online: true, source: "browser" as const, state: "active" as const }, role: "member" as const };
   const pending181 = createPendingChatMessage({
     attachments: [],
-    author: { avatarUrl: null, email: "me@example.com", id: currentUserId, name: "我", presence: { active: true, connected: true, lastActiveAt: "2026-07-11T00:03:01.000Z", online: true, source: "browser", state: "active" }, role: "member" },
+    author: pendingAuthor,
     body: "pending181",
     channelId: "channel-1",
     pendingSend: { attachmentIds: [], body: "pending181", channelId: "channel-1", requireAcknowledgement: false },
   });
+  const pendingUnconfirmed = createPendingChatMessage({
+    attachments: [],
+    author: pendingAuthor,
+    body: "pending-local-unconfirmed",
+    channelId: "channel-1",
+    pendingSend: { attachmentIds: [], body: "pending-local-unconfirmed", channelId: "channel-1", requireAcknowledgement: false },
+  });
   const pendingWithClientId = { ...pending181, id: "m181" };
-  const historicalWithPending = { ...historical, messages: [...historical.messages, pendingWithClientId] };
+  const historicalWithPending = { ...historical, messages: [...historical.messages, pendingWithClientId, pendingUnconfirmed] };
   const reconciledWithPending = reconcileFeedLatestWindow(historicalWithPending, fullTail, 80);
   assert.equal(reconciledWithPending.visibleMessagesChanged, false);
   assert.equal(reconciledWithPending.snapshot.hasNewerMessages, true);
   assert.equal(reconciledWithPending.snapshot.latestWindowMessages.length, 80);
+  assert.equal(reconciledWithPending.snapshot.messages.some((m) => m.id === "m181"), false);
+  assert.equal(reconciledWithPending.snapshot.messages.some((m) => m.id === pendingUnconfirmed.id), true);
+
+  // Latest-window full replacement preserves unconfirmed pending messages while replacing confirmed ones
+  const latestWithPending = replaceFeedMessages(historicalWithPending, fullTail, 80);
+  assert.equal(latestWithPending.messages.some((m) => m.id === pendingUnconfirmed.id), true);
+  assert.equal(latestWithPending.messages.filter((m) => m.id === "m181").length, 1);
+  assert.equal(Boolean(chatMessagePendingSend(latestWithPending.messages.find((m) => m.id === "m181")!)), false);
+
+  // preserveVisibleWindow keeps active window untouched during pending deep-link positioning while refreshing latestWindowMessages
+  const preservedDuringPositioning = reconcileFeedLatestWindow(
+    replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), 80),
+    fullTail,
+    80,
+    { preserveVisibleWindow: true },
+  );
+  assert.equal(preservedDuringPositioning.visibleMessagesChanged, false);
+  assert.equal(preservedDuringPositioning.snapshot.messages[0]?.id, "m101");
+  assert.equal(preservedDuringPositioning.snapshot.messages[79]?.id, "m180");
+  assert.equal(preservedDuringPositioning.snapshot.latestWindowMessages[79]?.id, "m181");
 
   // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
-  const afterRealtimeConfirm = applyFeedMessage(historicalWithPending, m181);
+  const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
   assert.equal(afterRealtimeConfirm?.messages.length, 79);
   assert.equal(afterRealtimeConfirm?.messages[78]?.id, "m79");
   assert.equal(afterRealtimeConfirm?.latestWindowMessages.length, 0);
@@ -4043,7 +4073,10 @@ test("stale same-read-version send snapshot preserves newer observed message act
     lastMessageAt: "2026-07-11T00:14:00.000Z",
     lastMessagePreview: "newer m14 @me",
     mainMentionCount: 1,
-    mentionCount: 1,
+    mentionCount: 2,
+    threadMentionCount: 1,
+    threadReadAt: "2026-07-11T00:13:00.000Z",
+    threadUnreadCount: 1,
     unreadCount: 1,
   });
   const staleSendSnapshot = channel({
@@ -4051,20 +4084,38 @@ test("stale same-read-version send snapshot preserves newer observed message act
     lastMessagePreview: "older m13",
     mainMentionCount: 0,
     mentionCount: 0,
+    threadMentionCount: 0,
+    threadReadAt: "2026-07-11T00:13:00.000Z",
+    threadUnreadCount: 0,
     unreadCount: 0,
   });
 
-  // R13-P2-03: late send response with same lastViewedAt and older lastMessageAt must NOT clobber newer [1, 1] unread/mention facts
+  // R13-P2-03 & R14-P2-03: late send response with same lastViewedAt/threadReadAt and older lastMessageAt must NOT clobber newer main or thread unread/mention facts
   const mergedSend = upsertChannel([newerRealtime], staleSendSnapshot, currentUserId, { preserveNewerMessageActivity: true });
   assert.equal(mergedSend[0]?.unreadCount, 1);
   assert.equal(mergedSend[0]?.mainMentionCount, 1);
-  assert.equal(mergedSend[0]?.mentionCount, 1);
+  assert.equal(mergedSend[0]?.threadUnreadCount, 1);
+  assert.equal(mergedSend[0]?.threadMentionCount, 1);
+  assert.equal(mergedSend[0]?.mentionCount, 2);
   assert.equal(mergedSend[0]?.lastMessageAt, "2026-07-11T00:14:00.000Z");
+
+  // Advancing threadReadAt still legitimately clears thread unread counts even with preserveNewerMessageActivity
+  const advancedThreadRead = {
+    ...staleSendSnapshot,
+    threadReadAt: "2026-07-11T00:15:00.000Z",
+  };
+  const mergedAdvancedThread = upsertChannel([newerRealtime], advancedThreadRead, currentUserId, { preserveNewerMessageActivity: true });
+  assert.equal(mergedAdvancedThread[0]?.threadUnreadCount, 0);
+  assert.equal(mergedAdvancedThread[0]?.threadMentionCount, 0);
+  assert.equal(mergedAdvancedThread[0]?.unreadCount, 1);
+  assert.equal(mergedAdvancedThread[0]?.mentionCount, 1);
 
   // Authoritative update / deletion (without preserveNewerMessageActivity) still takes over cleanly
   const mergedDeletion = upsertChannel([newerRealtime], staleSendSnapshot, currentUserId);
   assert.equal(mergedDeletion[0]?.unreadCount, 0);
   assert.equal(mergedDeletion[0]?.mainMentionCount, 0);
+  assert.equal(mergedDeletion[0]?.threadUnreadCount, 0);
+  assert.equal(mergedDeletion[0]?.threadMentionCount, 0);
   assert.equal(mergedDeletion[0]?.lastMessageAt, "2026-07-11T00:13:00.000Z");
 });
 
@@ -4143,5 +4194,11 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(actionsSource, /captureFeedViewportOwnership\(channelId\)/);
   assert.match(actionsSource, /viewportOwnership/);
   assert.doesNotMatch(actionsSource, /channelVisitIdRef/);
+  const mutationsSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedMessageMutations.ts", import.meta.url), "utf8");
+  assert.match(feedStateSource, /hasPendingMainPositioning/);
+  assert.match(feedStateSource, /clearPendingPositioningForUserLatest/);
+  assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
+  assert.match(feedStateSource, /commitLatestViewport: keepCommitLatestIntent/);
+  assert.match(mutationsSource, /if \(activeChannelIdRef\.current === channelId \|\| feedCacheRef\.current\.has\(channelId\)\)/);
   assert.match(controllerSource, /error\.status !== 408/);
 });
