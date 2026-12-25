@@ -1228,6 +1228,7 @@ export function applyFeedMessage(
   if (!snapshot && (message.rootMessageId || options.updateOnly)) return undefined;
   const rawCurrent = snapshot ?? createFeedSnapshot({ messages: [] });
   if (message.rootMessageId) {
+    if (options.updateOnly || options.source === "sync") return rawCurrent;
     const messages = applyThreadReplyToRootMessage(rawCurrent.messages, message);
     return messages === rawCurrent.messages ? rawCurrent : { ...rawCurrent, messages };
   }
@@ -1641,15 +1642,67 @@ export function resolveUnreadJumpTarget(input: {
   };
 }
 
+export type ChatSearchResultMembershipOptions = {
+  excludeDeleted?: boolean;
+  requirePinned?: boolean;
+  requireSaved?: boolean;
+};
+
+export function matchesChatSearchResultMembership(
+  message: ChatMessage,
+  options: ChatSearchResultMembershipOptions = {},
+) {
+  if (options.excludeDeleted && message.deletedAt) return false;
+  if (options.requireSaved && !message.savedByCurrentUser) return false;
+  if (options.requirePinned && !message.pinnedAt) return false;
+  return true;
+}
+
+export function applySearchResultsMessages(
+  results: ChatSearchResult[],
+  messagesById: ReadonlyMap<string, ChatMessage>,
+  options: ChatSearchResultMembershipOptions & {
+    actorUserId?: string;
+    mutationFields?: readonly ChatMessageMutationField[];
+    reactionEmojiName?: string;
+  } = {},
+): ChatSearchResult[] {
+  if (results.length === 0 || messagesById.size === 0) return results;
+  let changed = false;
+  const next: ChatSearchResult[] = [];
+  for (const result of results) {
+    const incoming = messagesById.get(result.message.id);
+    if (!incoming) {
+      next.push(result);
+      continue;
+    }
+    const merged = mergeConfirmedChatMessage(
+      result.message,
+      incoming,
+      options.mutationFields,
+      options.actorUserId,
+      options.reactionEmojiName,
+    );
+    if (!matchesChatSearchResultMembership(merged, options)) {
+      changed = true;
+      continue;
+    }
+    if (merged !== result.message) {
+      changed = true;
+      next.push({ ...result, message: merged });
+    } else {
+      next.push(result);
+    }
+  }
+  return changed ? next : results;
+}
+
 export function reconcileChatSearchResults(
   current: ChatSearchResult[],
   incoming: ChatSearchResult[],
-  options: {
+  options: ChatSearchResultMembershipOptions & {
     actorUserId?: string;
-    excludeDeleted?: boolean;
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
-    requirePinned?: boolean;
-    requireSaved?: boolean;
   } = {},
 ): ChatSearchResult[] {
   const versionById = new Map<string, ChatMessage>();
@@ -1661,9 +1714,7 @@ export function reconcileChatSearchResults(
     const base = existing ? mergeConfirmedChatMessage(existing, result.message) : result.message;
     const entries = options.protectedFieldsByMessageId?.get(result.message.id);
     const merged = entries?.length ? applyProtectedFieldEntries(base, entries, options.actorUserId) : base;
-    if (options.excludeDeleted && merged.deletedAt) return [];
-    if (options.requireSaved && !merged.savedByCurrentUser) return [];
-    if (options.requirePinned && !merged.pinnedAt) return [];
+    if (!matchesChatSearchResultMembership(merged, options)) return [];
     return [merged === result.message ? result : { ...result, message: merged }];
   });
 }
@@ -1699,6 +1750,31 @@ export function reconcileChatThreadSummaries(
   });
 }
 
+export function applyThreadSummariesSyncMessages(
+  summaries: ChatThreadSummary[],
+  messagesById: ReadonlyMap<string, ChatMessage>,
+  options: {
+    actorUserId?: string;
+  } = {},
+): ChatThreadSummary[] {
+  if (summaries.length === 0 || messagesById.size === 0) return summaries;
+  let changed = false;
+  const next = summaries.map((summary) => {
+    const incoming = messagesById.get(summary.rootMessage.id);
+    if (!incoming) return summary;
+    const rootMessage = mergeConfirmedChatMessage(
+      summary.rootMessage,
+      incoming,
+      allChatMessageMutationFields,
+      options.actorUserId,
+    );
+    if (rootMessage === summary.rootMessage) return summary;
+    changed = true;
+    return { ...summary, rootMessage };
+  });
+  return changed ? next : summaries;
+}
+
 export function applyThreadSummaryMessage(
   summaries: ChatThreadSummary[],
   message: ChatMessage,
@@ -1706,8 +1782,10 @@ export function applyThreadSummaryMessage(
   activeRootMessageId?: string | null,
   mutationFields?: readonly ChatMessageMutationField[],
   reactionEmojiName?: string,
+  options?: Pick<ChatFeedMessageApplyOptions, "source" | "updateOnly">,
 ) {
-  return summaries.map((summary) => {
+  let changed = false;
+  const next = summaries.map((summary) => {
     if (summary.rootMessage.id === message.id) {
       const rootMessage = mergeConfirmedChatMessage(
         summary.rootMessage,
@@ -1716,23 +1794,33 @@ export function applyThreadSummaryMessage(
         currentUserId,
         reactionEmojiName,
       );
+      if (rootMessage !== summary.rootMessage) changed = true;
       return rootMessage === summary.rootMessage ? summary : { ...summary, rootMessage };
     }
-    if (summary.rootMessage.id !== message.rootMessageId) return summary;
+    if (
+      summary.rootMessage.id !== message.rootMessageId ||
+      message.deletedAt ||
+      options?.updateOnly ||
+      options?.source === "sync"
+    ) {
+      return summary;
+    }
     const alreadyViewingThread = activeRootMessageId === summary.rootMessage.id;
     const fromCurrentUser = message.authorUserId === currentUserId;
     const isNewerReply = !summary.rootMessage.lastReplyAt || summary.rootMessage.lastReplyAt < message.createdAt;
-    const lastReplyAt = isNewerReply ? message.createdAt : summary.rootMessage.lastReplyAt;
+    if (!isNewerReply) return summary;
+    changed = true;
     return {
       ...summary,
       rootMessage: {
         ...summary.rootMessage,
-        lastReplyAt,
-        replyCount: isNewerReply ? summary.rootMessage.replyCount + 1 : summary.rootMessage.replyCount,
+        lastReplyAt: message.createdAt,
+        replyCount: summary.rootMessage.replyCount + 1,
       },
-      unreadCount: isNewerReply && !fromCurrentUser && !alreadyViewingThread ? summary.unreadCount + 1 : summary.unreadCount,
+      unreadCount: !fromCurrentUser && !alreadyViewingThread ? summary.unreadCount + 1 : summary.unreadCount,
     };
   });
+  return changed ? next : summaries;
 }
 
 export function mentionLabel(value: string) {

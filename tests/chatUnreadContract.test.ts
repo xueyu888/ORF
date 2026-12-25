@@ -23,6 +23,8 @@ import {
   acknowledgeConfirmedMessagesInSnapshot,
   applyFeedMessage,
   applyMessageMutationField,
+  applySearchResultsMessages,
+  applyThreadSummariesSyncMessages,
   applyThreadSummaryMessage,
   buildUnreadAnchor,
   canLoadLatestFeedWindow,
@@ -321,7 +323,7 @@ test("message deep links revalidate cached feed and consume thread route intents
   assert.match(feedStateSource, /getChatMessageContext\(\{ channelId: activeChannelId, messageId: requestedMessageId, limit: chatMessagePageSize \}\)/);
   assert.match(feedStateSource, /messagesLoading\s+\|\|\s+!messages\.some/);
   assert.match(threadStateSource, /revalidate\?: boolean/);
-  assert.match(threadStateSource, /!options\.revalidate &&\s+currentThread\?\.rootMessage\.id === rootMessageId/);
+  assert.match(threadStateSource, /!options\.revalidate &&\s+isThreadPanelActiveRef\.current &&\s+currentThread\?\.rootMessage\.id === rootMessageId/);
   assert.match(pageSource, /openThread\(requestedThreadRootMessageId, \{ focusMessageId, revalidate: Boolean\(focusMessageId\) \}\)/);
   assert.match(pageSource, /consumeRequestedMessage\(\)/);
   assert.match(pageSource, /\[activeChannel\?\.id, consumeRequestedMessage, focusMessageId, openThread, requestedThreadRootMessageId\]/);
@@ -4880,6 +4882,218 @@ test("single incremental message never bridges disjoint historical window or cre
     { kind: "ignore" },
   );
   resetChatMessageSyncTracker();
+
+  // R32-P2-01: newer empty full GET G2 establishes unified floor so older full GET G1 ([heart]) cannot restore heart!
+  for (const order of ["G1->G2", "G2->G1"] as const) {
+    resetChatMessageSyncTracker();
+    const leaseA = beginChatReactionMutation(pendingMsg180, "❤️", true, currentUserId);
+    const g1Seq = beginChatMessageSyncRequest();
+    const leaseB = beginChatReactionMutation(heartAckMsg180, "❤️", false, currentUserId);
+    const g2Seq = beginChatMessageSyncRequest();
+    if (order === "G1->G2") {
+      observeChatAuthoritativeMessages([heartAckMsg180], g1Seq);
+      observeChatAuthoritativeMessages([pendingMsg180], g2Seq);
+    } else {
+      observeChatAuthoritativeMessages([pendingMsg180], g2Seq);
+      observeChatAuthoritativeMessages([heartAckMsg180], g1Seq);
+    }
+    finishChatMessageSyncRequest(g1Seq);
+    finishChatMessageSyncRequest(g2Seq);
+    const bDecision = resolveChatReactionSettlement({
+      actorUserId: currentUserId,
+      affectsSelfAck: true,
+      emojiName: "❤️",
+      messageId: "m180",
+      mutationSeq: leaseB.mutationSeq,
+      responseMessage: pendingMsg180,
+    });
+    assert.equal(bDecision.kind, "authoritativeTakeover");
+    if (bDecision.kind === "authoritativeTakeover") {
+      assert.deepEqual(bDecision.authoritativeMessage.reactions, []);
+      assert.equal(bDecision.authoritativeMessage.acknowledgement?.currentUserPending, true);
+    }
+    leaseB.release();
+    const aRevertOnUnmount = resolveChatReactionRevert({
+      actorUserId: currentUserId,
+      emojiName: "❤️",
+      messageId: "m180",
+      mutationSeq: leaseA.mutationSeq,
+      reacting: true,
+    });
+    leaseA.release();
+    assert.deepEqual(aRevertOnUnmount?.message.reactions, []);
+    assert.equal(aRevertOnUnmount?.message.acknowledgement?.currentUserPending, true);
+  }
+
+  // R32-P2-04: server-confirmed ack via another device's reaction (thumbsup) survives DELETE heart + POST fire fail/unmount,
+  // while reverse double-delete (B->A) where A proves server ack=false still reverts to pending=true.
+  resetChatMessageSyncTracker();
+  const device2ThumbsupAckMsg180 = {
+    ...heartAckMsg180,
+    reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId] }],
+  };
+  const r32DelHeart = beginChatReactionMutation(heartAckMsg180, "❤️", false, currentUserId);
+  const r32AddFire = beginChatReactionMutation(heartAckMsg180, "🔥", true, currentUserId);
+  const r32DelDecision = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: r32DelHeart.mutationSeq,
+    responseMessage: device2ThumbsupAckMsg180,
+  });
+  assert.equal(r32DelDecision.kind, "applyResponse");
+  r32DelHeart.release();
+  const r32FireFailRevert = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "🔥",
+    messageId: "m180",
+    mutationSeq: r32AddFire.mutationSeq,
+    reacting: true,
+  });
+  r32AddFire.release();
+  assert.equal(r32FireFailRevert?.message.acknowledgement?.currentUserAcknowledged, true);
+  assert.equal(r32FireFailRevert?.message.acknowledgement?.currentUserPending, false);
+
+  // Reverse double-delete (DB ran B(DELETE heart) then A(DELETE thumbsup)) + C(POST fire) fails/unmounts => pending=true!
+  resetChatMessageSyncTracker();
+  const bothHeartThumbsupAckMsg180 = {
+    ...heartAckMsg180,
+    reactions: [
+      { count: 1, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId] },
+      { count: 1, emojiName: "❤️", reactedByCurrentUser: true, userIds: [currentUserId] },
+    ],
+  };
+  const revDelA = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "👍", false, currentUserId);
+  const revDelB = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "❤️", false, currentUserId);
+  const revAddC = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "🔥", true, currentUserId);
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: revDelB.mutationSeq,
+    responseMessage: device2ThumbsupAckMsg180,
+  });
+  revDelB.release();
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👍",
+    messageId: "m180",
+    mutationSeq: revDelA.mutationSeq,
+    responseMessage: pendingMsg180,
+  });
+  revDelA.release();
+  const revCRevert = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "🔥",
+    messageId: "m180",
+    mutationSeq: revAddC.mutationSeq,
+    reacting: true,
+  });
+  revAddC.release();
+  assert.deepEqual(revCRevert?.message.reactions, []);
+  assert.equal(revCRevert?.message.acknowledgement?.currentUserAcknowledged, false);
+  assert.equal(revCRevert?.message.acknowledgement?.currentUserPending, true);
+
+  // Older DELETE heart (ack=false) arriving AFTER newer DELETE wave that saw Device 2 thumbsup (ack=true, no heart) MUST keep ack=true!
+  resetChatMessageSyncTracker();
+  const olderDelHeart = beginChatReactionMutation(heartAckMsg180, "❤️", false, currentUserId);
+  const newerDelWave = beginChatReactionMutation(heartAckMsg180, "👋", false, currentUserId);
+  const pendingFire2 = beginChatReactionMutation(heartAckMsg180, "🔥", true, currentUserId);
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👋",
+    messageId: "m180",
+    mutationSeq: newerDelWave.mutationSeq,
+    responseMessage: device2ThumbsupAckMsg180,
+  });
+  newerDelWave.release();
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: olderDelHeart.mutationSeq,
+    responseMessage: pendingMsg180,
+  });
+  olderDelHeart.release();
+  const pendingFire2Revert = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "🔥",
+    messageId: "m180",
+    mutationSeq: pendingFire2.mutationSeq,
+    reacting: true,
+  });
+  pendingFire2.release();
+  assert.equal(pendingFire2Revert?.message.acknowledgement?.currentUserAcknowledged, true);
+  assert.equal(pendingFire2Revert?.message.acknowledgement?.currentUserPending, false);
+  resetChatMessageSyncTracker();
+
+  // R32-P2-02 & R32-P2-03: collection/search membership filter & historical sync replies do not fabricate thread summary counts.
+  const searchRow = { channel: channel(), channelId: "channel-1", channelName: "general", message: { ...mkMsg(180), pinnedAt: "2026-07-11T00:08:00.000Z", pinnedBy: currentUserId, savedByCurrentUser: true } };
+  assert.equal(
+    applySearchResultsMessages([searchRow], new Map([["m180", { ...searchRow.message, pinnedAt: null, pinnedBy: null }]]), {
+      actorUserId: currentUserId,
+      excludeDeleted: true,
+      mutationFields: ["content", "pin", "save", "reaction", "acknowledgement", "poll"],
+      requirePinned: true,
+    }).length,
+    0,
+  );
+  assert.equal(
+    applySearchResultsMessages([searchRow], new Map([["m180", { ...searchRow.message, savedByCurrentUser: false }]]), {
+      actorUserId: currentUserId,
+      excludeDeleted: true,
+      mutationFields: ["content", "pin", "save", "reaction", "acknowledgement", "poll"],
+      requireSaved: true,
+    }).length,
+    0,
+  );
+  assert.equal(
+    applySearchResultsMessages([searchRow], new Map([["m180", { ...searchRow.message, body: "", deletedAt: "2026-07-11T00:10:00.000Z" }]]), {
+      actorUserId: currentUserId,
+      excludeDeleted: true,
+      mutationFields: ["content", "pin", "save", "reaction", "acknowledgement", "poll"],
+    }).length,
+    0,
+  );
+  const zeroSummary = [{
+    channel: channel(),
+    channelId: "channel-1",
+    channelName: "general",
+    following: true,
+    lastViewedAt: null,
+    rootMessage: { ...mkMsg(180), lastReplyAt: null, replyCount: 0 },
+    unreadCount: 0,
+  }];
+  const deletedHistoricalReply = {
+    ...mkMsg(181),
+    authorUserId: otherUserId,
+    body: "",
+    deletedAt: "2026-07-11T00:09:00.000Z",
+    rootMessageId: "m180",
+  };
+  const syncedSummaries = applyThreadSummariesSyncMessages(
+    zeroSummary,
+    new Map([["m180", zeroSummary[0]!.rootMessage], ["m181", deletedHistoricalReply]]),
+    { actorUserId: currentUserId },
+  );
+  assert.equal(syncedSummaries, zeroSummary);
+  const afterDeletedReplyApply = applyThreadSummaryMessage(zeroSummary, deletedHistoricalReply, currentUserId, null);
+  assert.equal(afterDeletedReplyApply, zeroSummary);
+  const afterSyncReplyApply = applyThreadSummaryMessage(
+    zeroSummary,
+    { ...mkMsg(181), authorUserId: otherUserId, rootMessageId: "m180" },
+    currentUserId,
+    null,
+    undefined,
+    undefined,
+    { source: "sync", updateOnly: true },
+  );
+  assert.equal(afterSyncReplyApply, zeroSummary);
   assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "🎉")?.userIds, [otherUserId]);
   // Self un-react removes only currentUserId and keeps otherUserId intact.
   const afterSelfUnreact = mergeConfirmedChatMessage(
@@ -5342,4 +5556,12 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(serverMessagesSource, /export async function getChatMessage\(/);
   assert.match(serverChatRoutesSource, /app\.get\("\/api\/chat\/channels\/:channelId\/messages\/:messageId"/);
   assert.match(controllerSource, /error\.status !== 408/);
+  const threadStateSource = readFileSync(new URL("../src/features/chat/feed/useChatThreadState.ts", import.meta.url), "utf8");
+  const trackerSource = readFileSync(new URL("../src/features/chat/feed/chatMessageSyncTracker.ts", import.meta.url), "utf8");
+  assert.match(chatPageSource, /const isThreadPanelActive = activePanel === "thread";/);
+  assert.match(chatPageSource, /const visibleThread = isThreadPanelActive \? thread : null;/);
+  assert.match(chatPageSource, /if \(scope\.thread && visibleThread && payload\.channelId === visibleThread\.rootMessage\.channelId\)/);
+  assert.match(threadStateSource, /if \(!isThreadPanelActiveRef\.current\) return;/);
+  assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
+  assert.doesNotMatch(trackerSource, /confirmedSelfAckWasReactionOnly/);
 });

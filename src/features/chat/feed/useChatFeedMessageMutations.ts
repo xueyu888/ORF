@@ -9,6 +9,7 @@ import {
   type ChatFeedWindowKind,
   type ChatMessageProtectedFieldSources,
   type ChatMessageSendError,
+  allChatMessageMutationFields,
   applyFeedMessage,
   chatMessagePageSize,
   chatMessagePendingSend,
@@ -149,6 +150,34 @@ export function useChatFeedMessageMutations({
     });
   }, [commitFeedSnapshotUpdate]);
 
+  const applyAuthoritativeMessagesToFeed = useCallback((
+    messages: readonly ChatMessage[],
+    actorUserId?: string,
+  ) => {
+    const byChannel = new Map<string, ChatMessage[]>();
+    for (const message of messages) {
+      if (message.rootMessageId || chatMessagePendingSend(message)) continue;
+      const list = byChannel.get(message.channelId);
+      if (list) list.push(message);
+      else byChannel.set(message.channelId, [message]);
+    }
+    for (const [channelId, channelMessages] of byChannel) {
+      commitFeedSnapshotUpdate(channelId, (current) => {
+        if (!current) return undefined;
+        let next = current;
+        for (const message of channelMessages) {
+          next = applyFeedMessage(next, message, {
+            actorUserId,
+            mutationFields: allChatMessageMutationFields,
+            source: "sync",
+            updateOnly: true,
+          }) ?? next;
+        }
+        return next === current ? undefined : next;
+      });
+    }
+  }, [commitFeedSnapshotUpdate]);
+
   const applyPendingMessageToFeed = useCallback((message: ChatMessage) => {
     commitFeedSnapshotUpdate(
       message.channelId,
@@ -284,6 +313,7 @@ export function useChatFeedMessageMutations({
   }, [activeChannelIdRef, feedCacheRef, prefetchRequestsRef]);
 
   return {
+    applyAuthoritativeMessagesToFeed,
     applyContextWindowToFeed,
     applyMessageToFeed,
     applyPendingMessageToFeed,

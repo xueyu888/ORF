@@ -28,6 +28,7 @@ import {
 import type { ChatFeedThreadTarget } from "./useChatFeedState";
 
 type UseChatThreadStateInput = {
+  isThreadPanelActive?: boolean;
   notify: (message: string) => void;
   onActivateThreadPanel: () => void;
   onChannelUpdate: (channel: ChatChannel) => void;
@@ -46,21 +47,50 @@ function chatThreadContainsMessage(thread: ChatThread, messageId: string | null 
   return thread.rootMessage.id === messageId || thread.replies.some((reply) => reply.id === messageId);
 }
 
-export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpdate, onThreadUnavailable, onUnreadSummaryRefresh }: UseChatThreadStateInput) {
+export function useChatThreadState({
+  isThreadPanelActive = true,
+  notify,
+  onActivateThreadPanel,
+  onChannelUpdate,
+  onThreadUnavailable,
+  onUnreadSummaryRefresh,
+}: UseChatThreadStateInput) {
   const [thread, setThread] = useState<ChatThread | null>(null);
   const [threadFocusMessageId, setThreadFocusMessageId] = useState<string | null>(null);
   const [threadComposerFocusRootId, setThreadComposerFocusRootId] = useState<string | null>(null);
   const [threadComposerFocusSignal, setThreadComposerFocusSignal] = useState(0);
   const [threadLoading, setThreadLoading] = useState(false);
   const [pendingThreadTarget, setPendingThreadTarget] = useState<ChatFeedThreadTarget | null>(null);
+  const isThreadPanelActiveRef = useRef(isThreadPanelActive);
+  const wasThreadPanelActiveRef = useRef(isThreadPanelActive);
   const loadingThreadRootIdRef = useRef<string | null>(null);
   const threadRef = useRef<ChatThread | null>(null);
   const threadRequestIdRef = useRef(0);
   const threadSyncScopeRef = useRef(createChatMessageSyncScope());
 
+  isThreadPanelActiveRef.current = isThreadPanelActive;
+
   useEffect(() => {
     threadRef.current = thread;
   }, [thread]);
+
+  useEffect(() => {
+    const wasActive = wasThreadPanelActiveRef.current;
+    wasThreadPanelActiveRef.current = isThreadPanelActive;
+    if (
+      !isThreadPanelActive &&
+      (wasActive || thread !== null || threadLoading || loadingThreadRootIdRef.current !== null)
+    ) {
+      threadRequestIdRef.current += 1;
+      loadingThreadRootIdRef.current = null;
+      threadSyncScopeRef.current.releaseAll();
+      threadRef.current = null;
+      setThread(null);
+      setThreadFocusMessageId(null);
+      setThreadComposerFocusRootId(null);
+      setThreadLoading(false);
+    }
+  }, [isThreadPanelActive, thread, threadLoading]);
 
   useEffect(() => {
     const syncScope = threadSyncScopeRef.current;
@@ -84,6 +114,7 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const currentThread = threadRef.current;
       if (
         !options.revalidate &&
+        isThreadPanelActiveRef.current &&
         currentThread?.rootMessage.id === rootMessageId &&
         chatThreadContainsMessage(currentThread, options.focusMessageId)
       ) {
@@ -202,6 +233,7 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
   }, []);
 
   const reconcileOpenThread = useCallback(async () => {
+    if (!isThreadPanelActiveRef.current) return;
     const rootMessageId = threadRef.current?.rootMessage.id;
     if (!rootMessageId) return;
     const requestId = threadRequestIdRef.current + 1;
@@ -213,6 +245,7 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const response = await getChatThread(rootMessageId);
       if (
         !isAuthSessionSnapshotCurrent(authSession) ||
+        !isThreadPanelActiveRef.current ||
         threadRequestIdRef.current !== requestId ||
         threadRef.current?.rootMessage.id !== rootMessageId
       ) {
@@ -253,22 +286,52 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
   }, [onChannelUpdate]);
 
   useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
-    if (sourceView === "thread") return;
-    const openThread = threadRef.current;
-    if (!openThread) return;
+    if (sourceView === "thread" || authoritativeMessages.length === 0) return;
     const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
     if (actorUserId && sessionUserId && actorUserId !== sessionUserId) return;
+    const effectiveActorUserId = actorUserId ?? sessionUserId;
+    const authoritativeById = new Map<string, ChatMessage>();
     for (const message of authoritativeMessages) {
-      if (message.id === openThread.rootMessage.id || message.rootMessageId === openThread.rootMessage.id) {
-        applyThreadMessage(message, {
-          actorUserId: actorUserId ?? sessionUserId,
-          mutationFields: allChatMessageMutationFields,
-          source: "sync",
-          updateOnly: true,
-        });
-      }
+      authoritativeById.set(message.id, message);
     }
-  }), [applyThreadMessage]);
+    setThread((item) => {
+      if (!item) return item;
+      const incomingRoot = authoritativeById.get(item.rootMessage.id);
+      const rootMessageBase = incomingRoot
+        ? mergeConfirmedChatMessage(
+            item.rootMessage,
+            incomingRoot,
+            allChatMessageMutationFields,
+            effectiveActorUserId,
+          )
+        : item.rootMessage;
+      let repliesChanged = false;
+      const nextReplies = item.replies.map((reply) => {
+        const incomingReply = authoritativeById.get(reply.id);
+        if (!incomingReply || incomingReply.rootMessageId !== item.rootMessage.id) return reply;
+        const mergedReply = mergeConfirmedChatMessage(
+          reply,
+          incomingReply,
+          allChatMessageMutationFields,
+          effectiveActorUserId,
+        );
+        if (mergedReply !== reply) repliesChanged = true;
+        return mergedReply;
+      });
+      const replies = repliesChanged
+        ? nextReplies.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+        : item.replies;
+      const rootMessage = rootMessageBase !== item.rootMessage || repliesChanged
+        ? deriveThreadRootReplySummary(rootMessageBase, replies)
+        : rootMessageBase;
+      if (rootMessage === item.rootMessage && replies === item.replies) return item;
+      return {
+        ...item,
+        rootMessage,
+        replies,
+      };
+    });
+  }), []);
 
   const appendThreadReply = useCallback((message: ChatMessage) => {
     setThread((item) => {

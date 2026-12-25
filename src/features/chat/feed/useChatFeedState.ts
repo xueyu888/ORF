@@ -40,7 +40,6 @@ import {
 } from "./chatMessageSyncTracker";
 import {
   acknowledgeConfirmedMessagesInSnapshot,
-  allChatMessageMutationFields,
   buildUnreadAnchor,
   canLoadLatestFeedWindow,
   chatMessagePageSize,
@@ -183,6 +182,7 @@ export function useChatFeedState({
   }, [currentUserId]);
 
   const {
+    applyAuthoritativeMessagesToFeed,
     applyContextWindowToFeed,
     applyMessageToFeed,
     applyPendingMessageToFeed,
@@ -204,18 +204,10 @@ export function useChatFeedState({
   });
 
   useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
-    if (sourceView === "feed") return;
+    if (sourceView === "feed" || authoritativeMessages.length === 0) return;
     if (actorUserId && currentUserIdRef.current && actorUserId !== currentUserIdRef.current) return;
-    for (const message of authoritativeMessages) {
-      if (message.rootMessageId) continue;
-      applyMessageToFeed(message, {
-        actorUserId: actorUserId ?? currentUserIdRef.current,
-        mutationFields: allChatMessageMutationFields,
-        source: "sync",
-        updateOnly: true,
-      });
-    }
-  }), [applyMessageToFeed]);
+    applyAuthoritativeMessagesToFeed(authoritativeMessages, actorUserId ?? currentUserIdRef.current);
+  }), [applyAuthoritativeMessagesToFeed]);
 
   const {
     bumpViewportLayoutIntentRevision,

@@ -291,6 +291,8 @@ export function ChatPage() {
     }, { replace: true });
   }, [setSearchParams]);
 
+  const isThreadPanelActive = activePanel === "thread";
+
   const {
     appendThreadReply,
     applyThreadMessage,
@@ -308,12 +310,15 @@ export function ChatPage() {
     threadFocusMessageId,
     threadLoading,
   } = useChatThreadState({
+    isThreadPanelActive,
     notify,
     onActivateThreadPanel: activateThreadPanel,
     onChannelUpdate: applyChannel,
     onThreadUnavailable: handleRequestedMessageUnavailable,
     onUnreadSummaryRefresh: refreshChatAttentionReadState,
   });
+
+  const visibleThread = isThreadPanelActive ? thread : null;
 
   useEffect(() => {
     if (!activeChannel?.id || !requestedThreadRootMessageId) return;
@@ -322,10 +327,10 @@ export function ChatPage() {
   }, [activeChannel?.id, consumeRequestedMessage, focusMessageId, openThread, requestedThreadRootMessageId]);
 
   const threadChannel = useMemo(() => {
-    if (!thread) return null;
-    return channels.find((channel) => channel.id === thread.rootMessage.channelId) ?? null;
-  }, [channels, thread]);
-  const rightPanelChannel = activePanel === "thread" && threadChannel ? threadChannel : activeChannel;
+    if (!visibleThread) return null;
+    return channels.find((channel) => channel.id === visibleThread.rootMessage.channelId) ?? null;
+  }, [channels, visibleThread]);
+  const rightPanelChannel = threadChannel ?? activeChannel;
   const rightPanelMentionableUsers = useMemo(
     () => mentionableUsersForChannel(rightPanelChannel, bootstrap?.users),
     [rightPanelChannel, bootstrap?.users],
@@ -335,10 +340,10 @@ export function ChatPage() {
   useEffect(() => {
     setChatNativeNotificationViewState({
       activeChannelId: activeChannel?.id ?? null,
-      activeThreadRootMessageId: activePanel === "thread" ? thread?.rootMessage.id ?? null : null,
+      activeThreadRootMessageId: visibleThread?.rootMessage.id ?? null,
     });
     return resetChatNativeNotificationViewState;
-  }, [activeChannel?.id, activePanel, thread?.rootMessage.id]);
+  }, [activeChannel?.id, visibleThread?.rootMessage.id]);
 
   const redirectRequestedMessage = useCallback((messageId: string) => {
     setSearchParams((params) => {
@@ -462,15 +467,15 @@ export function ChatPage() {
     collectionResults,
     messages,
     searchResults,
-    thread,
+    thread: visibleThread,
     threadSummaries,
   });
 
   const applyMessage = useCallback((message: ChatMessage, options?: Parameters<typeof applyMessageToFeed>[1]) => {
     applyMessageToFeed(message, options);
     applyThreadMessage(message, options);
-    applyPanelMessage(message, thread?.rootMessage.id, options);
-  }, [applyMessageToFeed, applyPanelMessage, applyThreadMessage, thread?.rootMessage.id]);
+    applyPanelMessage(message, visibleThread?.rootMessage.id, options);
+  }, [applyMessageToFeed, applyPanelMessage, applyThreadMessage, visibleThread?.rootMessage.id]);
 
   const {
     confirmDeleteMessage,
@@ -605,7 +610,7 @@ export function ChatPage() {
     rightPanelChannel,
     setChannels,
     setThread,
-    thread,
+    thread: visibleThread,
   });
 
   useChatPageShortcuts({
@@ -704,7 +709,7 @@ export function ChatPage() {
     if (scope.feed && payload.channelId === activeChannel?.id) {
       chatFeedReconciliation.request("realtime-event");
     }
-    if (scope.thread && payload.channelId === thread?.rootMessage.channelId) {
+    if (scope.thread && visibleThread && payload.channelId === visibleThread.rootMessage.channelId) {
       chatThreadReconciliation.request("realtime-event");
     }
   });
@@ -895,8 +900,8 @@ export function ChatPage() {
           setSearchQuery={setSearchQuery}
           setSearchScope={setSearchScope}
           setSearchType={setSearchType}
-          thread={thread}
-          threadComposerFocusSignal={threadComposerFocusRootId === thread?.rootMessage.id ? threadComposerFocusSignal : undefined}
+          thread={visibleThread}
+          threadComposerFocusSignal={threadComposerFocusRootId === visibleThread?.rootMessage.id ? threadComposerFocusSignal : undefined}
           threadFocusMessageId={threadFocusMessageId}
           threadLoading={threadLoading}
           users={rightPanelMentionableUsers}

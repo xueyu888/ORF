@@ -18,6 +18,8 @@ import {
 } from "../feed/chatMessageSyncTracker";
 import {
   allChatMessageMutationFields,
+  applySearchResultsMessages,
+  applyThreadSummariesSyncMessages,
   applyThreadSummaryMessage,
   mergeConfirmedChatMessage,
   reconcileChatSearchResults,
@@ -61,6 +63,7 @@ export function useChatPanelState({
   const collectionSyncScopeRef = useRef(createChatMessageSyncScope());
   const searchSyncScopeRef = useRef(createChatMessageSyncScope());
   const threadSummariesSyncScopeRef = useRef(createChatMessageSyncScope());
+  const collectionKindRef = useRef<"pins" | "saved" | null>(null);
   const pinnedCollectionChannelIdRef = useRef<string | null>(null);
   const currentSearchChannelIdRef = useRef<string | null>(null);
 
@@ -121,6 +124,7 @@ export function useChatPanelState({
 
   const loadPinnedMessages = useCallback(async () => {
     if (!activeChannelId) return;
+    collectionKindRef.current = "pins";
     pinnedCollectionChannelIdRef.current = activeChannelId;
     const requestId = collectionRequestIdRef.current + 1;
     collectionRequestIdRef.current = requestId;
@@ -161,6 +165,7 @@ export function useChatPanelState({
   }, [activeChannelId, currentUserId, notify]);
 
   const loadSavedMessages = useCallback(async () => {
+    collectionKindRef.current = "saved";
     pinnedCollectionChannelIdRef.current = null;
     const requestId = collectionRequestIdRef.current + 1;
     collectionRequestIdRef.current = requestId;
@@ -319,6 +324,7 @@ export function useChatPanelState({
     options: ChatFeedMessageApplyOptions = {},
   ) => {
     const actorUserId = options.actorUserId ?? currentUserId;
+    const messagesById = new Map([[message.id, message]]);
     setThreadSummaries((items) => (
       items.some((summary) => summary.rootMessage.id === message.id || summary.rootMessage.id === message.rootMessageId)
         ? applyThreadSummaryMessage(
@@ -328,57 +334,48 @@ export function useChatPanelState({
             activePanel === "thread" ? threadRootMessageId ?? null : null,
             options.mutationFields,
             options.reactionEmojiName,
+            { source: options.source, updateOnly: options.updateOnly },
           )
         : items
     ));
-    setSearchResults((items) => {
-      if (!items.some((result) => result.message.id === message.id)) return items;
-      let changed = false;
-      const next = items.map((result) => {
-        if (result.message.id !== message.id) return result;
-        const merged = mergeConfirmedChatMessage(
-          result.message,
-          message,
-          options.mutationFields,
-          actorUserId,
-          options.reactionEmojiName,
-        );
-        if (merged !== result.message) changed = true;
-        return merged === result.message ? result : { ...result, message: merged };
-      });
-      return changed ? next : items;
-    });
-    setCollectionResults((items) => {
-      if (!items.some((result) => result.message.id === message.id)) return items;
-      let changed = false;
-      const next = items.map((result) => {
-        if (result.message.id !== message.id) return result;
-        const merged = mergeConfirmedChatMessage(
-          result.message,
-          message,
-          options.mutationFields,
-          actorUserId,
-          options.reactionEmojiName,
-        );
-        if (merged !== result.message) changed = true;
-        return merged === result.message ? result : { ...result, message: merged };
-      });
-      return changed ? next : items;
-    });
+    setSearchResults((items) => applySearchResultsMessages(items, messagesById, {
+      actorUserId,
+      excludeDeleted: true,
+      mutationFields: options.mutationFields,
+      reactionEmojiName: options.reactionEmojiName,
+    }));
+    setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
+      actorUserId,
+      excludeDeleted: true,
+      mutationFields: options.mutationFields,
+      reactionEmojiName: options.reactionEmojiName,
+    }));
   }, [activePanel, currentUserId]);
 
   useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
-    if (sourceView === "panel") return;
+    if (sourceView === "panel" || authoritativeMessages.length === 0) return;
     if (actorUserId && currentUserId && actorUserId !== currentUserId) return;
+    const effectiveActorUserId = actorUserId ?? currentUserId;
+    const messagesById = new Map<string, ChatMessage>();
     for (const message of authoritativeMessages) {
-      applyPanelMessage(message, undefined, {
-        actorUserId: actorUserId ?? currentUserId,
-        mutationFields: allChatMessageMutationFields,
-        source: "sync",
-        updateOnly: true,
-      });
+      messagesById.set(message.id, message);
     }
-  }), [applyPanelMessage, currentUserId]);
+    setThreadSummaries((items) => applyThreadSummariesSyncMessages(items, messagesById, {
+      actorUserId: effectiveActorUserId,
+    }));
+    setSearchResults((items) => applySearchResultsMessages(items, messagesById, {
+      actorUserId: effectiveActorUserId,
+      excludeDeleted: true,
+      mutationFields: allChatMessageMutationFields,
+    }));
+    setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
+      actorUserId: effectiveActorUserId,
+      excludeDeleted: true,
+      mutationFields: allChatMessageMutationFields,
+      requirePinned: collectionKindRef.current === "pins",
+      requireSaved: collectionKindRef.current === "saved",
+    }));
+  }), [currentUserId]);
 
   const reconcilePinnedCollection = useCallback((message: ChatMessage, wasPinned: boolean) => {
     setCollectionResults((items) => {
