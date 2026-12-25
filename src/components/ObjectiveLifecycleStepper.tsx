@@ -7,6 +7,7 @@ import {
   objectiveFlowTone,
   type ObjectiveLifecycleTone,
 } from "../domain/orfLifecycle";
+import { objectiveChallengerUserIds } from "../domain/orfObjectiveParticipants";
 import type {
   Objective,
   ObjectiveFlowStatus,
@@ -69,11 +70,17 @@ const STEP_DEFINITIONS: ReadonlyArray<{
   { key: "settlement", label: "验收结算" },
 ];
 
+export type ObjectivePeerReviewProgress = {
+  submittedCount: number;
+  totalCount: number;
+};
+
 export type DeriveObjectiveLifecycleStepperInput = {
   activeStageHint?: ObjectiveLifecycleStageHint | null;
   challengerCount?: number | null;
   objective: Pick<Objective, "flowStatus"> &
     Partial<Pick<Objective, "challengerUserIds" | "challengers">>;
+  peerReviewProgress?: ObjectivePeerReviewProgress | null;
   trialReviewStatus?: ObjectiveTrialReviewStatus | null;
 };
 
@@ -81,6 +88,7 @@ export function deriveObjectiveLifecycleStepperModel({
   activeStageHint = null,
   challengerCount = null,
   objective,
+  peerReviewProgress = null,
   trialReviewStatus = null,
 }: DeriveObjectiveLifecycleStepperInput): ObjectiveLifecycleStepperModel {
   const flowStatus = objective.flowStatus;
@@ -90,10 +98,38 @@ export function deriveObjectiveLifecycleStepperModel({
   const resolvedChallengerCount =
     challengerCount ??
     (objective.challengerUserIds
-      ? objective.challengerUserIds.length
+      ? objectiveChallengerUserIds({
+          challengerUserIds: objective.challengerUserIds,
+        }).length
       : objective.challengers
         ? objective.challengers.length
         : null);
+  const singleChallenger = resolvedChallengerCount === 1;
+  const hasPeerReviewFacts = Boolean(
+    peerReviewProgress && peerReviewProgress.totalCount > 0,
+  );
+  const normalizedSubmittedCount = hasPeerReviewFacts
+    ? Math.max(
+        0,
+        Math.min(
+          peerReviewProgress!.submittedCount,
+          peerReviewProgress!.totalCount,
+        ),
+      )
+    : 0;
+  const peerReviewCompleted = Boolean(
+    hasPeerReviewFacts &&
+      normalizedSubmittedCount >= peerReviewProgress!.totalCount,
+  );
+  const peerReviewProgressLabel = hasPeerReviewFacts
+    ? `${normalizedSubmittedCount}/${peerReviewProgress!.totalCount} 已评`
+    : null;
+  const peerReviewPendingLabel = (fallback: string) => {
+    if (!hasPeerReviewFacts) return fallback;
+    return normalizedSubmittedCount > 0
+      ? `${normalizedSubmittedCount}/${peerReviewProgress!.totalCount} 已评`
+      : `0/${peerReviewProgress!.totalCount} 待互评`;
+  };
 
   if (flowStatus === "closed") {
     return {
@@ -125,8 +161,13 @@ export function deriveObjectiveLifecycleStepperModel({
         index,
         key: step.key,
         label: step.label,
-        state: "completed",
-        subLabel: index === 5 ? statusLabel : undefined,
+        state: index === 4 && singleChallenger ? "skipped" : "completed",
+        subLabel:
+          index === 4 && singleChallenger
+            ? "单人免互评"
+            : index === 5
+              ? statusLabel
+              : undefined,
       })),
       tone,
     };
@@ -187,13 +228,22 @@ export function deriveObjectiveLifecycleStepperModel({
     states[2] = "completed";
     states[3] = "revision";
     subLabels[3] = "返工重提";
-    if (activeStageHint === "peerReview") {
+    if (activeStageHint === "peerReview" && !singleChallenger) {
       currentStepIndex = 4;
       states[4] = "current";
-      subLabels[4] = "逾期惩罚互评";
+      subLabels[4] = peerReviewPendingLabel("逾期惩罚互评");
     } else if (activeStageHint === "settle") {
       currentStepIndex = 5;
-      states[4] = "completed";
+      if (singleChallenger) {
+        states[4] = "skipped";
+        subLabels[4] = "单人免互评";
+      } else if (peerReviewCompleted) {
+        states[4] = "completed";
+        subLabels[4] = peerReviewProgressLabel ?? "互评完成";
+      } else {
+        states[4] = "upcoming";
+        subLabels[4] = peerReviewPendingLabel("逾期互评开放");
+      }
       states[5] = "current";
       subLabels[5] = "逾期惩罚结算";
     } else {
@@ -204,22 +254,28 @@ export function deriveObjectiveLifecycleStepperModel({
     states[1] = "completed";
     states[2] = "completed";
     states[3] = "completed";
-    const singleChallenger = resolvedChallengerCount === 1;
     if (singleChallenger) {
       currentStepIndex = 5;
       states[4] = "skipped";
       subLabels[4] = "单人免互评";
       states[5] = "current";
       subLabels[5] = "待结算";
-    } else if (activeStageHint === "settle") {
+    } else if (peerReviewCompleted) {
       currentStepIndex = 5;
       states[4] = "completed";
+      subLabels[4] = peerReviewProgressLabel ?? "互评完成";
+      states[5] = "current";
+      subLabels[5] = "待结算";
+    } else if (activeStageHint === "settle") {
+      currentStepIndex = 5;
+      states[4] = "upcoming";
+      subLabels[4] = peerReviewPendingLabel("互评开放");
       states[5] = "current";
       subLabels[5] = "待结算";
     } else {
       currentStepIndex = 4;
       states[4] = "current";
-      subLabels[4] = "互评开放";
+      subLabels[4] = peerReviewPendingLabel("互评开放");
       subLabels[5] = "待结算";
     }
   } else if (policy?.settledOrClosed) {
@@ -250,6 +306,7 @@ export function deriveObjectiveLifecycleStepperModel({
 export function deriveObjectiveLifecycleHint(
   flowStatus: ObjectiveFlowStatus,
   trialReviewStatus?: ObjectiveTrialReviewStatus | null,
+  challengerCount?: number | null,
 ): string {
   switch (flowStatus) {
     case "candidate":
@@ -278,7 +335,9 @@ export function deriveObjectiveLifecycleHint(
     case "revisionRequired":
       return "验收要求返工，挑战者补充交付后可重新提交验收。";
     case "accepted":
-      return "验收已通过，完成匿名互评后由指挥官确认结算积分。";
+      return challengerCount === 1
+        ? "验收已通过，单人目标免匿名互评，等待指挥官确认结算积分。"
+        : "验收已通过，完成匿名互评后由指挥官确认结算积分。";
     case "settled":
       return "验收结算已完成，积分已写入公开流水与报表。";
     case "closed":
@@ -297,6 +356,7 @@ export type ObjectiveLifecycleStepperProps = {
   objective: Pick<Objective, "flowStatus"> &
     Partial<Pick<Objective, "challengerUserIds" | "challengers">>;
   onDismiss?: () => void;
+  peerReviewProgress?: ObjectivePeerReviewProgress | null;
   primaryAction?: ReactNode;
   trialReviewStatus?: ObjectiveTrialReviewStatus | null;
 };
@@ -311,19 +371,34 @@ export function ObjectiveLifecycleStepper({
   nextHint,
   objective,
   onDismiss,
+  peerReviewProgress = null,
   primaryAction,
   trialReviewStatus = null,
 }: ObjectiveLifecycleStepperProps) {
   const [mobileExpanded, setMobileExpanded] = useState(false);
+  const resolvedChallengerCount =
+    challengerCount ??
+    (objective.challengerUserIds
+      ? objectiveChallengerUserIds({
+          challengerUserIds: objective.challengerUserIds,
+        }).length
+      : objective.challengers
+        ? objective.challengers.length
+        : null);
   const model = deriveObjectiveLifecycleStepperModel({
     activeStageHint,
-    challengerCount,
+    challengerCount: resolvedChallengerCount,
     objective,
+    peerReviewProgress,
     trialReviewStatus,
   });
   const resolvedHint =
     nextHint === undefined
-      ? deriveObjectiveLifecycleHint(model.flowStatus, trialReviewStatus)
+      ? deriveObjectiveLifecycleHint(
+          model.flowStatus,
+          trialReviewStatus,
+          resolvedChallengerCount,
+        )
       : nextHint;
   const currentStepNumber = model.currentStepIndex + 1;
 

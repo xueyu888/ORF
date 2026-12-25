@@ -236,7 +236,8 @@ export function usePeerEvaluationState({
   const hasSubmittedReview = latestReview !== null;
   const isLoadingLatest = canLoadMyContributionReview && loadingLatest;
   const isLatestLoadBlocked = canLoadMyContributionReview && Boolean(loadError);
-  const canEditForm = !isLoadingLatest && !isLatestLoadBlocked;
+  const canEditForm =
+    usesLocalContributionSettlement && !isLoadingLatest && !isLatestLoadBlocked;
 
   const submitLabel =
     peerReviewMode === "abstain"
@@ -434,6 +435,10 @@ export function usePeerEvaluationState({
 
   const submit = async () => {
     if (submitting) return;
+    if (!usesLocalContributionSettlement) {
+      setError("单人目标无需提交匿名互评");
+      return;
+    }
     if (!canPeerReview) {
       setError("目标已验收后，挑战者才能提交匿名互评");
       return;

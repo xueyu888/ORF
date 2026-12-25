@@ -1,8 +1,11 @@
 import "../styles/pages/loot.css";
 import { ArrowLeft, ChevronDown, Circle, ClipboardCheck } from "lucide-react";
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
-import { ObjectiveLifecycleStepper } from "../components/ObjectiveLifecycleStepper";
+import {
+  ObjectiveLifecycleStepper,
+  type ObjectivePeerReviewProgress,
+} from "../components/ObjectiveLifecycleStepper";
 import { PageScaffold } from "../components/PageScaffold";
 import { Card, actionButtonClassName } from "../components/ui";
 import {
@@ -36,6 +39,7 @@ import {
   TrialReviewSummaryCard,
 } from "../features/loot/TrialReviewStage";
 import type { LootStageKind } from "../features/loot/types";
+import type { LocalSettlementSummary } from "../services/localSettlementClient";
 import { useOrf } from "../state/OrfProvider";
 import { localDateString } from "../utils/date";
 
@@ -132,13 +136,35 @@ export function LootSubmitPage() {
       isObjectiveChallenger(objective, currentMemberId),
   );
   const canPeerReview = Boolean(
-    canSubmitObjectivePeerReview({
-      objective,
-      currentUser,
-      settlementEvents: objectiveSettlementEvents,
-      today: todayDate,
-    }),
+    challengerAllocationTargets.length > 1 &&
+      canSubmitObjectivePeerReview({
+        objective,
+        currentUser,
+        settlementEvents: objectiveSettlementEvents,
+        today: todayDate,
+      }),
   );
+  const [settlementPeerReviewProgress, setSettlementPeerReviewProgress] =
+    useState<ObjectivePeerReviewProgress | null>(null);
+  const handleSettlementSummaryChange = useCallback(
+    (summary: LocalSettlementSummary | null) => {
+      if (!summary) {
+        setSettlementPeerReviewProgress(null);
+        return;
+      }
+      const submittedCount =
+        summary.reviewers.length + summary.abstainedReviewers.length;
+      const totalCount = submittedCount + summary.missingReviewers.length;
+      setSettlementPeerReviewProgress(
+        totalCount > 0 ? { submittedCount, totalCount } : null,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setSettlementPeerReviewProgress(null);
+  }, [objectiveId]);
 
   if (!objective) {
     return dataReady ? (
@@ -181,7 +207,11 @@ export function LootSubmitPage() {
       ? "逾期惩罚结算已完成，目标仍需返工。挑战者重新正式提交后，指挥官再次验收；验收通过后才会开放最终匿名互评和最终结算。"
       : settlementReviewWindow.reason === "deadlinePending"
         ? "目标仍在返工期内；到达截止日后才会开放逾期惩罚互评和结算。"
-        : "当前状态没有可提交的验收动作。";
+        : objective.flowStatus === "accepted" &&
+            challengerAllocationTargets.length === 1 &&
+            isChallenger
+          ? "单人目标免匿名互评，等待指挥官确认结算。"
+          : "当前状态没有可提交的验收动作。";
 
   const activeStage: LootStageKind =
     canReview && latestLoot
@@ -252,6 +282,9 @@ export function LootSubmitPage() {
               challengerCount={challengerAllocationTargets.length}
               density="default"
               objective={objective}
+              peerReviewProgress={
+                activeStage === "settle" ? settlementPeerReviewProgress : null
+              }
               trialReviewStatus={latestTrialReview?.status ?? null}
             />
           </div>
@@ -310,6 +343,7 @@ export function LootSubmitPage() {
                 `/reports?start=${achievementPeriod.start}&end=${achievementPeriod.end}&objective=${encodeURIComponent(objective.id)}`,
               )
             }
+            onSettlementSummaryChange={handleSettlementSummaryChange}
             settleObjectiveLoot={settleObjectiveLoot}
             settlementEventKind={settlementEventKind}
             settlementWindowOpen={settlementWindowOpen}

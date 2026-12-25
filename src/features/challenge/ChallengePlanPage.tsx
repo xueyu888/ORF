@@ -4,6 +4,7 @@ import { ObjectiveLifecycleStepper } from "../../components/ObjectiveLifecycleSt
 import { actionButtonClassName } from "../../components/ui";
 import { canShowFrontend } from "../../config/frontendVisibility";
 import { hasPermission } from "../../config/permissions";
+import { objectiveChallengerTargets } from "../../domain/orfObjectiveParticipants";
 import { latestObjectiveTrialReview } from "../../domain/orfTrialReview";
 import { getUserPreferences, saveUserPreferences } from "../../state/apiClient";
 import { useOrf } from "../../state/OrfProvider";
@@ -441,10 +442,13 @@ export function ChallengePlanPage() {
       !(selectedMetric && !metricInspectorCollapsed && selectedMetricObjective?.id === focusedLifecycleObjective.id),
   );
 
+  const focusedChallengerCount = focusedLifecycleObjective
+    ? objectiveChallengerTargets(focusedLifecycleObjective).length
+    : null;
   const focusedTrialReview = focusedLifecycleObjective
     ? latestObjectiveTrialReview(focusedLifecycleObjective.id, challengeState.objectiveTrialReviews)
     : null;
-  const focusedWorkbenchAction = focusedLifecycleObjective
+  const rawFocusedWorkbenchAction = focusedLifecycleObjective
     ? workbenchActionForObjective({
         objective: focusedLifecycleObjective,
         currentUser,
@@ -453,6 +457,11 @@ export function ChallengePlanPage() {
         trialReviews: challengeState.objectiveTrialReviews,
       })
     : null;
+  const focusedWorkbenchAction =
+    rawFocusedWorkbenchAction?.kind === "submitPeerReview" &&
+    (focusedChallengerCount ?? 0) <= 1
+      ? null
+      : rawFocusedWorkbenchAction;
   const focusedWorkbenchActionLabel =
     focusedWorkbenchAction?.kind === "submitPeerReview"
       ? peerReviewActionLabel(focusedLifecycleObjective?.id ?? "") ?? focusedWorkbenchAction.label
@@ -585,6 +594,7 @@ export function ChallengePlanPage() {
               {focusedLifecycleObjective ? (
                 <div className="orf-challenge-lifecycle-slot">
                   <ObjectiveLifecycleStepper
+                    challengerCount={focusedChallengerCount}
                     contextLabel={mobileViewport && mobileFocusedGroup ? undefined : focusedLifecycleObjective.title}
                     density="compact"
                     objective={focusedLifecycleObjective}

@@ -48,6 +48,7 @@ export function SettlementStage({
   targets,
   onCancel,
   onSettled,
+  onSettlementSummaryChange,
   settleObjectiveLoot,
 }: SettlementStageProps) {
   const confirm = useConfirmDialog();
@@ -244,6 +245,20 @@ export function SettlementStage({
     objective.id,
     settlementContextKey,
   ]);
+
+  const onSettlementSummaryChangeRef = useRef(onSettlementSummaryChange);
+  onSettlementSummaryChangeRef.current = onSettlementSummaryChange;
+
+  useEffect(() => {
+    onSettlementSummaryChangeRef.current?.(settlementSummary);
+  }, [settlementSummary]);
+
+  useEffect(
+    () => () => {
+      onSettlementSummaryChangeRef.current?.(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (resolutionEdited) return;

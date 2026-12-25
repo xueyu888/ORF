@@ -110,6 +110,7 @@ export interface SettlementStageProps {
   targets: ContributionAllocationTarget[];
   onCancel: () => void;
   onSettled: (achievementPeriod: AchievementPeriod) => void;
+  onSettlementSummaryChange?: (summary: LocalSettlementSummary | null) => void;
   settleObjectiveLoot: (
     objectiveId: string,
     input: SettleObjectiveLootInput,

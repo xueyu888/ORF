@@ -18,6 +18,7 @@ import {
   objectiveFlowLabel,
   shouldRenderObjectiveAsFrozen,
 } from "../../../domain/orfLifecycle";
+import { objectiveChallengerTargets } from "../../../domain/orfObjectiveParticipants";
 import { resultDetailText } from "../../../domain/orfResultDetails";
 import type { OrfUser } from "../../../types/orf";
 import { remainingTime } from "../../challenge/model/challengeDates";
@@ -92,6 +93,8 @@ export function BountyPeekDrawer({
   });
   const lootPath = `/tasks/objectives/${encodeURIComponent(item.objective.id)}/loot`;
   const commentsPath = `/tasks?comment=open#objective:${encodeURIComponent(item.objective.id)}`;
+  const challengerCount =
+    objectiveChallengerTargets(item.objective).length || item.challengers.length;
   const description = normalizedOptionalCopy(item.objective.description);
   const successDefinition = normalizedOptionalCopy(
     item.objective.successDefinition,
@@ -178,6 +181,7 @@ export function BountyPeekDrawer({
     >
       <div className="bounty-peek-stack">
         <ObjectiveLifecycleStepper
+          challengerCount={challengerCount}
           objective={item.objective}
           density="compact"
         />
