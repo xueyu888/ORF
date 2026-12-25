@@ -13,10 +13,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   const rootScope = createScope(null);
 
   collectModuleImports(sourceFile.statements, rootScope);
-  collectHoistedVarBindings(sourceFile, rootScope);
-  collectStatementLexicalBindings(sourceFile.statements, rootScope);
+  shadowDirectNonVariableDeclarations(sourceFile.statements, rootScope);
+  shadowHoistedVarBindings(sourceFile, rootScope);
+  shadowStatementLexicalBindings(sourceFile.statements, rootScope);
+  classifyDirectStatementVariables(sourceFile.statements, rootScope, rootScope);
 
-  function visit(node, scope) {
+  function visit(node, scope, varScope) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       specifiers.push(node.moduleSpecifier.text);
       return;
@@ -47,7 +49,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       ts.isStringLiteralLike(node.argument.literal)
     ) {
       specifiers.push(node.argument.literal.text);
-      ts.forEachChild(node, (child) => visit(child, scope));
+      ts.forEachChild(node, (child) => visit(child, scope, varScope));
       return;
     }
 
@@ -56,66 +58,83 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (firstArg && ts.isStringLiteralLike(firstArg) && isModuleLoaderCall(node.expression, scope)) {
         specifiers.push(firstArg.text);
       }
-      ts.forEachChild(node, (child) => visit(child, scope));
+      ts.forEachChild(node, (child) => visit(child, scope, varScope));
+      return;
+    }
+
+    if (
+      ts.isVariableStatement(node) &&
+      !hasDeclareModifier(node) &&
+      !isBlockScopedDeclarationList(node.declarationList)
+    ) {
+      classifyVariableDeclarationList(node.declarationList, scope, varScope);
+      ts.forEachChild(node, (child) => visit(child, scope, varScope));
+      return;
+    }
+
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left)
+    ) {
+      const assignedKind = classifyExpressionKind(node.right, scope);
+      if (assignedKind) {
+        const ownerScope = findBindingScope(scope, node.left.text);
+        if (ownerScope) {
+          setBinding(ownerScope, node.left.text, assignedKind);
+        }
+      }
+      ts.forEachChild(node, (child) => visit(child, scope, varScope));
       return;
     }
 
     if (isFunctionLikeScopeNode(node)) {
-      const fnScope = createScope(scope);
-      if (ts.isFunctionExpression(node) && node.name) {
-        shadowBinding(fnScope, node.name.text);
-      }
-      if ("parameters" in node && Array.isArray(node.parameters)) {
-        for (const parameter of node.parameters) {
-          addBindingNames(parameter.name, (name) => shadowBinding(fnScope, name));
-        }
-      }
-      if ("body" in node && node.body) {
-        if (ts.isBlock(node.body)) {
-          collectDirectNonVariableDeclarations(node.body.statements, fnScope);
-        }
-        collectHoistedVarBindings(node.body, fnScope);
-        if (ts.isBlock(node.body)) {
-          collectStatementLexicalBindings(node.body.statements, fnScope);
-        }
-      }
-      ts.forEachChild(node, (child) => {
-        if (child === node.name && ts.isFunctionDeclaration(node)) {
-          return;
-        }
-        visit(child, fnScope);
-      });
+      visitFunctionLike(node, scope, varScope);
       return;
     }
 
     if (ts.isClassExpression(node) && node.name) {
       const classScope = createScope(scope);
       shadowBinding(classScope, node.name.text);
-      ts.forEachChild(node, (child) => visit(child, classScope));
+      ts.forEachChild(node, (child) => visit(child, classScope, varScope));
       return;
     }
 
     if (ts.isBlock(node)) {
       const blockScope = createScope(scope);
-      collectStatementLexicalBindings(node.statements, blockScope);
-      ts.forEachChild(node, (child) => visit(child, blockScope));
+      shadowDirectNonVariableDeclarations(node.statements, blockScope);
+      shadowStatementLexicalBindings(node.statements, blockScope);
+      classifyDirectStatementVariables(node.statements, blockScope, varScope);
+      for (const statement of node.statements) {
+        visit(statement, blockScope, varScope);
+      }
       return;
     }
 
     if (ts.isModuleBlock(node)) {
       const moduleScope = createScope(scope);
-      collectHoistedVarBindings(node, moduleScope);
-      collectStatementLexicalBindings(node.statements, moduleScope);
-      ts.forEachChild(node, (child) => visit(child, moduleScope));
+      shadowDirectNonVariableDeclarations(node.statements, moduleScope);
+      shadowHoistedVarBindings(node, moduleScope);
+      shadowStatementLexicalBindings(node.statements, moduleScope);
+      classifyDirectStatementVariables(node.statements, moduleScope, moduleScope);
+      for (const statement of node.statements) {
+        visit(statement, moduleScope, moduleScope);
+      }
       return;
     }
 
     if (ts.isCaseBlock(node)) {
       const caseScope = createScope(scope);
       for (const clause of node.clauses) {
-        collectStatementLexicalBindings(clause.statements, caseScope);
+        shadowDirectNonVariableDeclarations(clause.statements, caseScope);
+        shadowStatementLexicalBindings(clause.statements, caseScope);
       }
-      ts.forEachChild(node, (child) => visit(child, caseScope));
+      for (const clause of node.clauses) {
+        classifyDirectStatementVariables(clause.statements, caseScope, varScope);
+      }
+      for (const clause of node.clauses) {
+        visit(clause, caseScope, varScope);
+      }
       return;
     }
 
@@ -124,113 +143,188 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (node.variableDeclaration) {
         addBindingNames(node.variableDeclaration.name, (name) => shadowBinding(catchScope, name));
       }
-      ts.forEachChild(node, (child) => visit(child, catchScope));
+      ts.forEachChild(node, (child) => visit(child, catchScope, varScope));
       return;
     }
 
     if (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) {
       const loopScope = createScope(scope);
-      if (
-        node.initializer &&
-        ts.isVariableDeclarationList(node.initializer) &&
-        isBlockScopedDeclarationList(node.initializer)
-      ) {
-        collectVariableDeclarationListBindings(node.initializer, loopScope);
+      if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+        if (isBlockScopedDeclarationList(node.initializer)) {
+          shadowVariableDeclarationList(node.initializer, loopScope);
+          classifyVariableDeclarationList(node.initializer, loopScope, loopScope);
+        } else {
+          classifyVariableDeclarationList(node.initializer, loopScope, varScope);
+        }
       }
-      ts.forEachChild(node, (child) => visit(child, loopScope));
+      ts.forEachChild(node, (child) => visit(child, loopScope, varScope));
       return;
     }
 
-    ts.forEachChild(node, (child) => visit(child, scope));
+    ts.forEachChild(node, (child) => visit(child, scope, varScope));
   }
 
-  ts.forEachChild(sourceFile, (child) => visit(child, rootScope));
+  function visitFunctionLike(node, outerScope, outerVarScope) {
+    if ("modifiers" in node && node.modifiers) {
+      for (const modifier of node.modifiers) {
+        visit(modifier, outerScope, outerVarScope);
+      }
+    }
+    if ("name" in node && node.name && ts.isComputedPropertyName(node.name)) {
+      visit(node.name, outerScope, outerVarScope);
+    }
+
+    const paramScope = createScope(outerScope);
+    if (ts.isFunctionExpression(node) && node.name) {
+      shadowBinding(paramScope, node.name.text);
+    }
+
+    const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
+    for (const parameter of parameters) {
+      addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
+    }
+    for (const parameter of parameters) {
+      if (parameter.initializer) {
+        classifyBindingFromInitializer(parameter.name, parameter.initializer, paramScope, paramScope);
+      }
+    }
+
+    if ("typeParameters" in node && node.typeParameters) {
+      for (const typeParam of node.typeParameters) {
+        visit(typeParam, paramScope, outerVarScope);
+      }
+    }
+    for (const parameter of parameters) {
+      if ("modifiers" in parameter && parameter.modifiers) {
+        for (const modifier of parameter.modifiers) {
+          visit(modifier, outerScope, outerVarScope);
+        }
+      }
+      visit(parameter.name, paramScope, outerVarScope);
+      if (parameter.type) {
+        visit(parameter.type, paramScope, outerVarScope);
+      }
+      if (parameter.initializer) {
+        visit(parameter.initializer, paramScope, outerVarScope);
+      }
+    }
+    if ("type" in node && node.type) {
+      visit(node.type, paramScope, outerVarScope);
+    }
+
+    if ("body" in node && node.body) {
+      const bodyScope = createScope(paramScope);
+      if (ts.isBlock(node.body)) {
+        shadowDirectNonVariableDeclarations(node.body.statements, bodyScope);
+        shadowHoistedVarBindings(node.body, bodyScope);
+        shadowStatementLexicalBindings(node.body.statements, bodyScope);
+        classifyDirectStatementVariables(node.body.statements, bodyScope, bodyScope);
+        for (const statement of node.body.statements) {
+          visit(statement, bodyScope, bodyScope);
+        }
+      } else {
+        visit(node.body, bodyScope, bodyScope);
+      }
+    }
+  }
+
+  for (const statement of sourceFile.statements) {
+    visit(statement, rootScope, rootScope);
+  }
   return specifiers;
 }
 
 function createScope(parent) {
   return {
     parent,
-    shadowed: new Set(),
-    createRequireFns: new Set(),
-    nodeModuleNamespaces: new Set(),
-    requireAliases: new Set(),
+    bindings: new Map(),
   };
 }
 
+function setBinding(scope, name, kind) {
+  scope.bindings.set(name, kind);
+}
+
 function shadowBinding(scope, name) {
-  scope.shadowed.add(name);
-  scope.createRequireFns.delete(name);
-  scope.nodeModuleNamespaces.delete(name);
-  scope.requireAliases.delete(name);
+  scope.bindings.set(name, "shadowed");
+}
+
+function findBindingScope(scope, name) {
+  for (let current = scope; current; current = current.parent) {
+    if (current.bindings.has(name)) {
+      return current;
+    }
+  }
+  return null;
 }
 
 function resolveBindingKind(scope, name) {
   for (let current = scope; current; current = current.parent) {
-    if (current.requireAliases.has(name)) return "requireAlias";
-    if (current.createRequireFns.has(name)) return "createRequire";
-    if (current.nodeModuleNamespaces.has(name)) return "nodeModuleNamespace";
-    if (current.shadowed.has(name)) return "shadowed";
+    const kind = current.bindings.get(name);
+    if (kind !== undefined) {
+      return kind;
+    }
   }
   return "ambient";
 }
 
-function isUnshadowedAmbientOrRequire(scope, name) {
-  const kind = resolveBindingKind(scope, name);
-  if (name === "require") {
-    return kind === "ambient" || kind === "requireAlias";
+function propertyKindFor(targetKind, propertyName) {
+  if (!targetKind || !propertyName) return null;
+  if (targetKind === "moduleAlias" && propertyName === "require") {
+    return "requireAlias";
   }
-  return kind === "ambient";
+  if (targetKind === "requireAlias" && propertyName === "resolve") {
+    return "requireResolveAlias";
+  }
+  if (targetKind === "nodeModuleNamespace" && propertyName === "createRequire") {
+    return "createRequire";
+  }
+  return null;
 }
 
-function isKnownRequireIdentifier(scope, name) {
-  const kind = resolveBindingKind(scope, name);
-  if (kind === "requireAlias") return true;
-  return name === "require" && kind === "ambient";
+function classifyExpressionKind(rawExpression, scope) {
+  const expression = unwrapExpression(rawExpression);
+
+  if (ts.isIdentifier(expression)) {
+    const kind = resolveBindingKind(scope, expression.text);
+    if (kind === "ambient") {
+      if (expression.text === "require") return "requireAlias";
+      if (expression.text === "module") return "moduleAlias";
+      return null;
+    }
+    return kind === "shadowed" ? null : kind;
+  }
+
+  const propertyAccess = readStaticPropertyAccess(expression);
+  if (propertyAccess) {
+    const targetKind = classifyExpressionKind(propertyAccess.target, scope);
+    return propertyKindFor(targetKind, propertyAccess.propertyName);
+  }
+
+  if (ts.isCallExpression(expression)) {
+    const calleeKind = classifyExpressionKind(expression.expression, scope);
+    if (calleeKind === "createRequire") {
+      return "requireAlias";
+    }
+    if (calleeKind === "requireAlias") {
+      const firstArg = expression.arguments[0];
+      if (firstArg && ts.isStringLiteralLike(firstArg) && isNodeModuleSpecifier(firstArg.text)) {
+        return "nodeModuleNamespace";
+      }
+    }
+    return null;
+  }
+
+  return null;
 }
 
 function isModuleLoaderCall(rawExpression, scope) {
   const expression = unwrapExpression(rawExpression);
-
   if (expression.kind === ts.SyntaxKind.ImportKeyword) {
     return true;
   }
-
-  if (ts.isIdentifier(expression)) {
-    return isKnownRequireIdentifier(scope, expression.text);
-  }
-
-  const propertyAccess = readStaticPropertyAccess(expression);
-  if (!propertyAccess) {
-    return false;
-  }
-
-  const { target, propertyName } = propertyAccess;
-
-  // require.resolve("...") or <requireAlias>.resolve("...")
-  if (propertyName === "resolve" && ts.isIdentifier(target)) {
-    return isKnownRequireIdentifier(scope, target.text);
-  }
-
-  // module.require("...")
-  if (propertyName === "require" && ts.isIdentifier(target) && target.text === "module") {
-    return isUnshadowedAmbientOrRequire(scope, "module");
-  }
-
-  // module.require.resolve("...")
-  if (propertyName === "resolve") {
-    const innerAccess = readStaticPropertyAccess(target);
-    if (
-      innerAccess &&
-      innerAccess.propertyName === "require" &&
-      ts.isIdentifier(innerAccess.target) &&
-      innerAccess.target.text === "module"
-    ) {
-      return isUnshadowedAmbientOrRequire(scope, "module");
-    }
-  }
-
-  return false;
+  const kind = classifyExpressionKind(expression, scope);
+  return kind === "requireAlias" || kind === "requireResolveAlias";
 }
 
 function readStaticPropertyAccess(rawExpression) {
@@ -286,7 +380,7 @@ function collectModuleImports(statements, scope) {
 
       if (clause.name) {
         if (isNodeModule) {
-          scope.nodeModuleNamespaces.add(clause.name.text);
+          setBinding(scope, clause.name.text, "nodeModuleNamespace");
         } else {
           shadowBinding(scope, clause.name.text);
         }
@@ -296,7 +390,7 @@ function collectModuleImports(statements, scope) {
       if (!bindings) continue;
       if (ts.isNamespaceImport(bindings)) {
         if (isNodeModule) {
-          scope.nodeModuleNamespaces.add(bindings.name.text);
+          setBinding(scope, bindings.name.text, "nodeModuleNamespace");
         } else {
           shadowBinding(scope, bindings.name.text);
         }
@@ -305,7 +399,9 @@ function collectModuleImports(statements, scope) {
           if (element.isTypeOnly) continue;
           const importedName = element.propertyName ? element.propertyName.text : element.name.text;
           if (isNodeModule && importedName === "createRequire") {
-            scope.createRequireFns.add(element.name.text);
+            setBinding(scope, element.name.text, "createRequire");
+          } else if (isNodeModule && importedName === "default") {
+            setBinding(scope, element.name.text, "nodeModuleNamespace");
           } else {
             shadowBinding(scope, element.name.text);
           }
@@ -318,7 +414,7 @@ function collectModuleImports(statements, scope) {
         ts.isStringLiteralLike(statement.moduleReference.expression) &&
         isNodeModuleSpecifier(statement.moduleReference.expression.text);
       if (isNodeModule) {
-        scope.nodeModuleNamespaces.add(statement.name.text);
+        setBinding(scope, statement.name.text, "nodeModuleNamespace");
       } else {
         shadowBinding(scope, statement.name.text);
       }
@@ -326,7 +422,7 @@ function collectModuleImports(statements, scope) {
   }
 }
 
-function collectHoistedVarBindings(rootNode, functionScope) {
+function shadowHoistedVarBindings(rootNode, functionScope) {
   function walk(node) {
     if (node !== rootNode && isFunctionLikeScopeNode(node)) {
       return;
@@ -334,7 +430,7 @@ function collectHoistedVarBindings(rootNode, functionScope) {
     if (ts.isVariableStatement(node)) {
       if (hasDeclareModifier(node)) return;
       if (!isBlockScopedDeclarationList(node.declarationList)) {
-        collectVariableDeclarationListBindings(node.declarationList, functionScope);
+        shadowVariableDeclarationList(node.declarationList, functionScope);
       }
       return;
     }
@@ -344,7 +440,7 @@ function collectHoistedVarBindings(rootNode, functionScope) {
       ts.isVariableDeclarationList(node.initializer) &&
       !isBlockScopedDeclarationList(node.initializer)
     ) {
-      collectVariableDeclarationListBindings(node.initializer, functionScope);
+      shadowVariableDeclarationList(node.initializer, functionScope);
     }
     ts.forEachChild(node, walk);
   }
@@ -352,7 +448,7 @@ function collectHoistedVarBindings(rootNode, functionScope) {
   ts.forEachChild(rootNode, walk);
 }
 
-function collectDirectNonVariableDeclarations(statements, scope) {
+function shadowDirectNonVariableDeclarations(statements, scope) {
   for (const statement of statements) {
     if (hasDeclareModifier(statement)) continue;
     if (ts.isFunctionDeclaration(statement) && statement.name) {
@@ -365,51 +461,86 @@ function collectDirectNonVariableDeclarations(statements, scope) {
   }
 }
 
-function collectStatementLexicalBindings(statements, scope) {
-  collectDirectNonVariableDeclarations(statements, scope);
-
+function shadowStatementLexicalBindings(statements, scope) {
   for (const statement of statements) {
     if (hasDeclareModifier(statement)) continue;
-
-    if (ts.isVariableStatement(statement)) {
-      if (isBlockScopedDeclarationList(statement.declarationList)) {
-        collectVariableDeclarationListBindings(statement.declarationList, scope);
-      }
+    if (ts.isVariableStatement(statement) && isBlockScopedDeclarationList(statement.declarationList)) {
+      shadowVariableDeclarationList(statement.declarationList, scope);
     }
   }
 }
 
-function collectVariableDeclarationListBindings(declarationList, scope) {
+function shadowVariableDeclarationList(declarationList, scope) {
   for (const declaration of declarationList.declarations) {
-    if (
-      ts.isIdentifier(declaration.name) &&
-      declaration.initializer &&
-      isCreateRequireCall(declaration.initializer, scope)
-    ) {
-      scope.requireAliases.add(declaration.name.text);
-      scope.shadowed.delete(declaration.name.text);
-      continue;
-    }
-
     addBindingNames(declaration.name, (name) => shadowBinding(scope, name));
   }
 }
 
-function isCreateRequireCall(rawInitializer, scope) {
-  const initializer = unwrapExpression(rawInitializer);
-  if (!ts.isCallExpression(initializer)) return false;
+function classifyDirectStatementVariables(statements, scope, varScope) {
+  for (const statement of statements) {
+    if (hasDeclareModifier(statement)) continue;
+    if (!ts.isVariableStatement(statement)) continue;
+    const targetScope = isBlockScopedDeclarationList(statement.declarationList) ? scope : varScope;
+    classifyVariableDeclarationList(statement.declarationList, scope, targetScope);
+  }
+}
 
-  const callee = unwrapExpression(initializer.expression);
-  if (ts.isIdentifier(callee)) {
-    return resolveBindingKind(scope, callee.text) === "createRequire";
+function classifyVariableDeclarationList(declarationList, evalScope, targetScope) {
+  for (const declaration of declarationList.declarations) {
+    if (!declaration.initializer) continue;
+    classifyBindingFromInitializer(declaration.name, declaration.initializer, evalScope, targetScope);
+  }
+}
+
+function classifyBindingFromInitializer(bindingName, initializer, evalScope, targetScope) {
+  const initializerKind = classifyExpressionKind(initializer, evalScope);
+  bindPatternFromExpressionKind(bindingName, initializerKind, evalScope, targetScope);
+}
+
+function bindPatternFromExpressionKind(bindingName, expressionKind, evalScope, targetScope) {
+  if (ts.isIdentifier(bindingName)) {
+    if (expressionKind) {
+      setBinding(targetScope, bindingName.text, expressionKind);
+    }
+    return;
   }
 
-  const propertyAccess = readStaticPropertyAccess(callee);
-  if (propertyAccess && propertyAccess.propertyName === "createRequire" && ts.isIdentifier(propertyAccess.target)) {
-    return resolveBindingKind(scope, propertyAccess.target.text) === "nodeModuleNamespace";
+  if (ts.isObjectBindingPattern(bindingName)) {
+    for (const element of bindingName.elements) {
+      if (!ts.isBindingElement(element) || element.dotDotDotToken) continue;
+      const propertyName = readBindingElementPropertyName(element);
+      const memberKind =
+        propertyKindFor(expressionKind, propertyName) ??
+        (element.initializer ? classifyExpressionKind(element.initializer, evalScope) : null);
+      bindPatternFromExpressionKind(element.name, memberKind, evalScope, targetScope);
+    }
+    return;
   }
 
-  return false;
+  if (ts.isArrayBindingPattern(bindingName)) {
+    for (const element of bindingName.elements) {
+      if (!ts.isBindingElement(element) || element.dotDotDotToken) continue;
+      const fallbackKind = element.initializer ? classifyExpressionKind(element.initializer, evalScope) : null;
+      bindPatternFromExpressionKind(element.name, fallbackKind, evalScope, targetScope);
+    }
+  }
+}
+
+function readBindingElementPropertyName(element) {
+  const propertyName = element.propertyName;
+  if (!propertyName) {
+    return ts.isIdentifier(element.name) ? element.name.text : null;
+  }
+  if (ts.isIdentifier(propertyName) || ts.isStringLiteralLike(propertyName)) {
+    return propertyName.text;
+  }
+  if (ts.isComputedPropertyName(propertyName)) {
+    const expr = unwrapExpression(propertyName.expression);
+    if (ts.isStringLiteralLike(expr)) {
+      return expr.text;
+    }
+  }
+  return null;
 }
 
 function addBindingNames(bindingName, onIdentifier) {
