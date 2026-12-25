@@ -29,6 +29,7 @@ import {
   cacheConfirmedAppearanceMode,
   defaultAppearanceMode,
   getAppearanceMutationGeneration,
+  hasPendingAppearanceMutation,
   readCachedAppearanceMode,
   readCachedUserAppearanceMode,
   syncConfirmedAppearanceMode,
@@ -127,7 +128,10 @@ function AppShellFrame() {
           if (!cancelled && generation === refreshGeneration) {
             setSidebarCollapsed(preferences.sidebarCollapsed ?? false);
             setSidebarWidth(normalizeSidebarWidth(preferences.sidebarWidth));
-            if (getAppearanceMutationGeneration() === appearanceGenerationAtStart) {
+            if (
+              !hasPendingAppearanceMutation() &&
+              getAppearanceMutationGeneration() === appearanceGenerationAtStart
+            ) {
               cacheConfirmedAppearanceMode(currentUserId, preferences.appearanceMode ?? defaultAppearanceMode);
             }
             setDisplayPreferences(preferences.display ?? defaultUserDisplayPreferences);
@@ -221,14 +225,18 @@ function AppShellFrame() {
   const handleToggleAppearanceMode = useCallback(() => {
     void toggleAppearanceMode({
       persist: (nextMode) => saveUserPreferences({ appearanceMode: nextMode }),
+      serialize: true,
       userId: currentUserId,
     }).then((result) => {
       if (result.ok) {
+        if (!result.applied) return;
         dispatchPersonalPreferencesChanged();
         notify(result.appearanceMode === "dark" ? "已切换为暗色外观" : "已切换为亮色外观");
         return;
       }
-      notify("外观切换同步失败，已恢复原外观。");
+      if (result.rolledBack) {
+        notify("外观切换同步失败，已恢复原外观。");
+      }
     });
   }, [currentUserId, notify]);
 

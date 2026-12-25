@@ -7,14 +7,16 @@ export type { AppearanceMode } from "../../domain/settings/personalPreferences";
 export const defaultAppearanceMode: AppearanceMode = "light";
 
 export type AppearanceModeToggleResult =
-  | { appearanceMode: AppearanceMode; ok: true }
-  | { appearanceMode: AppearanceMode; error: unknown; ok: false };
+  | { appearanceMode: AppearanceMode; applied: boolean; ok: true }
+  | { appearanceMode: AppearanceMode; error: unknown; ok: false; rolledBack: boolean };
 
 let storeInitialized = false;
 let activeAppearanceMode: AppearanceMode = defaultAppearanceMode;
 let confirmedAppearanceMode: AppearanceMode = defaultAppearanceMode;
 let sessionGeneration = 0;
 let mutationGeneration = 0;
+let pendingMutationCount = 0;
+const serializedPersistQueues = new Map<string, Promise<void>>();
 const appearanceListeners = new Set<() => void>();
 
 function parseAppearanceMode(stored: string | null): AppearanceMode | null {
@@ -74,6 +76,10 @@ export function getAppearanceMutationGeneration(): number {
   return mutationGeneration;
 }
 
+export function hasPendingAppearanceMutation(): boolean {
+  return pendingMutationCount > 0;
+}
+
 export function subscribeAppearanceMode(listener: () => void): () => void {
   appearanceListeners.add(listener);
   return () => {
@@ -115,8 +121,33 @@ export function initializeAppearanceMode() {
   return appearanceMode;
 }
 
+function appearancePersistQueueKey(userId: string | null | undefined): string {
+  return userId ? `user:${userId}` : "anonymous";
+}
+
+function enqueueSerializedAppearanceWork<T>(
+  queueKey: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const previous = serializedPersistQueues.get(queueKey);
+  const next = previous ? previous.catch(() => undefined).then(work) : work();
+  const tail = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  serializedPersistQueues.set(queueKey, tail);
+  void tail.finally(() => {
+    if (serializedPersistQueues.get(queueKey) === tail) {
+      serializedPersistQueues.delete(queueKey);
+    }
+  });
+  return next;
+}
+
 export async function toggleAppearanceMode(options: {
+  onCommitted?: (appearanceMode: AppearanceMode) => void;
   persist: (nextMode: AppearanceMode) => Promise<unknown>;
+  serialize?: boolean;
   userId?: string | null;
 }): Promise<AppearanceModeToggleResult> {
   ensureStoreInitialized();
@@ -125,24 +156,63 @@ export async function toggleAppearanceMode(options: {
   const requestMutation = ++mutationGeneration;
 
   commitActiveAppearanceMode(nextMode);
+  pendingMutationCount += 1;
+
+  const executePersist = async (): Promise<AppearanceModeToggleResult> => {
+    if (options.serialize) {
+      if (
+        requestSession !== sessionGeneration ||
+        requestMutation !== mutationGeneration
+      ) {
+        return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+      }
+    }
+
+    try {
+      await options.persist(nextMode);
+      if (requestSession !== sessionGeneration) {
+        return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+      }
+      if (requestMutation !== mutationGeneration) {
+        if (options.serialize) {
+          confirmedAppearanceMode = nextMode;
+        }
+        return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+      }
+      confirmedAppearanceMode = nextMode;
+      if (options.userId) {
+        writeConfirmedAppearanceCache(options.userId, nextMode);
+      }
+      commitActiveAppearanceMode(nextMode);
+      options.onCommitted?.(nextMode);
+      return { appearanceMode: nextMode, applied: true, ok: true };
+    } catch (error) {
+      const shouldRollback =
+        requestSession === sessionGeneration &&
+        requestMutation === mutationGeneration;
+      if (shouldRollback) {
+        commitActiveAppearanceMode(confirmedAppearanceMode);
+        if (options.serialize && options.userId) {
+          writeConfirmedAppearanceCache(options.userId, confirmedAppearanceMode);
+        }
+      }
+      return {
+        appearanceMode: confirmedAppearanceMode,
+        error,
+        ok: false,
+        rolledBack: shouldRollback,
+      };
+    }
+  };
 
   try {
-    await options.persist(nextMode);
-    if (requestSession !== sessionGeneration) {
-      return { appearanceMode: activeAppearanceMode, ok: true };
-    }
-    confirmedAppearanceMode = nextMode;
-    if (options.userId) {
-      writeConfirmedAppearanceCache(options.userId, nextMode);
-    }
-    if (requestMutation === mutationGeneration) {
-      commitActiveAppearanceMode(nextMode);
-    }
-    return { appearanceMode: nextMode, ok: true };
-  } catch (error) {
-    if (requestSession === sessionGeneration && requestMutation === mutationGeneration) {
-      commitActiveAppearanceMode(confirmedAppearanceMode);
-    }
-    return { appearanceMode: confirmedAppearanceMode, error, ok: false };
+    return options.serialize
+      ? await enqueueSerializedAppearanceWork(
+          appearancePersistQueueKey(options.userId),
+          executePersist,
+        )
+      : await executePersist();
+  } finally {
+    pendingMutationCount = Math.max(0, pendingMutationCount - 1);
   }
 }
