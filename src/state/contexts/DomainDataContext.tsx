@@ -35,7 +35,7 @@ import { type MoveResultInput, useOrfProviderResultActions } from "../orfProvide
 import { type MoveSubtaskInput, type MoveTaskInput, useOrfProviderTaskActions } from "../orfProviderTaskActions";
 import { useOrfProviderUserActions } from "../orfProviderUserActions";
 import { loadEmptyOrfStateSnapshot } from "../orfStateSnapshot";
-import { invalidateReportsPage, reportsPageSnapshot, subscribeReportsPage } from "../readModelQueries";
+import { reportsPageSnapshot, subscribeReportsPage } from "../readModelQueries";
 import { useAdminUsersSynchronization } from "../useAdminUsersSynchronization";
 import { useRealtimeInvalidations } from "./AttentionRealtimeContext";
 import { useAuthSession, useAuthSessionSync } from "./AuthSessionContext";
@@ -157,6 +157,7 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
     dataReady,
     refreshTaskManagementData,
     refreshUsers,
+    syncTaskManagementDataFromRealtime,
   } = useOrfDataState({
     authReady,
     authUserId,
@@ -214,9 +215,8 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!taskManagementInvalidationKey || !authReady || !isAuthenticated || !isApproved) return;
-    invalidateReportsPage();
-    void refreshTaskManagementData().catch(() => undefined);
-  }, [authReady, isApproved, isAuthenticated, refreshTaskManagementData, taskManagementInvalidationKey]);
+    void syncTaskManagementDataFromRealtime().catch(() => undefined);
+  }, [authReady, isApproved, isAuthenticated, syncTaskManagementDataFromRealtime, taskManagementInvalidationKey]);
 
   const usersSynchronization = useAdminUsersSynchronization({
     connectionEpoch: realtimeConnectionEpoch,

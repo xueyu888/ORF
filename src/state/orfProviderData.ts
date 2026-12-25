@@ -180,12 +180,11 @@ export function useOrfDataState({
   const applyTaskManagementData = useCallback(
     (data: TaskManagementData) => {
       setState((current) => mergeTaskManagementData(current, data));
-      invalidateReportsPage();
     },
     [setState],
   );
 
-  const refreshTaskManagementData = useCallback(async () => {
+  const loadAndApplyTaskManagementData = useCallback(async (invalidateReports: boolean) => {
     const sessionToken = sessionTokenRef.current;
     const expectedUserId = activeIdentityRef.current;
     const requestRole = currentUserRole;
@@ -201,7 +200,20 @@ export function useOrfDataState({
     applyTaskManagementData(data);
     loadedReadModelsRef.current.add(`task-management:${requestRole ?? "unknown"}`);
     setDataReady(true);
+    if (invalidateReports) {
+      invalidateReportsPage();
+    }
   }, [applyTaskManagementData, currentUserRole, isCurrentSession]);
+
+  const refreshTaskManagementData = useCallback(
+    () => loadAndApplyTaskManagementData(true),
+    [loadAndApplyTaskManagementData],
+  );
+
+  const syncTaskManagementDataFromRealtime = useCallback(
+    () => loadAndApplyTaskManagementData(false),
+    [loadAndApplyTaskManagementData],
+  );
 
   const applyUsers = useCallback(
     (data: UsersResponse) => {
@@ -365,5 +377,6 @@ export function useOrfDataState({
     dataReady,
     refreshTaskManagementData,
     refreshUsers,
+    syncTaskManagementDataFromRealtime,
   };
 }

@@ -1,8 +1,22 @@
+type ReadModelInFlight = {
+  invalidationVersion: number;
+  loader: () => Promise<unknown>;
+  options: ReadModelLoadOptions;
+  promise: Promise<unknown>;
+  slotVersion: number;
+};
+
+type ReadModelQueuedRefresh = {
+  promise: Promise<unknown>;
+};
+
 type ReadModelEntry = {
+  slotVersion: number;
+  invalidationVersion: number;
   value?: unknown;
   updatedAt?: number;
-  request?: Promise<unknown>;
-  queuedRefresh?: Promise<unknown>;
+  inFlight?: ReadModelInFlight;
+  queuedRefresh?: ReadModelQueuedRefresh;
 };
 
 const entries = new Map<string, ReadModelEntry>();
@@ -13,6 +27,11 @@ export type ReadModelLoadOptions = {
   force?: boolean;
   maxAgeMs?: number;
 };
+
+function hasReadModelListeners(key: string) {
+  const listeners = listenersByKey.get(key);
+  return Boolean(listeners && listeners.size > 0);
+}
 
 function notifyReadModelListeners(key: string) {
   const listeners = listenersByKey.get(key);
@@ -44,15 +63,24 @@ export function readModelSnapshot<T>(key: string): T | undefined {
 }
 
 export function setReadModelSnapshot<T>(key: string, value: T) {
-  entries.set(key, { value, updatedAt: Date.now() });
+  const current = entries.get(key);
+  entries.set(key, {
+    invalidationVersion: 0,
+    slotVersion: (current?.slotVersion ?? 0) + 1,
+    updatedAt: Date.now(),
+    value,
+  });
   notifyReadModelListeners(key);
   return value;
 }
 
 export function invalidateReadModel(key: string) {
   const entry = entries.get(key);
-  // Keep the display value. In-flight reads and queued refreshes belong to the retired entry.
-  if (entry) entries.set(key, { value: entry.value });
+  // Keep a stable slot and display value while advancing the invalidation generation so in-flight
+  // responses are not silently orphaned and active subscribers can converge on fresh data.
+  if (!entry) return;
+  entry.invalidationVersion += 1;
+  entry.updatedAt = undefined;
 }
 
 export function invalidateReadModelPrefix(prefix: string) {
@@ -116,34 +144,86 @@ export function loadReadModel<T>(
   loader: () => Promise<T>,
   options: ReadModelLoadOptions = {},
 ): Promise<T> {
-  const entry = entries.get(key) ?? {};
+  const entry = entries.get(key) ?? {
+    invalidationVersion: 0,
+    slotVersion: 1,
+  };
   if (!options.force && entry.updatedAt !== undefined && Date.now() - entry.updatedAt <= (options.maxAgeMs ?? 30_000)) {
     return Promise.resolve(entry.value as T);
   }
-  if (entry.request) {
-    if (!options.force) return entry.request as Promise<T>;
-    if (!entry.queuedRefresh) {
-      const pending = entry.request;
-      const refresh = () => {
-        entry.queuedRefresh = undefined;
-        return entries.get(key) === entry ? loadReadModel(key, loader, options) : pending;
-      };
-      entry.queuedRefresh = pending.then(refresh, refresh);
+  if (entry.inFlight) {
+    const inFlightIsStale = entry.inFlight.invalidationVersion !== entry.invalidationVersion;
+    if (!options.force && !inFlightIsStale) {
+      return entry.inFlight.promise as Promise<T>;
     }
-    return entry.queuedRefresh as Promise<T>;
+    if (!entry.queuedRefresh) {
+      const pending = entry.inFlight.promise;
+      const expectedSlotVersion = entry.slotVersion;
+      let queuedPromise!: Promise<unknown>;
+      const refresh = () => {
+        if (entry.queuedRefresh?.promise === queuedPromise) {
+          entry.queuedRefresh = undefined;
+        }
+        if (entries.get(key) !== entry || entry.slotVersion !== expectedSlotVersion) {
+          return pending;
+        }
+        return loadReadModel(key, loader, { ...options, force: true });
+      };
+      queuedPromise = pending.then(refresh, refresh);
+      entry.queuedRefresh = { promise: queuedPromise };
+    }
+    return entry.queuedRefresh.promise as Promise<T>;
   }
 
-  const request = loader()
-    .then((value) => {
-      entry.value = value;
-      entry.updatedAt = Date.now();
-      if (entries.get(key) === entry) {
+  const requestSlotVersion = entry.slotVersion;
+  const requestInvalidationVersion = entry.invalidationVersion;
+  let request!: Promise<T>;
+
+  const maybeSchedulePostInvalidationRefresh = () => {
+    if (
+      entries.get(key) !== entry
+      || entry.slotVersion !== requestSlotVersion
+      || entry.inFlight
+      || entry.queuedRefresh
+      || entry.invalidationVersion === requestInvalidationVersion
+      || !hasReadModelListeners(key)
+    ) {
+      return;
+    }
+    void loadReadModel(key, loader, { ...options, force: true }).catch(() => undefined);
+  };
+
+  request = loader().then(
+    (value) => {
+      if (entries.get(key) === entry && entry.slotVersion === requestSlotVersion) {
+        if (entry.inFlight?.promise === request) {
+          entry.inFlight = undefined;
+        }
+        entry.value = value;
+        entry.updatedAt = entry.invalidationVersion === requestInvalidationVersion ? Date.now() : undefined;
         notifyReadModelListeners(key);
+        maybeSchedulePostInvalidationRefresh();
       }
       return value;
-    })
-    .finally(() => { entry.request = undefined; });
-  entry.request = request;
+    },
+    (error) => {
+      if (entries.get(key) === entry && entry.slotVersion === requestSlotVersion) {
+        if (entry.inFlight?.promise === request) {
+          entry.inFlight = undefined;
+        }
+        maybeSchedulePostInvalidationRefresh();
+      }
+      throw error;
+    },
+  );
+
+  entry.inFlight = {
+    invalidationVersion: requestInvalidationVersion,
+    loader,
+    options,
+    promise: request,
+    slotVersion: requestSlotVersion,
+  };
   entries.set(key, entry);
   return request;
 }
