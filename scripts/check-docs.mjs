@@ -26,29 +26,70 @@ const strictActiveDocPrefixes = [
   "docs/operations/",
 ];
 
-const errors = [];
-
-const docsMarkdownFiles = await listFilesRecursive(docsDir, (filePath) => filePath.endsWith(".md"));
-const allScannedFiles = [
-  ...(await existingExplicitFiles(explicitMarkdownFiles)),
-  ...docsMarkdownFiles,
+const repoCodePathPrefixes = [
+  "src/",
+  "server/",
+  "packages/",
+  "modules/",
+  "scripts/",
+  "docs/",
+  "drizzle/",
+  "clients/",
+  "deploy/",
+  "bin/",
+  "public/",
 ];
 
-await checkSpaceFreeDocsFilenames(docsMarkdownFiles);
-await checkAllMarkdownFiles(allScannedFiles);
-await checkDocsIndexCoverage(docsMarkdownFiles);
+const repoCodePathTokenPattern = new RegExp(
+  `(?:^|[\\s(\`"'=])((?:${repoCodePathPrefixes.map((p) => p.slice(0, -1)).join("|")})\\/[^\\s\`"'(),;]+)`,
+  "g",
+);
 
-if (errors.length > 0) {
-  console.error(`Documentation check failed with ${errors.length} error(s):`);
-  for (const error of errors) {
-    console.error(`- ${error}`);
-  }
-  process.exit(1);
+const decisionHistoricalLinePattern =
+  /(?:已删除|已移除|已废弃|已清理|已迁移|不再存在|历史|原路径|旧路径|removed|deleted|deprecated|retired|migrated)/i;
+
+const adjacentHistoricalPrefixPattern =
+  /(?:已删除|已移除|移除|删除|废弃|迁移自|旧路径|原路径|原文件|deleted|removed|replaced|legacy)\s*$/i;
+
+const adjacentHistoricalSuffixPattern =
+  /^\s*(?:已删除|已移除|已下线|已迁移|已废弃|不存在|不再存在|被移除|被删除|was\s+removed|was\s+deleted|removed|deleted)/i;
+
+const errors = [];
+
+export async function runDocsCheck() {
+  errors.length = 0;
+
+  const docsMarkdownFiles = await listFilesRecursive(docsDir, (filePath) => filePath.endsWith(".md"));
+  const allScannedFiles = [
+    ...(await existingExplicitFiles(explicitMarkdownFiles)),
+    ...docsMarkdownFiles,
+  ];
+
+  await checkSpaceFreeDocsFilenames(docsMarkdownFiles);
+  await checkAllMarkdownFiles(allScannedFiles);
+  await checkDocsIndexCoverage(docsMarkdownFiles);
+
+  return {
+    allScannedCount: allScannedFiles.length,
+    errors: [...errors],
+    indexedDocsCount: docsMarkdownFiles.length - 1,
+  };
 }
 
-console.log(
-  `Documentation check passed (${allScannedFiles.length} markdown files, ${docsMarkdownFiles.length - 1} indexed docs under docs/).`,
-);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const result = await runDocsCheck();
+  if (result.errors.length > 0) {
+    console.error(`Documentation check failed with ${result.errors.length} error(s):`);
+    for (const error of result.errors) {
+      console.error(`- ${error}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(
+    `Documentation check passed (${result.allScannedCount} markdown files, ${result.indexedDocsCount} indexed docs under docs/).`,
+  );
+}
 
 async function checkSpaceFreeDocsFilenames(mdFiles) {
   for (const filePath of mdFiles) {
@@ -67,7 +108,8 @@ async function checkAllMarkdownFiles(files) {
 
     for (let index = 0; index < lines.length; index += 1) {
       const lineNumber = index + 1;
-      const lineWithoutInlineCode = stripInlineCode(lines[index]);
+      const line = lines[index];
+      const lineWithoutInlineCode = stripInlineCode(line);
 
       // (b) Unescaped orf-attachment: / orf-user: pseudo-links
       const pseudoLinkPattern = /!?\[[^\]]*\]\(\s*(orf-(?:attachment|user):[^)\s]*)\s*\)/g;
@@ -81,6 +123,19 @@ async function checkAllMarkdownFiles(files) {
       const targets = extractLinkTargets(lineWithoutInlineCode);
       for (const rawTarget of targets) {
         await validateLinkTarget(rel, filePath, lineNumber, rawTarget, lineWithoutInlineCode);
+      }
+
+      // (f) Repo-relative file paths written inside inline backtick code spans
+      if (!rel.startsWith("docs/archive/")) {
+        const inlineCodePaths = extractInlineCodeRepoPaths(line, { sourceRel: rel });
+        for (const candidate of inlineCodePaths) {
+          const resolvedPath = path.resolve(rootDir, candidate.normalizedPath);
+          if (!(await pathExists(resolvedPath))) {
+            errors.push(
+              `[broken-code-path] ${rel}:${lineNumber} inline code path does not exist: ${candidate.rawToken} -> ${candidate.normalizedPath}`,
+            );
+          }
+        }
       }
     }
   }
@@ -210,6 +265,63 @@ function stripFencedCodeBlocksPreserveLines(content) {
 function stripInlineCode(line) {
   // Remove inline code spans (`...`, ``...``, etc.) so code examples aren't parsed as markdown links.
   return line.replace(/(`+)([\s\S]*?)\1/g, "");
+}
+
+export function extractInlineCodeRepoPaths(line, options = {}) {
+  const sourceRel = options.sourceRel ?? "";
+  const isCodeEntryMetadata = /代码入口\s*[:：]/.test(line);
+  if (!isCodeEntryMetadata && sourceRel.startsWith("docs/decisions/") && decisionHistoricalLinePattern.test(line)) {
+    return [];
+  }
+
+  const results = [];
+  const spanPattern = /(`+)([\s\S]*?)\1/g;
+
+  for (const spanMatch of line.matchAll(spanPattern)) {
+    const spanText = (spanMatch[2] ?? "").trim();
+    if (!spanText) continue;
+
+    const spanStart = spanMatch.index ?? 0;
+    const spanEnd = spanStart + spanMatch[0].length;
+    if (!isCodeEntryMetadata && isHistoricalDeletedPathContext(line, spanStart, spanEnd)) {
+      continue;
+    }
+
+    for (const tokenMatch of spanText.matchAll(repoCodePathTokenPattern)) {
+      const rawToken = tokenMatch[1] ?? "";
+      const normalizedPath = normalizeInlineCodeRepoPath(rawToken);
+      if (!normalizedPath) continue;
+      results.push({ normalizedPath, rawToken });
+    }
+  }
+
+  return results;
+}
+
+function isHistoricalDeletedPathContext(line, spanStart, spanEnd) {
+  const before = line.slice(Math.max(0, spanStart - 24), spanStart);
+  const after = line.slice(spanEnd, Math.min(line.length, spanEnd + 24));
+  return adjacentHistoricalPrefixPattern.test(before) || adjacentHistoricalSuffixPattern.test(after);
+}
+
+function normalizeInlineCodeRepoPath(rawToken) {
+  if (!rawToken) return null;
+  if (rawToken.includes("://")) return null;
+  if (/[*?<>{}$\[\]]/.test(rawToken)) return null;
+  if (rawToken.includes("...") || /\b(?:YYYY|XXXX)\b/.test(rawToken)) return null;
+
+  let cleaned = rawToken
+    .replace(/#.*$/, "")
+    .replace(/:(\d+(?:-\d+)?)(?::\d+)?$/, "")
+    .replace(/[。，、：；）】》]+$/, "");
+
+  if (!cleaned || !repoCodePathPrefixes.some((prefix) => cleaned.startsWith(prefix))) {
+    return null;
+  }
+
+  // Reject bare prefix with nothing after it unless explicitly a directory like "docs/"
+  if (cleaned.includes("\\")) return null;
+  return cleaned;
 }
 
 function extractLinkTargets(line) {

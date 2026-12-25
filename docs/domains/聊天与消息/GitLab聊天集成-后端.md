@@ -1,6 +1,6 @@
 # GitLab 聊天集成-后端
 
-> 状态：生效 | 权威范围：GitLab webhook 订阅管理、provider 隔离、事件去重投递与 hook 收敛契约 | 代码入口：`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/gitlab/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-24
+> 状态：生效 | 权威范围：GitLab webhook 订阅管理、provider 隔离、事件去重投递与 hook 收敛契约 | 代码入口：`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/gitlab-orf-chat/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-25
 
 ## 目标
 

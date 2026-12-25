@@ -1,6 +1,6 @@
 # GitHub 聊天同步-后端
 
-> 状态：生效 | 权威范围：GitHub push 与 issues 同步至 ORF 原生聊天频道的去重、格式化与配置契约 | 代码入口：`server/integrations/github/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-24
+> 状态：生效 | 权威范围：GitHub push 与 issues 同步至 ORF 原生聊天频道的去重、格式化与配置契约 | 代码入口：`server/integrations/github-orf-chat/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-25
 
 ## 目标
 
