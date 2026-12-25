@@ -212,6 +212,7 @@ export function OrfRichTextEditor({
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const suppressEditorInteractFocusRef = useRef(false);
   const disabledRef = useRef(disabled);
   const formatAttachmentTextRef = useRef(formatAttachmentText);
   const formatMentionTextRef = useRef(formatMentionText);
@@ -297,15 +298,26 @@ export function OrfRichTextEditor({
     setMentionRange(mentionRangeForMarkdown(nextMarkdown, range.to));
   }, []);
 
+  const focusTextareaProgrammatically = useCallback(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    suppressEditorInteractFocusRef.current = true;
+    try {
+      textarea.focus();
+    } finally {
+      suppressEditorInteractFocusRef.current = false;
+    }
+  }, []);
+
   const focusSelection = useCallback((from: number, to = from) => {
     window.requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
-      textarea.focus();
+      focusTextareaProgrammatically();
       textarea.setSelectionRange(from, to);
       refreshEditorContext(markdownRef.current, { from, to });
     });
-  }, [refreshEditorContext]);
+  }, [focusTextareaProgrammatically, refreshEditorContext]);
 
   const applyLocalMarkdown = useCallback((nextMarkdown: string, selection?: OrfRichTextTextRange | number) => {
     markdownRef.current = nextMarkdown;
@@ -329,7 +341,7 @@ export function OrfRichTextEditor({
   }, [emitMarkdown]);
 
   const actions = useMemo<OrfRichTextEditorActions>(() => ({
-    focus: () => textareaRef.current?.focus(),
+    focus: focusTextareaProgrammatically,
     focusEnd: () => focusSelection(markdownRef.current.length),
     focusStart: () => focusSelection(0),
     getMarkdown: () => markdownRef.current,
@@ -342,7 +354,7 @@ export function OrfRichTextEditor({
       applyLocalMarkdown(nextMarkdown);
       refreshEditorContext(nextMarkdown);
     },
-  }), [applyLocalMarkdown, focusSelection, insertRawText, refreshEditorContext]);
+  }), [applyLocalMarkdown, focusSelection, focusTextareaProgrammatically, insertRawText, refreshEditorContext]);
 
   useEffect(() => {
     if (!actionsRef) return undefined;
@@ -522,8 +534,8 @@ export function OrfRichTextEditor({
 
   const closeLinkEditor = useCallback(() => {
     setLinkDraft({ error: "", open: false, url: "" });
-    textareaRef.current?.focus();
-  }, []);
+    focusTextareaProgrammatically();
+  }, [focusTextareaProgrammatically]);
 
   const applyLinkDraft = useCallback((event: FormEvent) => {
     event.preventDefault();
@@ -815,7 +827,10 @@ export function OrfRichTextEditor({
             onEditorInteract?.();
           }}
           onDrop={handleDrop}
-          onFocus={() => onEditorInteract?.()}
+          onFocus={() => {
+            if (suppressEditorInteractFocusRef.current) return;
+            onEditorInteract?.();
+          }}
           onKeyDown={handleKeyDown}
           onKeyUp={() => refreshEditorContext()}
           onPaste={handlePaste}

@@ -13,9 +13,8 @@ import {
   setChatReactionRequest,
   updateChatMessageRequest,
 } from "../../../state/apiClient";
-import { getActiveAuthSessionSnapshot } from "../../../state/authSessionGuard";
 import type { ChatChannel, ChatMessage, OrfUser } from "../../../types/orf";
-import type { MainMessageSendReadToken } from "./useChatFeedReadObserver";
+import type { BeginMainMessageSendReadOptions, MainMessageSendReadToken } from "./useChatFeedReadObserver";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
@@ -48,8 +47,13 @@ type UseChatMessageActionsInput = {
   messages: ChatMessage[];
   notify: (message: string) => void;
   onMainMessageSendFailed?: (channelId: string, token: MainMessageSendReadToken) => void;
-  onMainMessageSendStart?: (channelId: string) => MainMessageSendReadToken;
-  onMainMessageSent?: (channelId: string, message: ChatMessage, token: MainMessageSendReadToken) => void;
+  onMainMessageSendStart?: (channelId: string, options?: BeginMainMessageSendReadOptions) => MainMessageSendReadToken;
+  onMainMessageSent?: (
+    channelId: string,
+    message: ChatMessage,
+    token: MainMessageSendReadToken,
+    responseChannel?: ChatChannel | null,
+  ) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
   reconcilePinnedCollection: (message: ChatMessage, wasPinned: boolean) => void;
   reconcileSavedCollection: (message: ChatMessage, wasSaved: boolean) => void;
@@ -105,9 +109,11 @@ export function useChatMessageActions({
     ) => {
       const pendingSend = chatMessagePendingSend(pendingMessage);
       if (!pendingSend) return;
-      const sendToken: MainMessageSendReadToken = options.sendToken ?? {
-        sessionSnapshot: getActiveAuthSessionSnapshot(),
-      };
+      const sendToken = options.sendToken ?? (
+        !pendingSend.rootMessageId
+          ? onMainMessageSendStart?.(pendingSend.channelId, { sendId: pendingMessage.id })
+          : undefined
+      );
       markPendingMessageSendingInFeed(pendingSend.channelId, pendingMessage.id);
       markThreadPendingMessageSending(pendingMessage.id);
       void sendChatMessageRequest(pendingSend)
@@ -115,8 +121,8 @@ export function useChatMessageActions({
           applyChannel(response.channel);
           resolvePendingMessageInFeed(pendingMessage.id, response.message);
           resolveThreadPendingMessage(pendingMessage.id, response.message);
-          if (!pendingSend.rootMessageId) {
-            onMainMessageSent?.(pendingSend.channelId, response.message, sendToken);
+          if (!pendingSend.rootMessageId && sendToken) {
+            onMainMessageSent?.(pendingSend.channelId, response.message, sendToken, response.channel);
           }
           if (options.loadLatestAfterSuccess) {
             void loadLatestMessages("auto");
@@ -125,7 +131,7 @@ export function useChatMessageActions({
           }
         })
         .catch((error) => {
-          if (!pendingSend.rootMessageId) {
+          if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSendFailed?.(pendingSend.channelId, sendToken);
           }
           const failure: ChatMessageSendError = {
@@ -147,6 +153,7 @@ export function useChatMessageActions({
       markThreadPendingMessageSendError,
       markThreadPendingMessageSending,
       onMainMessageSendFailed,
+      onMainMessageSendStart,
       onMainMessageSent,
       requestScrollToLatest,
       resolvePendingMessageInFeed,
@@ -198,10 +205,11 @@ export function useChatMessageActions({
       if (rootMessageId) {
         appendThreadReply(pendingMessage);
       } else if (activeChannel?.id === channelId) {
-        sendToken = onMainMessageSendStart?.(channelId);
+        sendToken = onMainMessageSendStart?.(channelId, { sendId: pendingMessage.id });
         applyPendingMessageToFeed(pendingMessage);
         requestScrollToLatest("auto");
       } else {
+        sendToken = onMainMessageSendStart?.(channelId, { sendId: pendingMessage.id });
         applyPendingMessageToFeed(pendingMessage);
       }
       submitPendingChatMessage(pendingMessage, {
@@ -226,13 +234,22 @@ export function useChatMessageActions({
   const handleCreatePoll = useCallback(async (input: ChatPollCreateInput) => {
     if (!activeChannel) throw new Error("当前频道不可用");
     const channelId = activeChannel.id;
-    const sessionSnapshot = getActiveAuthSessionSnapshot();
-    const response = await createChatPollRequest({ channelId, ...input });
-    applyChannel(response.channel);
-    applyMessage(response.message);
-    onMainMessageSent?.(channelId, response.message, { sessionSnapshot });
-    requestScrollToLatest("auto");
-  }, [activeChannel, applyChannel, applyMessage, onMainMessageSent, requestScrollToLatest]);
+    const sendToken = onMainMessageSendStart?.(channelId, { showsOverlay: false });
+    try {
+      const response = await createChatPollRequest({ channelId, ...input });
+      applyChannel(response.channel);
+      applyMessage(response.message);
+      if (sendToken) {
+        onMainMessageSent?.(channelId, response.message, sendToken, response.channel);
+      }
+      requestScrollToLatest("auto");
+    } catch (error) {
+      if (sendToken) {
+        onMainMessageSendFailed?.(channelId, sendToken);
+      }
+      throw error;
+    }
+  }, [activeChannel, applyChannel, applyMessage, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
 
   const handlePollVote = useCallback(async (message: ChatMessage, optionIds: string[]) => {
     const response = await setChatPollVoteRequest({

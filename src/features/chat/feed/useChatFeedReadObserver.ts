@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { markChatChannelReadRequest, setChatChannelUnreadRequest } from "../../../state/apiClient";
-import {
-  getActiveAuthSessionSnapshot,
-  isAuthSessionSnapshotCurrent,
-  type AuthSessionSnapshot,
-} from "../../../state/authSessionGuard";
+import { isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
 import type { AppAttentionState } from "../../interaction/appAttentionState";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
@@ -16,12 +11,18 @@ import {
   resolveComposerInteractionReadPlan,
   selectChatReadThroughCandidate,
 } from "./chatReadObserver";
-import { ChatReadReceiptController } from "./chatReadReceiptController";
+import {
+  getSessionChatReadReceiptController,
+  type ChatReadReceiptController,
+  type MainMessageSendReadToken,
+} from "./chatReadReceiptController";
 import type { PendingMessageScroll, PendingUnreadScroll } from "./useChatFeedAnchorController";
 
-export type MainMessageSendReadToken = {
-  sendEpoch?: number;
-  sessionSnapshot: AuthSessionSnapshot;
+export type { MainMessageSendReadToken } from "./chatReadReceiptController";
+
+export type BeginMainMessageSendReadOptions = {
+  sendId?: string;
+  showsOverlay?: boolean;
 };
 
 type UseChatFeedReadObserverInput = {
@@ -31,6 +32,7 @@ type UseChatFeedReadObserverInput = {
   appAttentionState: AppAttentionState;
   appAttentionStateRef: MutableRefObject<AppAttentionState>;
   channels: ChatChannel[];
+  controller?: ChatReadReceiptController;
   currentUserId?: string;
   currentUserIdRef: MutableRefObject<string | undefined>;
   hasNewerMessagesRef: MutableRefObject<boolean>;
@@ -56,6 +58,7 @@ export function useChatFeedReadObserver({
   appAttentionState,
   appAttentionStateRef,
   channels,
+  controller: injectedController,
   currentUserId,
   currentUserIdRef,
   hasNewerMessagesRef,
@@ -73,9 +76,10 @@ export function useChatFeedReadObserver({
   requestedMessageIdRef,
   subscribeLayoutChanges,
 }: UseChatFeedReadObserverInput) {
+  const controller = injectedController ?? getSessionChatReadReceiptController();
   const [serverUnreadAnchor, setServerUnreadAnchor] = useState<UnreadAnchor | null>(null);
   const [optimisticReadByChannelId, setOptimisticReadByChannelId] = useState<ReadonlyMap<string, OptimisticChannelReadEntry>>(
-    () => new Map(),
+    () => controller.getOptimisticEntries(),
   );
   const [readReceiptRevision, setReadReceiptRevision] = useState(0);
 
@@ -83,7 +87,8 @@ export function useChatFeedReadObserver({
   activeChannelRef.current = activeChannel;
   const channelsRef = useRef<ChatChannel[]>(channels);
   channelsRef.current = channels;
-  const manualUnreadAutoReadSuppressedRef = useRef(false);
+  const controllerRef = useRef<ChatReadReceiptController>(controller);
+  controllerRef.current = controller;
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const onChannelUpdateRef = useRef(onChannelUpdate);
@@ -95,7 +100,12 @@ export function useChatFeedReadObserver({
   serverUnreadAnchorRef.current = serverUnreadAnchor;
 
   const applyServerAnchorIfCurrent = useCallback((channelId: string, responseChannel: ChatChannel) => {
-    if (activeChannelIdRef.current !== channelId || manualUnreadAutoReadSuppressedRef.current) return;
+    if (
+      activeChannelIdRef.current !== channelId ||
+      controllerRef.current.isManualUnreadSuppressed(channelId)
+    ) {
+      return;
+    }
     const currentActiveChannel = activeChannelRef.current?.id === channelId ? activeChannelRef.current : null;
     const currentViewedAt = currentMembership(currentActiveChannel, currentUserIdRef.current)?.lastViewedAt ?? null;
     const responseViewedAt = currentMembership(responseChannel, currentUserIdRef.current)?.lastViewedAt ?? null;
@@ -107,12 +117,9 @@ export function useChatFeedReadObserver({
   const applyServerAnchorIfCurrentRef = useRef(applyServerAnchorIfCurrent);
   applyServerAnchorIfCurrentRef.current = applyServerAnchorIfCurrent;
 
-  const controllerRef = useRef<ChatReadReceiptController | null>(null);
-  if (controllerRef.current === null) {
-    controllerRef.current = new ChatReadReceiptController({
-      getAuthSession: getActiveAuthSessionSnapshot,
-      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
-      markChannelRead: markChatChannelReadRequest,
+  useEffect(() => {
+    controller.setSessionUnreadSummaryRefresh(() => onUnreadSummaryRefreshRef.current());
+    const unsubscribe = controller.subscribe({
       onChannelUpdate: (channel) => onChannelUpdateRef.current(channel),
       onManualUnreadConfirmed: (channel) => {
         if (activeChannelIdRef.current !== channel.id) return;
@@ -131,7 +138,6 @@ export function useChatFeedReadObserver({
       },
       onManualUnreadFailed: (channelId, error) => {
         if (activeChannelIdRef.current === channelId) {
-          manualUnreadAutoReadSuppressedRef.current = false;
           notifyRef.current(error instanceof Error ? error.message : "标记未读失败");
         }
       },
@@ -149,19 +155,24 @@ export function useChatFeedReadObserver({
         }
       },
       onUnreadSummaryRefresh: () => onUnreadSummaryRefreshRef.current(),
-      setChannelUnread: setChatChannelUnreadRequest,
     });
-  }
-  const controller = controllerRef.current;
+    return () => {
+      controller.flushAllForPageLeave();
+      unsubscribe();
+    };
+  }, [activeChannelIdRef, controller, currentUserIdRef]);
 
   const flushPendingReadReceipt = useCallback((channelId = activeChannelIdRef.current) => {
-    controller.flushChannel(channelId);
-  }, [activeChannelIdRef, controller]);
+    controllerRef.current.flushChannel(channelId);
+  }, [activeChannelIdRef]);
 
-  const resetForChannelOpen = useCallback((anchor: UnreadAnchor | null) => {
-    manualUnreadAutoReadSuppressedRef.current = false;
+  const resetForChannelOpen = useCallback((anchor: UnreadAnchor | null, channel: ChatChannel | null = null) => {
+    const channelId = channel?.id ?? anchor?.channelId ?? activeChannelIdRef.current;
+    if (channelId) {
+      controllerRef.current.onChannelOpen(channelId, channel);
+    }
     setServerUnreadAnchor(anchor);
-  }, []);
+  }, [activeChannelIdRef]);
 
   const scheduleVisibleReadReceipt = useCallback(() => {
     const channelId = activeChannelIdRef.current;
@@ -184,7 +195,7 @@ export function useChatFeedReadObserver({
       !hasMainFeedUnread(anchor) ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
-      manualUnreadAutoReadSuppressedRef.current ||
+      controllerRef.current.isManualUnreadSuppressed(channelId) ||
       unreadScrollBlocking ||
       messageScrollBlocking ||
       pendingReadingPositionScrollRef.current?.channelId === channelId
@@ -192,7 +203,7 @@ export function useChatFeedReadObserver({
       return;
     }
 
-    if (controller.ensureRetryTimer(channelId)) {
+    if (controllerRef.current.ensureRetryTimer(channelId)) {
       return;
     }
 
@@ -209,7 +220,7 @@ export function useChatFeedReadObserver({
 
     const channel = activeChannelRef.current?.id === channelId ? activeChannelRef.current : null;
     const member = currentMembership(channel, currentUserIdRef.current);
-    controller.commitReadTarget(
+    controllerRef.current.commitReadTarget(
       {
         baselineLastViewedAt: member?.lastViewedAt ?? null,
         baselineMainMentionCount: anchor.mainMentionCount,
@@ -217,6 +228,8 @@ export function useChatFeedReadObserver({
         channelId,
         clearsAllMainUnread: selection.coversAllMainUnread,
         clearsThreads: false,
+        coveredMentionCount: selection.coveredLoadedMentionCount,
+        coveredUnreadCount: selection.coveredLoadedCount,
         remainingMainMentionCount: selection.remainingMainMentionCount,
         remainingMainUnreadCount: selection.remainingMainUnreadCount,
         targetCreatedAt: selection.candidate.createdAt,
@@ -227,7 +240,6 @@ export function useChatFeedReadObserver({
   }, [
     activeChannelIdRef,
     appAttentionStateRef,
-    controller,
     currentUserIdRef,
     hasNewerMessagesRef,
     messageScrollRef,
@@ -249,7 +261,7 @@ export function useChatFeedReadObserver({
       !hasMainFeedUnread(anchor) ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
-      manualUnreadAutoReadSuppressedRef.current
+      controllerRef.current.isManualUnreadSuppressed(channelId)
     ) {
       return;
     }
@@ -267,7 +279,7 @@ export function useChatFeedReadObserver({
 
     const channel = activeChannelRef.current?.id === channelId ? activeChannelRef.current : null;
     const member = currentMembership(channel, currentUserIdRef.current);
-    controller.commitReadTarget(
+    controllerRef.current.commitReadTarget(
       {
         baselineLastViewedAt: member?.lastViewedAt ?? null,
         baselineMainMentionCount: anchor.mainMentionCount,
@@ -275,6 +287,8 @@ export function useChatFeedReadObserver({
         channelId,
         clearsAllMainUnread: true,
         clearsThreads: false,
+        coveredMentionCount: anchor.mainMentionCount,
+        coveredUnreadCount: anchor.unreadCount,
         remainingMainMentionCount: 0,
         remainingMainUnreadCount: 0,
         targetCreatedAt: plan.targetCreatedAt,
@@ -285,7 +299,6 @@ export function useChatFeedReadObserver({
   }, [
     activeChannelIdRef,
     appAttentionStateRef,
-    controller,
     currentUserIdRef,
     flushPendingReadReceipt,
     hasNewerMessagesRef,
@@ -294,7 +307,10 @@ export function useChatFeedReadObserver({
     scheduleVisibleReadReceipt,
   ]);
 
-  const beginMainMessageSendRead = useCallback((channelId: string): MainMessageSendReadToken => {
+  const beginMainMessageSendRead = useCallback((
+    channelId: string,
+    options: BeginMainMessageSendReadOptions = {},
+  ): MainMessageSendReadToken => {
     const isActive = channelId === activeChannelIdRef.current;
     const channel = isActive
       ? activeChannelRef.current
@@ -302,59 +318,50 @@ export function useChatFeedReadObserver({
     const anchor = isActive
       ? serverUnreadAnchorRef.current
       : channel ? buildUnreadAnchor(channel, currentUserIdRef.current) : null;
-    return controller.beginMainMessageSend({
+    return controllerRef.current.beginMainMessageSend({
       anchor,
       channel,
       channelId,
+      sendId: options.sendId,
+      showsOverlay: options.showsOverlay,
     });
-  }, [activeChannelIdRef, controller, currentUserIdRef]);
+  }, [activeChannelIdRef, currentUserIdRef]);
 
   const completeMainMessageSendRead = useCallback((
     channelId: string,
     sentMessage: ChatMessage,
     token: MainMessageSendReadToken,
+    responseChannel?: ChatChannel | null,
   ) => {
     if (!isAuthSessionSnapshotCurrent(token.sessionSnapshot) || sentMessage.rootMessageId) return;
     const isActive = channelId === activeChannelIdRef.current;
-    if (isActive) {
-      manualUnreadAutoReadSuppressedRef.current = false;
-    }
     const channel = isActive
       ? activeChannelRef.current
       : channelsRef.current.find((item) => item.id === channelId) ?? null;
     const anchor = isActive
       ? serverUnreadAnchorRef.current
       : channel ? buildUnreadAnchor(channel, currentUserIdRef.current) : null;
-    controller.completeMainMessageSend({
+    controllerRef.current.completeMainMessageSend({
       anchor,
       channel,
       channelId,
-      sendEpoch: token.sendEpoch,
+      responseChannel,
       sentMessage,
-      sessionSnapshot: token.sessionSnapshot,
+      token,
     });
-  }, [activeChannelIdRef, controller, currentUserIdRef]);
+  }, [activeChannelIdRef, currentUserIdRef]);
 
   const failMainMessageSendRead = useCallback((channelId: string, token: MainMessageSendReadToken) => {
-    controller.failMainMessageSend(channelId, token.sessionSnapshot);
-  }, [controller]);
-
-  useEffect(() => () => {
-    controller.dispose();
-  }, [controller]);
-
-  useEffect(() => {
-    manualUnreadAutoReadSuppressedRef.current = false;
-    controller.resetForUserChange();
-  }, [controller, currentUserId]);
+    controllerRef.current.failMainMessageSend(channelId, token);
+  }, []);
 
   useEffect(() => {
     setServerUnreadAnchor(activeChannel ? buildUnreadAnchor(activeChannel, currentUserId) : null);
   }, [activeChannel, currentUserId]);
 
   useEffect(() => {
-    controller.reconcileServerChannels(channels);
-  }, [channels, controller]);
+    controllerRef.current.reconcileServerChannels(channels);
+  }, [channels]);
 
   useEffect(() => {
     if (appAttentionState.activelyViewed) {
@@ -393,27 +400,22 @@ export function useChatFeedReadObserver({
   const markActiveChannelUnread = useCallback(async () => {
     const channelId = activeChannelId;
     if (!channelId) return;
-    manualUnreadAutoReadSuppressedRef.current = true;
-    await controller.markUnread(channelId);
-  }, [activeChannelId, controller]);
+    await controllerRef.current.markUnread(channelId);
+  }, [activeChannelId]);
 
   const clearActiveChannelUnread = useCallback(async () => {
     const channelId = activeChannelIdRef.current;
     if (!channelId) return;
-    manualUnreadAutoReadSuppressedRef.current = false;
-    await controller.clearChannelUnread({
+    await controllerRef.current.clearChannelUnread({
       anchor: serverUnreadAnchorRef.current,
       channel: activeChannelRef.current?.id === channelId ? activeChannelRef.current : null,
       channelId,
     });
-  }, [activeChannelIdRef, controller]);
+  }, [activeChannelIdRef]);
 
   const markMessageUnread = useCallback(async (message: ChatMessage) => {
-    if (message.channelId === activeChannelIdRef.current) {
-      manualUnreadAutoReadSuppressedRef.current = true;
-    }
-    await controller.markUnread(message.channelId, message.id);
-  }, [activeChannelIdRef, controller]);
+    await controllerRef.current.markUnread(message.channelId, message.id);
+  }, []);
 
   const activeOptimisticEntry = useMemo(() => {
     if (!activeChannelId) return undefined;

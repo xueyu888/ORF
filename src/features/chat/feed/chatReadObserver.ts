@@ -19,6 +19,7 @@ export function doesChatMessageMentionUser(message: ChatMessage, currentUserId?:
 export type ChatReadThroughSelection = {
   candidate: ChatMessage;
   coveredLoadedCount: number;
+  coveredLoadedMentionCount: number;
   coversAllMainUnread: boolean;
   remainingMainMentionCount: number;
   remainingMainUnreadCount: number;
@@ -161,6 +162,7 @@ export function selectChatReadThroughCandidate({
   return {
     candidate,
     coveredLoadedCount,
+    coveredLoadedMentionCount,
     coversAllMainUnread,
     remainingMainMentionCount,
     remainingMainUnreadCount,

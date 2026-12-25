@@ -286,17 +286,20 @@ export function useChatFeedState({
     applyLatestMessagesToViewport(channelId, response.messages, "auto");
   }, [applyLatestMessagesToViewport]);
 
-  // Rebuild the feed only when the channel identity changes; channel read updates are reconciled through the read observer.
+  // Rebuild the feed only when the channel identity changes; channel read updates are reconciled
+  // through the read observer, and deep-link message changes/consumption are handled by the
+  // dedicated requestedMessageId effect below so consuming ?message=... never re-opens the channel.
   useEffect(() => {
     if (!activeChannel) return undefined;
     let cancelled = false;
     const channelId = activeChannel.id;
+    const initialRequestedMessageId = requestedMessageIdRef.current;
     const anchor = buildUnreadAnchor(activeChannel, currentUserId);
     const cachedFeed = feedCacheRef.current.get(channelId);
-    const readingPosition = requestedMessageId ? null : readRestorableFeedPosition(channelId);
+    const readingPosition = initialRequestedMessageId ? null : readRestorableFeedPosition(channelId);
     const openIntent = resolveChatFeedOpenIntent({
       readingPosition,
-      requestedMessageId,
+      requestedMessageId: initialRequestedMessageId,
       unreadAnchor: anchor,
     });
     const cachedHasReadingPositionMessage = Boolean(
@@ -304,7 +307,7 @@ export function useChatFeedState({
       cachedFeed?.messages.some((message) => message.id === openIntent.position.messageId),
     );
     const shouldPreserveCachedWindow = openIntent.kind === "latest" && shouldPreserveFeedWindow(cachedFeed);
-    resetForChannelOpen(anchor);
+    resetForChannelOpen(anchor, activeChannel);
     pendingMessageScrollRef.current = openIntent.kind === "message"
       ? { channelId, messageId: openIntent.messageId, positioned: false }
       : null;
@@ -439,7 +442,6 @@ export function useChatFeedState({
     onThreadTarget,
     readRestorableFeedPosition,
     requestScrollToLatest,
-    requestedMessageId,
     resetForChannelOpen,
     setFollowingLatest,
   ]);
