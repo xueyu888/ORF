@@ -13,6 +13,7 @@ import {
   chatUnreadControlKind,
   createPendingChatMessage,
   hasMainFeedUnread,
+  prependOlderFeedMessages,
   promoteReconciledLatestWindow,
   reconcileFeedLatestWindow,
   replaceFeedMessages,
@@ -4010,15 +4011,16 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(reconciled.snapshot.hasNewerMessages, true);
   assert.equal(reconciled.snapshot.latestWindowMessages.length, 80);
 
-  // Once a complete latest window IS cached, a single realtime message m182 updates it cleanly and promotion yields the full 81-message latest page
-  const afterDeltaOnFullTail = applyFeedMessage(reconciled.snapshot, mkMsg(182));
-  assert.equal(afterDeltaOnFullTail?.latestWindowMessages.length, 81);
-  const promoted = promoteReconciledLatestWindow(afterDeltaOnFullTail);
-  assert.equal(promoted?.messages.length, 81);
-  assert.equal(promoted?.messages[0]?.id, "m102");
-  assert.equal(promoted?.messages[80]?.id, "m182");
-  assert.equal(promoted?.hasNewerMessages, false);
-  assert.equal(promoted?.hasOlderMessages, true);
+  // R18-P1-01: a brand-new single message outside latestWindowMessages cannot prove continuity, so it revokes direct promotion;
+  // editing/deleting an existing ID inside latestWindowMessages keeps the reconciled tail promotable.
+  const editedInTail = { ...mkMsg(150), body: "edited-150", editedAt: "2026-07-11T00:08:00.000Z", updatedAt: "2026-07-11T00:08:00.000Z" };
+  const afterEditOnFullTail = applyFeedMessage(reconciled.snapshot, editedInTail);
+  assert.equal(afterEditOnFullTail?.latestWindowMessages.length, 80);
+  const promotedEdited = promoteReconciledLatestWindow(afterEditOnFullTail);
+  assert.equal(promotedEdited?.messages.find((m) => m.id === "m150")?.body, "edited-150");
+  const afterNewDeltaOnFullTail = applyFeedMessage(reconciled.snapshot, mkMsg(182));
+  assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.length, 0);
+  assert.equal(afterNewDeltaOnFullTail?.hasNewerMessages, true);
 
   // R13-P2-02 & R14-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile,
   // strips already-confirmed pending placeholders, and preserves still-unconfirmed pending messages
@@ -4096,7 +4098,7 @@ test("single incremental message never bridges disjoint historical window or cre
   // AND preserves newer deleted/edited versions of overlapping same-ID messages even when tail end ID matches!
   const tailWith182 = Array.from({ length: 80 }, (_, i) => mkMsg(103 + i));
   const snapshotWith182 = reconcileFeedLatestWindow(switchedToContext, tailWith182, 80).snapshot;
-  const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail, "m181");
+  const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail, "m181").messages;
   assert.equal(chosenLatest[79]?.id, "m182");
 
   const tailWithDeletedAndEdited = fullTail.map((item) => {
@@ -4109,7 +4111,7 @@ test("single incremental message never bridges disjoint historical window or cre
     return item;
   });
   const snapshotWithMutations = reconcileFeedLatestWindow(switchedToContext, tailWithDeletedAndEdited, 80).snapshot;
-  const reconciledSameTail = selectFresherLatestMessages(snapshotWithMutations, fullTail, "m181");
+  const reconciledSameTail = selectFresherLatestMessages(snapshotWithMutations, fullTail, "m181").messages;
   assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
   assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.body, "");
   assert.equal(reconciledSameTail.find((m) => m.id === "m160")?.body, "edited-v2");
@@ -4119,11 +4121,50 @@ test("single incremental message never bridges disjoint historical window or cre
   const unchangedDelivery = updatePendingMessageDelivery(switchedToContext.messages, pendingUnconfirmed.id, (m) => m);
   assert.equal(unchangedDelivery, switchedToContext.messages);
 
-  // R17-P1-01: overlapping tail with single appended m182 unions incoming m102..m181 instead of dropping m181
+  // R17-P1-01 & R18-P1-01 Exp C: single appended m182/m301/m302 never drops incoming m181 and never fabricates overlap with stale m101..m180
   const tailWithSingle182 = applyFeedMessage(tail101To180, mkMsg(182))!;
-  const unionedTail = selectFresherLatestMessages(tailWithSingle182, fullTail);
+  const unionedTail = selectFresherLatestMessages(tailWithSingle182, fullTail).messages;
   assert.equal(unionedTail.some((m) => m.id === "m181"), true);
   assert.equal(unionedTail.some((m) => m.id === "m182"), true);
+  const tailWithFakeOverlap = applyFeedMessage(applyFeedMessage(tail101To180, mkMsg(301))!, mkMsg(302))!;
+  const server222To301 = Array.from({ length: 80 }, (_, i) => mkMsg(222 + i));
+  const mergedWithoutGap = selectFresherLatestMessages(tailWithFakeOverlap, server222To301).messages;
+  assert.equal(mergedWithoutGap[0]?.id, "m222");
+  assert.equal(mergedWithoutGap.some((m) => m.id === "m180"), false);
+  assert.equal(mergedWithoutGap.some((m) => m.id === "m301"), true);
+  assert.equal(mergedWithoutGap.some((m) => m.id === "m302"), true);
+
+  // R18-P1-02: preserveVisibleWindow applies newer deletion to visible same-ID message while keeping ref stable when unchanged
+  const visible106To180 = replaceFeedMessages(undefined, Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)), 80, { hasNewerMessages: false, windowKind: "context" });
+  const tailWithDeleted146 = Array.from({ length: 80 }, (_, i) => {
+    const item = mkMsg(101 + i);
+    return item.id === "m146"
+      ? { ...item, body: "", deletedAt: "2026-07-11T00:09:10.000Z", deletedBy: currentUserId, updatedAt: "2026-07-11T00:09:10.000Z" }
+      : item;
+  });
+  const preservedWithDelete = reconcileFeedLatestWindow(visible106To180, tailWithDeleted146, 80, { preserveVisibleWindow: true });
+  assert.equal(preservedWithDelete.snapshot.messages.length, 75);
+  assert.equal(preservedWithDelete.snapshot.messages.find((m) => m.id === "m146")?.deletedAt, "2026-07-11T00:09:10.000Z");
+  assert.equal(preservedWithDelete.snapshot.messages.find((m) => m.id === "m146")?.body, "");
+
+  // R18-P2-02: newer reconciled tail preserves savedByCurrentUser=true when stale initial GET returns savedByCurrentUser=false
+  const tailWithSaved180 = fullTail.map((item) => item.id === "m180" ? { ...item, savedByCurrentUser: true } : item);
+  const snapshotWithSaved180 = replaceFeedMessages(undefined, tailWithSaved180, 80);
+  const staleInitial101To180 = Array.from({ length: 80 }, (_, i) => mkMsg(101 + i));
+  const afterStaleInitial = selectFresherLatestMessages(snapshotWithSaved180, staleInitial101To180).messages;
+  assert.equal(afterStaleInitial.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+
+  // HISTORY-P2-01: paginating up past max window drops newer messages and exits windowKind="latest" so disjoint reconcile never splices a gap
+  let paginated = replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(421 + i)), 80);
+  for (let start = 341; start >= 21; start -= 80) {
+    paginated = prependOlderFeedMessages(paginated, Array.from({ length: 80 }, (_, i) => mkMsg(start + i)), 80);
+  }
+  assert.equal(paginated.hasNewerMessages, true);
+  assert.equal(paginated.windowKind, "context");
+  const afterDisjointTail = reconcileFeedLatestWindow(paginated, Array.from({ length: 80 }, (_, i) => mkMsg(421 + i)), 80);
+  assert.equal(afterDisjointTail.visibleMessagesChanged, false);
+  assert.equal(afterDisjointTail.snapshot.messages[afterDisjointTail.snapshot.messages.length - 1]?.id, "m340");
+  assert.equal(afterDisjointTail.snapshot.hasNewerMessages, true);
 
   // R17-P1-02: replaceFeedMessages preserves newer deleted/edited versions across cache promotion and context replacement
   const deleted150 = { ...mkMsg(150), body: "", deletedAt: "2026-07-11T00:09:00.000Z", deletedBy: currentUserId, updatedAt: "2026-07-11T00:09:00.000Z" };
@@ -4252,7 +4293,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /hasExpiredLatestIntent/);
   assert.match(feedStateSource, /restoreReadingPosition\(fallbackPosition, \{ grantReadEligibility: unreadTargetMissing \}\)/);
   assert.match(feedStateSource, /loadLatestFallback\(\{ grantReadEligibility: unreadTargetMissing \}\)/);
-  assert.match(feedStateSource, /if \(isStale\(\) \|\| messagesRef\.current\[0\]\?\.id !== oldestMessage\.id\) return;/);
+  assert.match(feedStateSource, /if \(!isAuthSessionSnapshotCurrent\(authSession\) \|\| isStale\(\) \|\| messagesRef\.current\[0\]\?\.id !== oldestMessage\.id\) return;/);
   assert.match(feedStateSource, /if \(loadedChannelWindowIdRef\.current === windowOwnerKey\(channelId\)\) \{\s+loadedChannelWindowIdRef\.current = null;\s+\}/);
   assert.match(feedStateSource, /standardWindowLoadRef/);
   assert.match(feedStateSource, /const loadId = claimFeedWindowOwnership\(\);\s+standardWindowLoadRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
@@ -4295,6 +4336,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
   assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
   assert.match(feedStateSource, /selectFresherLatestMessages/);
+  assert.match(feedStateSource, /acknowledgeChannelServerMessages/);
   assert.match(feedStateSource, /acknowledgeConfirmedMessagesInSnapshot/);
   assert.match(feedStateSource, /clearCachedPromotableLatestTail/);
   assert.match(feedStateSource, /hasUnreadyDeepLink/);
