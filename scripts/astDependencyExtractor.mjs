@@ -26,11 +26,13 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   const rootDeferredPool = new Map();
   let activeDeferredPools = [rootDeferredPool];
   let activeTryFrames = [];
+  let activeFinallyFrames = [];
   let controlFrames = [];
   let pendingLabels = [];
   let activeFunctionBoundaryScopes = [];
   let activeEvalStack = [];
-  const suspendedBoundaryScopes = new Set();
+  let currentTerminated = false;
+  let uncalledFinalizationDepth = 0;
   const currentlyEvaluatingEntries = new Set();
   let globalLoaderVersion = 0;
   let deferredPoolChangeVersion = 0;
@@ -39,12 +41,82 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return activeDeferredPools[activeDeferredPools.length - 1];
   }
 
+  function currentEvalFrame() {
+    return activeEvalStack.length > 0 ? activeEvalStack[activeEvalStack.length - 1] : null;
+  }
+
+  function markActiveEvalFramesOpaque() {
+    for (const frame of activeEvalStack) {
+      if (frame.entry) {
+        frame.entry.invokesOpaque = true;
+      }
+    }
+  }
+
   function recordSpecifier(literalNode) {
     if (seenSpecifierNodes.has(literalNode)) {
       return;
     }
     seenSpecifierNodes.add(literalNode);
     specifiers.push(literalNode.text);
+  }
+
+  function setExactCallee(scope, name, entry) {
+    const prev = scope.exactCallees.get(name) ?? null;
+    if (activeTryFrames.length > 0 && prev !== entry) {
+      for (const frame of activeTryFrames) {
+        const scopeIndex = frame.scopes.indexOf(scope);
+        if (scopeIndex !== -1) {
+          frame.mutatedCallees[scopeIndex].add(name);
+        }
+      }
+    }
+    if (prev !== entry) {
+      scope.exactCallees.set(name, entry);
+      scope.deferredReassignVersion += 1;
+    } else if (!scope.exactCallees.has(name)) {
+      scope.exactCallees.set(name, entry);
+    }
+  }
+
+  function clearExactCallee(scope, name) {
+    setExactCallee(scope, name, null);
+  }
+
+  function invalidateExternalExactCallee(targetOuter, name) {
+    if (!targetOuter.externallyMutatedCallees.has(name)) {
+      targetOuter.externallyMutatedCallees.add(name);
+      targetOuter.exactCallees.set(name, null);
+      targetOuter.deferredReassignVersion += 1;
+    }
+  }
+
+  function lookupExactCallee(scope, name) {
+    const ownerScope = findBindingScope(scope, name);
+    if (!ownerScope) {
+      return null;
+    }
+    const liveOwner = ownerScope.liveScope ?? ownerScope;
+    if (
+      liveOwner.externallyMutatedCallees.has(name) ||
+      ownerScope.externallyMutatedCallees.has(name)
+    ) {
+      return null;
+    }
+    return ownerScope.exactCallees.get(name) ?? null;
+  }
+
+  function resolveAssignedExactCallee(rawRhsNode, scope) {
+    const unwrapped = unwrapExpression(rawRhsNode);
+    if (isDeferredFunctionLikeNode(unwrapped)) {
+      const entry = currentDeferredPool().get(unwrapped) ?? null;
+      return isDirectDefiniteEligible(entry) ? entry : null;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const callee = lookupExactCallee(scope, unwrapped.text);
+      return isDirectDefiniteEligible(callee) ? callee : null;
+    }
+    return null;
   }
 
   function setBinding(scope, name, mask) {
@@ -71,28 +143,92 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
-  function mergeTrackedScopes(scopes, before, branchA, branchB) {
-    if (mergeScopes(scopes, before, branchA, branchB)) {
+  function snapshotState(scopes, { forceNotTerminated = false } = {}) {
+    const evalFrame = currentEvalFrame();
+    return {
+      outerWrites: evalFrame ? cloneOuterWritesMap(evalFrame.outerWrites) : null,
+      scopeBindings: scopes.map((scope) => new Map(scope.bindings)),
+      scopeCallees: scopes.map((scope) => new Map(scope.exactCallees)),
+      terminated: forceNotTerminated ? false : currentTerminated,
+    };
+  }
+
+  function restoreState(scopes, snapshot) {
+    for (let index = 0; index < scopes.length; index += 1) {
+      scopes[index].bindings = new Map(snapshot.scopeBindings[index]);
+      scopes[index].exactCallees = new Map(snapshot.scopeCallees[index]);
+    }
+    const evalFrame = currentEvalFrame();
+    if (evalFrame && snapshot.outerWrites) {
+      evalFrame.outerWrites = cloneOuterWritesMap(snapshot.outerWrites);
+    }
+    currentTerminated = snapshot.terminated;
+  }
+
+  function mergeScopeCallees(scopes, beforeCallees, calleesA, calleesB) {
+    for (let index = 0; index < scopes.length; index += 1) {
+      const scope = scopes[index];
+      const beforeMap = beforeCallees[index];
+      const mapA = calleesA[index];
+      const mapB = calleesB[index];
+      const merged = new Map();
+      const keys = new Set([...mapA.keys(), ...mapB.keys()]);
+      for (const key of keys) {
+        const a = mapA.get(key) ?? null;
+        const b = mapB.get(key) ?? null;
+        const nextVal = a !== null && a === b ? a : null;
+        merged.set(key, nextVal);
+        const prevVal = beforeMap.get(key) ?? null;
+        if (nextVal !== prevVal) {
+          scope.deferredReassignVersion += 1;
+        }
+      }
+      scope.exactCallees = merged;
+    }
+  }
+
+  function mergeTrackedState(scopes, before, branchA, branchB) {
+    if (branchA.terminated && !branchB.terminated) {
+      restoreState(scopes, branchB);
+      return;
+    }
+    if (!branchA.terminated && branchB.terminated) {
+      restoreState(scopes, branchA);
+      return;
+    }
+    if (mergeScopes(scopes, before.scopeBindings, branchA.scopeBindings, branchB.scopeBindings)) {
       globalLoaderVersion += 1;
     }
+    mergeScopeCallees(scopes, before.scopeCallees, branchA.scopeCallees, branchB.scopeCallees);
+    const evalFrame = currentEvalFrame();
+    if (evalFrame && branchA.outerWrites && branchB.outerWrites) {
+      evalFrame.outerWrites = mergeOuterWritesMaps(branchA.outerWrites, branchB.outerWrites);
+    }
+    currentTerminated = branchA.terminated && branchB.terminated;
   }
 
   function mergeSnapshotsIntoCurrent(scopes, snapshots) {
     if (snapshots.length === 0) {
       return;
     }
-    for (const snap of snapshots) {
-      const current = snapshotScopes(scopes);
-      mergeTrackedScopes(scopes, current, current, snap);
+    let startIndex = 0;
+    if (currentTerminated) {
+      restoreState(scopes, snapshots[0]);
+      startIndex = 1;
+    }
+    for (let index = startIndex; index < snapshots.length; index += 1) {
+      const snap = snapshots[index];
+      const current = snapshotState(scopes);
+      mergeTrackedState(scopes, current, current, snap);
     }
   }
 
   function visitConditionally(scope, evaluate) {
     const trackedScopes = collectCurrentFunctionScopes(scope);
-    const before = snapshotScopes(trackedScopes);
+    const before = snapshotState(trackedScopes);
     const result = evaluate();
-    const after = snapshotScopes(trackedScopes);
-    mergeTrackedScopes(trackedScopes, before, before, after);
+    const after = snapshotState(trackedScopes);
+    mergeTrackedState(trackedScopes, before, before, after);
     return result;
   }
 
@@ -101,16 +237,20 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     const isolatedPool = new Map();
     const savedPools = activeDeferredPools;
     const savedTryFrames = activeTryFrames;
+    const savedFinallyFrames = activeFinallyFrames;
     const savedControlFrames = controlFrames;
     const savedLabels = pendingLabels;
     const savedFunctionBoundaryScopes = activeFunctionBoundaryScopes;
     const savedEvalStack = activeEvalStack;
+    const savedTerminated = currentTerminated;
     activeDeferredPools = [isolatedPool];
     activeTryFrames = [];
+    activeFinallyFrames = [];
     controlFrames = [];
     pendingLabels = [];
     activeFunctionBoundaryScopes = [];
     activeEvalStack = [];
+    currentTerminated = false;
     try {
       const result = evaluate(clonedScope, clonedVarScope);
       flushDeferredPool(isolatedPool, { accessorsOnly: false, includeUnescaped: true });
@@ -118,10 +258,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     } finally {
       activeDeferredPools = savedPools;
       activeTryFrames = savedTryFrames;
+      activeFinallyFrames = savedFinallyFrames;
       controlFrames = savedControlFrames;
       pendingLabels = savedLabels;
       activeFunctionBoundaryScopes = savedFunctionBoundaryScopes;
       activeEvalStack = savedEvalStack;
+      currentTerminated = savedTerminated;
     }
   }
 
@@ -162,6 +304,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     const {
       escaped = false,
       isAccessor = false,
+      isDirectIife = false,
       ownerBinding = null,
     } = options;
     const pool = currentDeferredPool();
@@ -169,9 +312,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (!entry) {
       entry = {
         escaped,
+        evaluatedLoaderVersionBySig: new Map(),
         evaluatedOuterWrites: new Map(),
+        evaluatedPoolVersionBySig: new Map(),
         evaluatedSignatures: new Set(),
+        hasTransientLoader: false,
+        invokesOpaque: false,
         isAccessor,
+        isDirectIife,
         kind,
         node,
         outerScope,
@@ -250,128 +398,444 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
-  function recordOuterWrite(outerWrites, targetOuter, name, mask) {
-    let nameMap = outerWrites.get(targetOuter);
-    if (!nameMap) {
-      nameMap = new Map();
-      outerWrites.set(targetOuter, nameMap);
+  function getEffectiveOuterBinding(targetLiveScope, name, isDirectCall) {
+    let accum = CAP_NONE;
+    for (let index = activeEvalStack.length - 1; index >= 0; index -= 1) {
+      const frame = activeEvalStack[index];
+      const entry = frame.outerWrites.get(targetLiveScope)?.get(name);
+      if (entry) {
+        if (entry.definite && (isDirectCall || frame.isDirectCall)) {
+          return accum | entry.mask;
+        }
+        accum |= entry.mask;
+      }
     }
-    const prev = nameMap.get(name) ?? CAP_NONE;
-    if ((prev & mask) !== mask) {
-      nameMap.set(name, prev | mask);
+    if (targetLiveScope.bindings.has(name)) {
+      return accum | targetLiveScope.bindings.get(name);
+    }
+    return accum !== CAP_NONE ? accum : undefined;
+  }
+
+  function computeEffectiveDeferredSignature(entry, isDirectCall) {
+    let sig = "";
+    for (let scope = entry.outerScope, index = 0; scope; scope = scope.parent, index += 1) {
+      if (scope.deferredReassignVersion > 0) {
+        sig += `${index}#${scope.deferredReassignVersion};`;
+      }
+      const live = scope.liveScope ?? scope;
+      const names = new Set(scope.bindings.keys());
+      for (const frame of activeEvalStack) {
+        const outerMap = frame.outerWrites.get(live);
+        if (!outerMap) continue;
+        for (const name of outerMap.keys()) {
+          if (scope.declaredNames.has(name)) {
+            names.add(name);
+          }
+        }
+      }
+      if (names.size === 0) continue;
+      const parts = [];
+      for (const name of names) {
+        let mask;
+        if (scope.declaredNames.has(name)) {
+          mask =
+            getEffectiveOuterBinding(live, name, isDirectCall) ??
+            scope.bindings.get(name) ??
+            CAP_NONE;
+        } else {
+          const declOwner = findBindingScope(scope, name);
+          const declLive = declOwner ? (declOwner.liveScope ?? declOwner) : null;
+          mask = declLive
+            ? (getEffectiveOuterBinding(declLive, name, isDirectCall) ??
+              scope.bindings.get(name) ??
+              CAP_NONE)
+            : (scope.bindings.get(name) ?? CAP_NONE);
+        }
+        if (
+          mask !== CAP_NONE ||
+          !scope.declaredNames.has(name) ||
+          name === "require" ||
+          name === "module"
+        ) {
+          parts.push(`${name}=${mask}`);
+        }
+      }
+      if (parts.length > 0) {
+        parts.sort();
+        sig += `${index}:${parts.join(",")};`;
+      }
+    }
+    return sig;
+  }
+
+  function syncClonedScopeChainWithActiveWrites(clonedScope, isDirectCall) {
+    for (let scope = clonedScope; scope; scope = scope.parent) {
+      const live = scope.liveScope;
+      if (!live) continue;
+      for (const name of scope.declaredNames) {
+        const eff = getEffectiveOuterBinding(live, name, isDirectCall);
+        if (eff !== undefined) {
+          scope.bindings.set(name, eff);
+        }
+      }
+      for (const name of Array.from(scope.bindings.keys())) {
+        if (scope.declaredNames.has(name)) continue;
+        const declOwner = findBindingScope(scope, name);
+        const declLive = declOwner ? (declOwner.liveScope ?? declOwner) : null;
+        if (!declLive) continue;
+        const eff = getEffectiveOuterBinding(declLive, name, isDirectCall);
+        if (eff !== undefined) {
+          scope.bindings.set(name, eff);
+        }
+      }
     }
   }
 
-  function widenScopeIfOverlay(scope, name, assignedMask) {
-    if (!scope.declaredNames.has(name) && scope.bindings.has(name)) {
-      setBinding(scope, name, scope.bindings.get(name) | assignedMask);
+  function recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedMask, definite) {
+    if (activeTryFrames.length > 0) {
+      const prevMask = getEffectiveOuterBinding(targetOuter, name, true) ?? CAP_NONE;
+      for (const frame of activeTryFrames) {
+        widenEverOuterWrites(frame.everOuterWrites, targetOuter, name, assignedMask);
+        if (prevMask !== CAP_NONE && (assignedMask & prevMask) !== prevMask) {
+          widenEverOuterWrites(frame.everOuterWrites, targetOuter, name, prevMask);
+        }
+      }
     }
-    const live = scope.liveScope;
-    if (
-      live &&
-      live !== scope &&
-      !suspendedBoundaryScopes.has(live) &&
-      !live.declaredNames.has(name) &&
-      live.bindings.has(name)
-    ) {
-      setBinding(live, name, live.bindings.get(name) | assignedMask);
+    setOuterWriteEntry(evalFrame.outerWrites, targetOuter, name, assignedMask, definite);
+    widenEverOuterWrites(evalFrame.everOuterWrites, targetOuter, name, assignedMask);
+  }
+
+  function recordReturnSnapshot() {
+    if (activeFinallyFrames.length > 0) {
+      const finallyFrame = activeFinallyFrames[activeFinallyFrames.length - 1];
+      finallyFrame.returnSnapshots.push(
+        snapshotState(finallyFrame.scopes, { forceNotTerminated: true }),
+      );
+      return;
+    }
+    const evalFrame = currentEvalFrame();
+    if (evalFrame) {
+      evalFrame.returnOuterWritesSnapshots.push(cloneOuterWritesMap(evalFrame.outerWrites));
+    }
+  }
+
+  function recordSuspensionSnapshot() {
+    const evalFrame = currentEvalFrame();
+    if (evalFrame) {
+      evalFrame.returnOuterWritesSnapshots.push(cloneOuterWritesMap(evalFrame.outerWrites));
+    }
+  }
+
+  function recordJumpOutSnapshot(targetFrame, kind) {
+    const targetDepth = controlFrames.indexOf(targetFrame);
+    for (let index = activeFinallyFrames.length - 1; index >= 0; index -= 1) {
+      const finallyFrame = activeFinallyFrames[index];
+      if (targetDepth < finallyFrame.controlFrameDepth) {
+        finallyFrame.pendingJumps.push({
+          kind,
+          snapshot: snapshotState(finallyFrame.scopes, { forceNotTerminated: true }),
+          targetFrame,
+        });
+        return;
+      }
+    }
+    const snap = snapshotState(targetFrame.scopes, { forceNotTerminated: true });
+    if (kind === "break") {
+      targetFrame.breakSnapshots.push(snap);
+    } else {
+      targetFrame.continueSnapshots.push(snap);
+    }
+  }
+
+  function finalizeEvalFrameSummary(evalFrame) {
+    const exitMaps = [...evalFrame.returnOuterWritesSnapshots];
+    if (!currentTerminated) {
+      exitMaps.push(evalFrame.outerWrites);
+    }
+    const hasNormalExit = exitMaps.length > 0;
+    let merged = null;
+    if (hasNormalExit) {
+      merged = exitMaps[0];
+      for (let index = 1; index < exitMaps.length; index += 1) {
+        merged = mergeOuterWritesMaps(merged, exitMaps[index]);
+      }
+    }
+    const summary = new Map();
+    const targets = new Set([
+      ...(merged?.keys() ?? []),
+      ...evalFrame.everOuterWrites.keys(),
+    ]);
+    for (const targetOuter of targets) {
+      const mergedInner = merged?.get(targetOuter);
+      const everInner = evalFrame.everOuterWrites.get(targetOuter);
+      const names = new Set([
+        ...(mergedInner?.keys() ?? []),
+        ...(everInner?.keys() ?? []),
+      ]);
+      let summaryInner = null;
+      for (const name of names) {
+        const mergedEntry = mergedInner?.get(name);
+        const everMask = everInner?.get(name) ?? CAP_NONE;
+        const mask = hasNormalExit ? (mergedEntry?.mask ?? CAP_NONE) : everMask;
+        const definite = hasNormalExit ? (mergedEntry?.definite ?? false) : false;
+        if (definite || mask !== CAP_NONE || everMask !== CAP_NONE) {
+          if (!summaryInner) {
+            summaryInner = new Map();
+          }
+          summaryInner.set(name, { definite, everMask, mask });
+        }
+      }
+      if (summaryInner && summaryInner.size > 0) {
+        summary.set(targetOuter, summaryInner);
+      }
+    }
+    return summary;
+  }
+
+  function findScopeMatchingTargetOuterInCurrentFunction(callerScope, targetOuter, name) {
+    for (let current = callerScope; current; current = current.parent) {
+      if (
+        (current === targetOuter || current.liveScope === targetOuter) &&
+        current.declaredNames.has(name)
+      ) {
+        return current;
+      }
+      if (current.isFunctionBoundary) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function recordTryFrameEverLoaderForTarget(
+    targetOuter,
+    name,
+    ownerInCaller,
+    overlayScope,
+    everMask,
+  ) {
+    if (everMask === CAP_NONE || activeTryFrames.length === 0) {
+      return;
+    }
+    for (const frame of activeTryFrames) {
+      widenEverOuterWrites(frame.everOuterWrites, targetOuter, name, everMask);
+      if (ownerInCaller) {
+        const scopeIndex = frame.scopes.indexOf(ownerInCaller);
+        if (scopeIndex !== -1) {
+          const existing = frame.everLoaders[scopeIndex].get(name) ?? CAP_NONE;
+          frame.everLoaders[scopeIndex].set(name, existing | everMask);
+        }
+      } else if (overlayScope) {
+        const scopeIndex = frame.scopes.indexOf(overlayScope);
+        if (scopeIndex !== -1) {
+          const existing = frame.everLoaders[scopeIndex].get(name) ?? CAP_NONE;
+          frame.everLoaders[scopeIndex].set(name, existing | everMask);
+        }
+      }
+    }
+  }
+
+  function applyOuterWriteSummary(summary, callerScope, isDirectUnconditional) {
+    if (!summary || summary.size === 0) {
+      return false;
+    }
+    if (uncalledFinalizationDepth > 0 && !callerScope) {
+      return false;
+    }
+    const versionBefore = globalLoaderVersion;
+    const callerEvalFrame = currentEvalFrame();
+
+    for (const [targetOuter, nameMap] of summary) {
+      for (const [name, writeInfo] of nameMap) {
+        const { definite, everMask, mask } = writeInfo;
+        const applyDefinite = isDirectUnconditional && definite;
+        const combinedEver = everMask | mask;
+
+        if (!callerScope) {
+          if (mask !== CAP_NONE) {
+            const prevOuter = targetOuter.bindings.get(name) ?? CAP_NONE;
+            setBinding(targetOuter, name, prevOuter | mask);
+          }
+          continue;
+        }
+
+        const ownerInCaller = findScopeMatchingTargetOuterInCurrentFunction(
+          callerScope,
+          targetOuter,
+          name,
+        );
+        let overlayScope = null;
+        if (!ownerInCaller) {
+          const boundaryScope = getCurrentFunctionBoundaryScope(callerScope);
+          if (boundaryScope && !boundaryScope.declaredNames.has(name)) {
+            const activeOwner = findBindingScope(boundaryScope, name);
+            if (activeOwner && (activeOwner.liveScope ?? activeOwner) === targetOuter) {
+              overlayScope = boundaryScope;
+            }
+          }
+        }
+
+        if (combinedEver !== CAP_NONE) {
+          if (callerEvalFrame && isLiveAncestorOrSelf(callerEvalFrame.outerScope, targetOuter)) {
+            widenEverOuterWrites(callerEvalFrame.everOuterWrites, targetOuter, name, combinedEver);
+          }
+          recordTryFrameEverLoaderForTarget(
+            targetOuter,
+            name,
+            ownerInCaller,
+            overlayScope,
+            combinedEver,
+          );
+        }
+
+        if (ownerInCaller) {
+          if (applyDefinite) {
+            setBinding(ownerInCaller, name, mask);
+          } else if (mask !== CAP_NONE) {
+            const prev = ownerInCaller.bindings.get(name) ?? CAP_NONE;
+            setBinding(ownerInCaller, name, prev | mask);
+          }
+        } else if (callerEvalFrame && isLiveAncestorOrSelf(callerEvalFrame.outerScope, targetOuter)) {
+          if (activeTryFrames.length > 0 && applyDefinite) {
+            const prevOuter = getEffectiveOuterBinding(targetOuter, name, true) ?? CAP_NONE;
+            if (prevOuter !== CAP_NONE && (mask & prevOuter) !== prevOuter) {
+              recordTryFrameEverLoaderForTarget(targetOuter, name, null, overlayScope, prevOuter);
+            }
+          }
+          setOuterWriteEntry(callerEvalFrame.outerWrites, targetOuter, name, mask, applyDefinite);
+          if (overlayScope) {
+            if (applyDefinite) {
+              setBinding(overlayScope, name, mask);
+            } else if (mask !== CAP_NONE) {
+              const prev = overlayScope.bindings.has(name)
+                ? overlayScope.bindings.get(name)
+                : resolveIdentifierExpressionMask(name, overlayScope.parent);
+              setBinding(overlayScope, name, prev | mask);
+            }
+          }
+        } else if (mask !== CAP_NONE) {
+          const prevForeign = targetOuter.bindings.get(name) ?? CAP_NONE;
+          setBinding(targetOuter, name, prevForeign | mask);
+        }
+      }
+    }
+    return globalLoaderVersion !== versionBefore;
+  }
+
+  function handleRecursiveEntryCall(targetEntry, callerScope) {
+    const callerEvalFrame = currentEvalFrame();
+    if (callerEvalFrame) {
+      for (const nameMap of callerEvalFrame.outerWrites.values()) {
+        for (const [name, entry] of nameMap) {
+          if (entry.definite) {
+            nameMap.set(name, { definite: false, mask: entry.mask });
+          }
+        }
+      }
+    }
+    let targetFrame = null;
+    for (let index = activeEvalStack.length - 1; index >= 0; index -= 1) {
+      if (activeEvalStack[index].entry === targetEntry) {
+        targetFrame = activeEvalStack[index];
+        break;
+      }
+    }
+    if (!targetFrame) {
+      return;
+    }
+    const partialSummary = new Map();
+    const targets = new Set([
+      ...targetFrame.outerWrites.keys(),
+      ...targetFrame.everOuterWrites.keys(),
+    ]);
+    for (const targetOuter of targets) {
+      const curInner = targetFrame.outerWrites.get(targetOuter);
+      const everInner = targetFrame.everOuterWrites.get(targetOuter);
+      const names = new Set([
+        ...(curInner?.keys() ?? []),
+        ...(everInner?.keys() ?? []),
+      ]);
+      let inner = null;
+      for (const name of names) {
+        const mask =
+          (curInner?.get(name)?.mask ?? CAP_NONE) | (everInner?.get(name) ?? CAP_NONE);
+        if (mask !== CAP_NONE) {
+          if (!inner) {
+            inner = new Map();
+          }
+          inner.set(name, { definite: false, everMask: mask, mask });
+        }
+      }
+      if (inner && inner.size > 0) {
+        partialSummary.set(targetOuter, inner);
+      }
+    }
+    if (partialSummary.size > 0) {
+      applyOuterWriteSummary(partialSummary, callerScope, false);
     }
   }
 
   function runUncalledFinalization(evaluate) {
     const savedBoundaryScopes = activeFunctionBoundaryScopes;
     const savedEvalStack = activeEvalStack;
-    const newlySuspended = [];
-    for (const boundaryScope of savedBoundaryScopes) {
-      if (!suspendedBoundaryScopes.has(boundaryScope)) {
-        suspendedBoundaryScopes.add(boundaryScope);
-        newlySuspended.push(boundaryScope);
-      }
-    }
+    const savedTryFrames = activeTryFrames;
+    const savedFinallyFrames = activeFinallyFrames;
+    const savedControlFrames = controlFrames;
+    const savedLabels = pendingLabels;
+    const savedTerminated = currentTerminated;
     activeFunctionBoundaryScopes = [];
     activeEvalStack = [];
+    activeTryFrames = [];
+    activeFinallyFrames = [];
+    controlFrames = [];
+    pendingLabels = [];
+    currentTerminated = false;
+    uncalledFinalizationDepth += 1;
     try {
       return evaluate();
     } finally {
-      for (const boundaryScope of newlySuspended) {
-        suspendedBoundaryScopes.delete(boundaryScope);
-      }
+      uncalledFinalizationDepth -= 1;
       activeFunctionBoundaryScopes = savedBoundaryScopes;
       activeEvalStack = savedEvalStack;
+      activeTryFrames = savedTryFrames;
+      activeFinallyFrames = savedFinallyFrames;
+      controlFrames = savedControlFrames;
+      pendingLabels = savedLabels;
+      currentTerminated = savedTerminated;
     }
   }
 
-  function propagateOuterBindingWidening(
-    targetOuter,
-    name,
-    assignedMask,
-    overlayScope = null,
-    ownerScope = null,
-  ) {
-    if (assignedMask === CAP_NONE) {
-      return;
-    }
-    const prevOuterMask = targetOuter.bindings.get(name) ?? CAP_NONE;
-    setBinding(targetOuter, name, prevOuterMask | assignedMask);
-    if (ownerScope && ownerScope !== targetOuter) {
-      const prevOwnerMask = ownerScope.bindings.get(name) ?? CAP_NONE;
-      setBinding(ownerScope, name, prevOwnerMask | assignedMask);
-    }
-    for (let anc = overlayScope?.parent ?? null; anc && anc !== ownerScope; anc = anc.parent) {
-      widenScopeIfOverlay(anc, name, assignedMask);
-    }
-    for (const boundaryScope of activeFunctionBoundaryScopes) {
-      if (boundaryScope === overlayScope) {
-        continue;
-      }
-      const activeOwner = findBindingScope(boundaryScope, name);
-      if (!activeOwner) {
-        continue;
-      }
-      const activeLiveOwner = activeOwner.liveScope ?? activeOwner;
-      if (activeLiveOwner !== targetOuter) {
-        continue;
-      }
-      for (let cur = boundaryScope; cur && cur !== activeOwner; cur = cur.parent) {
-        widenScopeIfOverlay(cur, name, assignedMask);
-      }
-      if (activeOwner !== targetOuter && activeOwner !== ownerScope) {
-        const prevActiveOwnerMask = activeOwner.bindings.get(name) ?? CAP_NONE;
-        setBinding(activeOwner, name, prevActiveOwnerMask | assignedMask);
-      }
-    }
-    for (const evalFrame of activeEvalStack) {
-      if (isLiveAncestorOrSelf(evalFrame.outerScope, targetOuter)) {
-        recordOuterWrite(evalFrame.outerWrites, targetOuter, name, assignedMask);
-      }
-    }
-  }
-
-  function replayOuterWrites(outerWrites) {
-    const versionBefore = globalLoaderVersion;
-    for (const [targetOuter, nameMap] of outerWrites) {
-      for (const [name, mask] of nameMap) {
-        propagateOuterBindingWidening(targetOuter, name, mask, null, null);
-      }
-    }
-    return globalLoaderVersion !== versionBefore;
-  }
-
-  function evaluateDeferredEntry(entry) {
+  function evaluateDeferredEntry(entry, options = {}) {
+    const { callerScope = null, isDirectCall = false } = options;
     if (currentlyEvaluatingEntries.has(entry)) {
+      handleRecursiveEntryCall(entry, callerScope);
       return false;
     }
-    const signature = computeDeferredSignature(entry);
-    if (entry.evaluatedSignatures.has(signature)) {
-      const cachedOuterWrites = entry.evaluatedOuterWrites.get(signature);
-      if (cachedOuterWrites && cachedOuterWrites.size > 0) {
-        return replayOuterWrites(cachedOuterWrites);
+    const signature = computeEffectiveDeferredSignature(entry, isDirectCall);
+    const isDirectUnconditional = isDirectCall && isDirectDefiniteEligible(entry);
+    const needsTransientOpaqueRerun =
+      isDirectCall &&
+      entry.invokesOpaque &&
+      entry.hasTransientLoader &&
+      (entry.evaluatedPoolVersionBySig.get(signature) !== deferredPoolChangeVersion ||
+        entry.evaluatedLoaderVersionBySig.get(signature) !== globalLoaderVersion);
+    const canUseCache = entry.evaluatedSignatures.has(signature) && !needsTransientOpaqueRerun;
+    if (canUseCache) {
+      if (entry.invokesOpaque) {
+        markActiveEvalFramesOpaque();
       }
-      return false;
+      const cachedSummary = entry.evaluatedOuterWrites.get(signature);
+      let changed = false;
+      if (cachedSummary && cachedSummary.size > 0) {
+        changed = applyOuterWriteSummary(cachedSummary, callerScope, isDirectUnconditional);
+      }
+      if (isDirectCall && entry.invokesOpaque && !entry.hasTransientLoader) {
+        flushInvocationTargets(null, { callerScope });
+      }
+      return changed;
     }
+
     entry.evaluatedSignatures.add(signature);
-    const recordedOuterWrites = new Map();
-    entry.evaluatedOuterWrites.set(signature, recordedOuterWrites);
     currentlyEvaluatingEntries.add(entry);
 
     const { clonedScope, clonedVarScope } = cloneScopeChain(
@@ -379,15 +843,33 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       entry.outerVarScope,
       true,
     );
-    activeEvalStack.push({ outerScope: clonedScope, outerWrites: recordedOuterWrites });
+    syncClonedScopeChainWithActiveWrites(clonedScope, isDirectCall);
+
+    const parentDirect =
+      activeEvalStack.length === 0 || activeEvalStack[activeEvalStack.length - 1].isDirectCall;
+    const evalFrame = {
+      entry,
+      everOuterWrites: new Map(),
+      isDirectCall: isDirectCall && parentDirect,
+      outerScope: clonedScope,
+      outerWrites: new Map(),
+      returnOuterWritesSnapshots: [],
+    };
+    activeEvalStack.push(evalFrame);
     const localPool = new Map();
     const savedTryFrames = activeTryFrames;
+    const savedFinallyFrames = activeFinallyFrames;
     const savedControlFrames = controlFrames;
     const savedLabels = pendingLabels;
+    const savedTerminated = currentTerminated;
     activeDeferredPools.push(localPool);
     activeTryFrames = [];
+    activeFinallyFrames = [];
     controlFrames = [];
     pendingLabels = [];
+    currentTerminated = false;
+
+    let finalSummary = null;
     try {
       if (entry.kind === "function") {
         visitFunctionLikeBody(entry.node, clonedScope, clonedVarScope);
@@ -400,32 +882,52 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           activeFunctionBoundaryScopes.pop();
         }
       }
+      finalSummary = finalizeEvalFrameSummary(evalFrame);
+      if (evalFrame.everOuterWrites.size > 0) {
+        entry.hasTransientLoader = true;
+      }
+      entry.evaluatedOuterWrites.set(signature, finalSummary);
+      entry.evaluatedPoolVersionBySig.set(signature, deferredPoolChangeVersion);
+      entry.evaluatedLoaderVersionBySig.set(signature, globalLoaderVersion);
+
       promoteEscapedDeferredEntries(localPool, clonedScope);
       runUncalledFinalization(() => {
         flushDeferredPool(localPool, { accessorsOnly: false, includeUnescaped: true });
       });
       promoteEscapedDeferredEntries(localPool, clonedScope);
-      return true;
     } finally {
       activeEvalStack.pop();
       activeDeferredPools.pop();
       activeTryFrames = savedTryFrames;
+      activeFinallyFrames = savedFinallyFrames;
       controlFrames = savedControlFrames;
       pendingLabels = savedLabels;
+      currentTerminated = savedTerminated;
       currentlyEvaluatingEntries.delete(entry);
     }
+
+    if (finalSummary && finalSummary.size > 0) {
+      applyOuterWriteSummary(finalSummary, callerScope, isDirectUnconditional);
+    }
+    return true;
   }
 
-  function flushDeferredEntriesIterable(entries, { accessorsOnly = false, includeUnescaped = false } = {}) {
+  function flushDeferredEntriesIterable(
+    entries,
+    { accessorsOnly = false, callerScope = null, includeUnescaped = false } = {},
+  ) {
     let ranAny = false;
     for (const entry of entries) {
+      if (entry.isDirectIife && !entry.escaped) {
+        continue;
+      }
       if (!includeUnescaped && !entry.escaped) {
         continue;
       }
       if (accessorsOnly && !entry.isAccessor) {
         continue;
       }
-      if (evaluateDeferredEntry(entry)) {
+      if (evaluateDeferredEntry(entry, { callerScope, isDirectCall: false })) {
         ranAny = true;
       }
     }
@@ -447,7 +949,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
-  function flushInvocationTargets(directEntries = null, { accessorsOnly = false } = {}) {
+  function flushInvocationTargets(
+    directEntries = null,
+    { accessorsOnly = false, callerScope = null } = {},
+  ) {
     const maxPasses = 16;
     for (let pass = 0; pass < maxPasses; pass += 1) {
       const versionBefore = globalLoaderVersion;
@@ -458,7 +963,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           if (accessorsOnly && !entry.isAccessor) {
             continue;
           }
-          if (evaluateDeferredEntry(entry)) {
+          if (evaluateDeferredEntry(entry, { callerScope, isDirectCall: false })) {
             ranAny = true;
           }
         }
@@ -468,6 +973,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (
           flushDeferredEntriesIterable(Array.from(pool.values()), {
             accessorsOnly,
+            callerScope,
             includeUnescaped: false,
           })
         ) {
@@ -500,7 +1006,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const versionBefore = globalLoaderVersion;
         let ranAny = false;
         for (const entry of blockLocalEntries) {
-          if (!entry.escaped && evaluateDeferredEntry(entry)) {
+          if (
+            !entry.escaped &&
+            evaluateDeferredEntry(entry, { callerScope: null, isDirectCall: false })
+          ) {
             ranAny = true;
           }
         }
@@ -520,10 +1029,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     for (const statement of statements) {
       if (hasDeclareModifier(statement)) continue;
       if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
-        registerDeferredEntry(statement, "function", scope, varScope, {
+        const entry = registerDeferredEntry(statement, "function", scope, varScope, {
           escaped: false,
           ownerBinding: { name: statement.name.text, scope },
         });
+        setExactCallee(scope, statement.name.text, isDirectDefiniteEligible(entry) ? entry : null);
       }
     }
   }
@@ -550,7 +1060,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     try {
       const maxPasses = 4;
       for (let pass = 0; pass < maxPasses; pass += 1) {
-        const beforePass = snapshotScopes(trackedScopes);
+        const beforePass = snapshotState(trackedScopes);
         const versionBeforePass = globalLoaderVersion;
         if (pass > 0 && runConditionAfterBody) {
           runConditionAfterBody();
@@ -560,8 +1070,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
           frame.continueSnapshots = [];
         }
-        const afterPass = snapshotScopes(trackedScopes);
-        mergeTrackedScopes(trackedScopes, beforePass, beforePass, afterPass);
+        const afterPass = snapshotState(trackedScopes);
+        mergeTrackedState(trackedScopes, beforePass, beforePass, afterPass);
         if (globalLoaderVersion === versionBeforePass) {
           break;
         }
@@ -589,24 +1099,32 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
         frame.continueSnapshots = [];
       }
-      visit(node.expression, scope, varScope);
-      const condStatic = evaluateStaticLiteral(node.expression, scope);
-      if (!(condStatic.known && !condStatic.truthy)) {
-        let shouldRunBackEdge = globalLoaderVersion !== versionBeforePass1;
-        const maxBackEdgePasses = 4;
-        for (let pass = 0; pass < maxBackEdgePasses && shouldRunBackEdge; pass += 1) {
-          const beforePass = snapshotScopes(trackedScopes);
-          const versionBeforePass = globalLoaderVersion;
-          visit(node.statement, scope, varScope);
-          if (frame.continueSnapshots.length > 0) {
-            mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
-            frame.continueSnapshots = [];
+      if (!currentTerminated) {
+        visit(node.expression, scope, varScope);
+        const condStatic = evaluateStaticLiteral(node.expression, scope);
+        if (!(condStatic.known && !condStatic.truthy)) {
+          let shouldRunBackEdge = globalLoaderVersion !== versionBeforePass1;
+          const maxBackEdgePasses = 4;
+          for (let pass = 0; pass < maxBackEdgePasses && shouldRunBackEdge; pass += 1) {
+            const beforePass = snapshotState(trackedScopes);
+            const versionBeforePass = globalLoaderVersion;
+            visit(node.statement, scope, varScope);
+            if (frame.continueSnapshots.length > 0) {
+              mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
+              frame.continueSnapshots = [];
+            }
+            if (!currentTerminated) {
+              visit(node.expression, scope, varScope);
+            }
+            const afterPass = snapshotState(trackedScopes);
+            mergeTrackedState(trackedScopes, beforePass, beforePass, afterPass);
+            shouldRunBackEdge = globalLoaderVersion !== versionBeforePass;
           }
-          visit(node.expression, scope, varScope);
-          const afterPass = snapshotScopes(trackedScopes);
-          mergeTrackedScopes(trackedScopes, beforePass, beforePass, afterPass);
-          shouldRunBackEdge = globalLoaderVersion !== versionBeforePass;
         }
+      } else {
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(node.expression, clonedScope, clonedVarScope);
+        });
       }
       mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
     } finally {
@@ -622,7 +1140,13 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
   function visitStatementList(statements, scope, varScope) {
     for (const statement of statements) {
-      visit(statement, scope, varScope);
+      if (currentTerminated) {
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(statement, clonedScope, clonedVarScope);
+        });
+      } else {
+        visit(statement, scope, varScope);
+      }
     }
   }
 
@@ -664,7 +1188,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (ts.isAwaitExpression(current)) {
       const innerValue = evaluateStructuredRhs(current.expression, scope, varScope, ownerBinding);
-      flushInvocationTargets();
+      recordSuspensionSnapshot();
+      markActiveEvalFramesOpaque();
+      flushInvocationTargets(null, { callerScope: scope });
       return innerValue;
     }
 
@@ -676,13 +1202,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           const bindingScope = findBindingScope(scope, leftTarget.text);
           const nextOwner = bindingScope ? { name: leftTarget.text, scope: bindingScope } : null;
           const rhsValue = evaluateStructuredRhs(current.right, scope, varScope, nextOwner);
-          assignIdentifier(leftTarget.text, rhsValue.mask, scope);
+          const assignedCallee = resolveAssignedExactCallee(current.right, scope);
+          assignIdentifier(leftTarget.text, rhsValue.mask, scope, {
+            exactCallee: assignedCallee,
+          });
           return rhsValue;
         }
         if (ts.isObjectLiteralExpression(leftTarget) || ts.isArrayLiteralExpression(leftTarget)) {
           const rhsValue = evaluateStructuredRhs(current.right, scope, varScope);
           if (ts.isObjectLiteralExpression(leftTarget)) {
-            flushInvocationTargets(null, { accessorsOnly: true });
+            markActiveEvalFramesOpaque();
+            flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
           }
           assignDestructuringTarget(leftTarget, rhsValue, scope, varScope);
           return rhsValue;
@@ -761,13 +1291,13 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         return evaluateStructuredRhs(current.whenFalse, scope, varScope, ownerBinding);
       }
       const trackedScopes = collectCurrentFunctionScopes(scope);
-      const before = snapshotScopes(trackedScopes);
+      const before = snapshotState(trackedScopes);
       const whenTrueValue = evaluateStructuredRhs(current.whenTrue, scope, varScope, ownerBinding);
-      const thenAfter = snapshotScopes(trackedScopes);
-      restoreScopes(trackedScopes, before);
+      const thenAfter = snapshotState(trackedScopes);
+      restoreState(trackedScopes, before);
       const whenFalseValue = evaluateStructuredRhs(current.whenFalse, scope, varScope, ownerBinding);
-      const elseAfter = snapshotScopes(trackedScopes);
-      mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
+      const elseAfter = snapshotState(trackedScopes);
+      mergeTrackedState(trackedScopes, before, thenAfter, elseAfter);
       return mergeStructuredValues(whenTrueValue, whenFalseValue);
     }
 
@@ -823,9 +1353,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return { mask };
   }
 
-  function declareBinding(scope, name, mask) {
+  function declareBinding(scope, name, mask, exactCallee = null) {
     scope.declaredNames.add(name);
     setBinding(scope, name, mask);
+    setExactCallee(scope, name, exactCallee);
   }
 
   function evaluateVariableDeclarationList(declarationList, evalScope, varScope, targetScope) {
@@ -837,16 +1368,20 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (ts.isIdentifier(declaration.name)) {
           const ownerBinding = { name: declaration.name.text, scope: targetScope };
           const initMask = visitWithOwner(declaration.initializer, evalScope, varScope, ownerBinding);
-          declareBinding(targetScope, declaration.name.text, initMask);
+          const initCallee = resolveAssignedExactCallee(declaration.initializer, evalScope);
+          declareBinding(targetScope, declaration.name.text, initMask, initCallee);
         } else {
           const initValue = evaluateStructuredRhs(declaration.initializer, evalScope, varScope);
           if (ts.isObjectBindingPattern(declaration.name)) {
-            flushInvocationTargets(null, { accessorsOnly: true });
+            markActiveEvalFramesOpaque();
+            flushInvocationTargets(null, { accessorsOnly: true, callerScope: evalScope });
           }
           bindPatternFromValue(declaration.name, initValue, evalScope, varScope, targetScope);
         }
       } else if (!ts.isIdentifier(declaration.name)) {
         bindPatternFromValue(declaration.name, EMPTY_VALUE, evalScope, varScope, targetScope);
+      } else if (isBlockScopedDeclarationList(declarationList)) {
+        clearExactCallee(targetScope, declaration.name.text);
       }
     }
   }
@@ -896,20 +1431,44 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
-  function assignIdentifier(name, assignedMask, scope) {
+  function assignIdentifier(
+    name,
+    assignedMask,
+    scope,
+    { conditional = false, exactCallee = null } = {},
+  ) {
     const ownerScope = findBindingScope(scope, name);
     if (!ownerScope) {
       return;
     }
     if (isWithinCurrentFunction(scope, ownerScope)) {
-      setBinding(ownerScope, name, assignedMask);
+      if (conditional) {
+        clearExactCallee(ownerScope, name);
+        const prev = ownerScope.bindings.get(name) ?? CAP_NONE;
+        setBinding(ownerScope, name, prev | assignedMask);
+      } else {
+        setExactCallee(ownerScope, name, exactCallee);
+        setBinding(ownerScope, name, assignedMask);
+      }
       return;
     }
+    const targetOuter = ownerScope.liveScope ?? ownerScope;
+    invalidateExternalExactCallee(targetOuter, name);
     const overlayScope = getCurrentFunctionBoundaryScope(scope) ?? scope;
-    setBinding(overlayScope, name, assignedMask);
-    if (assignedMask !== CAP_NONE) {
-      const targetOuter = ownerScope.liveScope ?? ownerScope;
-      propagateOuterBindingWidening(targetOuter, name, assignedMask, overlayScope, ownerScope);
+    if (conditional) {
+      const prev = overlayScope.bindings.has(name)
+        ? overlayScope.bindings.get(name)
+        : resolveIdentifierExpressionMask(name, overlayScope.parent);
+      setBinding(overlayScope, name, prev | assignedMask);
+    } else {
+      setBinding(overlayScope, name, assignedMask);
+    }
+    const evalFrame = currentEvalFrame();
+    if (evalFrame && isLiveAncestorOrSelf(evalFrame.outerScope, targetOuter)) {
+      recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedMask, !conditional);
+    } else if (assignedMask !== CAP_NONE && ownerScope.liveScope) {
+      const prev = targetOuter.bindings.get(name) ?? CAP_NONE;
+      setBinding(targetOuter, name, prev | assignedMask);
     }
   }
 
@@ -1126,6 +1685,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     varScope,
     ownerBinding = null,
     keepUnescaped = false,
+    isDirectIife = false,
   ) {
     if ("modifiers" in node && node.modifiers) {
       for (const modifier of node.modifiers) {
@@ -1158,7 +1718,42 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (!isDeferredFunctionLikeNode(node)) {
       if (ts.isClassStaticBlockDeclaration(node)) {
-        visitFunctionLikeBody(node, scope, varScope);
+        const parentDirect =
+          activeEvalStack.length === 0 || activeEvalStack[activeEvalStack.length - 1].isDirectCall;
+        const staticEvalFrame = {
+          entry: null,
+          everOuterWrites: new Map(),
+          isDirectCall: parentDirect,
+          outerScope: scope,
+          outerWrites: new Map(),
+          returnOuterWritesSnapshots: [],
+        };
+        const savedTryFrames = activeTryFrames;
+        const savedFinallyFrames = activeFinallyFrames;
+        const savedControlFrames = controlFrames;
+        const savedLabels = pendingLabels;
+        const savedTerminated = currentTerminated;
+        activeEvalStack.push(staticEvalFrame);
+        activeTryFrames = [];
+        activeFinallyFrames = [];
+        controlFrames = [];
+        pendingLabels = [];
+        currentTerminated = false;
+        let staticSummary = null;
+        try {
+          visitFunctionLikeBody(node, scope, varScope);
+          staticSummary = finalizeEvalFrameSummary(staticEvalFrame);
+        } finally {
+          activeEvalStack.pop();
+          activeTryFrames = savedTryFrames;
+          activeFinallyFrames = savedFinallyFrames;
+          controlFrames = savedControlFrames;
+          pendingLabels = savedLabels;
+          currentTerminated = savedTerminated;
+        }
+        if (staticSummary && staticSummary.size > 0) {
+          applyOuterWriteSummary(staticSummary, scope, true);
+        }
       }
       return;
     }
@@ -1175,6 +1770,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     registerDeferredEntry(node, "function", scope, varScope, {
       escaped: !effectiveOwner && !isDefaultExportFn,
       isAccessor,
+      isDirectIife,
       ownerBinding: effectiveOwner,
     });
   }
@@ -1196,6 +1792,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (parameter.dotDotDotToken) {
           addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
           continue;
+        }
+        if (ts.isObjectBindingPattern(parameter.name)) {
+          markActiveEvalFramesOpaque();
+          flushInvocationTargets(null, { accessorsOnly: true, callerScope: paramScope });
         }
         if (parameter.initializer) {
           if (ts.isIdentifier(parameter.name)) {
@@ -1302,7 +1902,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (ts.isAwaitExpression(node)) {
       const innerMask = visit(node.expression, scope, varScope);
-      flushInvocationTargets();
+      recordSuspensionSnapshot();
+      markActiveEvalFramesOpaque();
+      flushInvocationTargets(null, { callerScope: scope });
       return innerMask;
     }
 
@@ -1310,7 +1912,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (node.expression) {
         visit(node.expression, scope, varScope);
       }
-      flushInvocationTargets();
+      recordSuspensionSnapshot();
+      markActiveEvalFramesOpaque();
+      flushInvocationTargets(null, { callerScope: scope });
       return CAP_NONE;
     }
 
@@ -1328,7 +1932,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (ts.isPropertyAccessExpression(node)) {
       const targetMask = visit(node.expression, scope, varScope);
       if (!isUnshadowedAmbientIdentifier(node.expression, scope)) {
-        flushInvocationTargets(null, { accessorsOnly: true });
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
       }
       return propertyMaskFor(targetMask, node.name.text);
     }
@@ -1348,7 +1953,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         }
       }
       if (!isUnshadowedAmbientIdentifier(node.expression, scope)) {
-        flushInvocationTargets(null, { accessorsOnly: true });
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
       }
       return resultMask;
     }
@@ -1357,12 +1963,32 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       const unwrappedCallee = unwrapExpression(node.expression);
       let calleeMask = CAP_NONE;
       let directEntries = null;
+      let exactEntry = null;
 
       if (unwrappedCallee.kind === ts.SyntaxKind.ImportKeyword) {
         calleeMask = CAP_DYNAMIC_IMPORT;
       } else if (ts.isIdentifier(unwrappedCallee)) {
         directEntries = lookupDeferredEntries(scope, unwrappedCallee.text);
+        exactEntry = lookupExactCallee(scope, unwrappedCallee.text);
         calleeMask = resolveIdentifierExpressionMask(unwrappedCallee.text, scope);
+      } else if (isDeferredFunctionLikeNode(unwrappedCallee)) {
+        const isSyncDirectIife =
+          !ts.isOptionalChain(node) && !isAsyncOrGeneratorFunction(unwrappedCallee);
+        visitFunctionDeclarationOrExpression(
+          unwrappedCallee,
+          scope,
+          varScope,
+          null,
+          true,
+          true,
+        );
+        const iifeEntry = currentDeferredPool().get(unwrappedCallee) ?? null;
+        if (iifeEntry) {
+          directEntries = new Set([iifeEntry]);
+          if (isSyncDirectIife) {
+            exactEntry = iifeEntry;
+          }
+        }
       } else if (
         ts.isPropertyAccessExpression(unwrappedCallee) &&
         ts.isIdentifier(unwrapExpression(unwrappedCallee.expression))
@@ -1372,7 +1998,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const baseMask = resolveIdentifierExpressionMask(baseIdent.text, scope);
         calleeMask = propertyMaskFor(baseMask, unwrappedCallee.name.text);
         if (!isUnshadowedAmbientIdentifier(baseIdent, scope)) {
-          flushInvocationTargets(directEntries, { accessorsOnly: true });
+          markActiveEvalFramesOpaque();
+          flushInvocationTargets(directEntries, { accessorsOnly: true, callerScope: scope });
         }
       } else if (
         ts.isElementAccessExpression(unwrappedCallee) &&
@@ -1393,7 +2020,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           }
         }
         if (!isUnshadowedAmbientIdentifier(baseIdent, scope)) {
-          flushInvocationTargets(directEntries, { accessorsOnly: true });
+          markActiveEvalFramesOpaque();
+          flushInvocationTargets(directEntries, { accessorsOnly: true, callerScope: scope });
         }
       } else {
         calleeMask = visit(node.expression, scope, varScope);
@@ -1426,7 +2054,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         visitCallArguments();
       }
 
-      flushInvocationTargets(directEntries);
+      const isDirectUnconditionalCall =
+        !ts.isOptionalChain(node) && isDirectDefiniteEligible(exactEntry);
+      if (isDirectUnconditionalCall) {
+        evaluateDeferredEntry(exactEntry, {
+          callerScope: scope,
+          isDirectCall: true,
+        });
+      } else {
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(directEntries, { callerScope: scope });
+      }
 
       let returnMask = CAP_NONE;
       if (calleeMask & CAP_CREATE_REQUIRE) {
@@ -1455,15 +2093,18 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           visit(arg, scope, varScope);
         }
       }
-      flushInvocationTargets();
+      markActiveEvalFramesOpaque();
+      flushInvocationTargets(null, { callerScope: scope });
       return CAP_NONE;
     }
 
     if (ts.isTaggedTemplateExpression(node)) {
       const unwrappedTag = unwrapExpression(node.tag);
       let directEntries = null;
+      let exactEntry = null;
       if (ts.isIdentifier(unwrappedTag)) {
         directEntries = lookupDeferredEntries(scope, unwrappedTag.text);
+        exactEntry = lookupExactCallee(scope, unwrappedTag.text);
       } else {
         visit(node.tag, scope, varScope);
       }
@@ -1473,7 +2114,15 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         }
       }
       visit(node.template, scope, varScope);
-      flushInvocationTargets(directEntries);
+      if (isDirectDefiniteEligible(exactEntry)) {
+        evaluateDeferredEntry(exactEntry, {
+          callerScope: scope,
+          isDirectCall: true,
+        });
+      } else {
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(directEntries, { callerScope: scope });
+      }
       return CAP_NONE;
     }
 
@@ -1492,13 +2141,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           const bindingScope = findBindingScope(scope, leftTarget.text);
           const ownerBinding = bindingScope ? { name: leftTarget.text, scope: bindingScope } : null;
           const assignedMask = visitWithOwner(node.right, scope, varScope, ownerBinding);
-          assignIdentifier(leftTarget.text, assignedMask, scope);
+          const assignedCallee = resolveAssignedExactCallee(node.right, scope);
+          assignIdentifier(leftTarget.text, assignedMask, scope, {
+            exactCallee: assignedCallee,
+          });
           return assignedMask;
         }
         if (ts.isObjectLiteralExpression(leftTarget) || ts.isArrayLiteralExpression(leftTarget)) {
           const assignedValue = evaluateStructuredRhs(node.right, scope, varScope);
           if (ts.isObjectLiteralExpression(leftTarget)) {
-            flushInvocationTargets(null, { accessorsOnly: true });
+            markActiveEvalFramesOpaque();
+            flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
           }
           assignDestructuringTarget(leftTarget, assignedValue, scope, varScope);
           return assignedValue.mask;
@@ -1516,7 +2169,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           const currentMask = resolveIdentifierExpressionMask(leftTarget.text, scope);
           const rightMask = visitConditionally(scope, () => visit(node.right, scope, varScope));
           const nextMask = currentMask | rightMask;
-          assignIdentifier(leftTarget.text, nextMask, scope);
+          assignIdentifier(leftTarget.text, rightMask, scope, { conditional: true });
           return nextMask;
         }
         visit(node.left, scope, varScope);
@@ -1620,13 +2273,13 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         return visit(node.whenFalse, scope, varScope);
       }
       const trackedScopes = collectCurrentFunctionScopes(scope);
-      const before = snapshotScopes(trackedScopes);
+      const before = snapshotState(trackedScopes);
       const whenTrueMask = visit(node.whenTrue, scope, varScope);
-      const thenAfter = snapshotScopes(trackedScopes);
-      restoreScopes(trackedScopes, before);
+      const thenAfter = snapshotState(trackedScopes);
+      restoreState(trackedScopes, before);
       const whenFalseMask = visit(node.whenFalse, scope, varScope);
-      const elseAfter = snapshotScopes(trackedScopes);
-      mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
+      const elseAfter = snapshotState(trackedScopes);
+      mergeTrackedState(trackedScopes, before, thenAfter, elseAfter);
       return whenTrueMask | whenFalseMask;
     }
 
@@ -1652,15 +2305,32 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         return CAP_NONE;
       }
       const trackedScopes = collectCurrentFunctionScopes(scope);
-      const before = snapshotScopes(trackedScopes);
+      const before = snapshotState(trackedScopes);
       visit(node.thenStatement, scope, varScope);
-      const thenAfter = snapshotScopes(trackedScopes);
-      restoreScopes(trackedScopes, before);
+      const thenAfter = snapshotState(trackedScopes);
+      restoreState(trackedScopes, before);
       if (node.elseStatement) {
         visit(node.elseStatement, scope, varScope);
       }
-      const elseAfter = snapshotScopes(trackedScopes);
-      mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
+      const elseAfter = snapshotState(trackedScopes);
+      mergeTrackedState(trackedScopes, before, thenAfter, elseAfter);
+      return CAP_NONE;
+    }
+
+    if (ts.isReturnStatement(node)) {
+      if (node.expression) {
+        visit(node.expression, scope, varScope);
+      }
+      recordReturnSnapshot();
+      currentTerminated = true;
+      return CAP_NONE;
+    }
+
+    if (ts.isThrowStatement(node)) {
+      if (node.expression) {
+        visit(node.expression, scope, varScope);
+      }
+      currentTerminated = true;
       return CAP_NONE;
     }
 
@@ -1705,31 +2375,41 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (ts.isBreakStatement(node)) {
       const targetLabel = node.label ? node.label.text : null;
+      let targetFrame = null;
       for (let index = controlFrames.length - 1; index >= 0; index -= 1) {
         const frame = controlFrames[index];
         if (targetLabel) {
           if (frame.labels.includes(targetLabel)) {
-            frame.breakSnapshots.push(snapshotScopes(frame.scopes));
+            targetFrame = frame;
             break;
           }
         } else if (frame.kind === "loop" || frame.kind === "switch") {
-          frame.breakSnapshots.push(snapshotScopes(frame.scopes));
+          targetFrame = frame;
           break;
         }
       }
+      if (targetFrame) {
+        recordJumpOutSnapshot(targetFrame, "break");
+      }
+      currentTerminated = true;
       return CAP_NONE;
     }
 
     if (ts.isContinueStatement(node)) {
       const targetLabel = node.label ? node.label.text : null;
+      let targetFrame = null;
       for (let index = controlFrames.length - 1; index >= 0; index -= 1) {
         const frame = controlFrames[index];
         if (frame.kind !== "loop") continue;
         if (!targetLabel || frame.labels.includes(targetLabel)) {
-          frame.continueSnapshots.push(snapshotScopes(frame.scopes));
+          targetFrame = frame;
           break;
         }
       }
+      if (targetFrame) {
+        recordJumpOutSnapshot(targetFrame, "continue");
+      }
+      currentTerminated = true;
       return CAP_NONE;
     }
 
@@ -1785,37 +2465,85 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (ts.isTryStatement(node)) {
       const trackedScopes = collectCurrentFunctionScopes(scope);
-      const beforeTry = snapshotScopes(trackedScopes);
+      const beforeTry = snapshotState(trackedScopes);
       const tryFrame = {
         everLoaders: trackedScopes.map(() => new Map()),
+        everOuterWrites: new Map(),
+        mutatedCallees: trackedScopes.map(() => new Set()),
         scopes: trackedScopes,
       };
+      const finallyFrame = node.finallyBlock
+        ? {
+            controlFrameDepth: controlFrames.length,
+            pendingJumps: [],
+            returnSnapshots: [],
+            scopes: trackedScopes,
+          }
+        : null;
       activeTryFrames.push(tryFrame);
+      if (finallyFrame) {
+        activeFinallyFrames.push(finallyFrame);
+      }
       try {
         visit(node.tryBlock, scope, varScope);
       } finally {
         activeTryFrames.pop();
       }
-      const afterTry = snapshotScopes(trackedScopes);
-      for (let index = 0; index < trackedScopes.length; index += 1) {
-        for (const [name, everMask] of tryFrame.everLoaders[index]) {
-          const existing = afterTry[index].has(name)
-            ? afterTry[index].get(name)
-            : trackedScopes[index].declaredNames.has(name)
-              ? CAP_NONE
-              : resolveSnapshotMask(trackedScopes, afterTry, index + 1, name);
-          afterTry[index].set(name, existing | everMask);
+      const afterTry = snapshotState(trackedScopes);
+      const exceptionState = buildTryExceptionState(trackedScopes, beforeTry, afterTry, tryFrame);
+      try {
+        if (node.catchClause) {
+          restoreState(trackedScopes, exceptionState);
+          visit(node.catchClause, scope, varScope);
+          const afterCatch = snapshotState(trackedScopes);
+          mergeTrackedState(trackedScopes, beforeTry, afterTry, afterCatch);
+        } else if (node.finallyBlock) {
+          restoreState(trackedScopes, afterTry);
+        } else {
+          mergeTrackedState(trackedScopes, beforeTry, exceptionState, afterTry);
+        }
+      } finally {
+        if (finallyFrame) {
+          activeFinallyFrames.pop();
         }
       }
-      mergeTrackedScopes(trackedScopes, beforeTry, beforeTry, afterTry);
-      if (node.catchClause) {
-        const beforeCatch = snapshotScopes(trackedScopes);
-        visit(node.catchClause, scope, varScope);
-        const afterCatch = snapshotScopes(trackedScopes);
-        mergeTrackedScopes(trackedScopes, beforeCatch, beforeCatch, afterCatch);
-      }
       if (node.finallyBlock) {
+        const normalAfterTryCatch = snapshotState(trackedScopes);
+        const finallyEntrySnaps = [];
+        if (!normalAfterTryCatch.terminated) {
+          finallyEntrySnaps.push(normalAfterTryCatch);
+        }
+        if (finallyFrame) {
+          for (const retSnap of finallyFrame.returnSnapshots) {
+            finallyEntrySnaps.push(retSnap);
+          }
+          for (const jump of finallyFrame.pendingJumps) {
+            finallyEntrySnaps.push(jump.snapshot);
+          }
+        }
+        finallyEntrySnaps.push(exceptionState);
+
+        restoreState(trackedScopes, finallyEntrySnaps[0]);
+        for (let index = 1; index < finallyEntrySnaps.length; index += 1) {
+          const current = snapshotState(trackedScopes);
+          mergeTrackedState(trackedScopes, current, current, finallyEntrySnaps[index]);
+        }
+
         visit(node.finallyBlock, scope, varScope);
+
+        if (!currentTerminated) {
+          if (finallyFrame) {
+            for (const jump of finallyFrame.pendingJumps) {
+              recordJumpOutSnapshot(jump.targetFrame, jump.kind);
+            }
+            if (finallyFrame.returnSnapshots.length > 0) {
+              recordReturnSnapshot();
+            }
+          }
+          if (normalAfterTryCatch.terminated) {
+            currentTerminated = true;
+          }
+        }
       }
       return CAP_NONE;
     }
@@ -1957,10 +2685,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (ts.isCaseClause(clause)) {
           visitConditionally(caseScope, () => visit(clause.expression, caseScope, varScope));
         }
-        const beforeClause = snapshotScopes(trackedScopes);
+        const beforeClause = snapshotState(trackedScopes);
         visitStatementList(clause.statements, caseScope, varScope);
-        const afterClause = snapshotScopes(trackedScopes);
-        mergeTrackedScopes(trackedScopes, beforeClause, beforeClause, afterClause);
+        const afterClause = snapshotState(trackedScopes);
+        mergeTrackedState(trackedScopes, beforeClause, beforeClause, afterClause);
       }
       mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
       finalizeBlockDeferredEntries(caseScope);
@@ -2013,6 +2741,8 @@ function createScope(parent, isFunctionBoundary = false, liveScope = null) {
     declaredNames: new Set(),
     deferredByName: new Map(),
     deferredReassignVersion: 0,
+    exactCallees: new Map(),
+    externallyMutatedCallees: new Set(),
     isFunctionBoundary,
     liveScope,
     loaderVersion: 0,
@@ -2038,6 +2768,10 @@ function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
       declaredNames: new Set(original.declaredNames),
       deferredByName: clonedDeferredByName,
       deferredReassignVersion: original.deferredReassignVersion,
+      exactCallees: propagateLoaderWidening ? new Map(original.exactCallees) : new Map(),
+      externallyMutatedCallees: propagateLoaderWidening
+        ? new Set(original.externallyMutatedCallees)
+        : new Set(),
       isFunctionBoundary: original.isFunctionBoundary,
       liveScope: propagateLoaderWidening ? (original.liveScope ?? original) : null,
       loaderVersion: original.loaderVersion,
@@ -2066,12 +2800,198 @@ function setScopeBinding(scope, name, mask) {
 
 function declareScopeBinding(scope, name, mask) {
   scope.declaredNames.add(name);
+  scope.exactCallees.set(name, null);
   return setScopeBinding(scope, name, mask);
 }
 
 function shadowBinding(scope, name) {
   scope.declaredNames.add(name);
   scope.bindings.set(name, CAP_NONE);
+  scope.exactCallees.set(name, null);
+}
+
+function cloneOuterWritesMap(outerWrites) {
+  if (!outerWrites || outerWrites.size === 0) {
+    return new Map();
+  }
+  const cloned = new Map();
+  for (const [targetOuter, nameMap] of outerWrites) {
+    const inner = new Map();
+    for (const [name, entry] of nameMap) {
+      inner.set(name, { definite: entry.definite, mask: entry.mask });
+    }
+    cloned.set(targetOuter, inner);
+  }
+  return cloned;
+}
+
+function mergeOuterWritesMaps(mapA, mapB) {
+  const result = new Map();
+  const targets = new Set([...(mapA?.keys() ?? []), ...(mapB?.keys() ?? [])]);
+  for (const targetOuter of targets) {
+    const innerA = mapA?.get(targetOuter);
+    const innerB = mapB?.get(targetOuter);
+    const names = new Set([...(innerA?.keys() ?? []), ...(innerB?.keys() ?? [])]);
+    let mergedInner = null;
+    for (const name of names) {
+      const a = innerA?.get(name);
+      const b = innerB?.get(name);
+      let mask = CAP_NONE;
+      let definite = false;
+      if (a && b) {
+        mask = a.mask | b.mask;
+        definite = a.definite && b.definite;
+      } else if (a) {
+        mask = a.mask;
+        definite = false;
+      } else if (b) {
+        mask = b.mask;
+        definite = false;
+      }
+      if (definite || mask !== CAP_NONE) {
+        if (!mergedInner) {
+          mergedInner = new Map();
+        }
+        mergedInner.set(name, { definite, mask });
+      }
+    }
+    if (mergedInner && mergedInner.size > 0) {
+      result.set(targetOuter, mergedInner);
+    }
+  }
+  return result;
+}
+
+function widenEverOuterWrites(everMap, targetOuter, name, mask) {
+  if (mask === CAP_NONE) {
+    return;
+  }
+  let inner = everMap.get(targetOuter);
+  if (!inner) {
+    inner = new Map();
+    everMap.set(targetOuter, inner);
+  }
+  const prev = inner.get(name) ?? CAP_NONE;
+  if ((prev & mask) !== mask) {
+    inner.set(name, prev | mask);
+  }
+}
+
+function setOuterWriteEntry(outerWrites, targetOuter, name, mask, definite) {
+  let inner = outerWrites.get(targetOuter);
+  if (definite) {
+    if (!inner) {
+      inner = new Map();
+      outerWrites.set(targetOuter, inner);
+    }
+    inner.set(name, { definite: true, mask });
+    return;
+  }
+  const existing = inner?.get(name);
+  if (existing) {
+    inner.set(name, { definite: existing.definite, mask: existing.mask | mask });
+  } else if (mask !== CAP_NONE) {
+    if (!inner) {
+      inner = new Map();
+      outerWrites.set(targetOuter, inner);
+    }
+    inner.set(name, { definite: false, mask });
+  }
+}
+
+function buildTryExceptionState(trackedScopes, beforeTry, afterTry, tryFrame) {
+  const mergedBindings = [];
+  for (let index = 0; index < trackedScopes.length; index += 1) {
+    const scope = trackedScopes[index];
+    const mapA = beforeTry.scopeBindings[index];
+    const mapB = afterTry.scopeBindings[index];
+    const everMap = tryFrame.everLoaders[index];
+    const merged = new Map();
+    const keys = new Set([...mapA.keys(), ...mapB.keys(), ...everMap.keys()]);
+    for (const key of keys) {
+      const hasA = mapA.has(key);
+      const hasB = mapB.has(key);
+      const isDeclaredHere = scope.declaredNames.has(key);
+      const maskA = hasA
+        ? mapA.get(key)
+        : isDeclaredHere
+          ? CAP_NONE
+          : resolveSnapshotMask(trackedScopes, beforeTry.scopeBindings, index + 1, key);
+      const maskB = hasB
+        ? mapB.get(key)
+        : isDeclaredHere
+          ? CAP_NONE
+          : resolveSnapshotMask(trackedScopes, afterTry.scopeBindings, index + 1, key);
+      const everMask = everMap.get(key) ?? CAP_NONE;
+      const combined = maskA | maskB | everMask;
+      if (combined !== CAP_NONE) {
+        merged.set(key, combined);
+      } else if (hasA && hasB) {
+        merged.set(key, CAP_NONE);
+      }
+    }
+    mergedBindings.push(merged);
+  }
+
+  const mergedCallees = [];
+  for (let index = 0; index < trackedScopes.length; index += 1) {
+    const mapA = beforeTry.scopeCallees[index];
+    const mapB = afterTry.scopeCallees[index];
+    const mutated = tryFrame.mutatedCallees[index];
+    const merged = new Map();
+    const keys = new Set([...mapA.keys(), ...mapB.keys(), ...mutated]);
+    for (const key of keys) {
+      if (mutated.has(key)) {
+        merged.set(key, null);
+      } else {
+        const a = mapA.get(key) ?? null;
+        const b = mapB.get(key) ?? null;
+        merged.set(key, a !== null && a === b ? a : null);
+      }
+    }
+    mergedCallees.push(merged);
+  }
+
+  let mergedOuterWrites = null;
+  if (beforeTry.outerWrites) {
+    mergedOuterWrites = afterTry.outerWrites
+      ? mergeOuterWritesMaps(beforeTry.outerWrites, afterTry.outerWrites)
+      : cloneOuterWritesMap(beforeTry.outerWrites);
+    for (const [targetOuter, nameMap] of tryFrame.everOuterWrites) {
+      for (const [name, everMask] of nameMap) {
+        setOuterWriteEntry(mergedOuterWrites, targetOuter, name, everMask, false);
+      }
+    }
+  }
+
+  return {
+    outerWrites: mergedOuterWrites,
+    scopeBindings: mergedBindings,
+    scopeCallees: mergedCallees,
+    terminated: false,
+  };
+}
+
+function isAsyncOrGeneratorFunction(node) {
+  if ("asteriskToken" in node && node.asteriskToken) {
+    return true;
+  }
+  if (
+    ts.canHaveModifiers(node) &&
+    ts.getModifiers(node)?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDirectDefiniteEligible(entry) {
+  return Boolean(
+    entry &&
+      entry.kind === "function" &&
+      !entry.isAccessor &&
+      !isAsyncOrGeneratorFunction(entry.node),
+  );
 }
 
 function isLiveAncestorOrSelf(scope, targetLiveScope) {
@@ -2108,32 +3028,6 @@ function relinkScopeToLive(scope) {
     current = current.parent;
   }
   return scope;
-}
-
-function computeDeferredSignature(entry) {
-  let sig = "";
-  for (let scope = entry.outerScope, index = 0; scope; scope = scope.parent, index += 1) {
-    if (scope.deferredReassignVersion > 0) {
-      sig += `${index}#${scope.deferredReassignVersion};`;
-    }
-    if (scope.bindings.size === 0) continue;
-    const parts = [];
-    for (const [name, mask] of scope.bindings) {
-      if (
-        mask !== CAP_NONE ||
-        !scope.declaredNames.has(name) ||
-        name === "require" ||
-        name === "module"
-      ) {
-        parts.push(`${name}=${mask}`);
-      }
-    }
-    if (parts.length > 0) {
-      parts.sort();
-      sig += `${index}:${parts.join(",")};`;
-    }
-  }
-  return sig;
 }
 
 function findBindingScope(scope, name) {
@@ -2180,16 +3074,6 @@ function collectCurrentFunctionScopes(scope) {
     }
   }
   return scopes;
-}
-
-function snapshotScopes(scopes) {
-  return scopes.map((scope) => new Map(scope.bindings));
-}
-
-function restoreScopes(scopes, snapshot) {
-  for (let index = 0; index < scopes.length; index += 1) {
-    scopes[index].bindings = new Map(snapshot[index]);
-  }
 }
 
 function resolveSnapshotMask(scopes, snapshots, startIndex, name) {
