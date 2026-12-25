@@ -6,6 +6,7 @@ import {
   resolveThreadMentionRecipientIds,
 } from "../server/repositories/chatRepositoryModel";
 import {
+  acknowledgeConfirmedMessagesInSnapshot,
   applyFeedMessage,
   buildUnreadAnchor,
   chatMessagePendingSend,
@@ -4118,6 +4119,43 @@ test("single incremental message never bridges disjoint historical window or cre
   const unchangedDelivery = updatePendingMessageDelivery(switchedToContext.messages, pendingUnconfirmed.id, (m) => m);
   assert.equal(unchangedDelivery, switchedToContext.messages);
 
+  // R17-P1-01: overlapping tail with single appended m182 unions incoming m102..m181 instead of dropping m181
+  const tailWithSingle182 = applyFeedMessage(tail101To180, mkMsg(182))!;
+  const unionedTail = selectFresherLatestMessages(tailWithSingle182, fullTail);
+  assert.equal(unionedTail.some((m) => m.id === "m181"), true);
+  assert.equal(unionedTail.some((m) => m.id === "m182"), true);
+
+  // R17-P1-02: replaceFeedMessages preserves newer deleted/edited versions across cache promotion and context replacement
+  const deleted150 = { ...mkMsg(150), body: "", deletedAt: "2026-07-11T00:09:00.000Z", deletedBy: currentUserId, updatedAt: "2026-07-11T00:09:00.000Z" };
+  const edited160 = { ...mkMsg(160), body: "edited-v2", editedAt: "2026-07-11T00:09:05.000Z", updatedAt: "2026-07-11T00:09:05.000Z" };
+  const ctxWithDeleted150 = {
+    ...replaceFeedMessages(undefined, Array.from({ length: 79 }, (_, i) => mkMsg(81 + i)), 80, { hasNewerMessages: true, windowKind: "context" }),
+    latestWindowMessages: fullTail,
+  };
+  const afterDelete150 = applyFeedMessage(ctxWithDeleted150, deleted150)!;
+  const promotedAfterDelete = promoteReconciledLatestWindow(afterDelete150)!;
+  assert.equal(promotedAfterDelete.messages.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
+  assert.equal(promotedAfterDelete.messages.find((m) => m.id === "m150")?.body, "");
+  const staleCtxOverDeletedAndEdited = replaceFeedMessages(
+    snapshotWithMutations,
+    Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)),
+    80,
+    { hasNewerMessages: false, windowKind: "context" },
+  );
+  assert.equal(staleCtxOverDeletedAndEdited.messages.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
+  assert.equal(staleCtxOverDeletedAndEdited.messages.find((m) => m.id === "m160")?.body, edited160.body);
+
+  // R17-P2-01: acknowledgeConfirmedMessagesInSnapshot clears confirmed S1 from pendingMessages even before freshness selection
+  const pendingS1 = { ...pendingUnconfirmed, id: "m181" };
+  const snapshotWithS1AndS2 = {
+    ...tailWithSingle182,
+    messages: [...tailWithSingle182.messages, pendingS1],
+    pendingMessages: [pendingS1],
+  };
+  const acknowledged = acknowledgeConfirmedMessagesInSnapshot(snapshotWithS1AndS2, fullTail)!;
+  assert.equal(acknowledged.pendingMessages.length, 0);
+  assert.equal(acknowledged.messages.some((m) => m.id === "m181"), false);
+
   // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
   const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
   assert.equal(afterRealtimeConfirm?.messages.length, 79);
@@ -4257,6 +4295,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
   assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
   assert.match(feedStateSource, /selectFresherLatestMessages/);
+  assert.match(feedStateSource, /acknowledgeConfirmedMessagesInSnapshot/);
   assert.match(feedStateSource, /clearCachedPromotableLatestTail/);
   assert.match(feedStateSource, /hasUnreadyDeepLink/);
   assert.match(actionsSource, /isAuthSessionSnapshotCurrent\(authSession\)/);

@@ -25,6 +25,7 @@ import {
 } from "./chatFeedScroll";
 import { chatFeedSessionPrefetchRequests, chatFeedSessionSnapshots } from "./chatFeedSessionCache";
 import {
+  acknowledgeConfirmedMessagesInSnapshot,
   buildUnreadAnchor,
   chatMessagePageSize,
   createFeedSnapshot,
@@ -303,7 +304,10 @@ export function useChatFeedState({
     const grantReadEligibility = options.grantReadEligibility ?? true;
     const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
     if (isCancelled()) return;
-    const currentSnapshot = feedCacheRef.current.get(channelId);
+    const currentSnapshot = acknowledgeConfirmedMessagesInSnapshot(
+      feedCacheRef.current.get(channelId),
+      response.messages,
+    );
     const effectiveMessages = selectFresherLatestMessages(currentSnapshot, response.messages);
     const snapshot = replaceFeedMessages(currentSnapshot, effectiveMessages);
     feedCacheRef.current.set(channelId, snapshot);
@@ -339,7 +343,10 @@ export function useChatFeedState({
     const scrollAnchor = !commitLatest && !pendingPositioning && viewport.mode === "browsingHistory"
       ? readChatFeedScrollAnchor(messageScrollRef.current)
       : null;
-    const currentSnapshot = feedCacheRef.current.get(channelId);
+    const currentSnapshot = acknowledgeConfirmedMessagesInSnapshot(
+      feedCacheRef.current.get(channelId),
+      latestMessages,
+    );
     const effectiveLatestMessages = selectFresherLatestMessages(
       currentSnapshot,
       latestMessages,
@@ -427,10 +434,7 @@ export function useChatFeedState({
     const hasExpiredLatestIntent = () => readViewportSnapshot().revision !== startViewport.revision;
 
     const previousSnapshot = feedCacheRef.current.get(channelId);
-    const cachedLatestHasRequired =
-      !options.requiredMessageId ||
-      Boolean(previousSnapshot?.latestWindowMessages.some((item) => item.id === options.requiredMessageId));
-    const reconciledSnapshot = cachedLatestHasRequired
+    const reconciledSnapshot = !options.requiredMessageId
       ? promoteReconciledLatestWindow(previousSnapshot)
       : undefined;
     if (reconciledSnapshot && previousSnapshot?.latestWindowMessages.length) {
