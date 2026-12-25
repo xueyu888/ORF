@@ -3,16 +3,15 @@ import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../.
 import { ApiError, getChatThread } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
-  beginChatMessageSyncRequest,
   collectChatMessageProtectedFields,
-  finishChatMessageSyncRequest,
+  createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
-  recordChatMessageMutation,
+  observeChatThreadFollow,
+  resolveChatThreadFollowing,
 } from "./chatMessageSyncTracker";
 import {
   type ChatFeedMessageApplyOptions,
   type ChatMessageSendError,
-  chatMessagePendingSend,
   deriveThreadRootReplySummary,
   mergeConfirmedChatMessage,
   reconcileChatThread,
@@ -54,14 +53,19 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
   const loadingThreadRootIdRef = useRef<string | null>(null);
   const threadRef = useRef<ChatThread | null>(null);
   const threadRequestIdRef = useRef(0);
+  const threadSyncScopeRef = useRef(createChatMessageSyncScope());
 
   useEffect(() => {
     threadRef.current = thread;
   }, [thread]);
 
-  useEffect(() => () => {
-    threadRequestIdRef.current += 1;
-    loadingThreadRootIdRef.current = null;
+  useEffect(() => {
+    const syncScope = threadSyncScopeRef.current;
+    return () => {
+      threadRequestIdRef.current += 1;
+      loadingThreadRootIdRef.current = null;
+      syncScope.releaseAll();
+    };
   }, []);
 
   const openThread = useCallback(
@@ -89,11 +93,12 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       }
       const requestId = threadRequestIdRef.current + 1;
       threadRequestIdRef.current = requestId;
+      threadSyncScopeRef.current.releaseAll();
       loadingThreadRootIdRef.current = rootMessageId;
       setThread((item) => item?.rootMessage.id === rootMessageId ? item : null);
       setThreadLoading(true);
       const authSession = getActiveAuthSessionSnapshot();
-      const requestSeq = beginChatMessageSyncRequest();
+      const requestSeq = threadSyncScopeRef.current.begin();
       try {
         const response = await getChatThread(rootMessageId);
         if (!isAuthSessionSnapshotCurrent(authSession) || threadRequestIdRef.current !== requestId) return;
@@ -101,12 +106,17 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
         const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
           actorUserId: authSession.userId ?? undefined,
         });
-        observeChatAuthoritativeMessages(threadMessages, requestSeq, authSession.userId ?? undefined);
+        const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
+        observeChatAuthoritativeMessages(threadMessages, requestSeq);
+        observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
         if (response.channel) {
           onChannelUpdate(response.channel);
           void onUnreadSummaryRefresh().catch(() => undefined);
         }
-        setThread((current) => reconcileChatThread(current, response.thread, {
+        const confirmedThread = resolvedFollowing === response.thread.following
+          ? response.thread
+          : { ...response.thread, following: resolvedFollowing };
+        setThread((current) => reconcileChatThread(current, confirmedThread, {
           actorUserId: authSession.userId ?? undefined,
           protectedFieldsByMessageId,
         }));
@@ -121,7 +131,7 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
           notify(error instanceof Error ? error.message : "加载线程失败");
         }
       } finally {
-        finishChatMessageSyncRequest(requestSeq);
+        threadSyncScopeRef.current.finish(requestSeq);
         if (isAuthSessionSnapshotCurrent(authSession) && threadRequestIdRef.current === requestId) {
           loadingThreadRootIdRef.current = null;
           setThreadLoading(false);
@@ -138,14 +148,6 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
   }, [openThread, pendingThreadTarget]);
 
   const applyThreadMessage = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
-    const trackedFields = options.mutationFields?.length
-      ? options.mutationFields
-      : message.deletedAt || message.editedAt
-        ? (["content"] as const)
-        : undefined;
-    if (!chatMessagePendingSend(message) && trackedFields) {
-      recordChatMessageMutation(message, trackedFields, options.reactionEmojiName);
-    }
     setThread((item) => {
       if (!item) return item;
       const isOpenRoot = item.rootMessage.id === message.id;
@@ -197,8 +199,9 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
     if (!rootMessageId) return;
     const requestId = threadRequestIdRef.current + 1;
     threadRequestIdRef.current = requestId;
+    threadSyncScopeRef.current.releaseAll();
     const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = beginChatMessageSyncRequest();
+    const requestSeq = threadSyncScopeRef.current.begin();
     try {
       const response = await getChatThread(rootMessageId);
       if (
@@ -212,18 +215,29 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
         actorUserId: authSession.userId ?? undefined,
       });
-      observeChatAuthoritativeMessages(threadMessages, requestSeq, authSession.userId ?? undefined);
+      const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
+      observeChatAuthoritativeMessages(threadMessages, requestSeq);
+      observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
       if (response.channel) onChannelUpdate(response.channel);
+      const confirmedThread = resolvedFollowing === response.thread.following
+        ? response.thread
+        : { ...response.thread, following: resolvedFollowing };
       setThread((current) => (
         current?.rootMessage.id === rootMessageId
-          ? reconcileChatThread(current, response.thread, {
+          ? reconcileChatThread(current, confirmedThread, {
               actorUserId: authSession.userId ?? undefined,
               protectedFieldsByMessageId,
             })
           : current
       ));
     } finally {
-      finishChatMessageSyncRequest(requestSeq);
+      threadSyncScopeRef.current.finish(requestSeq);
+      if (isAuthSessionSnapshotCurrent(authSession) && threadRequestIdRef.current === requestId) {
+        if (loadingThreadRootIdRef.current === rootMessageId) {
+          loadingThreadRootIdRef.current = null;
+        }
+        setThreadLoading(false);
+      }
     }
   }, [onChannelUpdate]);
 

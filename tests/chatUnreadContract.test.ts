@@ -6,6 +6,19 @@ import {
   resolveThreadMentionRecipientIds,
 } from "../server/repositories/chatRepositoryModel";
 import {
+  beginChatMessageSyncRequest,
+  beginChatReactionMutation,
+  collectChatMessageProtectedFields,
+  createChatMessageSyncScope,
+  finishChatMessageSyncRequest,
+  observeChatAuthoritativeMessages,
+  recordChatMessageMutation,
+  recordChatThreadFollow,
+  resetChatMessageSyncTracker,
+  resolveChatReactionMutationFields,
+  resolveChatThreadFollowing,
+} from "../src/features/chat/feed/chatMessageSyncTracker";
+import {
   acknowledgeConfirmedMessagesInSnapshot,
   applyFeedMessage,
   applyMessageMutationField,
@@ -4578,6 +4591,104 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(mergedMultiRecipientAck.acknowledgement?.currentUserAcknowledged, true);
   assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "👍")?.userIds, [currentUserId, otherUserId]);
   assert.equal(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "👍")?.count, 2);
+
+  // R27-P1-01 / P1-02 / P2-01 / P2-02 / P2-03 / P2-05: shared chatMessageSyncTracker invariants.
+  resetChatMessageSyncTracker();
+  // R27-P1-01: reset clears in-flight state without reusing seq, so old session finish is an idempotent no-op.
+  const oldSessionSeq = beginChatMessageSyncRequest();
+  resetChatMessageSyncTracker();
+  const newSessionSeq = beginChatMessageSyncRequest();
+  assert.ok(newSessionSeq > oldSessionSeq);
+  recordChatMessageMutation(deletedFromSavePatch, ["content"]);
+  finishChatMessageSyncRequest(oldSessionSeq);
+  const newSessionProtected = collectChatMessageProtectedFields([mkMsg(179)], newSessionSeq);
+  assert.equal(newSessionProtected.protectedFieldsByMessageId?.get("m179")?.[0]?.source.deletedAt, "2026-07-11T00:10:00.000Z");
+  finishChatMessageSyncRequest(newSessionSeq);
+
+  // R27-P1-02: earlier feed GET confirms delete while later panel GET is still in flight; later panel GET still adopts delete.
+  const feedSeqFirst = beginChatMessageSyncRequest();
+  const panelSeqSecond = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([deletedFromSavePatch], feedSeqFirst);
+  finishChatMessageSyncRequest(feedSeqFirst);
+  const panelProtectedAfterEarlierFeed = collectChatMessageProtectedFields([mkMsg(179)], panelSeqSecond);
+  assert.equal(
+    reconcileChatSearchResults([], [{ channelId: "channel-1", channelName: "general", message: mkMsg(179) }], {
+      excludeDeleted: true,
+      protectedFieldsByMessageId: panelProtectedAfterEarlierFeed.protectedFieldsByMessageId,
+    }).length,
+    0,
+  );
+  finishChatMessageSyncRequest(panelSeqSecond);
+
+  // R27-P2-01 & R27-P2-03: newer authoritative thread GET protects unsave against older saved GET, and follow toggle protects against older thread GET.
+  const olderSavedSeq = beginChatMessageSyncRequest();
+  const newerThreadSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([{ ...mkMsg(179), savedByCurrentUser: false }], newerThreadSeq);
+  finishChatMessageSyncRequest(newerThreadSeq);
+  const olderSavedProtected = collectChatMessageProtectedFields([{ ...mkMsg(179), savedByCurrentUser: true }], olderSavedSeq);
+  assert.equal(
+    reconcileChatSearchResults([], [{ channelId: "channel-1", channelName: "general", message: { ...mkMsg(179), savedByCurrentUser: true } }], {
+      excludeDeleted: true,
+      protectedFieldsByMessageId: olderSavedProtected.protectedFieldsByMessageId,
+      requireSaved: true,
+    }).length,
+    0,
+  );
+  recordChatThreadFollow("m179", false);
+  assert.equal(resolveChatThreadFollowing("m179", true, olderSavedSeq), false);
+  finishChatMessageSyncRequest(olderSavedSeq);
+  const freshFollowSeq = beginChatMessageSyncRequest();
+  assert.equal(resolveChatThreadFollowing("m179", true, freshFollowSeq), true);
+  finishChatMessageSyncRequest(freshFollowSeq);
+
+  // R27-P2-02: double-delete reverse arrival does not forge ack=true after newer delete/GET confirmed pending.
+  const delThumbsLease = beginChatReactionMutation("m180");
+  const delHeartLease = beginChatReactionMutation("m180");
+  const pendingMsg180 = {
+    ...mkMsg(180),
+    acknowledgement: {
+      acknowledgedUserIds: [],
+      currentUserAcknowledged: false,
+      currentUserPending: true,
+      pendingUserIds: [currentUserId],
+      recipientUserIds: [currentUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: "author-1",
+    },
+    reactions: [],
+  };
+  const heartAckMsg180 = {
+    ...pendingMsg180,
+    acknowledgement: {
+      ...pendingMsg180.acknowledgement,
+      acknowledgedUserIds: [currentUserId],
+      currentUserAcknowledged: true,
+      currentUserPending: false,
+      pendingUserIds: [],
+    },
+    reactions: [{ count: 1, emojiName: "❤️", reactedByCurrentUser: true, userIds: [currentUserId] }],
+  };
+  assert.deepEqual(
+    resolveChatReactionMutationFields("m180", "❤️", delHeartLease.mutationSeq, pendingMsg180, currentUserId, true),
+    ["selfReaction", "selfAcknowledgement"],
+  );
+  delHeartLease.release();
+  assert.deepEqual(
+    resolveChatReactionMutationFields("m180", "👍", delThumbsLease.mutationSeq, heartAckMsg180, currentUserId, true),
+    ["selfReaction"],
+  );
+  delThumbsLease.release();
+
+  // R27-P2-05: sync scope releaseAll immediately drops hung leases so steady-state tracking stays empty.
+  const scope = createChatMessageSyncScope();
+  const hungSeq = scope.begin();
+  scope.releaseAll();
+  recordChatMessageMutation(deletedFromSavePatch, ["content"]);
+  const afterReleaseSeq = beginChatMessageSyncRequest();
+  assert.equal(collectChatMessageProtectedFields([mkMsg(179)], afterReleaseSeq).protectedFieldsByMessageId, undefined);
+  finishChatMessageSyncRequest(afterReleaseSeq);
+  scope.finish(hungSeq);
+  resetChatMessageSyncTracker();
   assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "🎉")?.userIds, [otherUserId]);
   // Self un-react removes only currentUserId and keeps otherUserId intact.
   const afterSelfUnreact = mergeConfirmedChatMessage(

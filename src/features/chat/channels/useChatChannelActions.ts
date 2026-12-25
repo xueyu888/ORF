@@ -16,6 +16,7 @@ import {
   collectChatMessageProtectedFields,
   finishChatMessageSyncRequest,
   observeChatAuthoritativeMessages,
+  recordChatThreadFollow,
 } from "../feed/chatMessageSyncTracker";
 import { currentMembership, reconcileChatThread } from "../feed/chatModels";
 import type { ChannelModal } from "./ChatDialogs";
@@ -55,11 +56,16 @@ export function useChatChannelActions({
   const myMembership = currentMembership(activeChannel, currentUserId);
   const resolvedRightPanelChannel = rightPanelChannel ?? activeChannel;
   const threadFollowRequestIdRef = useRef<Map<string, number>>(new Map());
+  const threadFollowSyncSeqRef = useRef<Map<string, number>>(new Map());
   const threadFollowSeqRef = useRef(0);
 
   useEffect(() => () => {
     threadFollowSeqRef.current += 1;
     threadFollowRequestIdRef.current.clear();
+    for (const syncSeq of threadFollowSyncSeqRef.current.values()) {
+      finishChatMessageSyncRequest(syncSeq);
+    }
+    threadFollowSyncSeqRef.current.clear();
   }, []);
 
   const handleOpenConversation = useCallback(async (userIds: string[]) => {
@@ -135,7 +141,12 @@ export function useChatChannelActions({
     const requestId = threadFollowSeqRef.current + 1;
     threadFollowSeqRef.current = requestId;
     threadFollowRequestIdRef.current.set(targetRootMessageId, requestId);
+    const previousSyncSeq = threadFollowSyncSeqRef.current.get(targetRootMessageId);
+    if (previousSyncSeq !== undefined) {
+      finishChatMessageSyncRequest(previousSyncSeq);
+    }
     const requestSeq = beginChatMessageSyncRequest();
+    threadFollowSyncSeqRef.current.set(targetRootMessageId, requestSeq);
     try {
       const response = await setChatThreadFollowRequest(targetRootMessageId, following);
       if (
@@ -148,7 +159,8 @@ export function useChatChannelActions({
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
         actorUserId: currentUserId,
       });
-      observeChatAuthoritativeMessages(threadMessages, requestSeq, currentUserId);
+      observeChatAuthoritativeMessages(threadMessages, requestSeq);
+      recordChatThreadFollow(targetRootMessageId, response.thread.following);
       if (response.channel) applyChannel(response.channel);
       setThread((current) => (
         current?.rootMessage.id === targetRootMessageId
@@ -162,6 +174,9 @@ export function useChatChannelActions({
       await refreshChatUnreadSummary();
     } finally {
       finishChatMessageSyncRequest(requestSeq);
+      if (threadFollowSyncSeqRef.current.get(targetRootMessageId) === requestSeq) {
+        threadFollowSyncSeqRef.current.delete(targetRootMessageId);
+      }
       if (threadFollowRequestIdRef.current.get(targetRootMessageId) === requestId) {
         threadFollowRequestIdRef.current.delete(targetRootMessageId);
       }

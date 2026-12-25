@@ -930,6 +930,12 @@ function applyProtectedFieldEntries(
   let merged = message;
   let deferredSelfAck: ChatMessageProtectedFieldEntry[] | undefined;
   for (const entry of fieldSources) {
+    if (entry.field === "content") {
+      merged = mergeConfirmedChatMessage(merged, entry.source, ["content"], actorUserId);
+    }
+  }
+  for (const entry of fieldSources) {
+    if (entry.field === "content") continue;
     if (entry.field === "selfAcknowledgement") {
       if (!deferredSelfAck) deferredSelfAck = [];
       deferredSelfAck.push(entry);
@@ -1667,18 +1673,28 @@ export function reconcileChatThreadSummaries(
   options: {
     actorUserId?: string;
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+    requireFollowing?: boolean;
+    resolveFollowing?: (rootMessageId: string, incomingFollowing: boolean) => boolean;
   } = {},
 ): ChatThreadSummary[] {
   const versionById = new Map<string, ChatMessage>();
   for (const summary of current) {
     if (!chatMessagePendingSend(summary.rootMessage)) versionById.set(summary.rootMessage.id, summary.rootMessage);
   }
-  return incoming.map((summary) => {
+  return incoming.flatMap((summary) => {
+    const following = options.resolveFollowing
+      ? options.resolveFollowing(summary.rootMessage.id, summary.following)
+      : summary.following;
+    if (options.requireFollowing && !following) return [];
     const existing = versionById.get(summary.rootMessage.id);
     const base = existing ? mergeConfirmedChatMessage(existing, summary.rootMessage) : summary.rootMessage;
     const entries = options.protectedFieldsByMessageId?.get(summary.rootMessage.id);
     const rootMessage = entries?.length ? applyProtectedFieldEntries(base, entries, options.actorUserId) : base;
-    return rootMessage === summary.rootMessage ? summary : { ...summary, rootMessage };
+    return [
+      rootMessage === summary.rootMessage && following === summary.following
+        ? summary
+        : { ...summary, following, rootMessage },
+    ];
   });
 }
 

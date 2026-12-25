@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import { chatMessageTargetPath } from "../../../domain/chatNavigation";
 import {
@@ -20,6 +20,10 @@ import type { ChatFeedViewportOwnership } from "./useChatFeedState";
 import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
+import {
+  beginChatReactionMutation,
+  resolveChatReactionMutationFields,
+} from "./chatMessageSyncTracker";
 import {
   chatMessagePendingSend,
   chatMessageSendStatus,
@@ -103,6 +107,14 @@ export function useChatMessageActions({
   resolveThreadPendingMessage,
 }: UseChatMessageActionsInput) {
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const activeReactionReleasesRef = useRef<Set<() => void>>(new Set());
+
+  useEffect(() => () => {
+    for (const release of activeReactionReleasesRef.current) {
+      release();
+    }
+    activeReactionReleasesRef.current.clear();
+  }, []);
   const [deletingMessage, setDeletingMessage] = useState<ChatMessage | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const [reactionPickerRequest, setReactionPickerRequest] = useState<{ messageId: string | null; signal: number }>({
@@ -438,6 +450,8 @@ export function useChatMessageActions({
       const actorUserId = currentUser?.id;
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
       const reacting = options.mode === "add" ? true : !currentReaction?.reactedByCurrentUser;
+      const reactionLease = beginChatReactionMutation(message.id);
+      activeReactionReleasesRef.current.add(reactionLease.release);
       const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
         ? message
         : optimisticToggleChatReaction(message, emojiName, actorUserId);
@@ -468,21 +482,44 @@ export function useChatMessageActions({
             response.message.acknowledgement?.recipientUserIds.includes(actorUserId)
           ),
         );
-        applyMessage(response.message, {
+        const mutationFields = resolveChatReactionMutationFields(
+          message.id,
+          emojiName,
+          reactionLease.mutationSeq,
+          response.message,
           actorUserId,
-          mutationFields: responseAffectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
-          reactionEmojiName: emojiName,
-          updateOnly: true,
-        });
+          responseAffectsSelfAck,
+        );
+        if (mutationFields.length > 0 || response.message.deletedAt || response.message.editedAt) {
+          applyMessage(response.message, {
+            actorUserId,
+            mutationFields: mutationFields.length > 0 ? mutationFields : ["content"],
+            reactionEmojiName: emojiName,
+            updateOnly: true,
+          });
+        }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, {
+        const rollbackFields = resolveChatReactionMutationFields(
+          message.id,
+          emojiName,
+          reactionLease.mutationSeq,
+          message,
           actorUserId,
-          mutationFields: optimisticChangedSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
-          reactionEmojiName: emojiName,
-          updateOnly: true,
-        });
+          optimisticChangedSelfAck,
+        );
+        if (rollbackFields.length > 0) {
+          applyMessage(message, {
+            actorUserId,
+            mutationFields: rollbackFields,
+            reactionEmojiName: emojiName,
+            updateOnly: true,
+          });
+        }
         notify(error instanceof Error ? error.message : "更新表情失败");
+      } finally {
+        activeReactionReleasesRef.current.delete(reactionLease.release);
+        reactionLease.release();
       }
     },
     [applyMessage, currentUser?.id, notify],
