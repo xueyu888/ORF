@@ -114,6 +114,10 @@ function createDesktopLifecycle(deps) {
     }
   }
 
+  /**
+   * @param {boolean} enabled
+   * @param {{ markPromptSeen?: boolean }} [options]
+   */
   function setDesktopLaunchAtLoginEnabled(enabled, options = {}) {
     const unsupportedReason = desktopLaunchAtLoginUnsupportedReason();
     if (unsupportedReason) return { status: "unsupported", reason: unsupportedReason };

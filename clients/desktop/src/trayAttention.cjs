@@ -218,6 +218,9 @@ function createTrayAttention(deps) {
     windowToFlash.flashFrame(true);
   }
 
+  /**
+   * @param {{ forceFlash?: boolean, attentionIncreased?: boolean, levelIncreased?: boolean }} [options]
+   */
   function requestDesktopAttentionForState(options = {}) {
     if (attentionLevelRank(attentionState.level) < attentionLevelRank("flash")) return;
     const shouldFlash = options.forceFlash === true || options.attentionIncreased === true || options.levelIncreased === true;
@@ -284,6 +287,9 @@ function createTrayAttention(deps) {
     tray.setContextMenu(Menu.buildFromTemplate(menuTemplate));
   }
 
+  /**
+   * @param {{ forceFlash?: boolean, attentionIncreased?: boolean, levelIncreased?: boolean }} [options]
+   */
   function updateDesktopUnreadState(options = {}) {
     updateTrayUnreadState();
     updateDesktopAttentionIconState();

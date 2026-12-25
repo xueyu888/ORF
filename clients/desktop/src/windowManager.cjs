@@ -55,6 +55,10 @@ function createWindowManager(deps) {
     return activeMainWindow;
   }
 
+  /**
+   * @param {URL} targetClientUrl
+   * @param {{ show?: boolean }} [options]
+   */
   function createMainWindow(targetClientUrl, options = {}) {
     const mainWindow = new BrowserWindow({
       ...DESKTOP_MAIN_WINDOW_SIZE,
@@ -325,6 +329,10 @@ function createWindowManager(deps) {
     }, delay);
   }
 
+  /**
+   * @param {import("electron").BrowserWindow | null} targetWindow
+   * @param {{ resetRecovery?: boolean }} [options]
+   */
   function reloadDesktopWindow(targetWindow, options = {}) {
     if (!targetWindow || targetWindow.isDestroyed()) return;
     const recoveryState = getDesktopRecoveryState(targetWindow);
