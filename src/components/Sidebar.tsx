@@ -15,6 +15,7 @@ import { AttentionWorkbar } from "../features/attention/AttentionWorkbar";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { useAttentionRealtime, useAuthSession } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { registerOverlayEscape } from "./primitives/overlayUtils";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Avatar } from "./ui";
 
@@ -64,17 +65,12 @@ export function Sidebar({
         setUserMenuOpen(false);
       }
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setUserMenuOpen(false);
-      }
-    };
+    const unregisterEscape = registerOverlayEscape(() => setUserMenuOpen(false));
 
     window.addEventListener("pointerdown", closeOnPointerDown);
-    window.addEventListener("keydown", closeOnEscape);
     return () => {
       window.removeEventListener("pointerdown", closeOnPointerDown);
-      window.removeEventListener("keydown", closeOnEscape);
+      unregisterEscape();
     };
   }, [userMenuOpen]);
 

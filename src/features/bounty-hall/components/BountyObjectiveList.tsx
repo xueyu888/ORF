@@ -207,7 +207,6 @@ function BountyListRow({
         className="bounty-row-actions"
         data-label="操作"
         onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => event.stopPropagation()}
       >
         <BountyRowActions
           canApply={canApply}
@@ -253,7 +252,6 @@ function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenM
             event.stopPropagation();
             setExpanded((current) => !current);
           }}
-          onKeyDown={(event) => event.stopPropagation()}
         >
           <span>{resultCountLabel(item)}</span>
           {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
@@ -275,7 +273,6 @@ function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenM
                   event.stopPropagation();
                   onOpenMetricDetail(result);
                 }}
-                onKeyDown={(event) => event.stopPropagation()}
               >
                 <strong>{result.title}</strong>
               </button>

@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } fr
 import { type CSSProperties, type PointerEvent, type WheelEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ImageCopyButton } from "./ImageCopyButton";
+import { isImeComposingEvent, lockBodyScroll, registerOverlayEscape } from "./primitives/overlayUtils";
 
 export type ImagePreview = {
   alt: string;
@@ -42,6 +43,8 @@ export function ImagePreviewDialog({
   preview: ImagePreview;
 }) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const imageViewportRef = useRef<HTMLDivElement | null>(null);
   const imageDragRef = useRef<{ pointerId: number; scrollLeft: number; scrollTop: number; x: number; y: number } | null>(null);
   const imageSwipeRef = useRef<ImagePreviewSwipe | null>(null);
@@ -185,10 +188,19 @@ export function ImagePreviewDialog({
     }
     setDragging(false);
   };
+  useEffect(() => registerOverlayEscape(() => onCloseRef.current()), []);
+
   useEffect(() => {
     const handlePreviewKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
+      if (event.defaultPrevented || isImeComposingEvent(event)) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        !dialogRef.current?.contains(target) &&
+        (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+      ) {
         return;
       }
       if (event.key === "ArrowLeft") {
@@ -206,14 +218,13 @@ export function ImagePreviewDialog({
 
     window.addEventListener("keydown", handlePreviewKeyDown);
     return () => window.removeEventListener("keydown", handlePreviewKeyDown);
-  }, [navigation, onClose]);
+  }, [navigation]);
 
   useEffect(() => {
     dialogRef.current?.focus();
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlockScroll = lockBodyScroll();
     return () => {
-      document.body.style.overflow = previousOverflow;
+      unlockScroll();
     };
   }, []);
 

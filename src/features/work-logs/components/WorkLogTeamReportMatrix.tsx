@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { registerOverlayEscape } from "../../../components/primitives/overlayUtils";
 import { UserAvatar } from "../../../components/UserAvatar";
 import type { WorkLogReport, WorkLogReportDayCell } from "../../../types/orf";
 import {
@@ -102,6 +103,13 @@ function useWorkLogReportCellPopover() {
     setOpenCell(null);
   }, []);
 
+  const isPopoverOpen = openCell !== null;
+
+  useEffect(() => {
+    if (!isPopoverOpen) return undefined;
+    return registerOverlayEscape(() => setOpenCell(null));
+  }, [isPopoverOpen]);
+
   useEffect(() => {
     if (!openCell) return undefined;
 
@@ -115,11 +123,6 @@ function useWorkLogReportCellPopover() {
       }
       setOpenCell(null);
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpenCell(null);
-      }
-    };
     const closeOnViewportChange = (event: Event) => {
       const target = event.target;
       if (
@@ -132,12 +135,10 @@ function useWorkLogReportCellPopover() {
     };
 
     document.addEventListener("pointerdown", closeOnPointerDown);
-    document.addEventListener("keydown", closeOnEscape);
     window.addEventListener("resize", closeOnViewportChange);
     window.addEventListener("scroll", closeOnViewportChange, true);
     return () => {
       document.removeEventListener("pointerdown", closeOnPointerDown);
-      document.removeEventListener("keydown", closeOnEscape);
       window.removeEventListener("resize", closeOnViewportChange);
       window.removeEventListener("scroll", closeOnViewportChange, true);
     };

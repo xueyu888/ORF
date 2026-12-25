@@ -2,6 +2,7 @@ import { clsx } from "clsx";
 import { ListFilter, UserRound, UsersRound, X } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isImeComposingEvent, lockBodyScroll, registerOverlayEscape } from "../../../components/primitives/overlayUtils";
 import { IconButton } from "../../../components/ui";
 import type { ChatPollOption, ChatPollParticipant } from "../../../types/orf";
 
@@ -34,17 +35,13 @@ export function ChatPollDetails({ currentUserId, onClose, options, participants 
   }, [onClose]);
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlockScroll = lockBodyScroll();
+    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
     const focusFrame = window.requestAnimationFrame(() => dialogRef.current?.focus({ preventScroll: true }));
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
-    };
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.cancelAnimationFrame(focusFrame);
-      window.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = previousOverflow;
+      unregisterEscape();
+      unlockScroll();
       returnFocusRef.current?.focus({ preventScroll: true });
     };
   }, []);
@@ -71,6 +68,7 @@ export function ChatPollDetails({ currentUserId, onClose, options, participants 
   };
 
   const navigateTabs = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event)) return;
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const nextView = event.key === "ArrowLeft" || event.key === "Home" ? "option" : "participant";

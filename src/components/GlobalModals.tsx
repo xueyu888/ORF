@@ -1,29 +1,23 @@
 import { X } from "lucide-react";
 import { clsx } from "clsx";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import {
   isObjectiveAssignedChallenger,
   isObjectiveChallenger,
 } from "../domain/orfObjectiveParticipants";
 import { useOrfDomainData, useUiFeedback, useUiFeedbackActions } from "../state/contexts";
+import { registerOverlayEscape } from "./primitives/overlayUtils";
 import { Button, Field, IconButton } from "./ui";
 
 function ModalFrame({ title, children, size = "md" }: { title: string; children: ReactNode; size?: "md" | "lg" }) {
   const { closeModal } = useUiFeedbackActions();
   const drag = useDraggableFloating<HTMLDivElement>({ resetKey: title });
+  const closeModalRef = useRef(closeModal);
+  closeModalRef.current = closeModal;
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeModal();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [closeModal]);
+  useEffect(() => registerOverlayEscape(() => closeModalRef.current()), []);
 
   return (
     <div className="orf-modal-backdrop" role="presentation" onMouseDown={closeModal}>
