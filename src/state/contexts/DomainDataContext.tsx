@@ -47,6 +47,7 @@ export interface DomainDataContextValue {
   reportsData: ReportsPageData | null;
   dataReady: boolean;
   taskManagementStatus: TaskManagementLoadStatus;
+  taskManagementFresh: boolean;
   taskManagementLoaded: boolean;
   taskManagementError: string | null;
   resetState: () => void;
@@ -164,6 +165,7 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
     refreshUsers,
     syncTaskManagementDataFromRealtime,
     taskManagementError,
+    taskManagementFresh,
     taskManagementLoaded,
     taskManagementStatus,
   } = useOrfDataState({
@@ -304,6 +306,7 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
       resetState,
       state: effectiveState,
       taskManagementError,
+      taskManagementFresh,
       taskManagementLoaded,
       taskManagementStatus,
       usersSyncFailed,
@@ -323,6 +326,7 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
       resultActions,
       taskActions,
       taskManagementError,
+      taskManagementFresh,
       taskManagementLoaded,
       taskManagementStatus,
       userActions,

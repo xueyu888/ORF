@@ -52,7 +52,15 @@ import "../styles/pages/bounty.css";
 export function BountyHallPage() {
   const { currentUser } = useAuthSession();
   const { readModelInvalidations } = useRealtimeInvalidations();
-  const { acceptBountyChallenge, applyForBounty, state, taskManagementLoaded } = useOrfDomainData();
+  const {
+    acceptBountyChallenge,
+    applyForBounty,
+    state,
+    taskManagementLoaded,
+    taskManagementStatus,
+  } = useOrfDomainData();
+  const settlementFactsReady =
+    taskManagementLoaded && taskManagementStatus === "ready";
   const location = useLocation();
   const navigate = useNavigate();
   const filterPreferenceTouchedRef = useRef(false);
@@ -173,31 +181,31 @@ export function BountyHallPage() {
   );
   const peekSettlementEvents = useMemo(
     () =>
-      peekItem && taskManagementLoaded
+      peekItem && settlementFactsReady
         ? state.objectiveSettlementEvents.filter(
             (event) => event.objectiveId === peekItem.objective.id,
           )
         : [],
-    [peekItem, state.objectiveSettlementEvents, taskManagementLoaded],
+    [peekItem, settlementFactsReady, state.objectiveSettlementEvents],
   );
   const peekHasLatestLoot = useMemo(
     () =>
-      peekItem && taskManagementLoaded
+      peekItem && settlementFactsReady
         ? state.objectiveLoot.some(
             (loot) => loot.objectiveId === peekItem.objective.id,
           )
         : false,
-    [peekItem, state.objectiveLoot, taskManagementLoaded],
+    [peekItem, settlementFactsReady, state.objectiveLoot],
   );
   const peekLatestTrialReview = useMemo(
     () =>
-      peekItem && taskManagementLoaded
+      peekItem && settlementFactsReady
         ? latestObjectiveTrialReview(
             peekItem.objective.id,
             state.objectiveTrialReviews,
           )
         : null,
-    [peekItem, state.objectiveTrialReviews, taskManagementLoaded],
+    [peekItem, settlementFactsReady, state.objectiveTrialReviews],
   );
 
   useEffect(() => {
@@ -443,7 +451,7 @@ export function BountyHallPage() {
         onNavigate={(path) => navigate(path)}
         processing={Boolean(peekItem && processingBountyId === peekItem.objective.id)}
         settlementEvents={peekSettlementEvents}
-        settlementFactsReady={taskManagementLoaded}
+        settlementFactsReady={settlementFactsReady}
         showDeclinedApplicationState={activeView === "related"}
       />
 
