@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isImeComposingEvent, registerOverlayEscape } from "../../../components/primitives/overlayUtils";
 import type { ChatAttachment } from "../../../types/orf";
 import {
   canPanChatImageStage,
@@ -85,6 +86,8 @@ export function useChatImageWindowController({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const imageDragRef = useRef<ChatImageViewerDrag | null>(null);
   const windowInteractionRef = useRef<ChatImageWindowInteraction | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [draggingImage, setDraggingImage] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ height: number; width: number } | null>(null);
   const [fitSize, setFitSize] = useState<{ height: number; width: number } | null>(null);
@@ -276,13 +279,19 @@ export function useChatImageWindowController({
     };
   }, []);
 
+  useEffect(() => registerOverlayEscape(() => onCloseRef.current()), [sessionId]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
+      if (event.defaultPrevented || isImeComposingEvent(event)) {
         return;
       }
-      if (isChatImageViewerShortcutEditableTarget(event.target)) return;
+      if (
+        isChatImageViewerShortcutEditableTarget(event.target) ||
+        (typeof HTMLElement !== "undefined" && event.target instanceof HTMLElement && event.target.isContentEditable)
+      ) {
+        return;
+      }
       if (event.key === "ArrowLeft" && canGoPrevious) {
         event.preventDefault();
         onNavigateImage(-1);
@@ -311,7 +320,7 @@ export function useChatImageWindowController({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [canGoNext, canGoPrevious, onClose, onNavigateImage, viewerState.zoom, viewerZoomMax]);
+  }, [canGoNext, canGoPrevious, onNavigateImage, viewerState.zoom, viewerZoomMax]);
 
   useEffect(() => {
     setWindowGeometry(defaultChatImageWindowGeometry(chatAttachmentNaturalSize(attachment), hasMultipleImages));
