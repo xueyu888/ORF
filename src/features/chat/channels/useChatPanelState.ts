@@ -8,13 +8,16 @@ import {
 } from "../../../state/apiClient";
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
 import {
+  broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
   observeChatThreadFollow,
   resolveChatThreadFollowing,
+  subscribeChatAuthoritativeMessages,
 } from "../feed/chatMessageSyncTracker";
 import {
+  allChatMessageMutationFields,
   applyThreadSummaryMessage,
   mergeConfirmedChatMessage,
   reconcileChatSearchResults,
@@ -141,6 +144,10 @@ export function useChatPanelState({
         protectedFieldsByMessageId,
         requirePinned: true,
       }));
+      broadcastChatAuthoritativeMessages(incomingMessages, "panel", {
+        actorUserId: currentUserId,
+        protectedFieldsByMessageId,
+      });
     } catch (error) {
       if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载固定消息失败");
@@ -176,6 +183,10 @@ export function useChatPanelState({
         protectedFieldsByMessageId,
         requireSaved: true,
       }));
+      broadcastChatAuthoritativeMessages(incomingMessages, "panel", {
+        actorUserId: currentUserId,
+        protectedFieldsByMessageId,
+      });
     } catch (error) {
       if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载已保存消息失败");
@@ -219,6 +230,10 @@ export function useChatPanelState({
         requireFollowing: true,
         resolveFollowing: (rootMessageId, following) => resolvedFollowingByRootId.get(rootMessageId) ?? following,
       }));
+      broadcastChatAuthoritativeMessages(incomingMessages, "panel", {
+        actorUserId: currentUserId,
+        protectedFieldsByMessageId,
+      });
     } catch (error) {
       if (isAuthSessionSnapshotCurrent(authSession) && threadSummariesRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载话题收件箱失败");
@@ -279,6 +294,10 @@ export function useChatPanelState({
           excludeDeleted: true,
           protectedFieldsByMessageId,
         }));
+        broadcastChatAuthoritativeMessages(incomingMessages, "panel", {
+          actorUserId: currentUserId,
+          protectedFieldsByMessageId,
+        });
         setSearchPerformed(true);
       } catch (error) {
         if (isAuthSessionSnapshotCurrent(authSession) && searchRequestIdRef.current === requestId) {
@@ -300,37 +319,66 @@ export function useChatPanelState({
     options: ChatFeedMessageApplyOptions = {},
   ) => {
     const actorUserId = options.actorUserId ?? currentUserId;
-    setThreadSummaries((items) => applyThreadSummaryMessage(
-      items,
-      message,
-      actorUserId,
-      activePanel === "thread" ? threadRootMessageId ?? null : null,
-      options.mutationFields,
-      options.reactionEmojiName,
+    setThreadSummaries((items) => (
+      items.some((summary) => summary.rootMessage.id === message.id || summary.rootMessage.id === message.rootMessageId)
+        ? applyThreadSummaryMessage(
+            items,
+            message,
+            actorUserId,
+            activePanel === "thread" ? threadRootMessageId ?? null : null,
+            options.mutationFields,
+            options.reactionEmojiName,
+          )
+        : items
     ));
-    setSearchResults((items) => items.map((result) => {
-      if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(
-        result.message,
-        message,
-        options.mutationFields,
-        actorUserId,
-        options.reactionEmojiName,
-      );
-      return merged === result.message ? result : { ...result, message: merged };
-    }));
-    setCollectionResults((items) => items.map((result) => {
-      if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(
-        result.message,
-        message,
-        options.mutationFields,
-        actorUserId,
-        options.reactionEmojiName,
-      );
-      return merged === result.message ? result : { ...result, message: merged };
-    }));
+    setSearchResults((items) => {
+      if (!items.some((result) => result.message.id === message.id)) return items;
+      let changed = false;
+      const next = items.map((result) => {
+        if (result.message.id !== message.id) return result;
+        const merged = mergeConfirmedChatMessage(
+          result.message,
+          message,
+          options.mutationFields,
+          actorUserId,
+          options.reactionEmojiName,
+        );
+        if (merged !== result.message) changed = true;
+        return merged === result.message ? result : { ...result, message: merged };
+      });
+      return changed ? next : items;
+    });
+    setCollectionResults((items) => {
+      if (!items.some((result) => result.message.id === message.id)) return items;
+      let changed = false;
+      const next = items.map((result) => {
+        if (result.message.id !== message.id) return result;
+        const merged = mergeConfirmedChatMessage(
+          result.message,
+          message,
+          options.mutationFields,
+          actorUserId,
+          options.reactionEmojiName,
+        );
+        if (merged !== result.message) changed = true;
+        return merged === result.message ? result : { ...result, message: merged };
+      });
+      return changed ? next : items;
+    });
   }, [activePanel, currentUserId]);
+
+  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+    if (sourceView === "panel") return;
+    if (actorUserId && currentUserId && actorUserId !== currentUserId) return;
+    for (const message of authoritativeMessages) {
+      applyPanelMessage(message, undefined, {
+        actorUserId: actorUserId ?? currentUserId,
+        mutationFields: allChatMessageMutationFields,
+        source: "sync",
+        updateOnly: true,
+      });
+    }
+  }), [applyPanelMessage, currentUserId]);
 
   const reconcilePinnedCollection = useCallback((message: ChatMessage, wasPinned: boolean) => {
     setCollectionResults((items) => {

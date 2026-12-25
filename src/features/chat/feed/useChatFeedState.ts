@@ -30,14 +30,17 @@ import {
 } from "./chatFeedScroll";
 import { chatFeedSessionPrefetchRequests, chatFeedSessionSnapshots } from "./chatFeedSessionCache";
 import {
+  broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   commitChatLatestPageSyncSeq,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
   resetChatMessageSyncTracker,
+  subscribeChatAuthoritativeMessages,
 } from "./chatMessageSyncTracker";
 import {
   acknowledgeConfirmedMessagesInSnapshot,
+  allChatMessageMutationFields,
   buildUnreadAnchor,
   canLoadLatestFeedWindow,
   chatMessagePageSize,
@@ -199,6 +202,20 @@ export function useChatFeedState({
     setHasOlderMessages,
     setMessages,
   });
+
+  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+    if (sourceView === "feed") return;
+    if (actorUserId && currentUserIdRef.current && actorUserId !== currentUserIdRef.current) return;
+    for (const message of authoritativeMessages) {
+      if (message.rootMessageId) continue;
+      applyMessageToFeed(message, {
+        actorUserId: actorUserId ?? currentUserIdRef.current,
+        mutationFields: allChatMessageMutationFields,
+        source: "sync",
+        updateOnly: true,
+      });
+    }
+  }), [applyMessageToFeed]);
 
   const {
     bumpViewportLayoutIntentRevision,
@@ -369,6 +386,7 @@ export function useChatFeedState({
         versionIndex: selection.versionIndex,
       });
       feedCacheRef.current.set(channelId, snapshot);
+      broadcastChatAuthoritativeMessages(selection.messages, "feed", { actorUserId: currentUserIdRef.current });
       if (grantReadEligibility) {
         grantWindowReadEligibility(channelId);
       }
@@ -443,6 +461,7 @@ export function useChatFeedState({
     }
     feedCacheRef.current.set(channelId, reconciliation.snapshot);
     applySnapshotToActiveFeed(channelId, reconciliation.snapshot);
+    broadcastChatAuthoritativeMessages(selection.messages, "feed", { actorUserId: currentUserIdRef.current });
 
     if (commitLatest) {
       requestScrollToLatest(behavior);
@@ -695,6 +714,7 @@ export function useChatFeedState({
         );
         observeChatAuthoritativeMessages(response.messages, requestSeq);
         applyContextWindowToFeed(channelId, response, "context", { actorUserId, protectedFieldsByMessageId });
+        broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
         if (grantReadEligibility) {
           grantWindowReadEligibility(channelId);
         }
@@ -749,6 +769,7 @@ export function useChatFeedState({
           );
           observeChatAuthoritativeMessages(response.target.context.messages, requestSeq);
           applyContextWindowToFeed(channelId, response.target.context, "unread", { actorUserId, protectedFieldsByMessageId });
+          broadcastChatAuthoritativeMessages(response.target.context.messages, "feed", { actorUserId, protectedFieldsByMessageId });
           grantWindowReadEligibility(channelId);
           pendingUnreadScrollRef.current = {
             channelId,
@@ -948,6 +969,7 @@ export function useChatFeedState({
           },
         );
         feedCacheRef.current.set(activeChannelId, snapshot);
+        broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
         grantWindowReadEligibility(activeChannelId, { clearStandardOpenIntent: true });
         validatedRequestedMessageKeyRef.current = requestKey;
         messagesRef.current = snapshot.messages;
@@ -1041,6 +1063,7 @@ export function useChatFeedState({
         { actorUserId, protectedFieldsByMessageId },
       );
       feedCacheRef.current.set(channelId, snapshot);
+      broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
       messagesRef.current = snapshot.messages;
       setFeedChannelId(channelId);
       setMessages(snapshot.messages);
@@ -1192,6 +1215,7 @@ export function useChatFeedState({
         },
       );
       feedCacheRef.current.set(channelId, snapshot);
+      broadcastChatAuthoritativeMessages(context.messages, "feed", { actorUserId, protectedFieldsByMessageId });
       grantWindowReadEligibility(channelId, { clearStandardOpenIntent: true });
       if (applySnapshotToActiveFeed(channelId, snapshot)) {
         pendingUnreadScrollRef.current = {

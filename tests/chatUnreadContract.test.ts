@@ -4676,30 +4676,104 @@ test("single incremental message never bridges disjoint historical window or cre
   };
   const delThumbsLease = beginChatReactionMutation(bothReactionsMsg180, "👍", false, currentUserId);
   const delHeartLease = beginChatReactionMutation(bothReactionsMsg180, "❤️", false, currentUserId);
-  assert.deepEqual(
-    resolveChatReactionSettlement({
-      actorUserId: currentUserId,
-      affectsSelfAck: true,
-      emojiName: "❤️",
-      messageId: "m180",
-      mutationSeq: delHeartLease.mutationSeq,
-      responseMessage: pendingMsg180,
-    }),
-    { fields: ["selfReaction", "selfAcknowledgement"], kind: "applyResponse" },
-  );
+  const delHeartRes = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: delHeartLease.mutationSeq,
+    responseMessage: pendingMsg180,
+  });
+  assert.equal(delHeartRes.kind, "applyResponse");
+  if (delHeartRes.kind === "applyResponse") {
+    assert.deepEqual(delHeartRes.fields, ["selfReaction", "selfAcknowledgement"]);
+  }
   delHeartLease.release();
-  assert.deepEqual(
-    resolveChatReactionSettlement({
-      actorUserId: currentUserId,
-      affectsSelfAck: true,
-      emojiName: "👍",
-      messageId: "m180",
-      mutationSeq: delThumbsLease.mutationSeq,
-      responseMessage: heartAckMsg180,
-    }),
-    { fields: ["selfReaction"], kind: "applyResponse" },
-  );
+  const delThumbsRes = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👍",
+    messageId: "m180",
+    mutationSeq: delThumbsLease.mutationSeq,
+    responseMessage: heartAckMsg180,
+  });
+  assert.equal(delThumbsRes.kind, "applyResponse");
+  if (delThumbsRes.kind === "applyResponse") {
+    assert.deepEqual(delThumbsRes.fields, ["selfReaction"]);
+    assert.deepEqual(delThumbsRes.displayMessage.reactions, []);
+    assert.equal(delThumbsRes.displayMessage.acknowledgement?.currentUserPending, true);
+  }
   delThumbsLease.release();
+
+  // R31-P2-01 & R31-P2-04: per-emoji confirmedEmojiSeq + raw confirmedSelfAck survive B->D->A and reverse double-delete + failed C.
+  const leaseAHeart = beginChatReactionMutation(pendingMsg180, "❤️", true, currentUserId);
+  const getDSeq = beginChatMessageSyncRequest();
+  const leaseBThumbs = beginChatReactionMutation(leaseAHeart.optimisticMessage, "👍", true, currentUserId);
+  const thumbsAckMsg180 = {
+    ...heartAckMsg180,
+    reactions: [
+      { count: 1, emojiName: "❤️", reactedByCurrentUser: true, userIds: [currentUserId] },
+      { count: 1, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId] },
+    ],
+  };
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👍",
+    messageId: "m180",
+    mutationSeq: leaseBThumbs.mutationSeq,
+    responseMessage: thumbsAckMsg180,
+  });
+  leaseBThumbs.release();
+  observeChatAuthoritativeMessages([heartAckMsg180], getDSeq);
+  finishChatMessageSyncRequest(getDSeq);
+  const aTakeover = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: leaseAHeart.mutationSeq,
+    responseMessage: heartAckMsg180,
+  });
+  assert.equal(aTakeover.kind, "authoritativeTakeover");
+  if (aTakeover.kind === "authoritativeTakeover") {
+    assert.deepEqual(aTakeover.authoritativeMessage.reactions.map((r) => r.emojiName).sort(), ["❤️", "👍"]);
+  }
+  leaseAHeart.release();
+
+  // R31-P2-04: B(DELETE heart)->A(DELETE thumbsup) + C(POST fire) fails -> MUST stay [], currentUserPending=true!
+  const leaseDelA = beginChatReactionMutation(bothReactionsMsg180, "👍", false, currentUserId);
+  const leaseDelB = beginChatReactionMutation(bothReactionsMsg180, "❤️", false, currentUserId);
+  const leaseAddC = beginChatReactionMutation(pendingMsg180, "🔥", true, currentUserId);
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: leaseDelB.mutationSeq,
+    responseMessage: pendingMsg180,
+  });
+  leaseDelB.release();
+  resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👍",
+    messageId: "m180",
+    mutationSeq: leaseDelA.mutationSeq,
+    responseMessage: heartAckMsg180,
+  });
+  leaseDelA.release();
+  const revertC = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "🔥",
+    messageId: "m180",
+    mutationSeq: leaseAddC.mutationSeq,
+    reacting: true,
+  });
+  leaseAddC.release();
+  assert.deepEqual(revertC?.message.reactions, []);
+  assert.equal(revertC?.message.acknowledgement?.currentUserPending, true);
+  assert.equal(revertC?.message.acknowledgement?.currentUserAcknowledged, false);
 
   // R27-P2-05: sync scope releaseAll immediately drops hung leases so steady-state tracking stays empty.
   const scope = createChatMessageSyncScope();

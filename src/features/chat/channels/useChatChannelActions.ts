@@ -13,6 +13,7 @@ import {
 import type { ChatChannel, ChatThread } from "../../../types/orf";
 import {
   beginChatMessageSyncRequest,
+  broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   finishChatMessageSyncRequest,
   observeChatAuthoritativeMessages,
@@ -171,6 +172,10 @@ export function useChatChannelActions({
           : current
       ));
       reconcileThreadFollow(targetRootMessageId, response.thread.following);
+      broadcastChatAuthoritativeMessages(threadMessages, "thread", {
+        actorUserId: currentUserId,
+        protectedFieldsByMessageId,
+      });
     } finally {
       finishChatMessageSyncRequest(requestSeq);
       if (threadFollowSyncSeqRef.current.get(targetRootMessageId) === requestSeq) {

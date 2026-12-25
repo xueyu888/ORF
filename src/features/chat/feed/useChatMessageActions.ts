@@ -30,6 +30,7 @@ import {
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
+  recordChatMessageMutation,
   resolveChatReactionRevert,
   resolveChatReactionSettlement,
 } from "./chatMessageSyncTracker";
@@ -567,12 +568,23 @@ export function useChatMessageActions({
           responseMessage: response.message,
         });
         if (decision.kind === "applyResponse") {
-          applyMessage(response.message, {
-            actorUserId,
-            mutationFields: decision.fields,
-            reactionEmojiName: emojiName,
-            updateOnly: true,
-          });
+          if (decision.hasPendingOverlay) {
+            recordChatMessageMutation(decision.confirmedMessage, decision.fields, emojiName);
+            applyMessage(decision.displayMessage, {
+              actorUserId,
+              mutationFields: decision.displayFields,
+              reactionEmojiName: emojiName,
+              source: "sync",
+              updateOnly: true,
+            });
+          } else {
+            applyMessage(decision.confirmedMessage, {
+              actorUserId,
+              mutationFields: decision.fields,
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
         } else if (decision.kind === "authoritativeTakeover") {
           if (decision.authoritativeFields.length > 0) {
             applyMessage(decision.authoritativeMessage, {

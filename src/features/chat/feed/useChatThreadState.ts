@@ -3,15 +3,18 @@ import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../.
 import { ApiError, getChatThread } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
+  broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
   observeChatThreadFollow,
   resolveChatThreadFollowing,
+  subscribeChatAuthoritativeMessages,
 } from "./chatMessageSyncTracker";
 import {
   type ChatFeedMessageApplyOptions,
   type ChatMessageSendError,
+  allChatMessageMutationFields,
   deriveThreadRootReplySummary,
   mergeConfirmedChatMessage,
   reconcileChatThread,
@@ -120,6 +123,10 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
           actorUserId: authSession.userId ?? undefined,
           protectedFieldsByMessageId,
         }));
+        broadcastChatAuthoritativeMessages(threadMessages, "thread", {
+          actorUserId: authSession.userId ?? undefined,
+          protectedFieldsByMessageId,
+        });
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession) || threadRequestIdRef.current !== requestId) return;
         setThread(null);
@@ -230,6 +237,10 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
             })
           : current
       ));
+      broadcastChatAuthoritativeMessages(threadMessages, "thread", {
+        actorUserId: authSession.userId ?? undefined,
+        protectedFieldsByMessageId,
+      });
     } finally {
       threadSyncScopeRef.current.finish(requestSeq);
       if (isAuthSessionSnapshotCurrent(authSession) && threadRequestIdRef.current === requestId) {
@@ -240,6 +251,24 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       }
     }
   }, [onChannelUpdate]);
+
+  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+    if (sourceView === "thread") return;
+    const openThread = threadRef.current;
+    if (!openThread) return;
+    const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
+    if (actorUserId && sessionUserId && actorUserId !== sessionUserId) return;
+    for (const message of authoritativeMessages) {
+      if (message.id === openThread.rootMessage.id || message.rootMessageId === openThread.rootMessage.id) {
+        applyThreadMessage(message, {
+          actorUserId: actorUserId ?? sessionUserId,
+          mutationFields: allChatMessageMutationFields,
+          source: "sync",
+          updateOnly: true,
+        });
+      }
+    }
+  }), [applyThreadMessage]);
 
   const appendThreadReply = useCallback((message: ChatMessage) => {
     setThread((item) => {
