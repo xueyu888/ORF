@@ -1156,7 +1156,13 @@ export function useChatFeedState({
       if (response.target.kind === "main") {
         acknowledgeChannelServerMessages(channelId, authSession, response.target.context.messages);
       }
-      if (!isAuthSessionSnapshotCurrent(authSession) || activeChannelIdRef.current !== channelId) return;
+      if (
+        !isAuthSessionSnapshotCurrent(authSession) ||
+        !jumpSyncScope.isActive(requestSeq) ||
+        activeChannelIdRef.current !== channelId
+      ) {
+        return;
+      }
       if (mainWindowLoadId !== null && feedWindowLoadIdRef.current !== mainWindowLoadId) return;
       if (response.target.kind === "threadMention") {
         onThreadTarget({
@@ -1197,6 +1203,7 @@ export function useChatFeedState({
     } catch (error) {
       if (
         isAuthSessionSnapshotCurrent(authSession) &&
+        jumpSyncScope.isActive(requestSeq) &&
         activeChannelIdRef.current === channelId &&
         (mainWindowLoadId === null || feedWindowLoadIdRef.current === mainWindowLoadId)
       ) {

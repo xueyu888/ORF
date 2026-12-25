@@ -22,6 +22,7 @@ import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
   beginChatReactionMutation,
+  isChatReactionConfirmedByNewerRead,
   resolveChatReactionMutationFields,
 } from "./chatMessageSyncTracker";
 import {
@@ -475,7 +476,7 @@ export function useChatMessageActions({
           emojiName,
           reacting,
         });
-        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        if (!isAuthSessionSnapshotCurrent(authSession) || !reactionLease.isActive()) return;
         const responseAffectsSelfAck = Boolean(
           actorUserId && (
             message.acknowledgement?.recipientUserIds.includes(actorUserId) ||
@@ -499,7 +500,13 @@ export function useChatMessageActions({
           });
         }
       } catch (error) {
-        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        if (!isAuthSessionSnapshotCurrent(authSession) || !reactionLease.isActive()) return;
+        const confirmedByNewerRead = isChatReactionConfirmedByNewerRead(
+          message.id,
+          emojiName,
+          reacting,
+          reactionLease.mutationSeq,
+        );
         const rollbackFields = resolveChatReactionMutationFields(
           message.id,
           emojiName,
@@ -516,7 +523,9 @@ export function useChatMessageActions({
             updateOnly: true,
           });
         }
-        notify(error instanceof Error ? error.message : "更新表情失败");
+        if (!confirmedByNewerRead) {
+          notify(error instanceof Error ? error.message : "更新表情失败");
+        }
       } finally {
         activeReactionReleasesRef.current.delete(reactionLease.release);
         reactionLease.release();

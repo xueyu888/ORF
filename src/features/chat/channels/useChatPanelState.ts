@@ -203,6 +203,12 @@ export function useChatPanelState({
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
       });
+      const resolvedFollowingByRootId = new Map(
+        response.threads.map((summary) => [
+          summary.rootMessage.id,
+          resolveChatThreadFollowing(summary.rootMessage.id, summary.following, requestSeq),
+        ]),
+      );
       observeChatAuthoritativeMessages(incomingMessages, requestSeq);
       for (const summary of response.threads) {
         observeChatThreadFollow(summary.rootMessage.id, summary.following, requestSeq);
@@ -211,7 +217,7 @@ export function useChatPanelState({
         actorUserId: currentUserId,
         protectedFieldsByMessageId,
         requireFollowing: true,
-        resolveFollowing: (rootMessageId, following) => resolveChatThreadFollowing(rootMessageId, following, requestSeq),
+        resolveFollowing: (rootMessageId, following) => resolvedFollowingByRootId.get(rootMessageId) ?? following,
       }));
     } catch (error) {
       if (isAuthSessionSnapshotCurrent(authSession) && threadSummariesRequestIdRef.current === requestId) {

@@ -11,6 +11,7 @@ import {
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   finishChatMessageSyncRequest,
+  isChatReactionConfirmedByNewerRead,
   observeChatAuthoritativeMessages,
   recordChatMessageMutation,
   recordChatThreadFollow,
@@ -4682,12 +4683,50 @@ test("single incremental message never bridges disjoint historical window or cre
   // R27-P2-05: sync scope releaseAll immediately drops hung leases so steady-state tracking stays empty.
   const scope = createChatMessageSyncScope();
   const hungSeq = scope.begin();
+  assert.equal(scope.isActive(hungSeq), true);
   scope.releaseAll();
+  assert.equal(scope.isActive(hungSeq), false);
   recordChatMessageMutation(deletedFromSavePatch, ["content"]);
   const afterReleaseSeq = beginChatMessageSyncRequest();
   assert.equal(collectChatMessageProtectedFields([mkMsg(179)], afterReleaseSeq).protectedFieldsByMessageId, undefined);
   finishChatMessageSyncRequest(afterReleaseSeq);
   scope.finish(hungSeq);
+
+  // R28-P1-01: newer non-deleted authoritative snapshot must NEVER overwrite monotonic content deletion across 3 interleaved requests.
+  const reqA = beginChatMessageSyncRequest();
+  const reqB = beginChatMessageSyncRequest();
+  const reqC = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([mkMsg(179)], reqC);
+  finishChatMessageSyncRequest(reqC);
+  observeChatAuthoritativeMessages([deletedFromSavePatch], reqA);
+  finishChatMessageSyncRequest(reqA);
+  const reqBProtected = collectChatMessageProtectedFields([mkMsg(179)], reqB);
+  assert.equal(
+    reconcileChatSearchResults([], [{ channelId: "channel-1", channelName: "general", message: mkMsg(179) }], {
+      excludeDeleted: true,
+      protectedFieldsByMessageId: reqBProtected.protectedFieldsByMessageId,
+    }).length,
+    0,
+  );
+  finishChatMessageSyncRequest(reqB);
+
+  // R28-P2-02 & R28-P2-03: newer authoritative read supersedes delayed reaction POST success & rollback; released lease is inactive.
+  const postHeartLease = beginChatReactionMutation("m180");
+  assert.equal(postHeartLease.isActive(), true);
+  const newerAuthGetSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([heartAckMsg180], newerAuthGetSeq);
+  finishChatMessageSyncRequest(newerAuthGetSeq);
+  assert.equal(isChatReactionConfirmedByNewerRead("m180", "❤️", true, postHeartLease.mutationSeq), true);
+  assert.deepEqual(
+    resolveChatReactionMutationFields("m180", "❤️", postHeartLease.mutationSeq, pendingMsg180, currentUserId, true),
+    [],
+  );
+  postHeartLease.release();
+  assert.equal(postHeartLease.isActive(), false);
+  assert.deepEqual(
+    resolveChatReactionMutationFields("m180", "❤️", postHeartLease.mutationSeq, heartAckMsg180, currentUserId, true),
+    [],
+  );
   resetChatMessageSyncTracker();
   assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "🎉")?.userIds, [otherUserId]);
   // Self un-react removes only currentUserId and keeps otherUserId intact.

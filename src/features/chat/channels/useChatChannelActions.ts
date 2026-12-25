@@ -147,6 +147,7 @@ export function useChatChannelActions({
     }
     const requestSeq = beginChatMessageSyncRequest();
     threadFollowSyncSeqRef.current.set(targetRootMessageId, requestSeq);
+    let shouldRefreshUnreadSummary = false;
     try {
       const response = await setChatThreadFollowRequest(targetRootMessageId, following);
       if (
@@ -171,7 +172,7 @@ export function useChatChannelActions({
           : current
       ));
       reconcileThreadFollow(targetRootMessageId, response.thread.following);
-      await refreshChatUnreadSummary();
+      shouldRefreshUnreadSummary = true;
     } finally {
       finishChatMessageSyncRequest(requestSeq);
       if (threadFollowSyncSeqRef.current.get(targetRootMessageId) === requestSeq) {
@@ -180,6 +181,9 @@ export function useChatChannelActions({
       if (threadFollowRequestIdRef.current.get(targetRootMessageId) === requestId) {
         threadFollowRequestIdRef.current.delete(targetRootMessageId);
       }
+    }
+    if (shouldRefreshUnreadSummary) {
+      await refreshChatUnreadSummary();
     }
   }, [applyChannel, currentUserId, reconcileThreadFollow, refreshChatUnreadSummary, setThread, thread]);
 

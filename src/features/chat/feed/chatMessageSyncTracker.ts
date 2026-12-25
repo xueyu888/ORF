@@ -33,6 +33,8 @@ type TrackedThreadFollowEntry = {
 
 type InFlightReactionState = {
   inFlightCount: number;
+  latestAuthoritativeMessage: ChatMessage | null;
+  latestAuthoritativeSeq: number;
   latestCommittedEmojiSeq: Map<string, number>;
   latestCommittedSelfAckSeq: number;
   latestCommittedSelfAckWasReactionOnly: boolean;
@@ -41,6 +43,7 @@ type InFlightReactionState = {
 export type ChatMessageSyncScope = {
   begin: () => number;
   finish: (requestSeq: number) => void;
+  isActive: (requestSeq: number) => boolean;
   releaseAll: () => void;
 };
 
@@ -148,6 +151,9 @@ export function createChatMessageSyncScope(): ChatMessageSyncScope {
       activeSeqs.delete(requestSeq);
       finishChatMessageSyncRequest(requestSeq);
     },
+    isActive(requestSeq: number) {
+      return activeSeqs.has(requestSeq);
+    },
     releaseAll() {
       if (activeSeqs.size === 0) return;
       for (const requestSeq of activeSeqs) {
@@ -221,6 +227,8 @@ export function beginChatReactionMutation(messageId: string) {
   if (!state) {
     state = {
       inFlightCount: 0,
+      latestAuthoritativeMessage: null,
+      latestAuthoritativeSeq: 0,
       latestCommittedEmojiSeq: new Map(),
       latestCommittedSelfAckSeq: 0,
       latestCommittedSelfAckWasReactionOnly: false,
@@ -230,6 +238,9 @@ export function beginChatReactionMutation(messageId: string) {
   state.inFlightCount += 1;
   let released = false;
   return {
+    isActive() {
+      return !released;
+    },
     mutationSeq,
     release() {
       if (released) return;
@@ -244,6 +255,22 @@ export function beginChatReactionMutation(messageId: string) {
   };
 }
 
+export function isChatReactionConfirmedByNewerRead(
+  messageId: string,
+  emojiName: string,
+  reacting: boolean,
+  mutationSeq: number,
+) {
+  const state = inFlightReactionStateByMessageId.get(messageId);
+  if (!state || mutationSeq >= state.latestAuthoritativeSeq || !state.latestAuthoritativeMessage) {
+    return false;
+  }
+  const authReacted = Boolean(
+    state.latestAuthoritativeMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
+  );
+  return authReacted === reacting;
+}
+
 export function resolveChatReactionMutationFields(
   messageId: string,
   emojiName: string,
@@ -253,34 +280,36 @@ export function resolveChatReactionMutationFields(
   affectsSelfAck?: boolean,
 ): ChatMessageMutationField[] {
   const state = inFlightReactionStateByMessageId.get(messageId);
-  const latestEmojiSeq = state?.latestCommittedEmojiSeq.get(emojiName) ?? 0;
+  if (!state) return [];
+  if (mutationSeq < state.latestAuthoritativeSeq) {
+    return [];
+  }
+  const latestEmojiSeq = state.latestCommittedEmojiSeq.get(emojiName) ?? 0;
   if (mutationSeq < latestEmojiSeq) {
     return [];
   }
-  state?.latestCommittedEmojiSeq.set(emojiName, mutationSeq);
+  state.latestCommittedEmojiSeq.set(emojiName, mutationSeq);
   if (!affectsSelfAck || !actorUserId) {
     return ["selfReaction"];
   }
-  const latestAckSeq = state?.latestCommittedSelfAckSeq ?? 0;
+  const latestAckSeq = state.latestCommittedSelfAckSeq;
   const responseSelfReacted = Boolean(
     responseMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
   );
   const responseSelfAcked = Boolean(responseMessage.acknowledgement?.currentUserAcknowledged);
   if (mutationSeq >= latestAckSeq) {
-    if (state) {
-      state.latestCommittedSelfAckSeq = mutationSeq;
-      state.latestCommittedSelfAckWasReactionOnly =
-        responseSelfAcked &&
-        responseMessage.reactions.some(
-          (reaction) => reaction.reactedByCurrentUser || reaction.userIds.includes(actorUserId),
-        );
-    }
+    state.latestCommittedSelfAckSeq = mutationSeq;
+    state.latestCommittedSelfAckWasReactionOnly =
+      responseSelfAcked &&
+      responseMessage.reactions.some(
+        (reaction) => reaction.reactedByCurrentUser || reaction.userIds.includes(actorUserId),
+      );
     return ["selfReaction", "selfAcknowledgement"];
   }
   if (responseSelfReacted) {
     return ["selfReaction", "selfAcknowledgement"];
   }
-  if (!responseSelfAcked && state?.latestCommittedSelfAckWasReactionOnly) {
+  if (!responseSelfAcked && state.latestCommittedSelfAckWasReactionOnly) {
     state.latestCommittedSelfAckWasReactionOnly = false;
     return ["selfReaction", "selfAcknowledgement"];
   }
@@ -299,11 +328,17 @@ export function observeChatAuthoritativeMessages(
       recordMonotonicContent(message, requestSeq);
     }
     const reactionState = inFlightReactionStateByMessageId.get(message.id);
-    if (reactionState && requestSeq > reactionState.latestCommittedSelfAckSeq) {
-      const authSelfAcked = Boolean(message.acknowledgement?.currentUserAcknowledged);
-      const authHasSelfReaction = message.reactions.some((reaction) => reaction.reactedByCurrentUser);
-      reactionState.latestCommittedSelfAckSeq = requestSeq;
-      reactionState.latestCommittedSelfAckWasReactionOnly = authSelfAcked && authHasSelfReaction;
+    if (reactionState) {
+      if (requestSeq > reactionState.latestAuthoritativeSeq) {
+        reactionState.latestAuthoritativeSeq = requestSeq;
+        reactionState.latestAuthoritativeMessage = message;
+      }
+      if (requestSeq > reactionState.latestCommittedSelfAckSeq) {
+        const authSelfAcked = Boolean(message.acknowledgement?.currentUserAcknowledged);
+        const authHasSelfReaction = message.reactions.some((reaction) => reaction.reactedByCurrentUser);
+        reactionState.latestCommittedSelfAckSeq = requestSeq;
+        reactionState.latestCommittedSelfAckWasReactionOnly = authSelfAcked && authHasSelfReaction;
+      }
     }
     if (!hasOlderInFlight) continue;
     const existingAuth = trackedAuthoritativeByMessageId.get(message.id);
@@ -352,6 +387,7 @@ export function collectChatMessageProtectedFields(
     const hasNewerAuthoritative = Boolean(authoritative && authoritative.seq > requestSeq);
     if (hasNewerAuthoritative && authoritative) {
       for (const field of allChatMessageMutationFields) {
+        if (field === "content") continue;
         setFieldEntry(field, { field, source: authoritative.message });
       }
     }
