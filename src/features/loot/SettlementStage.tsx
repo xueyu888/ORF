@@ -19,10 +19,13 @@ import {
 import { LocalSettlementSummaryView } from "./SettlementPeerReviewSummary";
 import {
   buildSettlementSubmissionSnapshot,
+  createManualSettlementEligibility,
   createSettlementSummaryRequestCoordinator,
+  isManualSettlementEligibilityMatching,
   runSettlementSubmissionFlow,
   settlementPayloadFromSnapshot,
-  type SettlementFreshnessUnavailableState,
+  type ManualSettlementEligibility,
+  type SettlementSubmissionMode,
 } from "./settlementSubmissionFlow";
 import {
   adoptSettlementSummaryDefaults,
@@ -43,6 +46,7 @@ import {
   percentInputTotal,
   reconcileSettlementSummaryUpdate,
   settlementEditContextKey,
+  settlementSummarySignature,
   type SettlementResolutionSyncState,
 } from "./shared";
 import type { ContributionAllocationTarget, SettlementStageProps } from "./types";
@@ -77,17 +81,39 @@ export function SettlementStage({
   const [settlementSummaryError, setSettlementSummaryError] = useState("");
   const [settlementSummaryLoading, setSettlementSummaryLoading] =
     useState(false);
-  const [freshnessUnavailable, setFreshnessUnavailable] =
-    useState<SettlementFreshnessUnavailableState | null>(null);
+  const [manualEligibility, setManualEligibility] =
+    useState<ManualSettlementEligibility | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
   const draftRevisionRef = useRef(0);
+  const summaryRevisionRef = useRef(0);
+  const manualEligibilityRef = useRef<ManualSettlementEligibility | null>(null);
+  const settlementSummaryLoadingRef = useRef(false);
+
+  const clearManualEligibility = useCallback(() => {
+    manualEligibilityRef.current = null;
+    if (mountedRef.current) {
+      setManualEligibility(null);
+    }
+  }, []);
+
+  const updateManualEligibility = useCallback(
+    (next: ManualSettlementEligibility | null) => {
+      manualEligibilityRef.current = next;
+      if (mountedRef.current) {
+        setManualEligibility(next);
+      }
+    },
+    [],
+  );
+
   const markDraftEdited = useCallback(() => {
     draftRevisionRef.current += 1;
-    setFreshnessUnavailable(null);
-  }, []);
+    clearManualEligibility();
+  }, [clearManualEligibility]);
 
   const {
     resolutionEdited,
@@ -220,7 +246,6 @@ export function SettlementStage({
     settlementEventKind,
   });
 
-  const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -251,12 +276,38 @@ export function SettlementStage({
   if (!summaryCoordinatorRef.current) {
     summaryCoordinatorRef.current = createSettlementSummaryRequestCoordinator({
       onLoadingChange: (loading) => {
+        settlementSummaryLoadingRef.current = loading;
         if (mountedRef.current) {
           setSettlementSummaryLoading(loading);
         }
       },
     });
   }
+
+  const beginSummaryFetch = useCallback(() => {
+    summaryRevisionRef.current += 1;
+    clearManualEligibility();
+    return summaryRevisionRef.current;
+  }, [clearManualEligibility]);
+
+  const commitValidSettlementSummary = useCallback(
+    (nextSummary: LocalSettlementSummary) => {
+      summaryRevisionRef.current += 1;
+      settlementSummaryRef.current = nextSummary;
+      clearManualEligibility();
+      if (!mountedRef.current) return;
+      setSettlementSummary(nextSummary);
+      setSettlementSummaryError("");
+      setResolutionSyncState((current) =>
+        reconcileSettlementSummaryUpdate({
+          current,
+          summary: nextSummary,
+          targets: stableTargetsRef.current,
+        }),
+      );
+    },
+    [clearManualEligibility],
+  );
 
   const refreshSettlementSummary = useCallback(
     async (options?: {
@@ -266,9 +317,13 @@ export function SettlementStage({
     }) => {
       if (!canLoadSettlementSummary) {
         summaryCoordinatorRef.current?.invalidate();
-        setSettlementSummary(null);
-        setSettlementSummaryError("");
-        setFreshnessUnavailable(null);
+        summaryRevisionRef.current += 1;
+        settlementSummaryRef.current = null;
+        clearManualEligibility();
+        if (mountedRef.current) {
+          setSettlementSummary(null);
+          setSettlementSummaryError("");
+        }
         return false;
       }
 
@@ -276,7 +331,14 @@ export function SettlementStage({
       const requestUserId = currentUserId;
       const requestObjectiveId = objective.id;
       const requestContextKey = settlementContextKey;
-      setSettlementSummaryError("");
+      const capturedDraftRevision = draftRevisionRef.current;
+      const capturedSummaryRevision = beginSummaryFetch();
+      const capturedSummarySignature = settlementSummarySignature(
+        settlementSummaryRef.current,
+      );
+      if (mountedRef.current) {
+        setSettlementSummaryError("");
+      }
 
       const isStillActive = () =>
         mountedRef.current &&
@@ -305,35 +367,45 @@ export function SettlementStage({
             ? result.error.message
             : "匿名互评数据读取失败";
         setSettlementSummaryError(message);
-        if (options?.preserveUnavailableGateOnError) {
-          setFreshnessUnavailable({
-            draftRevision: draftRevisionRef.current,
-            errorMessage: message,
-          });
+        if (
+          options?.preserveUnavailableGateOnError &&
+          result.seq === summaryCoordinatorRef.current?.getCurrentSeq() &&
+          draftRevisionRef.current === capturedDraftRevision &&
+          summaryRevisionRef.current === capturedSummaryRevision &&
+          settlementSummarySignature(settlementSummaryRef.current) ===
+            capturedSummarySignature
+        ) {
+          updateManualEligibility(
+            createManualSettlementEligibility({
+              authSession: requestAuthSession,
+              contextKey: requestContextKey,
+              draftRevision: capturedDraftRevision,
+              errorMessage: message,
+              objectiveId: requestObjectiveId,
+              requestSeq: result.seq,
+              summaryRevision: capturedSummaryRevision,
+              summarySignature: capturedSummarySignature,
+            }),
+          );
         }
         return false;
       }
 
-      setSettlementSummary(result.value);
-      setSettlementSummaryError("");
-      setFreshnessUnavailable(null);
-      setResolutionSyncState((current) =>
-        reconcileSettlementSummaryUpdate({
-          current,
-          summary: result.value,
-          targets: stableTargetsRef.current,
-        }),
-      );
-      if (options?.clearErrorOnSuccess) {
+      commitValidSettlementSummary(result.value);
+      if (options?.clearErrorOnSuccess && mountedRef.current) {
         setError("");
       }
       return true;
     },
     [
+      beginSummaryFetch,
       canLoadSettlementSummary,
+      clearManualEligibility,
+      commitValidSettlementSummary,
       currentUserId,
       objective.id,
       settlementContextKey,
+      updateManualEligibility,
     ],
   );
 
@@ -343,19 +415,23 @@ export function SettlementStage({
     previousSettlementContextKeyRef.current = settlementContextKey;
     summaryCoordinatorRef.current?.invalidate();
     draftRevisionRef.current += 1;
+    summaryRevisionRef.current += 1;
+    settlementSummaryRef.current = null;
+    clearManualEligibility();
     setResolutionSyncState(initialSettlementResolutionSyncState());
     setSettlementSummary(null);
     setSettlementSummaryError("");
-    setFreshnessUnavailable(null);
     setError("");
-  }, [settlementContextKey]);
+  }, [clearManualEligibility, settlementContextKey]);
 
   useEffect(() => {
     if (!canLoadSettlementSummary) {
       summaryCoordinatorRef.current?.invalidate();
+      summaryRevisionRef.current += 1;
+      settlementSummaryRef.current = null;
+      clearManualEligibility();
       setSettlementSummary(null);
       setSettlementSummaryError("");
-      setFreshnessUnavailable(null);
       return;
     }
 
@@ -370,6 +446,7 @@ export function SettlementStage({
     };
   }, [
     canLoadSettlementSummary,
+    clearManualEligibility,
     refreshSettlementSummary,
     summaryRefreshToken,
   ]);
@@ -441,15 +518,17 @@ export function SettlementStage({
     if (error) setError("");
   };
 
-  const settle = async (options?: { allowUnverifiedManual?: boolean }) => {
+  const settle = async (options?: { mode?: SettlementSubmissionMode }) => {
     if (submittingRef.current) return;
     if (!canSettle || !latestLoot) {
       setError("只有指挥官能结算已验收的战利品");
       return;
     }
 
-    const allowUnverifiedManual = options?.allowUnverifiedManual === true;
+    const mode: SettlementSubmissionMode = options?.mode ?? "auto";
     const submitUserId = currentUserId;
+    const capturedManualEligibility =
+      mode === "manual" ? manualEligibilityRef.current : null;
     const snapshotResult = buildSettlementSubmissionSnapshot({
       attributionPeriod: achievementPeriod,
       authSession: getActiveAuthSessionSnapshot(),
@@ -473,6 +552,25 @@ export function SettlementStage({
     }
 
     const snapshot = snapshotResult.snapshot;
+    const isStillActiveSubmitTarget = () =>
+      mountedRef.current &&
+      isAuthSessionSnapshotCurrent(snapshot.authSession) &&
+      activeIdentityRef.current.currentUserId === submitUserId &&
+      activeIdentityRef.current.objectiveId === snapshot.objectiveId &&
+      activeIdentityRef.current.settlementContextKey ===
+        snapshot.settlementContextKey;
+
+    const isManualEligibilityCurrent = (token: ManualSettlementEligibility) =>
+      isStillActiveSubmitTarget() &&
+      !settlementSummaryLoadingRef.current &&
+      !summaryCoordinatorRef.current?.isLoading() &&
+      isManualSettlementEligibilityMatching(manualEligibilityRef.current, token) &&
+      draftRevisionRef.current === token.draftRevision &&
+      summaryRevisionRef.current === token.summaryRevision &&
+      summaryCoordinatorRef.current?.getCurrentSeq() === token.requestSeq &&
+      settlementSummarySignature(settlementSummaryRef.current) ===
+        token.summarySignature;
+
     const confirmDialogPlan =
       canUseFullCompletionMultiplier &&
       defaultSettlementEventPlan &&
@@ -490,7 +588,6 @@ export function SettlementStage({
     setSubmitting(true);
     try {
       const outcome = await runSettlementSubmissionFlow({
-        allowUnverifiedManual,
         canLoadSettlementSummary,
         confirmMultiplier: confirmDialogPlan
           ? () =>
@@ -506,40 +603,38 @@ export function SettlementStage({
             objectiveId: currentSnapshot.objectiveId,
             participantUserIds: [...currentSnapshot.participantIds],
           }),
-        freshnessUnavailable,
         getCurrentDraftRevision: () => draftRevisionRef.current,
+        getCurrentSummaryRevision: () => summaryRevisionRef.current,
+        isManualEligibilityCurrent,
         isTargetContextCurrent: (currentSnapshot) =>
           mountedRef.current &&
           activeIdentityRef.current.currentUserId === submitUserId &&
           activeIdentityRef.current.objectiveId === currentSnapshot.objectiveId &&
           activeIdentityRef.current.settlementContextKey ===
             currentSnapshot.settlementContextKey,
+        manualEligibility: capturedManualEligibility,
+        mode,
         onFreshnessStale: () => {
-          setFreshnessUnavailable(null);
+          clearManualEligibility();
+          if (!isStillActiveSubmitTarget()) return;
           setError(
             resolutionSyncStateRef.current.resolutionEdited
               ? "匿名互评汇总刚有更新，已保留你的手动修改比例；请核对上方最新互评结果（或采用最新默认值）后再次确认结算。"
               : "匿名互评汇总刚有更新，已同步最新默认比例；请核对后再次确认结算。",
           );
         },
-        onFreshnessUnavailable: (unavailableState) => {
-          setSettlementSummaryError(unavailableState.errorMessage);
-          setFreshnessUnavailable(unavailableState);
+        onFreshnessUnavailable: (eligibility) => {
+          if (!isStillActiveSubmitTarget()) return;
+          setSettlementSummaryError(eligibility.errorMessage);
+          updateManualEligibility(eligibility);
           setError(
             "匿名互评最新汇总复核失败，本次已中止自动结算。你可以重试复核，或在核对当前结算比例后明确选择按当前比例手动结算。",
           );
         },
+        onSummaryFetchStart: () => beginSummaryFetch(),
         onSummaryRefreshed: (latestSummary) => {
-          setSettlementSummary(latestSummary);
-          setSettlementSummaryError("");
-          setFreshnessUnavailable(null);
-          setResolutionSyncState((current) =>
-            reconcileSettlementSummaryUpdate({
-              current,
-              summary: latestSummary,
-              targets: stableTargetsRef.current,
-            }),
-          );
+          if (!isStillActiveSubmitTarget()) return;
+          commitValidSettlementSummary(latestSummary);
         },
         snapshot,
         submitSettlement: (immutableSnapshot) =>
@@ -551,23 +646,31 @@ export function SettlementStage({
       });
 
       if (outcome.status === "settled") {
-        setFreshnessUnavailable(null);
-        onSettled({
-          end: outcome.snapshot.attributionPeriod.end,
-          start: outcome.snapshot.attributionPeriod.start,
-        });
+        if (outcome.targetStillActive && isStillActiveSubmitTarget()) {
+          clearManualEligibility();
+          onSettled({
+            end: outcome.snapshot.attributionPeriod.end,
+            start: outcome.snapshot.attributionPeriod.start,
+          });
+        }
       } else if (
         outcome.status === "aborted" &&
         outcome.reason === "draftMutated"
       ) {
-        setError(
-          "结算表单内容在复核期间发生变化，已中止本次提交，请核对后重新确认。",
-        );
+        if (isStillActiveSubmitTarget()) {
+          setError(
+            "结算表单内容在复核期间发生变化，已中止本次提交，请核对后重新确认。",
+          );
+        }
       } else if (
         outcome.status === "aborted" &&
         outcome.reason === "manualOverrideNotConfirmed"
       ) {
-        setError("当前结算比例已变化，请先重新复核匿名互评汇总后再结算。");
+        if (isStillActiveSubmitTarget()) {
+          setError(
+            "匿名互评汇总或结算状态已变化，当前手动结算资格已失效，请重新核对后再确认结算。",
+          );
+        }
       }
     } finally {
       submittingRef.current = false;
@@ -583,7 +686,7 @@ export function SettlementStage({
         className="orf-loot-review-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void settle({ allowUnverifiedManual: false });
+          void settle({ mode: "auto" });
         }}
       >
         <div className="orf-loot-settlement-stack">
@@ -758,13 +861,13 @@ export function SettlementStage({
             </div>
           )}
         </div>
-        {freshnessUnavailable && (
+        {manualEligibility && (
           <div
             className="orf-loot-peer-review-notice orf-loot-peer-review-notice-warning"
             role="alert"
           >
             <span className="orf-loot-peer-review-notice-inline">
-              无法复核最新匿名互评汇总（{freshnessUnavailable.errorMessage}
+              无法复核最新匿名互评汇总（{manualEligibility.errorMessage}
               ），本次已中止自动结算。请重试复核，或核对当前比例后选择继续手动结算。
             </span>
             <Button
@@ -786,8 +889,8 @@ export function SettlementStage({
               type="button"
               size="sm"
               variant="primary"
-              disabled={submitting}
-              onClick={() => void settle({ allowUnverifiedManual: true })}
+              disabled={submitting || settlementSummaryLoading}
+              onClick={() => void settle({ mode: "manual" })}
             >
               确认按当前比例手动结算
             </Button>
