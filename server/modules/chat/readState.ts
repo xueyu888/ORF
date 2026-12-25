@@ -516,7 +516,10 @@ export async function advanceChatChannelReadState(
     `,
     [channelId, actor.id, readAt, lastReadAt, lastReadMessageId],
   );
-  const readStateVersion = iso(memberUpdateResult.rows[0]?.last_viewed_at) ?? readAt;
+  const readStateVersion = iso(memberUpdateResult.rows[0]?.last_viewed_at);
+  if (!readStateVersion) {
+    return { status: "notFound" };
+  }
   if (options.includeThreads && !options.messageId) {
     await client.query(
       `
@@ -625,9 +628,13 @@ export async function setChatChannelUnreadState(
       `,
       [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
     );
+    const readStateVersion = iso(updateResult.rows[0]?.last_viewed_at);
+    if (!readStateVersion) {
+      return { status: "notFound" };
+    }
     return ok({
       channelId: input.channelId,
-      readStateVersion: iso(updateResult.rows[0]?.last_viewed_at) ?? readStateUpdatedAt,
+      readStateVersion,
       targetMessageId: rootMessage.id,
       teamId,
       userId: actor.id,
@@ -684,9 +691,13 @@ export async function setChatChannelUnreadState(
     `,
     [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
   );
+  const readStateVersion = iso(updateResult.rows[0]?.last_viewed_at);
+  if (!readStateVersion) {
+    return { status: "notFound" };
+  }
   return ok({
     channelId: input.channelId,
-    readStateVersion: iso(updateResult.rows[0]?.last_viewed_at) ?? readStateUpdatedAt,
+    readStateVersion,
     targetMessageId: latestRootMessage.id,
     teamId,
     userId: actor.id,

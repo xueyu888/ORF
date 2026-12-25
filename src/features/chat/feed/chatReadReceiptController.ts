@@ -469,6 +469,12 @@ export class ChatReadReceiptController {
     if (this.destroyed) return;
     const sessionSnapshot = this.deps.getAuthSession();
     const slot = this.getOrCreateSlot(input.channelId);
+    // Never accept passive auto-read samples while manual unread is suppressed OR while an
+    // in-flight mark-unread holds a tentatively claimed manual-unread version whose origin
+    // has not yet been confirmed by the server.
+    if (this.isManualUnreadSuppressed(input.channelId) || Boolean(slot.activeUnreadOp?.claimedViewedAt)) {
+      return;
+    }
     if (slot.lastKnownViewedAt === null && input.baselineLastViewedAt !== null) {
       slot.lastKnownViewedAt = input.baselineLastViewedAt;
     }
@@ -1229,7 +1235,11 @@ export class ChatReadReceiptController {
       supersededByLocalAction: false,
     };
     const userId = op.sessionSnapshot.userId ?? undefined;
-    const isSuperseded = () => op.cancelled || activeUnread.supersededByLocalAction || op.epoch !== slot.epoch;
+    // Before HTTP starts, skip if superseded by ANY newer op (including a newer mark-unread).
+    // Once HTTP has run, distinguish read/clear supersession from a queued follow-up mark-unread
+    // so an overlapping 1st mark-unread's confirmed server write still protects against a 2nd 404.
+    const supersededBeforeStart = () => op.cancelled || activeUnread.supersededByLocalAction || op.epoch !== slot.epoch;
+    const supersededByReadOrClear = () => op.cancelled || activeUnread.supersededByLocalAction;
     const isConfirmedManualUnreadOnServer = () => {
       const latestMember = currentMembership(slot.latestServerChannel, userId);
       return Boolean(
@@ -1241,7 +1251,7 @@ export class ChatReadReceiptController {
     const handleConfirmedServerManualUnreadOnFailure = () => {
       const latestChannel = slot.latestServerChannel!;
       const latestViewedAt = currentMembership(latestChannel, userId)?.lastViewedAt ?? null;
-      if (isSuperseded()) {
+      if (supersededByReadOrClear()) {
         this.revokeLocalIntentsOlderThanManualUnread(channelId, slot, latestChannel, op.sessionSnapshot);
         return;
       }
@@ -1255,7 +1265,7 @@ export class ChatReadReceiptController {
     let shouldNotifySettled = false;
 
     try {
-      if (this.destroyed || isSuperseded() || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (this.destroyed || supersededBeforeStart() || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
         return;
       }
       slot.activeUnreadOp = activeUnread;
@@ -1269,7 +1279,7 @@ export class ChatReadReceiptController {
       const responseViewedAt = currentMembership(response.channel, userId)?.lastViewedAt ?? null;
       const ownWrittenVersion = response.readStateVersion !== undefined ? response.readStateVersion : responseViewedAt;
       const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, userId);
-      const superseded = isSuperseded();
+      const superseded = supersededByReadOrClear();
 
       if (responseNotStale) {
         this.recordServerChannelSnapshot(slot, response.channel, userId);
@@ -1312,6 +1322,7 @@ export class ChatReadReceiptController {
       if (superseded) {
         this.rebaseQueuedTargetsOnVersionOnly(slot, newestChannel, newestViewedAt);
         this.syncOptimisticEntryForSlot(channelId, slot);
+        shouldNotifySettled = !slot.manualUnreadSuppressed;
         return;
       }
 
@@ -1327,7 +1338,7 @@ export class ChatReadReceiptController {
         return;
       }
 
-      if (isSuperseded()) return;
+      if (supersededByReadOrClear()) return;
 
       // 2. Definite 4xx rejection: preserve any prior confirmed manual-unread protection.
       if (isDefiniteUnreadRejection(error)) {
@@ -1348,7 +1359,7 @@ export class ChatReadReceiptController {
         handleConfirmedServerManualUnreadOnFailure();
         return;
       }
-      if (isSuperseded()) return;
+      if (supersededByReadOrClear()) return;
 
       if (reconciledChannel) {
         const reconciledMember = currentMembership(reconciledChannel, userId);

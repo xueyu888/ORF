@@ -98,7 +98,7 @@ export function useChatFeedState({
   const feedWindowLoadIdRef = useRef(0);
   const hasNewerMessagesRef = useRef(false);
   const loadedChannelWindowIdRef = useRef<string | null>(null);
-  const standardWindowLoadChannelIdRef = useRef<string | null>(null);
+  const standardWindowLoadRef = useRef<{ channelId: string; intent: "latest" | "restore" | "unread" } | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesLoadingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
@@ -220,27 +220,59 @@ export function useChatFeedState({
   });
   scheduleVisibleReadReceiptRef.current = scheduleVisibleReadReceipt;
 
+  const canGrantLatestWindowReadEligibility = useCallback((
+    channelId: string,
+    options: { explicitUserLatest?: boolean; visibleMessagesChanged: boolean },
+  ) => {
+    if (!options.visibleMessagesChanged) return false;
+    if (
+      requestedMessageIdRef.current ||
+      pendingUnreadScrollRef.current?.channelId === channelId ||
+      pendingMessageScrollRef.current?.channelId === channelId ||
+      pendingReadingPositionScrollRef.current?.channelId === channelId
+    ) {
+      return false;
+    }
+    if (
+      !options.explicitUserLatest &&
+      loadedChannelWindowIdRef.current !== windowOwnerKey(channelId) &&
+      standardWindowLoadRef.current?.channelId === channelId &&
+      standardWindowLoadRef.current.intent === "unread"
+    ) {
+      // Failed unread-target fallback keeps latest messages as a preview without auto-clearing unread.
+      return false;
+    }
+    return true;
+  }, [windowOwnerKey]);
+
   const loadLatestWindowForOpen = useCallback(async (
     channelId: string,
     isCancelled: () => boolean,
+    options: { grantReadEligibility?: boolean } = {},
   ) => {
+    const grantReadEligibility = options.grantReadEligibility ?? true;
     const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
     if (isCancelled()) return;
     const snapshot = replaceFeedMessages(feedCacheRef.current.get(channelId), response.messages);
     feedCacheRef.current.set(channelId, snapshot);
-    loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
+    if (grantReadEligibility) {
+      loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
+    }
     setFeedChannelId(channelId);
     setMessages(snapshot.messages);
     setHasNewerMessages(snapshot.hasNewerMessages);
     setHasOlderMessages(snapshot.hasOlderMessages);
-    setFollowingLatest(true);
-    requestScrollToLatest("auto");
-  }, [requestScrollToLatest, setFollowingLatest]);
+    setFollowingLatest(grantReadEligibility);
+    if (grantReadEligibility) {
+      requestScrollToLatest("auto");
+    }
+  }, [requestScrollToLatest, setFollowingLatest, windowOwnerKey]);
 
   const applyLatestMessagesToViewport = useCallback((
     channelId: string,
     latestMessages: ChatMessage[],
     behavior: ScrollBehavior,
+    options: { explicitUserLatest?: boolean } = {},
   ) => {
     if (activeChannelIdRef.current !== channelId) return;
     const viewport = readViewportSnapshot();
@@ -254,15 +286,12 @@ export function useChatFeedState({
           visibleMessagesChanged: true,
         }
       : reconcileFeedLatestWindow(currentSnapshot, latestMessages);
-    // When an initial latest-window open failed and realtime/recovery later delivers a valid
-    // server window (with no unread/message/restore positioning pending), restore read eligibility.
-    const canEstablishRecoveredWindow =
-      !messagesLoadingRef.current &&
-      !requestedMessageIdRef.current &&
-      pendingUnreadScrollRef.current?.channelId !== channelId &&
-      pendingMessageScrollRef.current?.channelId !== channelId &&
-      pendingReadingPositionScrollRef.current?.channelId !== channelId;
-    if (canEstablishRecoveredWindow) {
+    if (
+      canGrantLatestWindowReadEligibility(channelId, {
+        explicitUserLatest: options.explicitUserLatest,
+        visibleMessagesChanged: reconciliation.visibleMessagesChanged,
+      })
+    ) {
       loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
     }
     feedCacheRef.current.set(channelId, reconciliation.snapshot);
@@ -280,11 +309,24 @@ export function useChatFeedState({
       settled: () => isChatFeedScrollAnchorRestored(messageScrollRef.current, scrollAnchor),
       viewport,
     });
-  }, [applySnapshotToActiveFeed, readViewportSnapshot, requestScrollToLatest, restoreActiveFeedAnchorUntilStable, windowOwnerKey]);
+  }, [
+    applySnapshotToActiveFeed,
+    canGrantLatestWindowReadEligibility,
+    readViewportSnapshot,
+    requestScrollToLatest,
+    restoreActiveFeedAnchorUntilStable,
+    windowOwnerKey,
+  ]);
 
-  const loadLatestMessages = useCallback(async (behavior: ScrollBehavior = "smooth") => {
+  const loadLatestMessages = useCallback(async (
+    behavior: ScrollBehavior = "smooth",
+    options: { explicitUserLatest?: boolean } = {},
+  ) => {
     const channelId = activeChannelIdRef.current;
     if (!channelId) return;
+    if (options.explicitUserLatest && standardWindowLoadRef.current?.channelId === channelId) {
+      standardWindowLoadRef.current = null;
+    }
     setFollowingLatest(true);
     const reconciledSnapshot = promoteReconciledLatestWindow(feedCacheRef.current.get(channelId));
     if (reconciledSnapshot) {
@@ -292,11 +334,10 @@ export function useChatFeedState({
       if (previousSnapshot?.latestWindowMessages.length) {
         feedCacheRef.current.set(channelId, reconciledSnapshot);
         if (
-          !messagesLoadingRef.current &&
-          !requestedMessageIdRef.current &&
-          pendingUnreadScrollRef.current?.channelId !== channelId &&
-          pendingMessageScrollRef.current?.channelId !== channelId &&
-          pendingReadingPositionScrollRef.current?.channelId !== channelId
+          canGrantLatestWindowReadEligibility(channelId, {
+            explicitUserLatest: options.explicitUserLatest,
+            visibleMessagesChanged: true,
+          })
         ) {
           loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
         }
@@ -310,16 +351,7 @@ export function useChatFeedState({
     setMessagesLoading(!feedCacheRef.current.has(channelId));
     try {
       const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
-      if (
-        activeChannelIdRef.current === channelId &&
-        !requestedMessageIdRef.current &&
-        pendingUnreadScrollRef.current?.channelId !== channelId &&
-        pendingMessageScrollRef.current?.channelId !== channelId &&
-        pendingReadingPositionScrollRef.current?.channelId !== channelId
-      ) {
-        loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
-      }
-      applyLatestMessagesToViewport(channelId, response.messages, behavior);
+      applyLatestMessagesToViewport(channelId, response.messages, behavior, options);
     } catch (error) {
       if (activeChannelIdRef.current === channelId) {
         notify(error instanceof Error ? error.message : "加载最新消息失败");
@@ -327,7 +359,15 @@ export function useChatFeedState({
     } finally {
       if (activeChannelIdRef.current === channelId) setMessagesLoading(false);
     }
-  }, [applyLatestMessagesToViewport, applySnapshotToActiveFeed, notify, requestScrollToLatest, setFollowingLatest, windowOwnerKey]);
+  }, [
+    applyLatestMessagesToViewport,
+    applySnapshotToActiveFeed,
+    canGrantLatestWindowReadEligibility,
+    notify,
+    requestScrollToLatest,
+    setFollowingLatest,
+    windowOwnerKey,
+  ]);
 
   const reconcileLatestMessagesPreservingPosition = useCallback(async () => {
     const channelId = activeChannelIdRef.current;
@@ -364,7 +404,9 @@ export function useChatFeedState({
       : null;
     pendingReadingPositionScrollRef.current = null;
     pendingUnreadScrollRef.current = openIntent.kind === "unread" ? { channelId, source: "channel-open" } : null;
-    standardWindowLoadChannelIdRef.current = openIntent.kind === "message" ? null : channelId;
+    standardWindowLoadRef.current = openIntent.kind === "message"
+      ? null
+      : { channelId, intent: openIntent.kind };
     setFollowingLatest(openIntent.kind === "latest" && !shouldPreserveCachedWindow);
     olderLoadInFlightRef.current = false;
     rememberChatLastChannel({
@@ -386,9 +428,9 @@ export function useChatFeedState({
     }
 
     const isCancelled = () => feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId;
-    const loadLatestFallback = async () => {
+    const loadLatestFallback = async (fallbackOptions: { grantReadEligibility?: boolean } = {}) => {
       try {
-        await loadLatestWindowForOpen(channelId, isCancelled);
+        await loadLatestWindowForOpen(channelId, isCancelled, fallbackOptions);
       } catch (latestError) {
         if (!isCancelled()) notify(latestError instanceof Error ? latestError.message : "加载消息失败");
       }
@@ -447,7 +489,8 @@ export function useChatFeedState({
         .catch(async (error) => {
           if (isCancelled()) return;
           pendingUnreadScrollRef.current = null;
-          if (!(error instanceof ApiError && [404, 410].includes(error.status))) {
+          const unreadTargetMissing = error instanceof ApiError && [404, 410].includes(error.status);
+          if (!unreadTargetMissing) {
             notify(error instanceof Error ? error.message : "加载未读消息失败");
           }
           const fallbackPosition = readRestorableFeedPosition(channelId);
@@ -455,7 +498,7 @@ export function useChatFeedState({
             await restoreReadingPosition(fallbackPosition);
             return;
           }
-          await loadLatestFallback();
+          await loadLatestFallback({ grantReadEligibility: unreadTargetMissing });
         })
         .finally(() => {
           if (!isCancelled()) setMessagesLoading(false);
@@ -511,7 +554,7 @@ export function useChatFeedState({
   useEffect(() => {
     if (!activeChannel) {
       loadedChannelWindowIdRef.current = null;
-      standardWindowLoadChannelIdRef.current = null;
+      standardWindowLoadRef.current = null;
       pendingMessageScrollRef.current = null;
       pendingReadingPositionScrollRef.current = null;
       pendingUnreadScrollRef.current = null;
@@ -520,7 +563,7 @@ export function useChatFeedState({
     }
     const channelId = activeChannel.id;
     loadedChannelWindowIdRef.current = null;
-    standardWindowLoadChannelIdRef.current = null;
+    standardWindowLoadRef.current = null;
     const loadId = startStandardChannelOpenRef.current(activeChannel, {
       initialRequestedMessageId: requestedMessageIdRef.current,
       resetReadObserver: true,
@@ -534,8 +577,8 @@ export function useChatFeedState({
       if (loadedChannelWindowIdRef.current === windowOwnerKey(channelId)) {
         loadedChannelWindowIdRef.current = null;
       }
-      if (standardWindowLoadChannelIdRef.current === channelId) {
-        standardWindowLoadChannelIdRef.current = null;
+      if (standardWindowLoadRef.current?.channelId === channelId) {
+        standardWindowLoadRef.current = null;
       }
       flushPendingReadReceipt(channelId);
     };
@@ -553,7 +596,7 @@ export function useChatFeedState({
       if (
         activeChannelId &&
         loadedChannelWindowIdRef.current !== windowOwnerKey(activeChannelId) &&
-        standardWindowLoadChannelIdRef.current !== activeChannelId
+        standardWindowLoadRef.current?.channelId !== activeChannelId
       ) {
         const channelToRecover = activeChannelRef.current?.id === activeChannelId ? activeChannelRef.current : null;
         if (channelToRecover) {
@@ -564,7 +607,7 @@ export function useChatFeedState({
       } else if (
         activeChannelId &&
         messagesLoadingRef.current &&
-        standardWindowLoadChannelIdRef.current !== activeChannelId &&
+        standardWindowLoadRef.current?.channelId !== activeChannelId &&
         !pendingUnreadScrollRef.current &&
         !pendingReadingPositionScrollRef.current
       ) {
@@ -584,7 +627,7 @@ export function useChatFeedState({
     // Preempt any in-flight channel-open unread/restore window load so message deep links
     // always uphold highest priority without competing with pendingUnreadScrollRef.
     const loadId = ++feedWindowLoadIdRef.current;
-    standardWindowLoadChannelIdRef.current = null;
+    standardWindowLoadRef.current = null;
     pendingUnreadScrollRef.current = null;
     pendingReadingPositionScrollRef.current = null;
     pendingMessageScrollRef.current = {
@@ -766,7 +809,7 @@ export function useChatFeedState({
     let mainWindowLoadId: number | null = null;
     if (target.surface === "main") {
       mainWindowLoadId = ++feedWindowLoadIdRef.current;
-      standardWindowLoadChannelIdRef.current = null;
+      standardWindowLoadRef.current = null;
       pendingMessageScrollRef.current = null;
       pendingReadingPositionScrollRef.current = null;
       setMessagesLoading(true);
@@ -836,12 +879,14 @@ export function useChatFeedState({
   ]);
 
   const loadLatestOrScroll = useCallback(() => {
-    if (hasNewerMessages) {
-      void loadLatestMessages("smooth");
+    const channelId = activeChannelIdRef.current;
+    const windowNotReady = Boolean(channelId && loadedChannelWindowIdRef.current !== windowOwnerKey(channelId));
+    if (hasNewerMessages || windowNotReady) {
+      void loadLatestMessages("smooth", { explicitUserLatest: true });
     } else {
       requestScrollToLatest("smooth");
     }
-  }, [hasNewerMessages, loadLatestMessages, requestScrollToLatest]);
+  }, [hasNewerMessages, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
 
   const activeFeedSnapshot = activeChannelId ? feedCacheRef.current.get(activeChannelId) : undefined;
   const displayedMessages = !activeChannelId
