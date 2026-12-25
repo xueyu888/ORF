@@ -483,12 +483,37 @@ function moduleGuardErrorDetails(error: unknown): string[] {
   return [error instanceof Error ? error.message : String(error)];
 }
 
-export async function assertRuntimeDatabaseSchema() {
-  if (!registeredModuleSchemaGuards.has("feedback")) {
+export type RuntimeSchemaGuardClient = {
+  query<T extends QueryResultRow = QueryResultRow>(queryText: string): Promise<QueryResult<T>>;
+  release(): void;
+};
+
+export type RuntimeSchemaGuardPool = {
+  connect(): Promise<RuntimeSchemaGuardClient>;
+};
+
+export type AssertRuntimeDatabaseSchemaOptions = {
+  readonly db?: RuntimeSchemaGuardDatabase;
+  readonly guards?: readonly ModuleSchemaGuard<RuntimeSchemaGuardDatabase>[];
+  readonly pool?: RuntimeSchemaGuardPool;
+};
+
+export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabaseSchemaOptions) {
+  if (!options?.guards && !registeredModuleSchemaGuards.has("feedback")) {
     await import("../feedback/feedbackServerHost");
   }
 
-  const { db: runtimeDb, pool: runtimePool } = await import("./client");
+  let runtimeDb = options?.db;
+  let runtimePool = options?.pool;
+  if (!runtimeDb || !runtimePool) {
+    const clientModule = await import("./client");
+    runtimeDb ??= clientModule.db;
+    runtimePool ??= clientModule.pool;
+  }
+
+  const guards = options?.guards ?? getRegisteredModuleSchemaGuards();
+  const errors: string[] = [];
+
   const schemaClient = await runtimePool.connect();
   try {
     const periodColumns = await schemaClient.query<{ column_name: string }>(
@@ -556,7 +581,7 @@ export async function assertRuntimeDatabaseSchema() {
     };
     const enumsByName = groupRuntimeEnumRows(enumsResult.rows);
 
-    const errors = [
+    errors.push(
       ...validateObjectiveOwnedTaskSchema({ columns: columnsFor("tasks"), constraints: constraintsFor(["tasks"], "f") }),
       ...validateObjectiveProjectDisplaySchema({ columns: columnsFor("objectives"), constraints: [], projectTableColumns: columnsFor("projects") }),
       ...validateTeamFeedbackEvidenceSchema({ columns: columnsFor("evidence"), constraints: [] }),
@@ -580,20 +605,20 @@ export async function assertRuntimeDatabaseSchema() {
         columns: columnsFor("chat_polls", "chat_poll_options", "chat_poll_votes"),
         constraints: constraintsFor(["chat_polls", "chat_poll_options", "chat_poll_votes"]),
       }),
-    ];
-
-    for (const guard of getRegisteredModuleSchemaGuards()) {
-      try {
-        await guard.ensureReady(runtimeDb);
-      } catch (error) {
-        errors.push(...moduleGuardErrorDetails(error));
-      }
-    }
-
-    if (errors.length > 0) {
-      throw new DatabaseSchemaMismatchError(errors);
-    }
+    );
   } finally {
     schemaClient.release();
+  }
+
+  for (const guard of guards) {
+    try {
+      await guard.ensureReady(runtimeDb);
+    } catch (error) {
+      errors.push(...moduleGuardErrorDetails(error));
+    }
+  }
+
+  if (errors.length > 0) {
+    throw new DatabaseSchemaMismatchError(errors);
   }
 }
