@@ -53,6 +53,7 @@ export type BountyPeekDrawerProps = {
   onNavigate: (path: string) => void;
   processing: boolean;
   settlementEvents?: readonly Pick<ObjectiveSettlementEvent, "kind">[];
+  settlementFactsReady?: boolean;
   showDeclinedApplicationState: boolean;
 };
 
@@ -68,6 +69,7 @@ export function BountyPeekDrawer({
   onNavigate,
   processing,
   settlementEvents = [],
+  settlementFactsReady = true,
   showDeclinedApplicationState,
 }: BountyPeekDrawerProps) {
   if (!item) {
@@ -96,6 +98,7 @@ export function BountyPeekDrawer({
     item,
     latestTrialReview,
     settlementEvents,
+    settlementFactsReady,
     today: localDateString(now),
   });
   const canNavigateToObjective =

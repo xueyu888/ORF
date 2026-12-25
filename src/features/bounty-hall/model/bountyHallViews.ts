@@ -303,6 +303,7 @@ export function resolveBountyPeekPrimaryAction(input: {
   item: BountyItem;
   latestTrialReview?: ObjectiveTrialReview | null;
   settlementEvents?: readonly Pick<ObjectiveSettlementEvent, "kind">[];
+  settlementFactsReady?: boolean;
   today?: string;
 }): BountyPeekPrimaryAction | null {
   const {
@@ -313,6 +314,7 @@ export function resolveBountyPeekPrimaryAction(input: {
     item,
     latestTrialReview = null,
     settlementEvents = [],
+    settlementFactsReady = true,
     today = localDateString(new Date()),
   } = input;
   const challengePath = challengePathForTarget({
@@ -334,6 +336,7 @@ export function resolveBountyPeekPrimaryAction(input: {
 
   if (item.isCurrentChallenger || currentApplicationStatus === "approved") {
     if (
+      settlementFactsReady &&
       currentUser?.role === "member" &&
       challengerCount > 1 &&
       canSubmitObjectiveContributionReviewByFlow(item.objective) &&
@@ -365,7 +368,7 @@ export function resolveBountyPeekPrimaryAction(input: {
     };
   }
 
-  if (currentUser?.role === "admin") {
+  if (currentUser?.role === "admin" && settlementFactsReady) {
     if (canReviewObjectiveLootByFlow(item.objective) && hasLatestLoot) {
       return {
         kind: "navigateLoot",

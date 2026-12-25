@@ -173,18 +173,17 @@ export function BountyHallPage() {
   );
   const peekSettlementEvents = useMemo(
     () =>
-      peekItem
+      peekItem && dataReady
         ? state.objectiveSettlementEvents.filter(
             (event) => event.objectiveId === peekItem.objective.id,
           )
         : [],
-    [peekItem, state.objectiveSettlementEvents],
+    [dataReady, peekItem, state.objectiveSettlementEvents],
   );
   const peekHasLatestLoot = useMemo(
     () =>
-      peekItem
-        ? !dataReady ||
-          state.objectiveLoot.some(
+      peekItem && dataReady
+        ? state.objectiveLoot.some(
             (loot) => loot.objectiveId === peekItem.objective.id,
           )
         : false,
@@ -192,13 +191,13 @@ export function BountyHallPage() {
   );
   const peekLatestTrialReview = useMemo(
     () =>
-      peekItem
+      peekItem && dataReady
         ? latestObjectiveTrialReview(
             peekItem.objective.id,
             state.objectiveTrialReviews,
           )
         : null,
-    [peekItem, state.objectiveTrialReviews],
+    [dataReady, peekItem, state.objectiveTrialReviews],
   );
 
   useEffect(() => {
@@ -444,6 +443,7 @@ export function BountyHallPage() {
         onNavigate={(path) => navigate(path)}
         processing={Boolean(peekItem && processingBountyId === peekItem.objective.id)}
         settlementEvents={peekSettlementEvents}
+        settlementFactsReady={dataReady}
         showDeclinedApplicationState={activeView === "related"}
       />
 
