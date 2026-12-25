@@ -51,20 +51,27 @@ if (options.publishStaged) {
   process.exit(0);
 }
 
-const pendingCommits = git(["log", "--reverse", "--oneline", `origin/${branch}..HEAD`], { capture: true }).trim();
-if (pendingCommits) {
-  logSection(`准备推送 ${branch} 的本地提交`);
-  console.log(pendingCommits);
+const githubRemote = options.remote ?? resolveGitHubRemote(repository);
+const pushRemotes = resolvePushRemotes(githubRemote);
+
+for (const remote of pushRemotes) {
+  const pendingCommits = readPendingCommits(remote, branch);
+  if (pendingCommits) {
+    logSection(`准备推送 ${branch} 到 ${remote} 的本地提交`);
+    console.log(pendingCommits);
+  }
 }
 
 assertProductionReleaseArtifactPrepared();
 ensureLocalTagAtHead(releaseTag, releaseNotes);
 
-logSection(`推送分支 ${branch}`);
-git(["push", "--no-verify", "origin", branch]);
+for (const remote of pushRemotes) {
+  logSection(`推送分支 ${branch} 到 ${remote}`);
+  git(["push", "--no-verify", remote, branch]);
 
-logSection(`推送发布 tag ${releaseTag}`);
-git(["push", "--no-verify", "origin", releaseTag]);
+  logSection(`推送发布 tag ${releaseTag} 到 ${remote}`);
+  git(["push", "--no-verify", remote, releaseTag]);
+}
 
 if (!options.watch) {
   console.log(`已触发 Release 工作流。稍后可用 gh run list --repo ${repository} --workflow release-clients.yml 查看。`);
@@ -108,6 +115,7 @@ function parseArgs(args) {
     productionBackendHealthUrl: null,
     productionRuntimeRoot: null,
     productionUrl: null,
+    remote: null,
     repository: null,
     tag: null,
     watch: false,
@@ -132,6 +140,7 @@ function parseArgs(args) {
     else if (arg === "--production-runtime-root") parsed.productionRuntimeRoot = readValue(args, ++index, arg);
     else if (arg === "--production-url") parsed.productionUrl = readValue(args, ++index, arg);
     else if (arg === "--branch") parsed.branch = readValue(args, ++index, arg);
+    else if (arg === "--remote") parsed.remote = readValue(args, ++index, arg);
     else if (arg === "--repo") parsed.repository = readValue(args, ++index, arg);
     else if (arg === "--tag") parsed.tag = readValue(args, ++index, arg);
     else fail(`未知参数: ${arg}`);
@@ -435,6 +444,41 @@ function readJsonWithRetry(factory, options = {}) {
     }
   }
   throw lastError;
+}
+
+function resolveGitHubRemote(targetRepository) {
+  const output = git(["remote", "-v"], { capture: true });
+  const normalizedTarget = targetRepository.toLowerCase();
+  const matched = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^(\S+)\s+(\S+)\s+\(push\)$/.exec(line.trim());
+    if (!match) continue;
+    const [, remoteName, remoteUrl] = match;
+    const repoMatch = /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?$/i.exec(remoteUrl);
+    if (repoMatch && repoMatch[1].toLowerCase() === normalizedTarget) {
+      matched.push(remoteName);
+    }
+  }
+  if (matched.includes("github")) return "github";
+  if (matched.length > 0) return matched[0];
+  return "origin";
+}
+
+function resolvePushRemotes(githubRemoteName) {
+  const output = git(["remote"], { capture: true });
+  const existingRemotes = new Set(output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+  const remotes = [];
+  if (existingRemotes.has("origin") && githubRemoteName !== "origin") {
+    remotes.push("origin");
+  }
+  remotes.push(githubRemoteName);
+  return remotes;
+}
+
+function readPendingCommits(remote, targetBranch) {
+  const refCheck = spawnSync("git", ["rev-parse", "-q", "--verify", `refs/remotes/${remote}/${targetBranch}`], { encoding: "utf8" });
+  if (refCheck.status !== 0) return "";
+  return git(["log", "--reverse", "--oneline", `${remote}/${targetBranch}..HEAD`], { capture: true }).trim();
 }
 
 function git(args, options = {}) {
