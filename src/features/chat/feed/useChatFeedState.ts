@@ -41,7 +41,6 @@ import {
   replaceFeedMessages,
   selectFresherLatestMessages,
   shouldPreserveFeedWindow,
-  type ChatFeedSnapshot,
   type ChatUnreadJumpTarget,
 } from "./chatModels";
 import { shouldRecordChatFeedReadingPosition } from "./chatScrollController";
@@ -113,9 +112,12 @@ export function useChatFeedState({
   const currentUserIdRef = useRef<string | undefined>(undefined);
   const contextRequestKeyRef = useRef<string | null>(null);
   const feedCacheRef = useRef(chatFeedSessionSnapshots());
+  const feedSyncSeqRef = useRef(0);
   const feedWindowLoadIdRef = useRef(0);
   const hasNewerMessagesRef = useRef(false);
+  const latestPageCommittedSeqRef = useRef(new Map<string, number>());
   const loadedChannelWindowIdRef = useRef<string | null>(null);
+  const messageMutationSeqRef = useRef(new Map<string, Map<string, number>>());
   const standardWindowLoadRef = useRef<{ channelId: string; intent: "latest" | "restore" | "unread" } | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesLoadingRef = useRef(false);
@@ -160,6 +162,48 @@ export function useChatFeedState({
     [],
   );
 
+  useEffect(() => {
+    latestPageCommittedSeqRef.current.clear();
+    messageMutationSeqRef.current.clear();
+  }, [currentUserId]);
+
+  const recordMessageMutation = useCallback((channelId: string, messageId: string) => {
+    const nextSeq = ++feedSyncSeqRef.current;
+    let perChannel = messageMutationSeqRef.current.get(channelId);
+    if (!perChannel) {
+      perChannel = new Map<string, number>();
+      messageMutationSeqRef.current.set(channelId, perChannel);
+    }
+    perChannel.set(messageId, nextSeq);
+  }, []);
+
+  const buildLatestSyncSelectionOptions = useCallback((channelId: string, requestSeq?: number) => {
+    if (requestSeq === undefined) return {};
+    const committedSeq = latestPageCommittedSeqRef.current.get(channelId) ?? 0;
+    const mutationMap = messageMutationSeqRef.current.get(channelId);
+    let protectedMessageIds: Set<string> | undefined;
+    if (mutationMap) {
+      for (const [messageId, seq] of mutationMap) {
+        if (seq > requestSeq) {
+          if (!protectedMessageIds) protectedMessageIds = new Set<string>();
+          protectedMessageIds.add(messageId);
+        }
+      }
+    }
+    return {
+      isStaleRequest: requestSeq < committedSeq,
+      protectedMessageIds,
+    };
+  }, []);
+
+  const commitLatestPageSyncSeq = useCallback((channelId: string, requestSeq?: number) => {
+    if (requestSeq === undefined) return;
+    const previous = latestPageCommittedSeqRef.current.get(channelId) ?? 0;
+    if (requestSeq > previous) {
+      latestPageCommittedSeqRef.current.set(channelId, requestSeq);
+    }
+  }, []);
+
   const {
     applyContextWindowToFeed,
     applyMessageToFeed,
@@ -174,6 +218,7 @@ export function useChatFeedState({
     activeChannelIdRef,
     feedCacheRef,
     messagesRef,
+    onMessageMutated: recordMessageMutation,
     prefetchRequestsRef,
     setFeedChannelId,
     setHasNewerMessages,
@@ -327,14 +372,17 @@ export function useChatFeedState({
   ) => {
     const grantReadEligibility = options.grantReadEligibility ?? true;
     const authSession = getActiveAuthSessionSnapshot();
-    const requestStartSnapshot = feedCacheRef.current.get(channelId);
+    const requestSeq = ++feedSyncSeqRef.current;
     const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
     acknowledgeChannelServerMessages(channelId, authSession, response.messages);
     if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
     const currentSnapshot = feedCacheRef.current.get(channelId);
-    const selection = selectFresherLatestMessages(currentSnapshot, response.messages, {
-      requestStartSnapshot,
-    });
+    const selection = selectFresherLatestMessages(
+      currentSnapshot,
+      response.messages,
+      buildLatestSyncSelectionOptions(channelId, requestSeq),
+    );
+    commitLatestPageSyncSeq(channelId, requestSeq);
     const snapshot = replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
       latestPageSyncedMessageAt: selection.syncedPageThroughAt,
       versionIndex: selection.versionIndex,
@@ -352,13 +400,20 @@ export function useChatFeedState({
     if (grantReadEligibility) {
       requestScrollToLatest("auto");
     }
-  }, [acknowledgeChannelServerMessages, grantWindowReadEligibility, requestScrollToLatest, setFollowingLatest]);
+  }, [
+    acknowledgeChannelServerMessages,
+    buildLatestSyncSelectionOptions,
+    commitLatestPageSyncSeq,
+    grantWindowReadEligibility,
+    requestScrollToLatest,
+    setFollowingLatest,
+  ]);
 
   const applyLatestMessagesToViewport = useCallback((
     channelId: string,
     latestMessages: ChatMessage[],
     behavior: ScrollBehavior,
-    options: { mode?: LatestViewportMode; requestStartSnapshot?: ChatFeedSnapshot } = {},
+    options: { mode?: LatestViewportMode; requestSeq?: number } = {},
   ) => {
     if (activeChannelIdRef.current !== channelId) return;
     const mode = options.mode ?? "background";
@@ -373,9 +428,12 @@ export function useChatFeedState({
       ? readChatFeedScrollAnchor(messageScrollRef.current)
       : null;
     const currentSnapshot = feedCacheRef.current.get(channelId);
-    const selection = selectFresherLatestMessages(currentSnapshot, latestMessages, {
-      requestStartSnapshot: options.requestStartSnapshot,
-    });
+    const selection = selectFresherLatestMessages(
+      currentSnapshot,
+      latestMessages,
+      buildLatestSyncSelectionOptions(channelId, options.requestSeq),
+    );
+    commitLatestPageSyncSeq(channelId, options.requestSeq);
     const reconciliation = commitLatest
       ? {
           mergedIntoVisibleWindow: true,
@@ -414,7 +472,9 @@ export function useChatFeedState({
     });
   }, [
     applySnapshotToActiveFeed,
+    buildLatestSyncSelectionOptions,
     canGrantLatestWindowReadEligibility,
+    commitLatestPageSyncSeq,
     grantWindowReadEligibility,
     hasPendingMainPositioning,
     readViewportSnapshot,
@@ -494,7 +554,7 @@ export function useChatFeedState({
       setMessagesLoading(true);
     }
     const authSession = getActiveAuthSessionSnapshot();
-    const requestStartSnapshot = feedCacheRef.current.get(channelId);
+    const requestSeq = ++feedSyncSeqRef.current;
     try {
       const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
       acknowledgeChannelServerMessages(channelId, authSession, response.messages);
@@ -505,7 +565,7 @@ export function useChatFeedState({
       }
       applyLatestMessagesToViewport(channelId, response.messages, behavior, {
         mode: effectiveMode,
-        requestStartSnapshot,
+        requestSeq,
       });
     } catch (error) {
       if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
@@ -540,11 +600,11 @@ export function useChatFeedState({
     if (!channelId) return;
     const loadId = feedWindowLoadIdRef.current;
     const authSession = getActiveAuthSessionSnapshot();
-    const requestStartSnapshot = feedCacheRef.current.get(channelId);
+    const requestSeq = ++feedSyncSeqRef.current;
     const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
     acknowledgeChannelServerMessages(channelId, authSession, response.messages);
     if (!isAuthSessionSnapshotCurrent(authSession) || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId) return;
-    applyLatestMessagesToViewport(channelId, response.messages, "auto", { requestStartSnapshot });
+    applyLatestMessagesToViewport(channelId, response.messages, "auto", { requestSeq });
   }, [acknowledgeChannelServerMessages, applyLatestMessagesToViewport]);
 
   const clearCachedPromotableLatestTail = useCallback((channelId: string) => {

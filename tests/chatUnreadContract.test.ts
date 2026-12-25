@@ -4166,7 +4166,8 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(afterDisjointTail.snapshot.messages[afterDisjointTail.snapshot.messages.length - 1]?.id, "m340");
   assert.equal(afterDisjointTail.snapshot.hasNewerMessages, true);
 
-  // R19-P1-01: out-of-order commit S (T181 < T182) stays visible when late GET [m102..m180, m182] arrives;
+  // R19-P1-01 & R20-P1-01: out-of-order commit S (T181 < T182) stays visible when late GET [m102..m180, m182] arrives
+  // on both latest windows AND at-tail context/unread windows (without letting context prove full-tail continuity);
   // empty channel first GET [] -> single S2 -> delayed GET [S1] preserves both S1 and S2.
   const confirmedS = { ...mkMsg(181), id: "s-early", body: "S" };
   const snapshotWithEarlyS = applyFeedMessage(tail101To180, confirmedS)!;
@@ -4175,39 +4176,82 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(mergedWithEarlyS.some((m) => m.id === "s-early"), true);
   assert.equal(mergedWithEarlyS.some((m) => m.id === "m182"), true);
 
+  const contextAtTail = replaceFeedMessages(undefined, Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)), 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: true,
+    windowKind: "context",
+  });
+  const contextAtTailWithS = applyFeedMessage(contextAtTail, confirmedS)!;
+  const contextMergedWithEarlyS = selectFresherLatestMessages(contextAtTailWithS, latePageWithoutS).messages;
+  assert.equal(contextMergedWithEarlyS.some((m) => m.id === "s-early"), true);
+  assert.equal(contextMergedWithEarlyS.some((m) => m.id === "m182"), true);
+  const contextMergedWithout182 = selectFresherLatestMessages(
+    contextAtTailWithS,
+    Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)),
+  ).messages;
+  assert.equal(contextMergedWithout182.some((m) => m.id === "s-early"), true);
+
   const emptySynced = replaceFeedMessages(undefined, [], 80);
   assert.equal(emptySynced.latestPageSyncedMessageAt, "");
+  assert.equal(emptySynced.visiblePageSyncedThroughAt, "");
   const emptyWithS2 = applyFeedMessage(emptySynced, mkMsg(2))!;
   const emptyAfterDelayedS1 = selectFresherLatestMessages(emptyWithS2, [mkMsg(1)]).messages;
   assert.deepEqual(emptyAfterDelayedS1.map((m) => m.id), ["m1", "m2"]);
 
-  // R19-P1-03: browsingHistory non-empty latest window (m101..m180) + disjoint m221..m300 MUST NOT splice gap
+  // R19-P1-03 & R20-P1-02: browsingHistory non-empty latest/context windows + disjoint m221..m300 MUST NOT splice gap
+  // across 1st OR 2nd reconcile even with a single appended m281; updateOnly panel mutations never insert m281 into messages.
   const disjointOnLatest = reconcileFeedLatestWindow(tail101To180, Array.from({ length: 80 }, (_, i) => mkMsg(221 + i)), 80);
   assert.equal(disjointOnLatest.mergedIntoVisibleWindow, false);
   assert.equal(disjointOnLatest.snapshot.hasNewerMessages, true);
   assert.equal(disjointOnLatest.snapshot.messages[disjointOnLatest.snapshot.messages.length - 1]?.id, "m180");
   assert.equal(disjointOnLatest.snapshot.latestWindowMessages[79]?.id, "m300");
 
-  // Single appended m281 on m101..m180 cannot fabricate overlap with disjoint m202..m281
-  const tailWithSingle281 = applyFeedMessage(tail101To180, mkMsg(281))!;
-  const disjointWithSingle281 = reconcileFeedLatestWindow(tailWithSingle281, Array.from({ length: 80 }, (_, i) => mkMsg(202 + i)), 80);
-  assert.equal(disjointWithSingle281.mergedIntoVisibleWindow, false);
-  assert.equal(disjointWithSingle281.snapshot.hasNewerMessages, true);
+  const updateOnlyOutOfWindow = applyFeedMessage(tail101To180, { ...mkMsg(281), savedByCurrentUser: true }, { updateOnly: true })!;
+  assert.equal(updateOnlyOutOfWindow, tail101To180);
 
-  // R19-P2-02: same-tail delayed GET preserves in-flight savedByCurrentUser change while fresh GET syncs remote unsave
-  const snapshotBeforeSave = tail101To180;
+  const tailWithSingle281 = applyFeedMessage(tail101To180, mkMsg(281))!;
+  const disjointTail300 = Array.from({ length: 80 }, (_, i) => mkMsg(221 + i));
+  const disjointWithSingle281First = reconcileFeedLatestWindow(tailWithSingle281, disjointTail300, 80);
+  assert.equal(disjointWithSingle281First.mergedIntoVisibleWindow, false);
+  assert.equal(disjointWithSingle281First.snapshot.hasNewerMessages, true);
+  assert.equal(disjointWithSingle281First.snapshot.visiblePageSyncedThroughAt, tail101To180.visiblePageSyncedThroughAt);
+  const disjointWithSingle281Second = reconcileFeedLatestWindow(disjointWithSingle281First.snapshot, disjointTail300, 80);
+  assert.equal(disjointWithSingle281Second.mergedIntoVisibleWindow, false);
+  assert.equal(disjointWithSingle281Second.snapshot.hasNewerMessages, true);
+  assert.equal(disjointWithSingle281Second.snapshot.messages.some((m) => m.id === "m221"), false);
+
+  const contextWithSingle281 = applyFeedMessage(contextAtTail, mkMsg(281))!;
+  const disjointContextWith281 = reconcileFeedLatestWindow(contextWithSingle281, disjointTail300, 80);
+  assert.equal(disjointContextWith281.mergedIntoVisibleWindow, false);
+  assert.equal(disjointContextWith281.snapshot.hasNewerMessages, true);
+
+  // R19-P2-02 & R20-P2-01/02/03: request ordering + protectedMessageIds keep stale GET from reverting saved/reaction userIds,
+  // while newer same-tail GET updates saved/poll/reactions/replyCount cleanly.
   const snapshotAfterSave = applyFeedMessage(
-    snapshotBeforeSave,
-    { ...mkMsg(180), savedByCurrentUser: true },
+    tail101To180,
+    { ...mkMsg(180), savedByCurrentUser: true, reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-b"] }] },
+    { updateOnly: true },
   )!;
-  const sameTailStaleGet = selectFresherLatestMessages(snapshotAfterSave, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), {
-    requestStartSnapshot: snapshotBeforeSave,
+  const staleIncomingWithUserA = Array.from({ length: 80 }, (_, i) => (
+    101 + i === 180
+      ? { ...mkMsg(180), savedByCurrentUser: false, reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-a"] }] }
+      : mkMsg(101 + i)
+  ));
+  const sameTailStaleGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
+    isStaleRequest: true,
   }).messages;
   assert.equal(sameTailStaleGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
-  const sameTailFreshGet = selectFresherLatestMessages(snapshotAfterSave, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), {
-    requestStartSnapshot: snapshotAfterSave,
+  assert.deepEqual(sameTailStaleGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
+  const protectedMutationGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
+    protectedMessageIds: new Set(["m180"]),
+  }).messages;
+  assert.equal(protectedMutationGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+  assert.deepEqual(protectedMutationGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
+  const sameTailFreshGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
+    isStaleRequest: false,
   }).messages;
   assert.equal(sameTailFreshGet.find((m) => m.id === "m180")?.savedByCurrentUser, false);
+  assert.deepEqual(sameTailFreshGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-a"]);
 
   // R19-P2-04: newer full tail m183..m262 wins even when m181 slid past the 80-message window
   const newer262 = reconcileFeedLatestWindow(switchedToContext, Array.from({ length: 80 }, (_, i) => mkMsg(183 + i)), 80).snapshot;
@@ -4379,6 +4423,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\?\.readStateVersion \?\? null/);
   assert.match(stickinessSource, /const \[scrollElement, setScrollElement\] = useState/);
   assert.match(stickinessSource, /userInterruptedLatestScroll/);
+  assert.match(stickinessSource, /userInterruptedPositioningScroll/);
   assert.match(stickinessSource, /pendingLatestScrollRef\.current\?\.behavior === "smooth"/);
   assert.match(stickinessSource, /armSmoothLatestIdleFallback/);
   assert.match(stickinessSource, /addEventListener\("touchmove"/);

@@ -28,6 +28,8 @@ type PendingLatestScroll = {
 };
 
 type PendingProgrammaticScroll = {
+  expectedScrollTop?: number;
+  intentSeqAtStart: number;
   kind: ChatScrollCommandKind;
   token: number;
 };
@@ -73,6 +75,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   const programmaticClearFrameRef = useRef<number | null>(null);
   const programmaticClearTimerRef = useRef<number | null>(null);
   const programmaticScrollTokenRef = useRef(0);
+  const userScrollIntentSeqRef = useRef(0);
   const userScrollIntentUntilRef = useRef(0);
   const viewportModeRef = useRef<ChatFeedViewportMode>("followingLatest");
   const viewportRevisionRef = useRef(0);
@@ -142,8 +145,13 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   const markProgrammaticScroll = useCallback((kind: ChatScrollCommandKind, behavior: ScrollBehavior = "auto") => {
     const token = programmaticScrollTokenRef.current + 1;
     programmaticScrollTokenRef.current = token;
-    pendingProgrammaticScrollRef.current = { kind, token };
+    pendingProgrammaticScrollRef.current = {
+      intentSeqAtStart: userScrollIntentSeqRef.current,
+      kind,
+      token,
+    };
     scheduleProgrammaticScrollClear(token, behavior);
+    return token;
   }, [scheduleProgrammaticScrollClear]);
 
   const runProgrammaticScroll = useCallback(<Result,>(
@@ -151,12 +159,19 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     run: () => Result,
     behavior: ScrollBehavior = "auto",
   ) => {
-    markProgrammaticScroll(kind, behavior);
-    return run();
-  }, [markProgrammaticScroll]);
+    const token = markProgrammaticScroll(kind, behavior);
+    const result = run();
+    if (behavior === "auto" && scrollRef.current && pendingProgrammaticScrollRef.current?.token === token) {
+      const settledScrollTop = scrollRef.current.scrollTop;
+      pendingProgrammaticScrollRef.current.expectedScrollTop = settledScrollTop;
+      previousScrollTopRef.current = settledScrollTop;
+    }
+    return result;
+  }, [markProgrammaticScroll, scrollRef]);
 
   const markUserScrollIntent = useCallback(() => {
     if (appAttentionStateRef.current && !appAttentionStateRef.current.activelyViewed) return;
+    userScrollIntentSeqRef.current += 1;
     userScrollIntentUntilRef.current = Date.now() + chatScrollUserIntentTrustMs;
   }, []);
 
@@ -272,20 +287,35 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     const hasTrustedUserIntent =
       (appAttentionStateRef.current?.activelyViewed ?? true) &&
       hasRecentChatScrollUserIntent(Date.now(), userScrollIntentUntilRef.current);
+    const pendingProgrammatic = pendingProgrammaticScrollRef.current;
     const userInterruptedLatestScroll = Boolean(
       hasTrustedUserIntent &&
       movingAwayFromLatest &&
       !atLatest &&
       (
         pendingLatestScrollRef.current ||
-        pendingProgrammaticScrollRef.current?.kind === "latest" ||
-        pendingProgrammaticScrollRef.current?.kind === "layout-correction"
+        pendingProgrammatic?.kind === "latest" ||
+        pendingProgrammatic?.kind === "layout-correction"
       ),
     );
-    if (userInterruptedLatestScroll) {
-      latestScrollTokenRef.current += 1;
-      pendingLatestScrollRef.current = null;
-      cancelLatestScrollTimers();
+    const userInterruptedPositioningScroll = Boolean(
+      hasTrustedUserIntent &&
+      pendingProgrammatic &&
+      (
+        pendingProgrammatic.kind === "message" ||
+        pendingProgrammatic.kind === "unread" ||
+        pendingProgrammatic.kind === "reading-position"
+      ) &&
+      userScrollIntentSeqRef.current > pendingProgrammatic.intentSeqAtStart &&
+      scrollTop !== previousScrollTop &&
+      (pendingProgrammatic.expectedScrollTop === undefined || Math.abs(scrollTop - pendingProgrammatic.expectedScrollTop) > 2),
+    );
+    if (userInterruptedLatestScroll || userInterruptedPositioningScroll) {
+      if (userInterruptedLatestScroll) {
+        latestScrollTokenRef.current += 1;
+        pendingLatestScrollRef.current = null;
+        cancelLatestScrollTimers();
+      }
       programmaticScrollTokenRef.current += 1;
       pendingProgrammaticScrollRef.current = null;
       clearProgrammaticClearFrame();

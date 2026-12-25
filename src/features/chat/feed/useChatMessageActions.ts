@@ -36,7 +36,7 @@ type UseChatMessageActionsInput = {
   activeChannel: ChatChannel | null;
   appendThreadReply: (message: ChatMessage) => void;
   applyChannel: (channel: ChatChannel, options?: { preserveNewerMessageActivity?: boolean }) => void;
-  applyMessage: (message: ChatMessage) => void;
+  applyMessage: (message: ChatMessage, options?: { updateOnly?: boolean }) => void;
   applyPendingMessageToFeed: (message: ChatMessage) => void;
   captureFeedViewportOwnership: (channelId: string) => ChatFeedViewportOwnership;
   channels: ChatChannel[];
@@ -281,13 +281,13 @@ export function useChatMessageActions({
       optionIds,
     });
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message);
+    applyMessage(response.message, { updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handlePollClose = useCallback(async (message: ChatMessage) => {
     const response = await closeChatPollRequest({ channelId: message.channelId, messageId: message.id });
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message);
+    applyMessage(response.message, { updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handleRetryPendingMessage = useCallback(
@@ -354,7 +354,7 @@ export function useChatMessageActions({
       try {
         const response = await updateChatMessageRequest({ channelId: message.channelId, messageId: message.id, body });
         if (response.channel) applyChannel(response.channel);
-        applyMessage(response.message);
+        applyMessage(response.message, { updateOnly: true });
         setEditingMessage(null);
       } catch (error) {
         notify(error instanceof Error ? error.message : "编辑消息失败");
@@ -368,7 +368,7 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const response = await deleteChatMessageRequest({ channelId: message.channelId, messageId: message.id });
       if (response.channel) applyChannel(response.channel);
-      applyMessage(response.message);
+      applyMessage(response.message, { updateOnly: true });
     },
     [applyChannel, applyMessage],
   );
@@ -418,7 +418,7 @@ export function useChatMessageActions({
     async (message: ChatMessage, emojiName: string) => {
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
       const optimisticMessage = optimisticToggleChatReaction(message, emojiName, currentUser?.id);
-      applyMessage(optimisticMessage);
+      applyMessage(optimisticMessage, { updateOnly: true });
       try {
         const response = await setChatReactionRequest({
           channelId: message.channelId,
@@ -426,9 +426,9 @@ export function useChatMessageActions({
           emojiName,
           reacting: !currentReaction?.reactedByCurrentUser,
         });
-        applyMessage(response.message);
+        applyMessage(response.message, { updateOnly: true });
       } catch (error) {
-        applyMessage(message);
+        applyMessage(message, { updateOnly: true });
         notify(error instanceof Error ? error.message : "更新表情失败");
       }
     },
@@ -443,7 +443,7 @@ export function useChatMessageActions({
           messageId: message.id,
         });
         if (response.channel) applyChannel(response.channel);
-        applyMessage(response.message);
+        applyMessage(response.message, { updateOnly: true });
         await refreshChatUnreadSummary();
       } catch (error) {
         notify(error instanceof Error ? error.message : "开启回执失败");
@@ -455,17 +455,17 @@ export function useChatMessageActions({
   const handlePinMessage = useCallback(
     async (message: ChatMessage) => {
       const pinned = !message.pinnedAt;
-      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id));
+      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { updateOnly: true });
       try {
         const response = await setChatMessagePinRequest({
           channelId: message.channelId,
           messageId: message.id,
           pinned,
         });
-        applyMessage(response.message);
+        applyMessage(response.message, { updateOnly: true });
         reconcilePinnedCollection(response.message, Boolean(message.pinnedAt));
       } catch (error) {
-        applyMessage(message);
+        applyMessage(message, { updateOnly: true });
         notify(error instanceof Error ? error.message : "更新固定消息失败");
       }
     },
@@ -475,17 +475,17 @@ export function useChatMessageActions({
   const handleSaveMessage = useCallback(
     async (message: ChatMessage) => {
       const saved = !message.savedByCurrentUser;
-      applyMessage(optimisticSetChatMessageSaved(message, saved));
+      applyMessage(optimisticSetChatMessageSaved(message, saved), { updateOnly: true });
       try {
         const response = await setChatMessageSavedRequest({
           channelId: message.channelId,
           messageId: message.id,
           saved,
         });
-        applyMessage(response.message);
+        applyMessage(response.message, { updateOnly: true });
         reconcileSavedCollection(response.message, message.savedByCurrentUser);
       } catch (error) {
-        applyMessage(message);
+        applyMessage(message, { updateOnly: true });
         notify(error instanceof Error ? error.message : "更新保存消息失败");
       }
     },

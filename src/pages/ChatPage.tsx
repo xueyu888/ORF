@@ -465,8 +465,8 @@ export function ChatPage() {
     threadSummaries,
   });
 
-  const applyMessage = useCallback((message: ChatMessage) => {
-    applyMessageToFeed(message);
+  const applyMessage = useCallback((message: ChatMessage, options?: { updateOnly?: boolean }) => {
+    applyMessageToFeed(message, options);
     applyThreadMessage(message);
     applyPanelMessage(message, thread?.rootMessage.id);
   }, [applyMessageToFeed, applyPanelMessage, applyThreadMessage, thread?.rootMessage.id]);

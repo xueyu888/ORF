@@ -41,6 +41,7 @@ type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   messagesRef: MutableRefObject<ChatMessage[]>;
+  onMessageMutated?: (channelId: string, messageId: string) => void;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
@@ -65,6 +66,7 @@ export function useChatFeedMessageMutations({
   activeChannelIdRef,
   feedCacheRef,
   messagesRef,
+  onMessageMutated,
   prefetchRequestsRef,
   setFeedChannelId,
   setHasNewerMessages,
@@ -124,11 +126,19 @@ export function useChatFeedMessageMutations({
     return { isActive, snapshot };
   }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
-  const applyMessageToFeed = useCallback((message: ChatMessage) => {
-    commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message), {
+  const applyMessageToFeed = useCallback((message: ChatMessage, options: { updateOnly?: boolean } = {}) => {
+    const existing = feedCacheRef.current.get(message.channelId);
+    const existsInFeed = Boolean(
+      existing?.messages.some((item) => item.id === message.id && !chatMessagePendingSend(item)) ||
+      existing?.latestWindowMessages.some((item) => item.id === message.id && !chatMessagePendingSend(item)),
+    );
+    if (!message.rootMessageId && !chatMessagePendingSend(message) && (options.updateOnly || existsInFeed)) {
+      onMessageMutated?.(message.channelId, message.id);
+    }
+    commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,
     });
-  }, [commitFeedSnapshotUpdate]);
+  }, [commitFeedSnapshotUpdate, feedCacheRef, onMessageMutated]);
 
   const applyPendingMessageToFeed = useCallback((message: ChatMessage) => {
     commitFeedSnapshotUpdate(
