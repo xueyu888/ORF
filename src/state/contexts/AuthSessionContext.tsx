@@ -24,6 +24,7 @@ import {
   type AuthResult,
   authenticateWithPasswordRequest,
   authFailureMessage,
+  executeLogoutTeardown,
   fetchCurrentAuthSession,
 } from "../orfProviderAuth";
 import {
@@ -70,6 +71,8 @@ export interface AuthSessionSyncValue {
 
 const AuthSessionContext = createContext<AuthSessionContextValue | null>(null);
 const AuthSessionSyncContext = createContext<AuthSessionSyncValue | null>(null);
+
+export { executeLogoutTeardown };
 
 function sameSessionUserProfile(left: OrfUser | null, right: OrfUser) {
   if (!left) return false;
@@ -237,14 +240,12 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
       clearWorkbenchNavigationMemory(loggingOutUserId);
       backgroundCacheCleanup = clearUserVisualBackgroundCache(loggingOutUserId).catch(() => false);
     }
-    void Promise.allSettled([
-      Promise.resolve(revokeOrfPushNotifications()),
+    void executeLogoutTeardown({
       backgroundCacheCleanup,
-    ])
-      .finally(() => apiRequest("/api/auth/logout", { method: "POST" }))
-      .finally(() => {
-        window.location.assign("/auth");
-      });
+      redirectToAuth: () => window.location.assign("/auth"),
+      revokePushNotifications: revokeOrfPushNotifications,
+      revokeServerSession: () => apiRequest("/api/auth/logout", { method: "POST" }),
+    });
   }, []);
 
   const syncCurrentUser = useCallback((user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => {

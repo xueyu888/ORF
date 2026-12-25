@@ -176,6 +176,12 @@ export const clientStorageRegistry = {
     scope: "device",
     version: 1,
   },
+  visualBackgroundCacheInvalidationEpoch: {
+    area: "local",
+    prefix: "orf.visualBackgroundImageCache.epoch.v1.",
+    scope: "device",
+    version: 1,
+  },
   visualBackgroundRotation: {
     area: "local",
     prefix: "orf.visualBackgroundRotation.",

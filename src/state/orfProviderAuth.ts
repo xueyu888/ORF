@@ -5,6 +5,60 @@ import type { OrfState, OrfUser } from "../types/orf";
 
 const AUTH_SESSION_TIMEOUT_MS = 8000;
 const AUTH_PASSWORD_TIMEOUT_MS = 2000;
+const LOGOUT_PUSH_REVOKE_TIMEOUT_MS = 1_500;
+const LOGOUT_BACKGROUND_CACHE_REDIRECT_WAIT_MS = 400;
+
+function waitWithTimeout(task: Promise<unknown>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    void task.then(finish, finish);
+  });
+}
+
+export async function executeLogoutTeardown(options: {
+  backgroundCacheCleanup: Promise<unknown>;
+  backgroundCacheRedirectWaitMs?: number;
+  pushRevokeTimeoutMs?: number;
+  redirectToAuth: () => void;
+  revokePushNotifications: () => Promise<unknown>;
+  revokeServerSession: () => Promise<unknown>;
+}): Promise<void> {
+  const pushRevokeTimeoutMs = options.pushRevokeTimeoutMs ?? LOGOUT_PUSH_REVOKE_TIMEOUT_MS;
+  const backgroundCacheRedirectWaitMs =
+    options.backgroundCacheRedirectWaitMs ?? LOGOUT_BACKGROUND_CACHE_REDIRECT_WAIT_MS;
+
+  // Revoke push registration first while the authenticated cookie is still active,
+  // bounded by a timeout so native plugin stalls cannot delay server logout.
+  await waitWithTimeout(
+    Promise.resolve().then(() => options.revokePushNotifications()).catch(() => undefined),
+    pushRevokeTimeoutMs,
+  );
+
+  // Never make browser Cache Storage cleanup a precondition for /api/auth/logout.
+  try {
+    await options.revokeServerSession();
+  } catch {
+    // Proceed to local redirect even when server logout request fails.
+  }
+
+  // Give the already-started Cache Storage cleanup a short bounded window before navigating away.
+  await waitWithTimeout(
+    options.backgroundCacheCleanup.catch(() => undefined),
+    backgroundCacheRedirectWaitMs,
+  );
+
+  options.redirectToAuth();
+}
 
 export type AuthResult = { ok: true; user: OrfUser } | { ok: false; message: string };
 export type ApiAuthenticationExpiryConfirmation = "authenticated" | "expired" | "unavailable";

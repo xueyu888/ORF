@@ -12,15 +12,33 @@ import {
   removeStorageByPrefix,
   resolveClientStorageKey,
   writeJsonStorage,
+  writeStorage,
 } from "../../../utils/clientStorage";
 import type { VisualBackgroundSelection } from "../../../utils/visualBackgrounds";
 
 const cacheName = "orf-visual-background-images-v1";
 const cacheRoutePrefix = "/__orf-local-background-cache__/v1";
+const cacheInvalidationChannelName = "orf-visual-background-cache-invalidation-v1";
+const sharedEpochStoragePrefix = resolveClientStorageKey("visualBackgroundCacheInvalidationEpoch");
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
 const pendingUserClears = new Map<string, Promise<boolean>>();
 const userCacheGenerations = new Map<string, number>();
 const activeWriteAbortControllers = new Map<string, Set<AbortController>>();
+const lastHandledEpochByUser = new Map<string, string>();
+let boundStorageWindow: Window | null = null;
+let boundBroadcastChannel: BroadcastChannel | null = null;
+let boundBroadcastChannelCtor: typeof BroadcastChannel | null = null;
+
+type UserCacheGuard = {
+  localGeneration: number;
+  sharedEpoch: string;
+};
+
+type CacheInvalidationBroadcastMessage = {
+  epoch?: unknown;
+  type?: unknown;
+  userId?: unknown;
+};
 
 type CachedVisualBackgroundManifest = {
   cachedAt: string;
@@ -69,7 +87,23 @@ function currentUserCacheGeneration(userId: string) {
   return userCacheGenerations.get(userId) ?? 0;
 }
 
-function bumpUserCacheGeneration(userId: string) {
+function sharedEpochStorageSuffix(userId: string) {
+  return encodeURIComponent(userId);
+}
+
+function readSharedUserCacheEpoch(userId: string): string {
+  return readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedEpochStorageSuffix(userId),
+  }) ?? "0";
+}
+
+function parseSharedEpochSequence(epochToken: string): number {
+  const leading = epochToken.split(":", 1)[0] ?? "";
+  const parsed = Number.parseInt(leading, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function invalidateLocalUserCache(userId: string) {
   const nextGeneration = currentUserCacheGeneration(userId) + 1;
   userCacheGenerations.set(userId, nextGeneration);
   const controllers = activeWriteAbortControllers.get(userId);
@@ -81,6 +115,153 @@ function bumpUserCacheGeneration(userId: string) {
     activeWriteAbortControllers.delete(userId);
   }
   return nextGeneration;
+}
+
+function advanceSharedUserCacheEpoch(userId: string): string {
+  const previousToken = readSharedUserCacheEpoch(userId);
+  const nextSequence = Math.max(
+    parseSharedEpochSequence(previousToken),
+    currentUserCacheGeneration(userId),
+  ) + 1;
+  const nextToken = `${nextSequence}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+  lastHandledEpochByUser.set(userId, nextToken);
+  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
+    suffix: sharedEpochStorageSuffix(userId),
+  });
+  return nextToken;
+}
+
+function handleCrossWindowUserCacheInvalidation(userId: string, incomingEpoch: string | null) {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId) return;
+  if (incomingEpoch !== null && lastHandledEpochByUser.get(normalizedUserId) === incomingEpoch) {
+    return;
+  }
+  if (incomingEpoch !== null) {
+    lastHandledEpochByUser.set(normalizedUserId, incomingEpoch);
+  }
+  invalidateLocalUserCache(normalizedUserId);
+}
+
+function handleWindowStorageEvent(event: StorageEvent) {
+  if (!event.key || !event.key.startsWith(sharedEpochStoragePrefix)) {
+    return;
+  }
+  const encodedUserId = event.key.slice(sharedEpochStoragePrefix.length);
+  if (!encodedUserId) return;
+  try {
+    const userId = decodeURIComponent(encodedUserId);
+    handleCrossWindowUserCacheInvalidation(
+      userId,
+      typeof event.newValue === "string" ? event.newValue : null,
+    );
+  } catch {
+    // Ignore malformed storage keys.
+  }
+}
+
+function handleBroadcastChannelMessage(event: MessageEvent) {
+  const payload = recordValue(event.data) as CacheInvalidationBroadcastMessage;
+  if (payload.type !== "invalidate-user-background-cache" || typeof payload.userId !== "string") {
+    return;
+  }
+  handleCrossWindowUserCacheInvalidation(
+    payload.userId,
+    typeof payload.epoch === "string" ? payload.epoch : null,
+  );
+}
+
+function resolveBroadcastChannelCtor(): typeof BroadcastChannel | null {
+  if (typeof window !== "undefined" && typeof window.BroadcastChannel === "function") {
+    return window.BroadcastChannel;
+  }
+  if (typeof globalThis.BroadcastChannel === "function") {
+    return globalThis.BroadcastChannel;
+  }
+  return null;
+}
+
+function ensureCrossWindowInvalidationListeners() {
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    if (boundStorageWindow !== window) {
+      if (boundStorageWindow && typeof boundStorageWindow.removeEventListener === "function") {
+        boundStorageWindow.removeEventListener("storage", handleWindowStorageEvent);
+      }
+      window.addEventListener("storage", handleWindowStorageEvent);
+      boundStorageWindow = window;
+    }
+  }
+
+  const ChannelCtor = resolveBroadcastChannelCtor();
+  if (!ChannelCtor) {
+    if (boundBroadcastChannel) {
+      try {
+        boundBroadcastChannel.close();
+      } catch {
+        // Ignore close errors.
+      }
+      boundBroadcastChannel = null;
+      boundBroadcastChannelCtor = null;
+    }
+    return;
+  }
+
+  if (boundBroadcastChannel && boundBroadcastChannelCtor === ChannelCtor) {
+    return;
+  }
+
+  if (boundBroadcastChannel) {
+    try {
+      boundBroadcastChannel.close();
+    } catch {
+      // Ignore close errors.
+    }
+    boundBroadcastChannel = null;
+    boundBroadcastChannelCtor = null;
+  }
+
+  try {
+    const channel = new ChannelCtor(cacheInvalidationChannelName);
+    (channel as { unref?: () => void }).unref?.();
+    if (typeof channel.addEventListener === "function") {
+      channel.addEventListener("message", handleBroadcastChannelMessage);
+    } else {
+      channel.onmessage = handleBroadcastChannelMessage;
+    }
+    boundBroadcastChannel = channel;
+    boundBroadcastChannelCtor = ChannelCtor;
+  } catch {
+    // Restricted environments (e.g. opaque origins) fall back to localStorage + storage events.
+  }
+}
+
+function broadcastUserCacheInvalidation(userId: string, epoch: string) {
+  ensureCrossWindowInvalidationListeners();
+  if (!boundBroadcastChannel) return;
+  try {
+    boundBroadcastChannel.postMessage({
+      epoch,
+      type: "invalidate-user-background-cache",
+      userId,
+    });
+  } catch {
+    // Cross-window shared epoch in localStorage remains authoritative even if broadcast fails.
+  }
+}
+
+function captureUserCacheGuard(userId: string): UserCacheGuard {
+  ensureCrossWindowInvalidationListeners();
+  return {
+    localGeneration: currentUserCacheGeneration(userId),
+    sharedEpoch: readSharedUserCacheEpoch(userId),
+  };
+}
+
+function isUserCacheGuardStale(userId: string, expected: UserCacheGuard): boolean {
+  return (
+    currentUserCacheGeneration(userId) !== expected.localGeneration
+    || readSharedUserCacheEpoch(userId) !== expected.sharedEpoch
+  );
 }
 
 function trackWriteAbortController(userId: string, controller: AbortController) {
@@ -239,25 +420,26 @@ export async function readCachedVisualBackgroundSelection(input: {
   scene: VisualBackgroundScene;
   userId: string;
 }): Promise<CachedVisualBackgroundSelection | null> {
-  const expectedGeneration = currentUserCacheGeneration(input.userId);
+  const expectedGuard = captureUserCacheGuard(input.userId);
+  const isStale = () => isUserCacheGuardStale(input.userId, expectedGuard);
   const pendingClear = pendingUserClears.get(input.userId);
   if (pendingClear) {
     await pendingClear.catch(() => false);
-    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
+    if (isStale()) return null;
   }
   const manifest = readManifest(input.userId, input.scene);
-  if (!manifest) return null;
+  if (!manifest || isStale()) return null;
   try {
     const cache = await window.caches.open(cacheName);
-    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
+    if (isStale()) return null;
     const response = await cache.match(manifest.cacheUrl);
-    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
+    if (isStale()) return null;
     if (!response?.ok) {
       await clearCachedVisualBackgroundSelection(input);
       return null;
     }
     const blob = await response.blob();
-    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
+    if (isStale()) return null;
     if (blob.size === 0) {
       await clearCachedVisualBackgroundSelection(input);
       return null;
@@ -281,9 +463,9 @@ async function persistVisualBackgroundSelection(
     selection: VisualBackgroundSelection;
     userId: string;
   },
-  expectedGeneration: number,
+  expectedGuard: UserCacheGuard,
 ) {
-  const isStale = () => currentUserCacheGeneration(input.userId) !== expectedGeneration;
+  const isStale = () => isUserCacheGuardStale(input.userId, expectedGuard);
   if (isStale() || !canUsePersistentBackgroundCache()) return false;
   const pendingClear = pendingUserClears.get(input.userId);
   if (pendingClear) {
@@ -333,7 +515,10 @@ async function persistVisualBackgroundSelection(
         return false;
       }
     }
-    if (isStale()) return false;
+    if (isStale()) {
+      await cache.delete(targetUrl).catch(() => undefined);
+      return false;
+    }
     const manifest: CachedVisualBackgroundManifest = {
       version: 1,
       userId: input.userId,
@@ -346,6 +531,10 @@ async function persistVisualBackgroundSelection(
       cachedAt: new Date().toISOString(),
     };
     const suffix = manifestStorageSuffix(input.userId, input.scene);
+    if (isStale()) {
+      await cache.delete(targetUrl).catch(() => undefined);
+      return false;
+    }
     if (!writeJsonStorage("visualBackgroundImageCache", manifest, { suffix })) {
       return false;
     }
@@ -368,11 +557,11 @@ export function cacheVisualBackgroundSelection(input: {
   selection: VisualBackgroundSelection;
   userId: string;
 }) {
-  const expectedGeneration = currentUserCacheGeneration(input.userId);
+  const expectedGuard = captureUserCacheGuard(input.userId);
   return enqueueCacheMutation(
     input.userId,
     input.scene,
-    () => persistVisualBackgroundSelection(input, expectedGeneration),
+    () => persistVisualBackgroundSelection(input, expectedGuard),
   );
 }
 
@@ -391,7 +580,10 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
   const targetUserId = userId?.trim();
   if (!targetUserId) return Promise.resolve(false);
 
-  bumpUserCacheGeneration(targetUserId);
+  ensureCrossWindowInvalidationListeners();
+  invalidateLocalUserCache(targetUserId);
+  const nextEpoch = advanceSharedUserCacheEpoch(targetUserId);
+  broadcastUserCacheInvalidation(targetUserId, nextEpoch);
   removeStorageByPrefix("visualBackgroundImageCache", {
     suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
   });
