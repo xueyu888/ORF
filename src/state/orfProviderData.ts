@@ -194,14 +194,13 @@ export function useOrfDataState({
 
   const loadAndApplyTaskManagementData = useCallback(async (
     invalidateReports: boolean,
-    options?: { markStaleWhileRefreshing?: boolean },
   ) => {
     const sessionToken = sessionTokenRef.current;
     const expectedUserId = activeIdentityRef.current;
     const requestRole = currentUserRole;
     const readModelKey = `task-management:${requestRole ?? "unknown"}`;
     const requestVersion = ++taskManagementRequestVersionRef.current;
-    if (options?.markStaleWhileRefreshing && isCurrentSession(sessionToken, expectedUserId)) {
+    if (isCurrentSession(sessionToken, expectedUserId)) {
       setTaskManagementFresh(false);
     }
     try {
@@ -243,7 +242,7 @@ export function useOrfDataState({
   );
 
   const syncTaskManagementDataFromRealtime = useCallback(
-    () => loadAndApplyTaskManagementData(false, { markStaleWhileRefreshing: true }),
+    () => loadAndApplyTaskManagementData(false),
     [loadAndApplyTaskManagementData],
   );
 
