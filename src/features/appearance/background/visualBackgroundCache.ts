@@ -7,6 +7,7 @@ import {
 import type { VisualBackgroundImage } from "../../../state/apiClient";
 import {
   isClientStorageAvailable,
+  listStorageEntries,
   readStorage,
   removeStorage,
   removeStorageByPrefix,
@@ -22,23 +23,43 @@ const cacheInvalidationChannelName = "orf-visual-background-cache-invalidation-v
 const sharedEpochStoragePrefix = resolveClientStorageKey("visualBackgroundCacheInvalidationEpoch");
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
 const pendingUserClears = new Map<string, Promise<boolean>>();
+const pendingSceneClears = new Map<string, Promise<boolean>>();
 const userCacheGenerations = new Map<string, number>();
+const sceneCacheGenerations = new Map<string, number>();
 const activeWriteAbortControllers = new Map<string, Set<AbortController>>();
-const lastHandledEpochByUser = new Map<string, string>();
+const lastHandledUserEpochByUser = new Map<string, string>();
+const lastHandledSceneEpochByKey = new Map<string, string>();
+const highestSeenUserEpochByUser = new Map<string, number>();
+const highestSeenSceneEpochByKey = new Map<string, number>();
 let boundStorageWindow: Window | null = null;
 let boundBroadcastChannel: BroadcastChannel | null = null;
 let boundBroadcastChannelCtor: typeof BroadcastChannel | null = null;
 let cacheWriteVersionSequence = 0;
 
-type UserCacheGuard = {
-  localGeneration: number;
-  sharedEpoch: string;
+type SceneCacheGuard = {
+  localSceneGeneration: number;
+  localUserGeneration: number;
+  sharedSceneEpoch: string;
+  sharedUserEpoch: string;
 };
 
 type CacheInvalidationBroadcastMessage = {
   epoch?: unknown;
+  scene?: unknown;
   type?: unknown;
   userId?: unknown;
+};
+
+type ParsedSharedEpochToken = {
+  chainId: string | null;
+  sequence: number;
+};
+
+type ParsedCacheEntryEpochs = {
+  sceneChainId: string | null;
+  sceneEpoch: number | null;
+  userChainId: string | null;
+  userEpoch: number | null;
 };
 
 type CachedVisualBackgroundManifest = {
@@ -84,74 +105,294 @@ function canUsePersistentBackgroundCache() {
   }
 }
 
+function isVisualBackgroundScene(value: unknown): value is VisualBackgroundScene {
+  return typeof value === "string" && (visualBackgroundScenes as readonly string[]).includes(value);
+}
+
+function sceneCacheKey(userId: string, scene: VisualBackgroundScene) {
+  return `${encodeURIComponent(userId)}:${scene}`;
+}
+
 function currentUserCacheGeneration(userId: string) {
   return userCacheGenerations.get(userId) ?? 0;
 }
 
-function sharedEpochStorageSuffix(userId: string) {
+function currentSceneCacheGeneration(userId: string, scene: VisualBackgroundScene) {
+  return sceneCacheGenerations.get(sceneCacheKey(userId, scene)) ?? 0;
+}
+
+function sharedUserEpochStorageSuffix(userId: string) {
   return encodeURIComponent(userId);
 }
 
-function readSharedUserCacheEpoch(userId: string): string {
-  return readStorage("visualBackgroundCacheInvalidationEpoch", {
-    suffix: sharedEpochStorageSuffix(userId),
-  }) ?? "0";
+function sharedSceneEpochStorageSuffix(userId: string, scene: VisualBackgroundScene) {
+  return `${encodeURIComponent(userId)}:${scene}`;
+}
+
+function createEpochChainId(): string {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.replace(/[^a-z0-9]/gi, "").toLowerCase();
+}
+
+function parseSharedEpochToken(epochToken: string): ParsedSharedEpochToken {
+  const [leading = "", rawChain = ""] = epochToken.split(":");
+  if (!/^\d+$/.test(leading)) {
+    return { chainId: null, sequence: 0 };
+  }
+  const parsed = Number.parseInt(leading, 10);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    return { chainId: null, sequence: 0 };
+  }
+  const chainId = /^[a-z0-9]+$/i.test(rawChain) ? rawChain.toLowerCase() : null;
+  return { chainId, sequence: parsed };
 }
 
 function parseSharedEpochSequence(epochToken: string): number {
-  const leading = epochToken.split(":", 1)[0] ?? "";
-  const parsed = Number.parseInt(leading, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  return parseSharedEpochToken(epochToken).sequence;
+}
+
+function missingEpochFallbackFloor(): number {
+  return Math.min(Number.MAX_SAFE_INTEGER - 1_000_000, Date.now() * 1000 + 1000);
+}
+
+function recordSeenUserEpoch(userId: string, epochToken: string) {
+  const parsed = parseSharedEpochSequence(epochToken);
+  if (parsed > (highestSeenUserEpochByUser.get(userId) ?? 0)) {
+    highestSeenUserEpochByUser.set(userId, parsed);
+  }
+}
+
+function recordSeenSceneEpoch(userId: string, scene: VisualBackgroundScene, epochToken: string) {
+  const key = sceneCacheKey(userId, scene);
+  const parsed = parseSharedEpochSequence(epochToken);
+  if (parsed > (highestSeenSceneEpochByKey.get(key) ?? 0)) {
+    highestSeenSceneEpochByKey.set(key, parsed);
+  }
+}
+
+function readSharedUserCacheEpoch(userId: string): string {
+  const token = readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedUserEpochStorageSuffix(userId),
+  }) ?? "0";
+  recordSeenUserEpoch(userId, token);
+  return token;
+}
+
+function readSharedSceneCacheEpoch(userId: string, scene: VisualBackgroundScene): string {
+  const token = readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedSceneEpochStorageSuffix(userId, scene),
+  }) ?? "0";
+  recordSeenSceneEpoch(userId, scene, token);
+  return token;
+}
+
+function abortControllersForKey(key: string) {
+  const controllers = activeWriteAbortControllers.get(key);
+  if (!controllers) return;
+  for (const controller of controllers) {
+    controller.abort();
+  }
+  controllers.clear();
+  activeWriteAbortControllers.delete(key);
+}
+
+function invalidateLocalSceneCache(userId: string, scene: VisualBackgroundScene) {
+  const key = sceneCacheKey(userId, scene);
+  const nextGeneration = currentSceneCacheGeneration(userId, scene) + 1;
+  sceneCacheGenerations.set(key, nextGeneration);
+  abortControllersForKey(key);
+  return nextGeneration;
 }
 
 function invalidateLocalUserCache(userId: string) {
   const nextGeneration = currentUserCacheGeneration(userId) + 1;
   userCacheGenerations.set(userId, nextGeneration);
-  const controllers = activeWriteAbortControllers.get(userId);
-  if (controllers) {
-    for (const controller of controllers) {
-      controller.abort();
+  const keyPrefix = `${encodeURIComponent(userId)}:`;
+  for (const key of Array.from(activeWriteAbortControllers.keys())) {
+    if (key.startsWith(keyPrefix)) {
+      abortControllersForKey(key);
     }
-    controllers.clear();
-    activeWriteAbortControllers.delete(userId);
   }
   return nextGeneration;
 }
 
-function advanceSharedUserCacheEpoch(userId: string): string {
-  const previousToken = readSharedUserCacheEpoch(userId);
-  const nextSequence = Math.max(
-    parseSharedEpochSequence(previousToken),
-    currentUserCacheGeneration(userId),
-  ) + 1;
-  const nextToken = `${nextSequence}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
-  lastHandledEpochByUser.set(userId, nextToken);
-  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
-    suffix: sharedEpochStorageSuffix(userId),
+function readMaxManifestUserEpoch(userId: string): number {
+  const entries = listStorageEntries("visualBackgroundImageCache", {
+    suffixPrefix: `${encodeURIComponent(userId)}.`,
   });
-  return nextToken;
+  let maxEpoch = 0;
+  for (const entry of entries) {
+    if (!entry.value) continue;
+    try {
+      const parsed = recordValue(JSON.parse(entry.value));
+      if (typeof parsed.cacheUrl !== "string") continue;
+      const epochs = parseCacheEntryEpochs(parsed.cacheUrl);
+      if (epochs.userEpoch !== null && epochs.userEpoch > maxEpoch) {
+        maxEpoch = epochs.userEpoch;
+      }
+    } catch {
+      // Ignore malformed manifest entries.
+    }
+  }
+  return maxEpoch;
+}
+
+function readManifestEntryEpochs(userId: string, scene: VisualBackgroundScene): ParsedCacheEntryEpochs {
+  const raw = readStorage("visualBackgroundImageCache", {
+    suffix: manifestStorageSuffix(userId, scene),
+  });
+  if (!raw) {
+    return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+  }
+  try {
+    const parsed = recordValue(JSON.parse(raw));
+    if (typeof parsed.cacheUrl !== "string") {
+      return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+    }
+    return parseCacheEntryEpochs(parsed.cacheUrl);
+  } catch {
+    return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+  }
+}
+
+function advanceSharedUserCacheEpoch(userId: string): {
+  chainId: string;
+  cutoffEpoch: number;
+  recoveredFromMissingKey: boolean;
+  token: string;
+} {
+  const rawStored = readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedUserEpochStorageSuffix(userId),
+  });
+  const parsedStored = rawStored !== null ? parseSharedEpochToken(rawStored) : { chainId: null, sequence: 0 };
+  const storedKeyWasMissing = rawStored === null || parsedStored.sequence <= 0;
+  const manifestMaxEpoch = readMaxManifestUserEpoch(userId);
+  const highestSeen = highestSeenUserEpochByUser.get(userId) ?? 0;
+  const nextSequence = Math.max(
+    parsedStored.sequence + 1,
+    manifestMaxEpoch + 1,
+    highestSeen + 1,
+    currentUserCacheGeneration(userId) + 1,
+    storedKeyWasMissing ? missingEpochFallbackFloor() : 0,
+  );
+  const chainId = storedKeyWasMissing
+    ? createEpochChainId()
+    : parsedStored.chainId ?? createEpochChainId();
+  const changeNonce = Math.random().toString(36).slice(2, 8);
+  const nextToken = `${nextSequence}:${chainId}:${changeNonce}`;
+  highestSeenUserEpochByUser.set(userId, nextSequence);
+  lastHandledUserEpochByUser.set(userId, nextToken);
+  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
+    suffix: sharedUserEpochStorageSuffix(userId),
+  });
+  return {
+    chainId,
+    cutoffEpoch: nextSequence,
+    recoveredFromMissingKey: storedKeyWasMissing,
+    token: nextToken,
+  };
+}
+
+function advanceSharedSceneCacheEpoch(
+  userId: string,
+  scene: VisualBackgroundScene,
+): {
+  chainId: string;
+  cutoffEpoch: number;
+  recoveredFromMissingKey: boolean;
+  token: string;
+} {
+  const key = sceneCacheKey(userId, scene);
+  const rawStored = readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedSceneEpochStorageSuffix(userId, scene),
+  });
+  const parsedStored = rawStored !== null ? parseSharedEpochToken(rawStored) : { chainId: null, sequence: 0 };
+  const storedKeyWasMissing = rawStored === null || parsedStored.sequence <= 0;
+  const manifestEpochs = readManifestEntryEpochs(userId, scene);
+  const manifestSceneEpoch = manifestEpochs.sceneEpoch ?? 0;
+  const highestSeen = highestSeenSceneEpochByKey.get(key) ?? 0;
+  const nextSequence = Math.max(
+    parsedStored.sequence + 1,
+    manifestSceneEpoch + 1,
+    highestSeen + 1,
+    currentSceneCacheGeneration(userId, scene) + 1,
+    storedKeyWasMissing ? missingEpochFallbackFloor() : 0,
+  );
+  const chainId = storedKeyWasMissing
+    ? createEpochChainId()
+    : parsedStored.chainId ?? createEpochChainId();
+  const changeNonce = Math.random().toString(36).slice(2, 8);
+  const nextToken = `${nextSequence}:${chainId}:${changeNonce}`;
+  highestSeenSceneEpochByKey.set(key, nextSequence);
+  lastHandledSceneEpochByKey.set(key, nextToken);
+  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
+    suffix: sharedSceneEpochStorageSuffix(userId, scene),
+  });
+  return {
+    chainId,
+    cutoffEpoch: nextSequence,
+    recoveredFromMissingKey: storedKeyWasMissing,
+    token: nextToken,
+  };
 }
 
 function handleCrossWindowUserCacheInvalidation(userId: string, incomingEpoch: string | null) {
   const normalizedUserId = userId.trim();
   if (!normalizedUserId) return;
-  if (incomingEpoch !== null && lastHandledEpochByUser.get(normalizedUserId) === incomingEpoch) {
+  if (incomingEpoch !== null && lastHandledUserEpochByUser.get(normalizedUserId) === incomingEpoch) {
     return;
   }
   if (incomingEpoch !== null) {
-    lastHandledEpochByUser.set(normalizedUserId, incomingEpoch);
+    lastHandledUserEpochByUser.set(normalizedUserId, incomingEpoch);
+    recordSeenUserEpoch(normalizedUserId, incomingEpoch);
   }
   invalidateLocalUserCache(normalizedUserId);
+}
+
+function handleCrossWindowSceneCacheInvalidation(
+  userId: string,
+  scene: VisualBackgroundScene,
+  incomingEpoch: string | null,
+) {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId) return;
+  const key = sceneCacheKey(normalizedUserId, scene);
+  if (incomingEpoch !== null && lastHandledSceneEpochByKey.get(key) === incomingEpoch) {
+    return;
+  }
+  if (incomingEpoch !== null) {
+    lastHandledSceneEpochByKey.set(key, incomingEpoch);
+    recordSeenSceneEpoch(normalizedUserId, scene, incomingEpoch);
+  }
+  invalidateLocalSceneCache(normalizedUserId, scene);
 }
 
 function handleWindowStorageEvent(event: StorageEvent) {
   if (!event.key || !event.key.startsWith(sharedEpochStoragePrefix)) {
     return;
   }
-  const encodedUserId = event.key.slice(sharedEpochStoragePrefix.length);
-  if (!encodedUserId) return;
+  const suffix = event.key.slice(sharedEpochStoragePrefix.length);
+  if (!suffix) return;
+  const separatorIndex = suffix.indexOf(":");
+  if (separatorIndex >= 0) {
+    const encodedUserId = suffix.slice(0, separatorIndex);
+    const scene = suffix.slice(separatorIndex + 1);
+    if (!encodedUserId || !isVisualBackgroundScene(scene)) {
+      return;
+    }
+    try {
+      const userId = decodeURIComponent(encodedUserId);
+      handleCrossWindowSceneCacheInvalidation(
+        userId,
+        scene,
+        typeof event.newValue === "string" ? event.newValue : null,
+      );
+    } catch {
+      // Ignore malformed storage keys.
+    }
+    return;
+  }
   try {
-    const userId = decodeURIComponent(encodedUserId);
+    const userId = decodeURIComponent(suffix);
     handleCrossWindowUserCacheInvalidation(
       userId,
       typeof event.newValue === "string" ? event.newValue : null,
@@ -163,13 +404,23 @@ function handleWindowStorageEvent(event: StorageEvent) {
 
 function handleBroadcastChannelMessage(event: MessageEvent) {
   const payload = recordValue(event.data) as CacheInvalidationBroadcastMessage;
-  if (payload.type !== "invalidate-user-background-cache" || typeof payload.userId !== "string") {
+  if (typeof payload.userId !== "string") {
     return;
   }
-  handleCrossWindowUserCacheInvalidation(
-    payload.userId,
-    typeof payload.epoch === "string" ? payload.epoch : null,
-  );
+  if (payload.type === "invalidate-user-background-cache") {
+    handleCrossWindowUserCacheInvalidation(
+      payload.userId,
+      typeof payload.epoch === "string" ? payload.epoch : null,
+    );
+    return;
+  }
+  if (payload.type === "invalidate-scene-background-cache" && isVisualBackgroundScene(payload.scene)) {
+    handleCrossWindowSceneCacheInvalidation(
+      payload.userId,
+      payload.scene,
+      typeof payload.epoch === "string" ? payload.epoch : null,
+    );
+  }
 }
 
 function resolveBroadcastChannelCtor(): typeof BroadcastChannel | null {
@@ -250,34 +501,62 @@ function broadcastUserCacheInvalidation(userId: string, epoch: string) {
   }
 }
 
-function captureUserCacheGuard(userId: string): UserCacheGuard {
+function broadcastSceneCacheInvalidation(userId: string, scene: VisualBackgroundScene, epoch: string) {
+  ensureCrossWindowInvalidationListeners();
+  if (!boundBroadcastChannel) return;
+  try {
+    boundBroadcastChannel.postMessage({
+      epoch,
+      scene,
+      type: "invalidate-scene-background-cache",
+      userId,
+    });
+  } catch {
+    // Cross-window shared epoch in localStorage remains authoritative even if broadcast fails.
+  }
+}
+
+function captureSceneCacheGuard(userId: string, scene: VisualBackgroundScene): SceneCacheGuard {
   ensureCrossWindowInvalidationListeners();
   return {
-    localGeneration: currentUserCacheGeneration(userId),
-    sharedEpoch: readSharedUserCacheEpoch(userId),
+    localSceneGeneration: currentSceneCacheGeneration(userId, scene),
+    localUserGeneration: currentUserCacheGeneration(userId),
+    sharedSceneEpoch: readSharedSceneCacheEpoch(userId, scene),
+    sharedUserEpoch: readSharedUserCacheEpoch(userId),
   };
 }
 
-function isUserCacheGuardStale(userId: string, expected: UserCacheGuard): boolean {
+function isSceneCacheGuardStale(
+  userId: string,
+  scene: VisualBackgroundScene,
+  expected: SceneCacheGuard,
+): boolean {
   return (
-    currentUserCacheGeneration(userId) !== expected.localGeneration
-    || readSharedUserCacheEpoch(userId) !== expected.sharedEpoch
+    currentUserCacheGeneration(userId) !== expected.localUserGeneration
+    || currentSceneCacheGeneration(userId, scene) !== expected.localSceneGeneration
+    || readSharedUserCacheEpoch(userId) !== expected.sharedUserEpoch
+    || readSharedSceneCacheEpoch(userId, scene) !== expected.sharedSceneEpoch
   );
 }
 
-function trackWriteAbortController(userId: string, controller: AbortController) {
-  let controllers = activeWriteAbortControllers.get(userId);
+function trackWriteAbortController(
+  userId: string,
+  scene: VisualBackgroundScene,
+  controller: AbortController,
+) {
+  const key = sceneCacheKey(userId, scene);
+  let controllers = activeWriteAbortControllers.get(key);
   if (!controllers) {
     controllers = new Set();
-    activeWriteAbortControllers.set(userId, controllers);
+    activeWriteAbortControllers.set(key, controllers);
   }
   controllers.add(controller);
   return () => {
-    const current = activeWriteAbortControllers.get(userId);
+    const current = activeWriteAbortControllers.get(key);
     if (!current) return;
     current.delete(controller);
     if (current.size === 0) {
-      activeWriteAbortControllers.delete(userId);
+      activeWriteAbortControllers.delete(key);
     }
   };
 }
@@ -294,11 +573,14 @@ function cacheUserUrlPrefix(userId: string) {
   return `${cacheRoutePrefix}/${encodeURIComponent(userId)}/`;
 }
 
-function createCacheEntryVersionToken(guard: UserCacheGuard): string {
+function createCacheEntryVersionToken(guard: SceneCacheGuard): string {
   cacheWriteVersionSequence += 1;
-  const epochSeq = parseSharedEpochSequence(guard.sharedEpoch);
+  const parsedUser = parseSharedEpochToken(guard.sharedUserEpoch);
+  const parsedScene = parseSharedEpochToken(guard.sharedSceneEpoch);
+  const userChain = parsedUser.chainId ?? "0";
+  const sceneChain = parsedScene.chainId ?? "0";
   const randomPart = Math.random().toString(36).slice(2, 8);
-  return `${epochSeq}-${guard.localGeneration}-${cacheWriteVersionSequence}-${Date.now().toString(36)}-${randomPart}`;
+  return `u${parsedUser.sequence}-s${parsedScene.sequence}-uc${userChain}-sc${sceneChain}-${guard.localUserGeneration}-${guard.localSceneGeneration}-${cacheWriteVersionSequence}-${Date.now().toString(36)}-${randomPart}`;
 }
 
 function cacheUrl(
@@ -345,48 +627,108 @@ function cacheSceneUrlPrefix(userId: string, scene: VisualBackgroundScene) {
   return `${cacheUserUrlPrefix(userId)}${encodeURIComponent(scene)}/`;
 }
 
-async function removeSceneCacheEntries(
-  cache: Cache,
-  userId: string,
-  scene: VisualBackgroundScene,
-  exceptUrl?: string,
-  isStale?: () => boolean,
-) {
-  if (isStale?.()) return;
-  const prefix = new URL(cacheSceneUrlPrefix(userId, scene), cacheOrigin()).href;
-  const requests = await cache.keys();
-  if (isStale?.()) return;
-  await Promise.all(requests
-    .filter((request) => request.url.startsWith(prefix) && request.url !== exceptUrl)
-    .map((request) => (isStale?.() ? Promise.resolve(false) : cache.delete(request))));
-}
-
-function parseCacheEntryVersionEpoch(rawUrl: string): number | null {
+function parseCacheEntryEpochs(rawUrl: string): ParsedCacheEntryEpochs {
   try {
     const parsed = new URL(rawUrl, cacheOrigin());
     const versionToken = parsed.searchParams.get("v");
-    if (!versionToken) return null;
-    const match = /^(\d+)-/.exec(versionToken);
-    if (!match) return null;
-    const epoch = Number.parseInt(match[1], 10);
-    return Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
+    if (!versionToken) {
+      return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+    }
+    const dualWithChainMatch = /^u(\d+)-s(\d+)-uc([a-z0-9]+)-sc([a-z0-9]+)(?:-|$)/i.exec(versionToken);
+    if (dualWithChainMatch) {
+      const userEpoch = Number.parseInt(dualWithChainMatch[1], 10);
+      const sceneEpoch = Number.parseInt(dualWithChainMatch[2], 10);
+      if (
+        Number.isSafeInteger(userEpoch)
+        && userEpoch >= 0
+        && Number.isSafeInteger(sceneEpoch)
+        && sceneEpoch >= 0
+      ) {
+        return {
+          sceneChainId: dualWithChainMatch[4].toLowerCase(),
+          sceneEpoch,
+          userChainId: dualWithChainMatch[3].toLowerCase(),
+          userEpoch,
+        };
+      }
+      return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+    }
+    const dualMatch = /^u(\d+)-s(\d+)(?:-|$)/.exec(versionToken);
+    if (dualMatch) {
+      const userEpoch = Number.parseInt(dualMatch[1], 10);
+      const sceneEpoch = Number.parseInt(dualMatch[2], 10);
+      if (
+        Number.isSafeInteger(userEpoch)
+        && userEpoch >= 0
+        && Number.isSafeInteger(sceneEpoch)
+        && sceneEpoch >= 0
+      ) {
+        return { sceneChainId: null, sceneEpoch, userChainId: null, userEpoch };
+      }
+      return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
+    }
+    const legacyEpochMatch = /^(\d+)(?:-|$)/.exec(versionToken);
+    if (legacyEpochMatch) {
+      const userEpoch = Number.parseInt(legacyEpochMatch[1], 10);
+      if (Number.isSafeInteger(userEpoch) && userEpoch >= 0) {
+        return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch };
+      }
+    }
+    return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
   } catch {
-    return null;
+    return { sceneChainId: null, sceneEpoch: null, userChainId: null, userEpoch: null };
   }
+}
+
+async function removeSceneCacheEntriesBeforeCutoff(
+  cache: Cache,
+  userId: string,
+  scene: VisualBackgroundScene,
+  cutoff: {
+    capturedUserEpoch: number;
+    cutoffSceneChainId: string;
+    cutoffSceneEpoch: number;
+    recoveredSceneFromMissingKey: boolean;
+  },
+) {
+  const prefix = new URL(cacheSceneUrlPrefix(userId, scene), cacheOrigin()).href;
+  const requests = await cache.keys();
+  await Promise.all(requests
+    .filter((request) => {
+      if (!request.url.startsWith(prefix)) return false;
+      const { sceneChainId, sceneEpoch, userEpoch } = parseCacheEntryEpochs(request.url);
+      const matchesUserCutoff = userEpoch === null || userEpoch <= cutoff.capturedUserEpoch;
+      const matchesSceneCutoff = cutoff.recoveredSceneFromMissingKey
+        ? sceneEpoch === null
+          || sceneChainId !== cutoff.cutoffSceneChainId
+          || sceneEpoch < cutoff.cutoffSceneEpoch
+        : sceneEpoch === null
+          || sceneEpoch < cutoff.cutoffSceneEpoch;
+      return matchesUserCutoff && matchesSceneCutoff;
+    })
+    .map((request) => cache.delete(request)));
 }
 
 async function removeUserCacheEntries(
   cache: Cache,
   userId: string,
-  cutoffEpoch: number,
+  cutoff: {
+    cutoffChainId: string;
+    cutoffEpoch: number;
+    recoveredFromMissingKey: boolean;
+  },
 ) {
   const prefix = new URL(cacheUserUrlPrefix(userId), cacheOrigin()).href;
   const requests = await cache.keys();
   await Promise.all(requests
     .filter((request) => {
       if (!request.url.startsWith(prefix)) return false;
-      const entryEpoch = parseCacheEntryVersionEpoch(request.url);
-      return entryEpoch === null || entryEpoch < cutoffEpoch;
+      const { userChainId, userEpoch } = parseCacheEntryEpochs(request.url);
+      if (userEpoch === null) return true;
+      if (cutoff.recoveredFromMissingKey) {
+        return userChainId !== cutoff.cutoffChainId || userEpoch < cutoff.cutoffEpoch;
+      }
+      return userEpoch < cutoff.cutoffEpoch;
     })
     .map((request) => cache.delete(request)));
 }
@@ -398,9 +740,7 @@ function recordValue(input: unknown): Record<string, unknown> {
 function normalizedCachedImage(input: unknown, fallbackScene: VisualBackgroundScene): VisualBackgroundImage | null {
   const image = recordValue(input);
   if (typeof image.id !== "string" || typeof image.url !== "string" || typeof image.fileName !== "string") return null;
-  const scene = typeof image.scene === "string" && (visualBackgroundScenes as readonly string[]).includes(image.scene)
-    ? image.scene as VisualBackgroundScene
-    : fallbackScene;
+  const scene = isVisualBackgroundScene(image.scene) ? image.scene : fallbackScene;
   return {
     id: image.id,
     scene,
@@ -464,18 +804,6 @@ function removeManifestIfOwned(
   }
 }
 
-async function clearPersistedVisualBackgroundSelection(userId: string, scene: VisualBackgroundScene) {
-  removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
-  if (!canAccessBackgroundCacheStorage()) return false;
-  try {
-    const cache = await window.caches.open(cacheName);
-    await removeSceneCacheEntries(cache, userId, scene);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function enqueueCacheMutation(
   userId: string,
   scene: VisualBackgroundScene,
@@ -497,8 +825,8 @@ export async function readCachedVisualBackgroundSelection(input: {
   scene: VisualBackgroundScene;
   userId: string;
 }): Promise<CachedVisualBackgroundSelection | null> {
-  const expectedGuard = captureUserCacheGuard(input.userId);
-  const isStale = () => isUserCacheGuardStale(input.userId, expectedGuard);
+  const expectedGuard = captureSceneCacheGuard(input.userId, input.scene);
+  const isStale = () => isSceneCacheGuardStale(input.userId, input.scene, expectedGuard);
   const pendingClear = pendingUserClears.get(input.userId);
   if (pendingClear) {
     await pendingClear.catch(() => false);
@@ -545,47 +873,68 @@ async function persistVisualBackgroundSelection(
     selection: VisualBackgroundSelection;
     userId: string;
   },
-  expectedGuard: UserCacheGuard,
+  expectedGuard: SceneCacheGuard,
 ) {
-  const isStale = () => isUserCacheGuardStale(input.userId, expectedGuard);
+  const isStale = () => isSceneCacheGuardStale(input.userId, input.scene, expectedGuard);
   if (isStale() || !canUsePersistentBackgroundCache()) return false;
   const pendingClear = pendingUserClears.get(input.userId);
   if (pendingClear) {
     await pendingClear.catch(() => false);
     if (isStale()) return false;
   }
+  let cache: Cache | null = null;
+  let ownedCacheUrl: string | null = null;
+  let committedOwnedUrl = false;
+  const cleanupOwnedEntry = async () => {
+    if (!ownedCacheUrl || committedOwnedUrl || !cache) return;
+    const urlToDelete = ownedCacheUrl;
+    ownedCacheUrl = null;
+    await cache.delete(urlToDelete).catch(() => undefined);
+  };
+
   try {
-    const previousManifest = readManifest(input.userId, input.scene);
-    const cache = await window.caches.open(cacheName);
+    const initialManifest = readManifest(input.userId, input.scene);
+    cache = await window.caches.open(cacheName);
     if (isStale()) return false;
     const reusableUrl =
-      previousManifest
-      && previousManifest.image.id === input.selection.image.id
-      && previousManifest.sourceUrl === input.selection.image.url
-        ? previousManifest.cacheUrl
+      initialManifest
+      && initialManifest.image.id === input.selection.image.id
+      && initialManifest.sourceUrl === input.selection.image.url
+        ? initialManifest.cacheUrl
         : null;
     let targetUrl: string | null = null;
-    let ownedCacheUrl: string | null = null;
+    let reusingExistingEntry = false;
 
     if (reusableUrl) {
       const cachedResponse = await cache.match(reusableUrl);
       if (isStale()) return false;
+      let reuseBlobValid = false;
       if (cachedResponse?.ok) {
         try {
-          if ((await cachedResponse.clone().blob()).size > 0) {
-            targetUrl = reusableUrl;
-          }
+          reuseBlobValid = (await cachedResponse.clone().blob()).size > 0;
         } catch {
-          // Ignore unreadable previous entry; a fresh versioned entry will replace it.
+          reuseBlobValid = false;
+        }
+      }
+      if (isStale()) return false;
+      const latestAfterMatch = readManifest(input.userId, input.scene);
+      if (!latestAfterMatch || latestAfterMatch.cacheUrl !== reusableUrl) {
+        return false;
+      }
+      if (reuseBlobValid) {
+        const confirmedResponse = await cache.match(reusableUrl);
+        if (isStale()) return false;
+        const latestAfterConfirm = readManifest(input.userId, input.scene);
+        if (!latestAfterConfirm || latestAfterConfirm.cacheUrl !== reusableUrl) {
+          return false;
+        }
+        if (confirmedResponse?.ok) {
+          targetUrl = reusableUrl;
+          reusingExistingEntry = true;
         }
       }
     }
     if (isStale()) return false;
-
-    const cleanupOwnedEntry = async () => {
-      if (!ownedCacheUrl) return;
-      await cache.delete(ownedCacheUrl).catch(() => undefined);
-    };
 
     if (!targetUrl) {
       const writeUrl = cacheUrl(
@@ -595,7 +944,7 @@ async function persistVisualBackgroundSelection(
         createCacheEntryVersionToken(expectedGuard),
       );
       const controller = new AbortController();
-      const untrackController = trackWriteAbortController(input.userId, controller);
+      const untrackController = trackWriteAbortController(input.userId, input.scene, controller);
       let blob: Blob;
       try {
         const response = await window.fetch(input.selection.image.url, {
@@ -624,6 +973,19 @@ async function persistVisualBackgroundSelection(
       await cleanupOwnedEntry();
       return false;
     }
+
+    // Synchronous manifest commit: read latest entry right before overwriting so we reclaim the exact replaced version.
+    const latestBeforeCommit = readManifest(input.userId, input.scene);
+    if (reusingExistingEntry) {
+      if (
+        !latestBeforeCommit
+        || latestBeforeCommit.cacheUrl !== targetUrl
+        || latestBeforeCommit.image.id !== input.selection.image.id
+        || latestBeforeCommit.sourceUrl !== input.selection.image.url
+      ) {
+        return false;
+      }
+    }
     const manifest: CachedVisualBackgroundManifest = {
       version: 1,
       userId: input.userId,
@@ -636,28 +998,32 @@ async function persistVisualBackgroundSelection(
       cachedAt: new Date().toISOString(),
     };
     const suffix = manifestStorageSuffix(input.userId, input.scene);
-    if (isStale()) {
-      await cleanupOwnedEntry();
-      return false;
-    }
     if (!writeJsonStorage("visualBackgroundImageCache", manifest, { suffix })) {
       await cleanupOwnedEntry();
       return false;
     }
+    if (ownedCacheUrl) {
+      committedOwnedUrl = true;
+    }
     if (isStale()) {
       removeManifestIfOwned(input.userId, input.scene, targetUrl);
-      await cleanupOwnedEntry();
+      if (ownedCacheUrl) {
+        committedOwnedUrl = false;
+        await cleanupOwnedEntry();
+      }
       return false;
     }
-    const previousCacheUrl = previousManifest?.cacheUrl ?? null;
-    if (previousCacheUrl && previousCacheUrl !== targetUrl && !isStale()) {
-      const latestManifest = readManifest(input.userId, input.scene);
-      if (latestManifest?.cacheUrl !== previousCacheUrl && !isStale()) {
-        await cache.delete(previousCacheUrl).catch(() => undefined);
+
+    const replacedCacheUrl = latestBeforeCommit?.cacheUrl ?? null;
+    if (replacedCacheUrl && replacedCacheUrl !== targetUrl && !isStale()) {
+      const currentManifest = readManifest(input.userId, input.scene);
+      if (currentManifest?.cacheUrl !== replacedCacheUrl && !isStale()) {
+        await cache.delete(replacedCacheUrl).catch(() => undefined);
       }
     }
     return true;
   } catch {
+    await cleanupOwnedEntry();
     return false;
   }
 }
@@ -667,7 +1033,7 @@ export function cacheVisualBackgroundSelection(input: {
   selection: VisualBackgroundSelection;
   userId: string;
 }) {
-  const expectedGuard = captureUserCacheGuard(input.userId);
+  const expectedGuard = captureSceneCacheGuard(input.userId, input.scene);
   return enqueueCacheMutation(
     input.userId,
     input.scene,
@@ -678,12 +1044,64 @@ export function cacheVisualBackgroundSelection(input: {
 export function clearCachedVisualBackgroundSelection(input: {
   scene: VisualBackgroundScene;
   userId: string;
-}) {
-  return enqueueCacheMutation(
-    input.userId,
-    input.scene,
-    () => clearPersistedVisualBackgroundSelection(input.userId, input.scene),
-  );
+}): Promise<boolean> {
+  const targetUserId = input.userId.trim();
+  if (!targetUserId) return Promise.resolve(false);
+
+  ensureCrossWindowInvalidationListeners();
+  invalidateLocalSceneCache(targetUserId, input.scene);
+  const rawStoredUserEpoch = readStorage("visualBackgroundCacheInvalidationEpoch", {
+    suffix: sharedUserEpochStorageSuffix(targetUserId),
+  });
+  const storedUserEpoch = rawStoredUserEpoch !== null ? parseSharedEpochSequence(rawStoredUserEpoch) : 0;
+  const manifestEpochs = readManifestEntryEpochs(targetUserId, input.scene);
+  const manifestUserEpoch = manifestEpochs.userEpoch ?? 0;
+  const capturedUserEpoch = rawStoredUserEpoch === null || storedUserEpoch <= 0
+    ? Math.max(manifestUserEpoch, missingEpochFallbackFloor() - 1)
+    : Math.max(storedUserEpoch, manifestUserEpoch);
+  const {
+    chainId: cutoffSceneChainId,
+    cutoffEpoch: cutoffSceneEpoch,
+    recoveredFromMissingKey: recoveredSceneFromMissingKey,
+    token: nextSceneEpoch,
+  } = advanceSharedSceneCacheEpoch(targetUserId, input.scene);
+  broadcastSceneCacheInvalidation(targetUserId, input.scene, nextSceneEpoch);
+  removeStorage("visualBackgroundImageCache", {
+    suffix: manifestStorageSuffix(targetUserId, input.scene),
+  });
+
+  const key = sceneCacheKey(targetUserId, input.scene);
+  const previousClear = pendingSceneClears.get(key) ?? Promise.resolve(true);
+  const nextClear = previousClear
+    .catch(() => false)
+    .then(async () => {
+      if (!canAccessBackgroundCacheStorage()) return false;
+      try {
+        const cache = await window.caches.open(cacheName);
+        await removeSceneCacheEntriesBeforeCutoff(
+          cache,
+          targetUserId,
+          input.scene,
+          {
+            capturedUserEpoch,
+            cutoffSceneChainId,
+            cutoffSceneEpoch,
+            recoveredSceneFromMissingKey,
+          },
+        );
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+  pendingSceneClears.set(key, nextClear);
+  void nextClear.finally(() => {
+    if (pendingSceneClears.get(key) === nextClear) {
+      pendingSceneClears.delete(key);
+    }
+  });
+  return nextClear;
 }
 
 export function clearUserVisualBackgroundCache(userId: string | null | undefined): Promise<boolean> {
@@ -692,8 +1110,12 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
 
   ensureCrossWindowInvalidationListeners();
   invalidateLocalUserCache(targetUserId);
-  const nextEpoch = advanceSharedUserCacheEpoch(targetUserId);
-  const cutoffEpoch = parseSharedEpochSequence(nextEpoch);
+  const {
+    chainId: cutoffChainId,
+    cutoffEpoch,
+    recoveredFromMissingKey,
+    token: nextEpoch,
+  } = advanceSharedUserCacheEpoch(targetUserId);
   broadcastUserCacheInvalidation(targetUserId, nextEpoch);
   removeStorageByPrefix("visualBackgroundImageCache", {
     suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
@@ -706,7 +1128,11 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
       if (!canAccessBackgroundCacheStorage()) return true;
       try {
         const cache = await window.caches.open(cacheName);
-        await removeUserCacheEntries(cache, targetUserId, cutoffEpoch);
+        await removeUserCacheEntries(cache, targetUserId, {
+          cutoffChainId,
+          cutoffEpoch,
+          recoveredFromMissingKey,
+        });
         return true;
       } catch {
         return false;
