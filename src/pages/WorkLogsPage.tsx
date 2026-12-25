@@ -177,13 +177,23 @@ export function WorkLogsPage() {
     [location.search, navigate],
   );
 
-  const displayedActivityEntries = useMemo(
-    () =>
-      linkedActivityEntry
-        ? mergeWorkLogActivityEntries([linkedActivityEntry], activityEntries)
-        : activityEntries,
-    [activityEntries, linkedActivityEntry],
-  );
+  const displayedActivityEntries = useMemo(() => {
+    if (linkedActivityEntry) {
+      return mergeWorkLogActivityEntries([linkedActivityEntry], activityEntries);
+    }
+    if (linkedWorkLogEntryId && !activityExpanded) {
+      const existingLinkedIndex = activityEntries.findIndex(
+        (entry) => entry.id === linkedWorkLogEntryId,
+      );
+      if (existingLinkedIndex >= workLogActivityCollapsedLimit) {
+        return mergeWorkLogActivityEntries(
+          [activityEntries[existingLinkedIndex]!],
+          activityEntries,
+        );
+      }
+    }
+    return activityEntries;
+  }, [activityEntries, activityExpanded, linkedActivityEntry, linkedWorkLogEntryId]);
   const visibleActivityEntries = useMemo(
     () =>
       activityExpanded

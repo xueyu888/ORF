@@ -9,7 +9,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Sheet } from "../../../components/primitives";
-import { Button, actionButtonClassName } from "../../../components/ui";
+import { Button } from "../../../components/ui";
 import { UserAvatar } from "../../../components/UserAvatar";
 import type { WorkLogReport, WorkLogReportDayCell } from "../../../types/orf";
 import {
@@ -529,27 +529,14 @@ function WorkLogTeamReportDaySheet({
                 </button>
               </div>
             )}
-            <div className="work-logs-mobile-sheet-primary-actions">
-              <Link
-                className={actionButtonClassName({
-                  className: "work-logs-mobile-sheet-action-btn",
-                  variant: "primary",
-                })}
-                to={`/work-logs?view=today&date=${cell.date}`}
-                onClick={onClose}
-              >
-                <CalendarDays size={16} aria-hidden="true" />
-                <span>打开当天日志</span>
-              </Link>
-              <Button
-                type="button"
-                variant="secondary"
-                className="work-logs-mobile-sheet-action-btn"
-                onClick={onClose}
-              >
-                关闭
-              </Button>
-            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              className="work-logs-mobile-sheet-action-btn"
+              onClick={onClose}
+            >
+              关闭
+            </Button>
           </div>
         ) : null
       }
@@ -644,7 +631,7 @@ function WorkLogTeamReportDaySheet({
                       onClick={onClose}
                     >
                       <ExternalLink size={14} aria-hidden="true" />
-                      <span>定位该条日志</span>
+                      <span>在团队动态中查看</span>
                     </Link>
                   </div>
                 </article>
