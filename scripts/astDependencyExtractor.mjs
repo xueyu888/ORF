@@ -32,21 +32,25 @@ import ts from "typescript";
  *      `createRequire(...).resolve("spec")`, including optional chaining (`?.`),
  *      static bracket access (`["resolve"]` / `` [`resolve`] ``), and unwrapped
  *      parens / TS assertions on both callees and first string arguments.
- *    - `node:module` / `module` namespace & `createRequire` imports (`import`,
- *      `import = require`), plus immutable `const` aliases from
- *      `require("node:module")`, `module.require("node:module")`,
- *      `createRequire(...)("node:module")`, and `await import("node:module")`
- *      (NOT raw unawaited `import("node:module")`).
+ *    - `node:module` / `module` namespace, `Module`, ESM `default`, and
+ *      `createRequire` imports (`import`, `import = require`), plus immutable
+ *      `const` aliases from `require("node:module")`, `module.require("node:module")`,
+ *      `createRequire(...)("node:module")`, and awaited `import("node:module")`
+ *      (including immutable `const` pending-import promises unwrapped via `await`
+ *      and top-level `await` in `.mjs`/`.mts`, while unawaited promises and
+ *      CJS `.default` yield no capability).
  *    - Immutable `const` identifier aliases and `const` object destructuring
  *      (including nested object destructuring) from a known capability source;
  *      destructuring defaults never synthesize capabilities from fallback values.
- *    - Exact lexical scoping: type-only/`declare` constructs never shadow
- *      runtime bindings; TS leading `this` pseudo-parameter never binds a value;
- *      parameter defaults respect parameter TDZ and evaluate outside body `var`
- *      hoisting; named function/class expressions shadow only inside themselves;
- *      block/switch/catch/for lexical scopes do not leak; `const` TDZ prevents
- *      premature resolution while closures and hoisted functions see later
- *      `const` aliases in their enclosing scopes.
+ *    - Exact lexical scoping: type-only/`declare`/non-instantiated namespace
+ *      constructs never shadow runtime bindings; dotted namespaces and same-file
+ *      merged namespaces share exported runtime declarations without leaking
+ *      private block bindings; TS leading `this` pseudo-parameter never binds
+ *      a value; parameter defaults respect parameter TDZ and evaluate outside
+ *      body `var` hoisting; named function/class expressions shadow only inside
+ *      themselves; block/switch/catch/for lexical scopes do not leak; `const`
+ *      TDZ prevents premature resolution while closures and hoisted functions
+ *      see later `const` aliases in their enclosing scopes.
  *
  * Explicitly OUT OF SCOPE:
  * - Mutable `let`/`var` aliasing or reassignment tracking (`let`/`var` shadows only).
@@ -61,8 +65,10 @@ const CAP = Object.freeze({
   REQUIRE: 1,
   REQUIRE_RESOLVE: 2,
   MODULE_OBJ: 3,
-  NODE_MODULE_NS: 4,
-  CREATE_REQUIRE: 5,
+  NODE_MODULE_ESM_NS: 4,
+  NODE_MODULE_CJS_NS: 5,
+  NODE_MODULE_PROMISE: 6,
+  CREATE_REQUIRE: 7,
 });
 
 const NODE_MODULE_SPECIFIERS = new Set(["module", "node:module"]);
@@ -78,7 +84,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   const sourceFile = ts.createSourceFile(
     filePath,
     source,
-    ts.ScriptTarget.Latest,
+    createSourceFileOptionsForFilePath(filePath),
     false,
     scriptKindForFilePath(filePath),
   );
@@ -118,9 +124,26 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     for (const node of nodes) visitAmbientNode(node);
   }
 
-  function visitStatementList(statements, scope) {
-    predeclareStatementList(statements, scope);
-    for (const statement of statements) visit(statement, scope);
+  function visitStatementList(statements, scope, namespaceExportScope = null) {
+    predeclareStatementList(statements, scope, namespaceExportScope);
+    for (const statement of statements) {
+      if (namespaceExportScope && !hasDeclareModifier(statement) && hasExportModifier(statement)) {
+        if (ts.isVariableStatement(statement)) {
+          visitVariableDeclarationList(
+            statement.declarationList,
+            scope,
+            isConstDeclarationList(statement.declarationList),
+            namespaceExportScope,
+          );
+          continue;
+        }
+        if (ts.isModuleDeclaration(statement)) {
+          visitModuleDeclaration(statement, scope, namespaceExportScope);
+          continue;
+        }
+      }
+      visit(statement, scope);
+    }
   }
 
   function visitVarScope(containerNode, statements, outerScope) {
@@ -129,52 +152,72 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     visitStatementList(statements, varScope);
   }
 
-  function visitVariableDeclarationList(declarationList, scope, allowConstCapabilities) {
+  function visitVariableDeclarationList(
+    declarationList,
+    evalScope,
+    allowConstCapabilities,
+    bindScope = evalScope,
+  ) {
     for (const declaration of declarationList.declarations) {
       if (declaration.type) visitAmbientNode(declaration.type);
-      const initCap = declaration.initializer ? visit(declaration.initializer, scope) : CAP.NONE;
+      const initCap = declaration.initializer ? visit(declaration.initializer, evalScope) : CAP.NONE;
       visitBindingPattern(
         declaration.name,
         allowConstCapabilities ? initCap : CAP.NONE,
-        scope,
+        evalScope,
         allowConstCapabilities,
+        bindScope,
       );
     }
   }
 
-  function visitBindingPattern(pattern, sourceCap, scope, bindCapabilities) {
+  function visitBindingPattern(pattern, sourceCap, evalScope, bindCapabilities, bindScope = evalScope) {
     if (ts.isIdentifier(pattern)) {
-      if (bindCapabilities) scope.bindings.set(pattern.text, sourceCap);
+      if (bindCapabilities) bindScope.bindings.set(pattern.text, sourceCap);
       return;
     }
     if (ts.isObjectBindingPattern(pattern)) {
       for (const element of pattern.elements) {
         if (element.propertyName && ts.isComputedPropertyName(element.propertyName)) {
-          visit(element.propertyName.expression, scope);
+          visit(element.propertyName.expression, evalScope);
         }
         let propCap = CAP.NONE;
         if (bindCapabilities && !element.dotDotDotToken) {
           const propName = getBindingElementPropertyName(element);
           if (propName !== null) propCap = getPropertyCapability(sourceCap, propName);
         }
-        if (element.initializer) visit(element.initializer, scope);
-        visitBindingPattern(element.name, propCap, scope, bindCapabilities);
+        if (element.initializer) visit(element.initializer, evalScope);
+        visitBindingPattern(element.name, propCap, evalScope, bindCapabilities, bindScope);
       }
       return;
     }
     if (ts.isArrayBindingPattern(pattern)) {
       for (const element of pattern.elements) {
         if (ts.isOmittedExpression(element)) continue;
-        if (element.initializer) visit(element.initializer, scope);
-        visitBindingPattern(element.name, CAP.NONE, scope, bindCapabilities);
+        if (element.initializer) visit(element.initializer, evalScope);
+        visitBindingPattern(element.name, CAP.NONE, evalScope, bindCapabilities, bindScope);
       }
     }
   }
 
-  function visitModuleDeclaration(node, scope) {
+  function visitModuleDeclaration(node, lexicalScope, namespaceContainer = lexicalScope) {
     if (!node.body) return;
-    if (ts.isModuleDeclaration(node.body)) visitModuleDeclaration(node.body, scope);
-    else if (ts.isModuleBlock(node.body)) visitVarScope(node.body, node.body.statements, scope);
+    if (!ts.isIdentifier(node.name)) {
+      if (ts.isModuleDeclaration(node.body)) visitModuleDeclaration(node.body, lexicalScope, namespaceContainer);
+      else if (ts.isModuleBlock(node.body)) visitVarScope(node.body, node.body.statements, lexicalScope);
+      return;
+    }
+
+    const nsTable = getOrCreateNamespaceTable(namespaceContainer, node.name.text);
+    const nsExportScope = createScope(lexicalScope, nsTable.bindings, nsTable.namespaces);
+
+    if (ts.isModuleDeclaration(node.body)) {
+      visitModuleDeclaration(node.body, nsExportScope, nsTable);
+    } else if (ts.isModuleBlock(node.body)) {
+      const blockScope = createScope(nsExportScope);
+      collectHoistedVarBindings(node.body, blockScope);
+      visitStatementList(node.body.statements, blockScope, nsExportScope);
+    }
   }
 
   function visitSwitchStatement(node, scope) {
@@ -330,8 +373,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     for (const arg of node.arguments) visit(arg, scope);
 
     if (calleeCap === CAP.CREATE_REQUIRE) return CAP.REQUIRE;
-    if (calleeCap === CAP.REQUIRE && firstArg && NODE_MODULE_SPECIFIERS.has(firstArg.text)) {
-      return CAP.NODE_MODULE_NS;
+    if (firstArg && NODE_MODULE_SPECIFIERS.has(firstArg.text)) {
+      if (isDynamicImport) return CAP.NODE_MODULE_PROMISE;
+      if (calleeCap === CAP.REQUIRE) return CAP.NODE_MODULE_CJS_NS;
     }
     return CAP.NONE;
   }
@@ -370,13 +414,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         visitAmbientNode(node.type);
         return visit(node.expression, scope);
       case ts.SyntaxKind.AwaitExpression: {
-        visit(node.expression, scope);
-        const unwrapped = unwrapExpression(node.expression);
-        if (ts.isCallExpression(unwrapped) && unwrapped.expression.kind === ts.SyntaxKind.ImportKeyword) {
-          const firstArg = getStaticStringLiteral(unwrapped.arguments[0]);
-          if (firstArg && NODE_MODULE_SPECIFIERS.has(firstArg.text)) return CAP.NODE_MODULE_NS;
-        }
-        return CAP.NONE;
+        const awaitedCap = visit(node.expression, scope);
+        return awaitedCap === CAP.NODE_MODULE_PROMISE ? CAP.NODE_MODULE_ESM_NS : CAP.NONE;
       }
       case ts.SyntaxKind.PropertyAccessExpression: {
         const baseCap = visit(node.expression, scope);
@@ -451,8 +490,18 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   return entries.map((entry) => entry.text);
 }
 
-function createScope(parent) {
-  return { parent, bindings: new Map() };
+function createScope(parent, bindings = new Map(), namespaces = null) {
+  return { parent, bindings, namespaces };
+}
+
+function getOrCreateNamespaceTable(container, name) {
+  if (!container.namespaces) container.namespaces = new Map();
+  let table = container.namespaces.get(name);
+  if (!table) {
+    table = { bindings: new Map(), namespaces: new Map() };
+    container.namespaces.set(name, table);
+  }
+  return table;
 }
 
 function lookupCapability(scope, name) {
@@ -465,7 +514,16 @@ function lookupCapability(scope, name) {
 function getPropertyCapability(baseCap, propName) {
   if (baseCap === CAP.MODULE_OBJ && propName === "require") return CAP.REQUIRE;
   if (baseCap === CAP.REQUIRE && propName === "resolve") return CAP.REQUIRE_RESOLVE;
-  if (baseCap === CAP.NODE_MODULE_NS && propName === "createRequire") return CAP.CREATE_REQUIRE;
+  if (baseCap === CAP.NODE_MODULE_ESM_NS) {
+    if (propName === "createRequire") return CAP.CREATE_REQUIRE;
+    if (propName === "Module" || propName === "default") return CAP.NODE_MODULE_CJS_NS;
+    return CAP.NONE;
+  }
+  if (baseCap === CAP.NODE_MODULE_CJS_NS) {
+    if (propName === "createRequire") return CAP.CREATE_REQUIRE;
+    if (propName === "Module") return CAP.NODE_MODULE_CJS_NS;
+    return CAP.NONE;
+  }
   return CAP.NONE;
 }
 
@@ -487,25 +545,65 @@ function getStaticModuleDeclarationLiteral(node) {
   return null;
 }
 
-function predeclareStatementList(statements, scope) {
+function predeclareStatementList(statements, scope, namespaceExportScope = null) {
   for (const statement of statements) {
     if (hasDeclareModifier(statement)) continue;
+    if (namespaceExportScope && hasExportModifier(statement)) continue;
     if (ts.isImportDeclaration(statement)) {
       collectImportDeclarationBindings(statement, scope);
     } else if (ts.isImportEqualsDeclaration(statement) && !statement.isTypeOnly) {
       const literal = getStaticModuleDeclarationLiteral(statement);
       const isNodeMod = Boolean(literal && NODE_MODULE_SPECIFIERS.has(literal.text));
-      scope.bindings.set(statement.name.text, isNodeMod ? CAP.NODE_MODULE_NS : CAP.NONE);
+      scope.bindings.set(statement.name.text, isNodeMod ? CAP.NODE_MODULE_CJS_NS : CAP.NONE);
     } else if (
       (ts.isFunctionDeclaration(statement) && statement.name && statement.body) ||
-      ((ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) && statement.name) ||
-      (ts.isModuleDeclaration(statement) &&
-        ts.isIdentifier(statement.name) &&
-        isInstantiatedNamespace(statement))
+      ((ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) && statement.name)
     ) {
       scope.bindings.set(statement.name.text, CAP.NONE);
+    } else if (ts.isModuleDeclaration(statement)) {
+      predeclareModuleDeclaration(statement, scope);
     } else if (ts.isVariableStatement(statement) && isBlockScopedDeclarationList(statement.declarationList)) {
       shadowDeclarationListNames(statement.declarationList, scope);
+    }
+  }
+}
+
+function predeclareModuleDeclaration(moduleDecl, targetContainer) {
+  if (hasDeclareModifier(moduleDecl) || !ts.isIdentifier(moduleDecl.name) || !moduleDecl.body) {
+    return;
+  }
+
+  if (isInstantiatedNamespace(moduleDecl)) {
+    targetContainer.bindings.set(moduleDecl.name.text, CAP.NONE);
+  }
+
+  if (ts.isModuleDeclaration(moduleDecl.body)) {
+    const nsTable = getOrCreateNamespaceTable(targetContainer, moduleDecl.name.text);
+    predeclareModuleDeclaration(moduleDecl.body, nsTable);
+    return;
+  }
+
+  if (ts.isModuleBlock(moduleDecl.body)) {
+    let nsTable = null;
+    const ensureTable = () => {
+      if (!nsTable) nsTable = getOrCreateNamespaceTable(targetContainer, moduleDecl.name.text);
+      return nsTable;
+    };
+    for (const statement of moduleDecl.body.statements) {
+      if (hasDeclareModifier(statement) || !hasExportModifier(statement)) continue;
+      if (ts.isVariableStatement(statement)) {
+        shadowDeclarationListNames(statement.declarationList, ensureTable());
+      } else if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
+        ensureTable().bindings.set(statement.name.text, CAP.NONE);
+      } else if ((ts.isClassDeclaration(statement) || ts.isEnumDeclaration(statement)) && statement.name) {
+        ensureTable().bindings.set(statement.name.text, CAP.NONE);
+      } else if (ts.isImportEqualsDeclaration(statement) && !statement.isTypeOnly) {
+        const literal = getStaticModuleDeclarationLiteral(statement);
+        const isNodeMod = Boolean(literal && NODE_MODULE_SPECIFIERS.has(literal.text));
+        ensureTable().bindings.set(statement.name.text, isNodeMod ? CAP.NODE_MODULE_CJS_NS : CAP.NONE);
+      } else if (ts.isModuleDeclaration(statement)) {
+        predeclareModuleDeclaration(statement, ensureTable());
+      }
     }
   }
 }
@@ -517,23 +615,18 @@ function collectImportDeclarationBindings(statement, scope) {
   const isNodeMod =
     ts.isStringLiteralLike(statement.moduleSpecifier) &&
     NODE_MODULE_SPECIFIERS.has(statement.moduleSpecifier.text);
-  if (clause.name) scope.bindings.set(clause.name.text, isNodeMod ? CAP.NODE_MODULE_NS : CAP.NONE);
+  if (clause.name) scope.bindings.set(clause.name.text, isNodeMod ? CAP.NODE_MODULE_CJS_NS : CAP.NONE);
 
   const bindings = clause.namedBindings;
   if (!bindings) return;
   if (ts.isNamespaceImport(bindings)) {
-    scope.bindings.set(bindings.name.text, isNodeMod ? CAP.NODE_MODULE_NS : CAP.NONE);
+    scope.bindings.set(bindings.name.text, isNodeMod ? CAP.NODE_MODULE_ESM_NS : CAP.NONE);
   } else if (ts.isNamedImports(bindings)) {
     for (const element of bindings.elements) {
       if (element.isTypeOnly) continue;
       const importedName = element.propertyName ? element.propertyName.text : element.name.text;
-      if (isNodeMod && importedName === "createRequire") {
-        scope.bindings.set(element.name.text, CAP.CREATE_REQUIRE);
-      } else if (isNodeMod && importedName === "default") {
-        scope.bindings.set(element.name.text, CAP.NODE_MODULE_NS);
-      } else {
-        scope.bindings.set(element.name.text, CAP.NONE);
-      }
+      const cap = isNodeMod ? getPropertyCapability(CAP.NODE_MODULE_ESM_NS, importedName) : CAP.NONE;
+      scope.bindings.set(element.name.text, cap);
     }
   }
 }
@@ -583,22 +676,31 @@ function collectBindingNames(bindingName, onName) {
 
 function isInstantiatedNamespace(moduleDecl) {
   if (hasDeclareModifier(moduleDecl) || !moduleDecl.body) return false;
-  if (ts.isModuleDeclaration(moduleDecl.body)) return isInstantiatedNamespace(moduleDecl.body);
+  if (typeof ts.isInstantiatedModule === "function") {
+    return ts.isInstantiatedModule(moduleDecl, false);
+  }
+  return isInstantiatedNamespaceFallback(moduleDecl);
+}
+
+function isInstantiatedNamespaceFallback(moduleDecl) {
+  if (hasDeclareModifier(moduleDecl) || !moduleDecl.body) return false;
+  if (ts.isModuleDeclaration(moduleDecl.body)) {
+    return isInstantiatedNamespaceFallback(moduleDecl.body);
+  }
   if (!ts.isModuleBlock(moduleDecl.body)) return false;
 
   for (const statement of moduleDecl.body.statements) {
     if (
-      hasDeclareModifier(statement) ||
       ts.isInterfaceDeclaration(statement) ||
       ts.isTypeAliasDeclaration(statement) ||
-      (ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly) ||
-      (ts.isExportDeclaration(statement) && statement.isTypeOnly) ||
-      (ts.isImportEqualsDeclaration(statement) && statement.isTypeOnly)
+      (ts.isEnumDeclaration(statement) && hasModifier(statement, ts.SyntaxKind.ConstKeyword)) ||
+      ((ts.isImportDeclaration(statement) || ts.isImportEqualsDeclaration(statement)) &&
+        (!hasExportModifier(statement) || statement.isTypeOnly || statement.importClause?.isTypeOnly))
     ) {
       continue;
     }
     if (ts.isModuleDeclaration(statement)) {
-      if (isInstantiatedNamespace(statement)) return true;
+      if (isInstantiatedNamespaceFallback(statement)) return true;
       continue;
     }
     return true;
@@ -663,6 +765,10 @@ function hasDeclareModifier(node) {
   return hasModifier(node, ts.SyntaxKind.DeclareKeyword);
 }
 
+function hasExportModifier(node) {
+  return hasModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
 function isFunctionLikeScopeNode(node) {
   return (
     ts.isFunctionDeclaration(node) ||
@@ -674,6 +780,26 @@ function isFunctionLikeScopeNode(node) {
     ts.isSetAccessorDeclaration(node) ||
     ts.isClassStaticBlockDeclaration(node)
   );
+}
+
+function createSourceFileOptionsForFilePath(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".mjs" || ext === ".mts") {
+    return {
+      languageVersion: ts.ScriptTarget.Latest,
+      impliedNodeFormat: ts.ModuleKind.ESNext,
+      setExternalModuleIndicator(file) {
+        if (!file.isDeclarationFile) file.externalModuleIndicator = true;
+      },
+    };
+  }
+  if (ext === ".cjs" || ext === ".cts") {
+    return {
+      languageVersion: ts.ScriptTarget.Latest,
+      impliedNodeFormat: ts.ModuleKind.CommonJS,
+    };
+  }
+  return ts.ScriptTarget.Latest;
 }
 
 function scriptKindForFilePath(filePath) {
