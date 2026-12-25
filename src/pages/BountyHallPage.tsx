@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { AlertTriangle, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { canShowFrontend } from "../config/frontendVisibility";
 import { canApplyForObjectiveChallenge } from "../domain/orfLifecycle";
@@ -62,7 +62,9 @@ export function BountyHallPage() {
   );
   const {
     data: bountyData,
+    error: bountyError,
     loading: loadingBounties,
+    refreshing: refreshingBounties,
     refresh: refreshBountyData,
   } = useReadModelQuery(bountyHallQuery, {
     failureMessage: "悬赏大厅加载失败",
@@ -206,6 +208,12 @@ export function BountyHallPage() {
   }, [peekItem, peekObjectiveId]);
 
   const hasFilters = Boolean(query.trim() || statusFilter !== null);
+  const hasInitialLoadError = Boolean(bountyError) && bountyData === undefined;
+  const hasRefreshError = Boolean(bountyError) && bountyData !== undefined;
+  const bountyErrorDescription =
+    bountyError && bountyError !== "悬赏大厅加载失败"
+      ? bountyError
+      : "读取悬赏大厅数据时发生错误，请稍后重试。";
 
   const updateQuery = (next: string) => {
     filterPreferenceTouchedRef.current = true;
@@ -367,7 +375,42 @@ export function BountyHallPage() {
           </div>
         </div>
 
-        {filteredHallItems.length > 0 ? (
+        {hasRefreshError && (
+          <div className="bounty-error-banner" role="alert">
+            <div className="bounty-error-banner-copy">
+              <AlertTriangle aria-hidden="true" />
+              <span>悬赏大厅刷新失败：{bountyErrorDescription}（当前展示最近一次缓存数据）</span>
+            </div>
+            <BountyButton
+              loading={refreshingBounties}
+              onClick={() => void refreshBountyData()}
+              size="sm"
+              variant="secondary"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              重试
+            </BountyButton>
+          </div>
+        )}
+
+        {hasInitialLoadError ? (
+          <BountyEmptyState
+            tone="danger"
+            icon={<AlertTriangle aria-hidden="true" />}
+            title="悬赏大厅加载失败"
+            description={bountyErrorDescription}
+            action={
+              <BountyButton
+                loading={loadingBounties || refreshingBounties}
+                onClick={() => void refreshBountyData()}
+                variant="primary"
+              >
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                重试
+              </BountyButton>
+            }
+          />
+        ) : filteredHallItems.length > 0 ? (
           <BountyObjectiveList
             activeObjectiveId={linkedBountyObjectiveId}
             currentUserId={currentUserId}

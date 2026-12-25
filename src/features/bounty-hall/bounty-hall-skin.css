@@ -767,6 +767,64 @@ button.bounty-result-preview-item:focus-visible {
   text-align: center;
 }
 
+.bounty-empty-state[data-tone="danger"] {
+  border-color: var(--orf-danger-border);
+}
+
+.bounty-empty-state[data-tone="danger"] .bounty-empty-icon {
+  border-color: var(--orf-danger-border);
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+
+.bounty-empty-action {
+  margin-top: 8px;
+}
+
+.bounty-error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  border: 1px solid var(--orf-danger-border);
+  border-radius: 12px;
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+  padding: 11px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.bounty-error-banner-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 240px;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.bounty-error-banner-copy svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+@media (max-width: 640px) {
+  .bounty-error-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .bounty-error-banner .orf-action-button,
+  .bounty-empty-action,
+  .bounty-empty-action .orf-action-button {
+    width: 100%;
+    min-height: 44px;
+  }
+}
+
 .bounty-empty-icon {
   display: grid;
   place-items: center;

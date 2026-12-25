@@ -50,14 +50,31 @@ export function BountyBadge({ children, tone = "neutral" }: { children: ReactNod
   return <span className={clsx("bounty-badge", `bounty-badge-${tone}`)}>{children}</span>;
 }
 
-export function BountyEmptyState({ description, title }: { description: string; title: string }) {
+export function BountyEmptyState({
+  action,
+  description,
+  icon,
+  title,
+  tone = "default",
+}: {
+  action?: ReactNode;
+  description: string;
+  icon?: ReactNode;
+  title: string;
+  tone?: "default" | "danger";
+}) {
   return (
-    <div className="bounty-empty-state">
+    <div
+      className="bounty-empty-state"
+      data-tone={tone === "danger" ? "danger" : undefined}
+      role={tone === "danger" ? "alert" : undefined}
+    >
       <div className="bounty-empty-icon">
-        <Leaf aria-hidden="true" />
+        {icon ?? <Leaf aria-hidden="true" />}
       </div>
       <strong>{title}</strong>
       <p>{description}</p>
+      {action ? <div className="bounty-empty-action">{action}</div> : null}
     </div>
   );
 }
