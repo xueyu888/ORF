@@ -3,6 +3,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { canShowFrontend } from "../config/frontendVisibility";
 import { canApplyForObjectiveChallenge } from "../domain/orfLifecycle";
+import { latestObjectiveTrialReview } from "../domain/orfTrialReview";
 import { BountyButton, BountyEmptyState } from "../features/bounty-hall/BountyHallSkin";
 import { BountyHallTabs } from "../features/bounty-hall/components/BountyHallTabs";
 import { BountyObjectiveList } from "../features/bounty-hall/components/BountyObjectiveList";
@@ -51,7 +52,7 @@ import "../styles/pages/bounty.css";
 export function BountyHallPage() {
   const { currentUser } = useAuthSession();
   const { readModelInvalidations } = useRealtimeInvalidations();
-  const { acceptBountyChallenge, applyForBounty } = useOrfDomainData();
+  const { acceptBountyChallenge, applyForBounty, dataReady, state } = useOrfDomainData();
   const location = useLocation();
   const navigate = useNavigate();
   const filterPreferenceTouchedRef = useRef(false);
@@ -167,6 +168,35 @@ export function BountyHallPage() {
   const peekItem = useMemo(
     () => (peekObjectiveId ? hallItems.find((item) => item.objective.id === peekObjectiveId) ?? null : null),
     [hallItems, peekObjectiveId],
+  );
+  const peekSettlementEvents = useMemo(
+    () =>
+      peekItem
+        ? state.objectiveSettlementEvents.filter(
+            (event) => event.objectiveId === peekItem.objective.id,
+          )
+        : [],
+    [peekItem, state.objectiveSettlementEvents],
+  );
+  const peekHasLatestLoot = useMemo(
+    () =>
+      peekItem
+        ? !dataReady ||
+          state.objectiveLoot.some(
+            (loot) => loot.objectiveId === peekItem.objective.id,
+          )
+        : false,
+    [dataReady, peekItem, state.objectiveLoot],
+  );
+  const peekLatestTrialReview = useMemo(
+    () =>
+      peekItem
+        ? latestObjectiveTrialReview(
+            peekItem.objective.id,
+            state.objectiveTrialReviews,
+          )
+        : null,
+    [peekItem, state.objectiveTrialReviews],
   );
 
   useEffect(() => {
@@ -362,12 +392,15 @@ export function BountyHallPage() {
       <BountyPeekDrawer
         canOpenChallengeTarget={canOpenChallengeTarget}
         currentUser={currentUser}
+        hasLatestLoot={peekHasLatestLoot}
         item={peekItem}
+        latestTrialReview={peekLatestTrialReview}
         now={now}
         onAction={(item, action) => setConfirmTarget({ action, blocked: challengeActionsBlocked, item })}
         onClose={() => setPeekObjectiveId(null)}
         onNavigate={(path) => navigate(path)}
         processing={Boolean(peekItem && processingBountyId === peekItem.objective.id)}
+        settlementEvents={peekSettlementEvents}
         showDeclinedApplicationState={activeView === "related"}
       />
 

@@ -2,11 +2,22 @@ import {
   canApplyForObjectiveChallenge,
   canReviewObjectiveLootByFlow,
   canSettleObjectiveLootByFlow,
+  canSubmitObjectiveContributionReviewByFlow,
   canSubmitObjectiveLootByFlow,
 } from "../../../domain/orfLifecycle";
+import { objectiveChallengerTargets } from "../../../domain/orfObjectiveParticipants";
+import { objectiveSettlementReviewWindow } from "../../../domain/orfSettlement";
+import { canReviewObjectiveTrialReview } from "../../../domain/orfTrialReview";
 import type { FilterPreferenceRecord } from "../../../domain/settings/filterPreferences";
 import { filterPreferenceStringValue } from "../../../domain/settings/filterPreferences";
-import type { ChallengeApplicationStatus, ObjectiveFlowStatus, OrfUser } from "../../../types/orf";
+import type {
+  ChallengeApplicationStatus,
+  ObjectiveFlowStatus,
+  ObjectiveSettlementEvent,
+  ObjectiveTrialReview,
+  OrfUser,
+} from "../../../types/orf";
+import { localDateString } from "../../../utils/date";
 import { challengePathForTarget } from "../../challenge/model/challengeLinks";
 import { defaultBountyHallSortKey } from "./bountyHallFilterPreferences";
 import { isCurrentUserRelatedBounty } from "./bountyHallItems";
@@ -273,7 +284,12 @@ export type BountyPeekPrimaryAction =
     }
   | {
       kind: "navigateLoot";
-      label: "提交战利品" | "提交匿名互评" | "验收战利品" | "去结算";
+      label:
+        | "提交战利品"
+        | "提交匿名互评"
+        | "验收战利品"
+        | "去结算"
+        | "处理试验收";
       to: string;
       tone: "primary";
     }
@@ -283,15 +299,34 @@ export function resolveBountyPeekPrimaryAction(input: {
   canOpenChallengeTarget: boolean;
   currentApplicationStatus: ChallengeApplicationStatus | null;
   currentUser: OrfUser | null;
+  hasLatestLoot?: boolean;
   item: BountyItem;
+  latestTrialReview?: ObjectiveTrialReview | null;
+  settlementEvents?: readonly Pick<ObjectiveSettlementEvent, "kind">[];
+  today?: string;
 }): BountyPeekPrimaryAction | null {
-  const { canOpenChallengeTarget, currentApplicationStatus, currentUser, item } =
-    input;
+  const {
+    canOpenChallengeTarget,
+    currentApplicationStatus,
+    currentUser,
+    hasLatestLoot = true,
+    item,
+    latestTrialReview = null,
+    settlementEvents = [],
+    today = localDateString(new Date()),
+  } = input;
   const challengePath = challengePathForTarget({
     id: item.objective.id,
     type: "objective",
   });
   const lootPath = `/tasks/objectives/${encodeURIComponent(item.objective.id)}/loot`;
+  const settlementWindow = objectiveSettlementReviewWindow({
+    objective: item.objective,
+    settlementEvents,
+    today,
+  });
+  const challengerCount =
+    objectiveChallengerTargets(item.objective).length || item.challengers.length;
 
   if (item.isRecruitment) {
     return { kind: "accept", label: "接受挑战", tone: "primary" };
@@ -300,22 +335,24 @@ export function resolveBountyPeekPrimaryAction(input: {
   if (item.isCurrentChallenger || currentApplicationStatus === "approved") {
     if (
       currentUser?.role === "member" &&
-      canSubmitObjectiveLootByFlow(item.objective)
+      challengerCount > 1 &&
+      canSubmitObjectiveContributionReviewByFlow(item.objective) &&
+      settlementWindow.open
     ) {
       return {
         kind: "navigateLoot",
-        label: "提交战利品",
+        label: "提交匿名互评",
         to: lootPath,
         tone: "primary",
       };
     }
     if (
       currentUser?.role === "member" &&
-      item.objective.flowStatus === "accepted"
+      canSubmitObjectiveLootByFlow(item.objective)
     ) {
       return {
         kind: "navigateLoot",
-        label: "提交匿名互评",
+        label: "提交战利品",
         to: lootPath,
         tone: "primary",
       };
@@ -329,7 +366,7 @@ export function resolveBountyPeekPrimaryAction(input: {
   }
 
   if (currentUser?.role === "admin") {
-    if (canReviewObjectiveLootByFlow(item.objective)) {
+    if (canReviewObjectiveLootByFlow(item.objective) && hasLatestLoot) {
       return {
         kind: "navigateLoot",
         label: "验收战利品",
@@ -337,10 +374,29 @@ export function resolveBountyPeekPrimaryAction(input: {
         tone: "primary",
       };
     }
-    if (canSettleObjectiveLootByFlow(item.objective)) {
+    if (
+      canSettleObjectiveLootByFlow(item.objective) &&
+      settlementWindow.open &&
+      hasLatestLoot
+    ) {
       return {
         kind: "navigateLoot",
         label: "去结算",
+        to: lootPath,
+        tone: "primary",
+      };
+    }
+    if (
+      latestTrialReview &&
+      canReviewObjectiveTrialReview(
+        item.objective,
+        currentUser,
+        latestTrialReview,
+      )
+    ) {
+      return {
+        kind: "navigateLoot",
+        label: "处理试验收",
         to: lootPath,
         tone: "primary",
       };

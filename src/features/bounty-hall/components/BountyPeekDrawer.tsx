@@ -20,7 +20,12 @@ import {
 } from "../../../domain/orfLifecycle";
 import { objectiveChallengerTargets } from "../../../domain/orfObjectiveParticipants";
 import { resultDetailText } from "../../../domain/orfResultDetails";
-import type { OrfUser } from "../../../types/orf";
+import type {
+  ObjectiveSettlementEvent,
+  ObjectiveTrialReview,
+  OrfUser,
+} from "../../../types/orf";
+import { localDateString } from "../../../utils/date";
 import { remainingTime } from "../../challenge/model/challengeDates";
 import { challengePathForTarget } from "../../challenge/model/challengeLinks";
 import { BountyBadge, BountyButton } from "../BountyHallSkin";
@@ -39,24 +44,30 @@ const EMPTY_PLACEHOLDER_TEXT = "待补充";
 export type BountyPeekDrawerProps = {
   canOpenChallengeTarget: boolean;
   currentUser: OrfUser | null;
+  hasLatestLoot?: boolean;
   item: BountyItem | null;
+  latestTrialReview?: ObjectiveTrialReview | null;
   now: Date;
   onAction: (item: BountyItem, action: ChallengeAction) => void;
   onClose: () => void;
   onNavigate: (path: string) => void;
   processing: boolean;
+  settlementEvents?: readonly Pick<ObjectiveSettlementEvent, "kind">[];
   showDeclinedApplicationState: boolean;
 };
 
 export function BountyPeekDrawer({
   canOpenChallengeTarget,
   currentUser,
+  hasLatestLoot = true,
   item,
+  latestTrialReview = null,
   now,
   onAction,
   onClose,
   onNavigate,
   processing,
+  settlementEvents = [],
   showDeclinedApplicationState,
 }: BountyPeekDrawerProps) {
   if (!item) {
@@ -81,7 +92,11 @@ export function BountyPeekDrawer({
     canOpenChallengeTarget,
     currentApplicationStatus: currentApplication?.status ?? null,
     currentUser,
+    hasLatestLoot,
     item,
+    latestTrialReview,
+    settlementEvents,
+    today: localDateString(now),
   });
   const canNavigateToObjective =
     item.isCurrentChallenger || canOpenChallengeTarget;
@@ -184,6 +199,7 @@ export function BountyPeekDrawer({
           challengerCount={challengerCount}
           objective={item.objective}
           density="compact"
+          trialReviewStatus={latestTrialReview?.status ?? null}
         />
 
         <div className="bounty-peek-facts" aria-label="目标关键信息">
