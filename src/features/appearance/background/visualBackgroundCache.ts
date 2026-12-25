@@ -23,8 +23,8 @@ const cacheInvalidationChannelName = "orf-visual-background-cache-invalidation-v
 const sharedEpochStoragePrefix = resolveClientStorageKey("visualBackgroundCacheInvalidationEpoch");
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
 const pendingUserLockChains = new Map<string, Promise<unknown>>();
-const pendingUserClears = new Map<string, Promise<boolean>>();
-const pendingSceneClears = new Map<string, Promise<boolean>>();
+const pendingUserClearPhase1 = new Map<string, Promise<void>>();
+const pendingSceneClearPhase1 = new Map<string, Promise<void>>();
 const userCacheGenerations = new Map<string, number>();
 const sceneCacheGenerations = new Map<string, number>();
 const activeWriteAbortControllers = new Map<string, Set<ActiveWriteControllerEntry>>();
@@ -454,6 +454,7 @@ function readManifestEntryEpochs(userId: string, scene: VisualBackgroundScene): 
 function advanceSharedUserCacheEpoch(userId: string): {
   chainId: string;
   cutoffEpoch: number;
+  persisted: boolean;
   recoveredFromMissingKey: boolean;
   token: string;
 } {
@@ -482,12 +483,13 @@ function advanceSharedUserCacheEpoch(userId: string): {
     sequence: nextSequence,
     token: nextToken,
   });
-  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
+  const persisted = writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
     suffix: sharedUserEpochStorageSuffix(userId),
   });
   return {
     chainId,
     cutoffEpoch: nextSequence,
+    persisted,
     recoveredFromMissingKey: storedKeyWasMissing,
     token: nextToken,
   };
@@ -499,6 +501,7 @@ function advanceSharedSceneCacheEpoch(
 ): {
   chainId: string;
   cutoffEpoch: number;
+  persisted: boolean;
   recoveredFromMissingKey: boolean;
   token: string;
 } {
@@ -529,12 +532,13 @@ function advanceSharedSceneCacheEpoch(
     sequence: nextSequence,
     token: nextToken,
   });
-  writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
+  const persisted = writeStorage("visualBackgroundCacheInvalidationEpoch", nextToken, {
     suffix: sharedSceneEpochStorageSuffix(userId, scene),
   });
   return {
     chainId,
     cutoffEpoch: nextSequence,
+    persisted,
     recoveredFromMissingKey: storedKeyWasMissing,
     token: nextToken,
   };
@@ -969,7 +973,92 @@ function parseCacheEntryEpochs(rawUrl: string): ParsedCacheEntryEpochs {
   }
 }
 
-async function removeSceneCacheEntriesBeforeCutoff(
+type CleanupOwnershipState =
+  | { kind: "owned" }
+  | { kind: "superseded_by_newer_chain" }
+  | { kind: "unknown_or_unpersisted"; shouldRestoreEpoch: boolean };
+
+function resolveCleanupOwnershipState(
+  rawEpoch: string | null,
+  cutoff: {
+    cutoffChainId: string;
+    cutoffEpoch: number;
+    persisted: boolean;
+  },
+): CleanupOwnershipState {
+  const current = rawEpoch !== null ? parseSharedEpochToken(rawEpoch) : { chainId: null, sequence: 0 };
+  const hasVerifiableChain = rawEpoch !== null && current.chainId !== null && current.sequence > 0;
+
+  // State 2: A verifiable newer chain took over (different valid chainId).
+  // Protect the newer chain's entries even if an earlier clear overlapped.
+  if (hasVerifiableChain && current.chainId !== cutoff.cutoffChainId) {
+    return { kind: "superseded_by_newer_chain" };
+  }
+
+  // State 1: Current chain still matches our persisted cutoff (or advanced monotonically on the same chain).
+  if (
+    cutoff.persisted
+    && hasVerifiableChain
+    && current.chainId === cutoff.cutoffChainId
+    && current.sequence >= cutoff.cutoffEpoch
+  ) {
+    return { kind: "owned" };
+  }
+
+  // State 3: Missing/corrupted epoch key, unpersisted epoch write (e.g. QuotaExceededError),
+  // or same-chain sequence below our cutoff. Never misclassify as a verifiable newer chain.
+  const shouldRestoreEpoch =
+    !hasVerifiableChain
+    || (current.chainId === cutoff.cutoffChainId && current.sequence < cutoff.cutoffEpoch);
+  return {
+    kind: "unknown_or_unpersisted",
+    shouldRestoreEpoch,
+  };
+}
+
+function collectLiveManifestUrlsForScene(
+  userId: string,
+  scene: VisualBackgroundScene,
+): Set<string> {
+  const urls = new Set<string>();
+  const manifest = readManifestSnapshot(userId, scene).manifest;
+  if (manifest) {
+    urls.add(manifest.cacheUrl);
+  }
+  return urls;
+}
+
+function collectLiveManifestUrlsForUser(userId: string): Set<string> {
+  const urls = new Set<string>();
+  for (const scene of visualBackgroundScenes) {
+    const manifest = readManifestSnapshot(userId, scene).manifest;
+    if (manifest) {
+      urls.add(manifest.cacheUrl);
+    }
+  }
+  return urls;
+}
+
+async function deleteCacheRequests(cache: Cache, targets: readonly Request[]): Promise<boolean> {
+  if (targets.length === 0) return true;
+  let allDeleted = true;
+  await Promise.all(targets.map(async (request) => {
+    try {
+      const deleted = await cache.delete(request);
+      if (deleted === false) {
+        const stillPresent = await cache.match(request.url).catch(() => undefined);
+        if (stillPresent) {
+          allDeleted = false;
+        }
+      }
+    } catch {
+      allDeleted = false;
+    }
+  }));
+  return allDeleted;
+}
+
+async function removeSceneCacheEntriesBeforeCutoffLocked(
   cache: Cache,
   userId: string,
   scene: VisualBackgroundScene,
@@ -978,88 +1067,130 @@ async function removeSceneCacheEntriesBeforeCutoff(
     capturedUserEpoch: number;
     cutoffSceneChainId: string;
     cutoffSceneEpoch: number;
+    persisted: boolean;
     recoveredSceneFromMissingKey: boolean;
+    token: string;
   },
-) {
-  const isSceneSuperseded = () => {
-    const currentScene = parseSharedEpochToken(readRawSharedSceneCacheEpoch(userId, scene) ?? "0");
-    return (
-      currentScene.chainId !== cutoff.cutoffSceneChainId
-      || currentScene.sequence < cutoff.cutoffSceneEpoch
-    );
-  };
-  if (isSceneSuperseded()) {
-    return;
+): Promise<boolean> {
+  const initialState = resolveCleanupOwnershipState(
+    readRawSharedSceneCacheEpoch(userId, scene),
+    {
+      cutoffChainId: cutoff.cutoffSceneChainId,
+      cutoffEpoch: cutoff.cutoffSceneEpoch,
+      persisted: cutoff.persisted,
+    },
+  );
+  if (initialState.kind === "superseded_by_newer_chain") {
+    return true;
   }
+
   const prefix = new URL(cacheSceneUrlPrefix(userId, scene), cacheOrigin()).href;
   const requests = await cache.keys();
-  if (isSceneSuperseded()) {
-    return;
+  const state = resolveCleanupOwnershipState(
+    readRawSharedSceneCacheEpoch(userId, scene),
+    {
+      cutoffChainId: cutoff.cutoffSceneChainId,
+      cutoffEpoch: cutoff.cutoffSceneEpoch,
+      persisted: cutoff.persisted,
+    },
+  );
+  if (state.kind === "superseded_by_newer_chain") {
+    return true;
   }
+
+  if (state.kind === "unknown_or_unpersisted") {
+    const liveManifestUrls = collectLiveManifestUrlsForScene(userId, scene);
+    if (state.shouldRestoreEpoch) {
+      writeStorage("visualBackgroundCacheInvalidationEpoch", cutoff.token, {
+        suffix: sharedSceneEpochStorageSuffix(userId, scene),
+      });
+    }
+    const targets = requests.filter((request) => (
+      request.url.startsWith(prefix) && !liveManifestUrls.has(request.url)
+    ));
+    return deleteCacheRequests(cache, targets);
+  }
+
   const currentUser = parseSharedEpochToken(readRawSharedUserCacheEpoch(userId) ?? "0");
   const userChainSuperseded =
     currentUser.chainId !== null
     && currentUser.chainId !== cutoff.capturedUserChainId;
-  await Promise.all(requests
-    .filter((request) => {
-      if (!request.url.startsWith(prefix)) return false;
-      const { sceneChainId, sceneEpoch, userChainId, userEpoch } = parseCacheEntryEpochs(request.url);
-      const matchesUserCutoff =
-        userEpoch === null
-        || (
-          userEpoch <= cutoff.capturedUserEpoch
-          && (
-            !userChainSuperseded
-            || userChainId === null
-            || userChainId !== currentUser.chainId
-          )
-        );
-      const matchesSceneCutoff = cutoff.recoveredSceneFromMissingKey
-        ? sceneEpoch === null
-          || sceneChainId !== cutoff.cutoffSceneChainId
-          || sceneEpoch < cutoff.cutoffSceneEpoch
-        : sceneEpoch === null
-          || sceneEpoch < cutoff.cutoffSceneEpoch;
-      return matchesUserCutoff && matchesSceneCutoff;
-    })
-    .map((request) => cache.delete(request)));
+  const targets = requests.filter((request) => {
+    if (!request.url.startsWith(prefix)) return false;
+    const { sceneChainId, sceneEpoch, userChainId, userEpoch } = parseCacheEntryEpochs(request.url);
+    const matchesUserCutoff =
+      userEpoch === null
+      || (
+        userEpoch <= cutoff.capturedUserEpoch
+        && (
+          !userChainSuperseded
+          || userChainId === null
+          || userChainId !== currentUser.chainId
+        )
+      );
+    const matchesSceneCutoff = cutoff.recoveredSceneFromMissingKey
+      ? sceneEpoch === null
+        || sceneChainId !== cutoff.cutoffSceneChainId
+        || sceneEpoch < cutoff.cutoffSceneEpoch
+      : sceneEpoch === null
+        || sceneEpoch < cutoff.cutoffSceneEpoch;
+    return matchesUserCutoff && matchesSceneCutoff;
+  });
+  return deleteCacheRequests(cache, targets);
 }
 
-async function removeUserCacheEntries(
+async function removeUserCacheEntriesLocked(
   cache: Cache,
   userId: string,
   cutoff: {
     cutoffChainId: string;
     cutoffEpoch: number;
+    persisted: boolean;
     recoveredFromMissingKey: boolean;
+    token: string;
   },
-) {
-  const isSuperseded = () => {
-    const current = parseSharedEpochToken(readRawSharedUserCacheEpoch(userId) ?? "0");
-    return (
-      current.chainId !== cutoff.cutoffChainId
-      || current.sequence < cutoff.cutoffEpoch
-    );
-  };
-  if (isSuperseded()) {
-    return;
+): Promise<boolean> {
+  const initialState = resolveCleanupOwnershipState(
+    readRawSharedUserCacheEpoch(userId),
+    cutoff,
+  );
+  if (initialState.kind === "superseded_by_newer_chain") {
+    return true;
   }
+
   const prefix = new URL(cacheUserUrlPrefix(userId), cacheOrigin()).href;
   const requests = await cache.keys();
-  if (isSuperseded()) {
-    return;
+  const state = resolveCleanupOwnershipState(
+    readRawSharedUserCacheEpoch(userId),
+    cutoff,
+  );
+  if (state.kind === "superseded_by_newer_chain") {
+    return true;
   }
-  await Promise.all(requests
-    .filter((request) => {
-      if (!request.url.startsWith(prefix)) return false;
-      const { userChainId, userEpoch } = parseCacheEntryEpochs(request.url);
-      if (userEpoch === null) return true;
-      if (cutoff.recoveredFromMissingKey) {
-        return userChainId !== cutoff.cutoffChainId || userEpoch < cutoff.cutoffEpoch;
-      }
-      return userEpoch < cutoff.cutoffEpoch;
-    })
-    .map((request) => cache.delete(request)));
+
+  if (state.kind === "unknown_or_unpersisted") {
+    const liveManifestUrls = collectLiveManifestUrlsForUser(userId);
+    if (state.shouldRestoreEpoch) {
+      writeStorage("visualBackgroundCacheInvalidationEpoch", cutoff.token, {
+        suffix: sharedUserEpochStorageSuffix(userId),
+      });
+    }
+    const targets = requests.filter((request) => (
+      request.url.startsWith(prefix) && !liveManifestUrls.has(request.url)
+    ));
+    return deleteCacheRequests(cache, targets);
+  }
+
+  const targets = requests.filter((request) => {
+    if (!request.url.startsWith(prefix)) return false;
+    const { userChainId, userEpoch } = parseCacheEntryEpochs(request.url);
+    if (userEpoch === null) return true;
+    if (cutoff.recoveredFromMissingKey) {
+      return userChainId !== cutoff.cutoffChainId || userEpoch < cutoff.cutoffEpoch;
+    }
+    return userEpoch < cutoff.cutoffEpoch;
+  });
+  return deleteCacheRequests(cache, targets);
 }
 
 function recordValue(input: unknown): Record<string, unknown> {
@@ -1083,12 +1214,12 @@ function normalizedCachedImage(input: unknown, fallbackScene: VisualBackgroundSc
   };
 }
 
-function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisualBackgroundManifest | null {
-  if (!canUsePersistentBackgroundCache()) return null;
-  const suffix = manifestStorageSuffix(userId, scene);
+function parseManifestRaw(
+  userId: string,
+  scene: VisualBackgroundScene,
+  raw: string,
+): CachedVisualBackgroundManifest | null {
   try {
-    const raw = readStorage("visualBackgroundImageCache", { suffix });
-    if (!raw) return null;
     const parsed = recordValue(JSON.parse(raw));
     const image = normalizedCachedImage(parsed.image, scene);
     if (
@@ -1102,7 +1233,6 @@ function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisua
       || !isValidManifestCacheUrl(parsed.cacheUrl, userId, scene, image.id)
       || parsed.sourceUrl !== image.url
     ) {
-      removeStorage("visualBackgroundImageCache", { suffix });
       return null;
     }
     return {
@@ -1117,20 +1247,67 @@ function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisua
       material: normalizeVisualMaterialPreferences(recordValue(parsed.material)),
     };
   } catch {
-    removeStorage("visualBackgroundImageCache", { suffix });
     return null;
   }
 }
 
-function removeManifestIfOwned(
+function readManifestSnapshot(
+  userId: string,
+  scene: VisualBackgroundScene,
+): { manifest: CachedVisualBackgroundManifest | null; raw: string | null } {
+  if (!isClientStorageAvailable("local")) {
+    return { manifest: null, raw: null };
+  }
+  const suffix = manifestStorageSuffix(userId, scene);
+  const raw = readStorage("visualBackgroundImageCache", { suffix });
+  if (raw === null) {
+    return { manifest: null, raw: null };
+  }
+  return {
+    manifest: parseManifestRaw(userId, scene, raw),
+    raw,
+  };
+}
+
+// Strictly read-only manifest lookup; corrupted manifest cleanup always runs inside the user lock.
+function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisualBackgroundManifest | null {
+  if (!canUsePersistentBackgroundCache()) return null;
+  return readManifestSnapshot(userId, scene).manifest;
+}
+
+async function cleanupCorruptedManifest(
+  userId: string,
+  scene: VisualBackgroundScene,
+  corruptedRaw: string,
+): Promise<void> {
+  try {
+    await withVisualBackgroundUserLock(userId, async () => {
+      const suffix = manifestStorageSuffix(userId, scene);
+      const currentRaw = readStorage("visualBackgroundImageCache", { suffix });
+      if (
+        currentRaw !== null
+        && currentRaw === corruptedRaw
+        && parseManifestRaw(userId, scene, currentRaw) === null
+      ) {
+        removeStorage("visualBackgroundImageCache", { suffix });
+      }
+    });
+  } catch {
+    // Ignore lock/storage cleanup failures on read path.
+  }
+}
+
+// Must ONLY be called while holding `withVisualBackgroundUserLock(userId)`.
+function removeManifestIfOwnedLocked(
   userId: string,
   scene: VisualBackgroundScene,
   expectedCacheUrl: string,
-) {
-  const current = readManifest(userId, scene);
+): boolean {
+  const current = readManifestSnapshot(userId, scene).manifest;
   if (current && current.cacheUrl === expectedCacheUrl) {
-    removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
+    return removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
   }
+  return false;
 }
 
 function enqueueCacheMutation(
@@ -1154,15 +1331,40 @@ export async function readCachedVisualBackgroundSelection(input: {
   scene: VisualBackgroundScene;
   userId: string;
 }): Promise<CachedVisualBackgroundSelection | null> {
+  ensureCrossWindowInvalidationListeners();
+  const normalizedUserId = input.userId.trim();
+  const initialLocalUserGen = currentUserCacheGeneration(input.userId);
+  const initialLocalSceneGen = currentSceneCacheGeneration(input.userId, input.scene);
+  const pendingUserPhase1 = normalizedUserId ? pendingUserClearPhase1.get(normalizedUserId) : undefined;
+  const pendingScenePhase1 = normalizedUserId
+    ? pendingSceneClearPhase1.get(sceneCacheKey(normalizedUserId, input.scene))
+    : undefined;
+  if (pendingUserPhase1 || pendingScenePhase1) {
+    await Promise.all([
+      pendingUserPhase1?.catch(() => undefined),
+      pendingScenePhase1?.catch(() => undefined),
+    ]);
+    if (
+      currentUserCacheGeneration(input.userId) !== initialLocalUserGen
+      || currentSceneCacheGeneration(input.userId, input.scene) !== initialLocalSceneGen
+    ) {
+      return null;
+    }
+  }
   const expectedGuard = captureSceneCacheGuard(input.userId, input.scene);
   const isStale = () => isSceneCacheGuardStale(input.userId, input.scene, expectedGuard);
-  const pendingClear = pendingUserClears.get(input.userId);
-  if (pendingClear) {
-    await pendingClear.catch(() => false);
-    if (isStale()) return null;
+  if (!canUsePersistentBackgroundCache() || isStale()) return null;
+
+  const manifestSnapshot = readManifestSnapshot(input.userId, input.scene);
+  if (!manifestSnapshot.manifest) {
+    if (manifestSnapshot.raw !== null && !isStale()) {
+      await cleanupCorruptedManifest(input.userId, input.scene, manifestSnapshot.raw);
+    }
+    return null;
   }
-  const manifest = readManifest(input.userId, input.scene);
-  if (!manifest || isStale()) return null;
+  const manifest = manifestSnapshot.manifest;
+  if (isStale()) return null;
+
   try {
     const cache = await window.caches.open(cacheName);
     if (isStale()) return null;
@@ -1170,7 +1372,10 @@ export async function readCachedVisualBackgroundSelection(input: {
     if (isStale()) return null;
     if (!response?.ok) {
       if (!isStale()) {
-        removeManifestIfOwned(input.userId, input.scene, manifest.cacheUrl);
+        await withVisualBackgroundUserLock(input.userId, async () => {
+          if (isStale()) return;
+          removeManifestIfOwnedLocked(input.userId, input.scene, manifest.cacheUrl);
+        });
       }
       return null;
     }
@@ -1178,8 +1383,14 @@ export async function readCachedVisualBackgroundSelection(input: {
     if (isStale()) return null;
     if (blob.size === 0) {
       if (!isStale()) {
-        removeManifestIfOwned(input.userId, input.scene, manifest.cacheUrl);
-        await cache.delete(manifest.cacheUrl).catch(() => undefined);
+        await withVisualBackgroundUserLock(input.userId, async () => {
+          if (isStale()) return;
+          removeManifestIfOwnedLocked(input.userId, input.scene, manifest.cacheUrl);
+          const current = readManifestSnapshot(input.userId, input.scene).manifest;
+          if (current?.cacheUrl !== manifest.cacheUrl) {
+            await cache.delete(manifest.cacheUrl).catch(() => undefined);
+          }
+        });
       }
       return null;
     }
@@ -1206,11 +1417,6 @@ async function persistVisualBackgroundSelection(
 ) {
   const isStale = () => isSceneCacheGuardStale(input.userId, input.scene, expectedGuard);
   if (isStale() || !canUsePersistentBackgroundCache()) return false;
-  const pendingClear = pendingUserClears.get(input.userId);
-  if (pendingClear) {
-    await pendingClear.catch(() => false);
-    if (isStale()) return false;
-  }
   let cache: Cache | null = null;
   let ownedCacheUrl: string | null = null;
   let committedOwnedUrl = false;
@@ -1297,7 +1503,7 @@ async function persistVisualBackgroundSelection(
           return false;
         }
         if (isStale()) {
-          removeManifestIfOwned(input.userId, input.scene, reusableUrl);
+          removeManifestIfOwnedLocked(input.userId, input.scene, reusableUrl);
           return false;
         }
         return true;
@@ -1326,8 +1532,11 @@ async function persistVisualBackgroundSelection(
     }
     if (isStale() || blob.size === 0) return false;
     ownedCacheUrl = writeUrl;
+    const responseHeaders = {
+      "Content-Type": blob.type || input.selection.image.mimeType || "application/octet-stream",
+    };
     await cache.put(writeUrl, new Response(blob, {
-      headers: { "Content-Type": blob.type || input.selection.image.mimeType || "application/octet-stream" },
+      headers: responseHeaders,
       status: 200,
     }));
     if (isStale()) {
@@ -1340,6 +1549,23 @@ async function persistVisualBackgroundSelection(
       if (isStale()) {
         await cleanupOwnedEntry();
         return false;
+      }
+      // Verify the uncommitted cache entry was not removed (e.g. by a State-3 unknown-epoch cleanup
+      // or cache eviction) before entering the commit lock; restore from RAM blob if needed.
+      const existingEntry = await activeCache.match(writeUrl);
+      if (isStale()) {
+        await cleanupOwnedEntry();
+        return false;
+      }
+      if (!existingEntry?.ok) {
+        await activeCache.put(writeUrl, new Response(blob, {
+          headers: responseHeaders,
+          status: 200,
+        }));
+        if (isStale()) {
+          await cleanupOwnedEntry();
+          return false;
+        }
       }
       // Atomic cross-window manifest commit & replaced-entry reclaim inside the exclusive user lock.
       const latestBeforeCommit = readManifest(input.userId, input.scene);
@@ -1361,7 +1587,7 @@ async function persistVisualBackgroundSelection(
       }
       committedOwnedUrl = true;
       if (isStale()) {
-        removeManifestIfOwned(input.userId, input.scene, writeUrl);
+        removeManifestIfOwnedLocked(input.userId, input.scene, writeUrl);
         committedOwnedUrl = false;
         await cleanupOwnedEntry();
         return false;
@@ -1387,11 +1613,37 @@ export function cacheVisualBackgroundSelection(input: {
   selection: VisualBackgroundSelection;
   userId: string;
 }) {
-  const expectedGuard = captureSceneCacheGuard(input.userId, input.scene);
+  ensureCrossWindowInvalidationListeners();
+  const normalizedUserId = input.userId.trim();
+  const initialLocalUserGen = currentUserCacheGeneration(input.userId);
+  const initialLocalSceneGen = currentSceneCacheGeneration(input.userId, input.scene);
+  const pendingUserPhase1 = normalizedUserId ? pendingUserClearPhase1.get(normalizedUserId) : undefined;
+  const pendingScenePhase1 = normalizedUserId
+    ? pendingSceneClearPhase1.get(sceneCacheKey(normalizedUserId, input.scene))
+    : undefined;
+  const immediateGuard = !pendingUserPhase1 && !pendingScenePhase1
+    ? captureSceneCacheGuard(input.userId, input.scene)
+    : null;
   return enqueueCacheMutation(
     input.userId,
     input.scene,
-    () => persistVisualBackgroundSelection(input, expectedGuard),
+    async () => {
+      let expectedGuard = immediateGuard;
+      if (!expectedGuard) {
+        await Promise.all([
+          pendingUserPhase1?.catch(() => undefined),
+          pendingScenePhase1?.catch(() => undefined),
+        ]);
+        if (
+          currentUserCacheGeneration(input.userId) !== initialLocalUserGen
+          || currentSceneCacheGeneration(input.userId, input.scene) !== initialLocalSceneGen
+        ) {
+          return false;
+        }
+        expectedGuard = captureSceneCacheGuard(input.userId, input.scene);
+      }
+      return persistVisualBackgroundSelection(input, expectedGuard);
+    },
   );
 }
 
@@ -1403,64 +1655,76 @@ export function clearCachedVisualBackgroundSelection(input: {
   if (!targetUserId) return Promise.resolve(false);
 
   ensureCrossWindowInvalidationListeners();
+  // Sync fast-path: bump local generation and abort local in-flight controllers immediately.
   invalidateLocalSceneCache(targetUserId, input.scene);
-  const rawStoredUserEpoch = readRawSharedUserCacheEpoch(targetUserId);
-  const parsedStoredUserEpoch = rawStoredUserEpoch !== null
-    ? parseSharedEpochToken(rawStoredUserEpoch)
-    : { chainId: null, sequence: 0 };
-  const storedUserEpoch = parsedStoredUserEpoch.sequence;
-  const capturedUserChainId = parsedStoredUserEpoch.chainId;
-  const manifestEpochs = readManifestEntryEpochs(targetUserId, input.scene);
-  const manifestUserEpoch = manifestEpochs.userEpoch ?? 0;
-  const capturedUserEpoch = rawStoredUserEpoch === null || storedUserEpoch <= 0
-    ? Math.max(manifestUserEpoch, missingEpochFallbackFloor() - 1)
-    : Math.max(storedUserEpoch, manifestUserEpoch);
-  const {
-    chainId: cutoffSceneChainId,
-    cutoffEpoch: cutoffSceneEpoch,
-    recoveredFromMissingKey: recoveredSceneFromMissingKey,
-    token: nextSceneEpoch,
-  } = advanceSharedSceneCacheEpoch(targetUserId, input.scene);
-  broadcastSceneCacheInvalidation(targetUserId, input.scene, nextSceneEpoch);
-  removeStorage("visualBackgroundImageCache", {
-    suffix: manifestStorageSuffix(targetUserId, input.scene),
-  });
 
   const key = sceneCacheKey(targetUserId, input.scene);
-  const previousClear = pendingSceneClears.get(key) ?? Promise.resolve(true);
-  const nextClear = previousClear
-    .catch(() => false)
-    .then(async () => {
-      if (!canAccessBackgroundCacheStorage()) return false;
-      try {
-        const cache = await window.caches.open(cacheName);
-        await withVisualBackgroundUserLock(targetUserId, async () => {
-          await removeSceneCacheEntriesBeforeCutoff(
-            cache,
-            targetUserId,
-            input.scene,
-            {
-              capturedUserChainId,
-              capturedUserEpoch,
-              cutoffSceneChainId,
-              cutoffSceneEpoch,
-              recoveredSceneFromMissingKey,
-            },
-          );
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  const previousPhase1 = pendingSceneClearPhase1.get(key) ?? Promise.resolve();
+  // Lock Phase 1 (fast localStorage-only critical section): atomically advance scene epoch,
+  // delete only this scene's manifest, and broadcast invalidation before releasing the lock.
+  const phase1 = previousPhase1
+    .catch(() => undefined)
+    .then(() => withVisualBackgroundUserLock(targetUserId, async () => {
+      const rawStoredUserEpoch = readRawSharedUserCacheEpoch(targetUserId);
+      const parsedStoredUserEpoch = rawStoredUserEpoch !== null
+        ? parseSharedEpochToken(rawStoredUserEpoch)
+        : { chainId: null, sequence: 0 };
+      const storedUserEpoch = parsedStoredUserEpoch.sequence;
+      const capturedUserChainId = parsedStoredUserEpoch.chainId;
+      const manifestEpochs = readManifestEntryEpochs(targetUserId, input.scene);
+      const manifestUserEpoch = manifestEpochs.userEpoch ?? 0;
+      const capturedUserEpoch = rawStoredUserEpoch === null || storedUserEpoch <= 0
+        ? Math.max(manifestUserEpoch, missingEpochFallbackFloor() - 1)
+        : Math.max(storedUserEpoch, manifestUserEpoch);
+      const {
+        chainId: cutoffSceneChainId,
+        cutoffEpoch: cutoffSceneEpoch,
+        persisted,
+        recoveredFromMissingKey: recoveredSceneFromMissingKey,
+        token: nextSceneEpoch,
+      } = advanceSharedSceneCacheEpoch(targetUserId, input.scene);
+      removeStorage("visualBackgroundImageCache", {
+        suffix: manifestStorageSuffix(targetUserId, input.scene),
+      });
+      broadcastSceneCacheInvalidation(targetUserId, input.scene, nextSceneEpoch);
+      return {
+        capturedUserChainId,
+        capturedUserEpoch,
+        cutoffSceneChainId,
+        cutoffSceneEpoch,
+        persisted,
+        recoveredSceneFromMissingKey,
+        token: nextSceneEpoch,
+      };
+    }));
 
-  pendingSceneClears.set(key, nextClear);
-  void nextClear.finally(() => {
-    if (pendingSceneClears.get(key) === nextClear) {
-      pendingSceneClears.delete(key);
+  const phase1Settled = phase1.then(
+    () => undefined,
+    () => undefined,
+  );
+  pendingSceneClearPhase1.set(key, phase1Settled);
+  void phase1Settled.finally(() => {
+    if (pendingSceneClearPhase1.get(key) === phase1Settled) {
+      pendingSceneClearPhase1.delete(key);
     }
   });
-  return nextClear;
+
+  // Outside lock: open Cache Storage (never holding user lock across caches.open()).
+  // Lock Phase 2: execute 3-state Cache Storage cleanup inside the user lock.
+  return phase1
+    .then(async (cutoff) => {
+      if (!canAccessBackgroundCacheStorage()) return false;
+      const cache = await window.caches.open(cacheName);
+      return await withVisualBackgroundUserLock(targetUserId, async () => (
+        removeSceneCacheEntriesBeforeCutoffLocked(
+          cache,
+          targetUserId,
+          input.scene,
+          cutoff,
+        )
+      ));
+    })
+    .catch(() => false);
 }
 
 export function clearUserVisualBackgroundCache(userId: string | null | undefined): Promise<boolean> {
@@ -1468,45 +1732,57 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
   if (!targetUserId) return Promise.resolve(false);
 
   ensureCrossWindowInvalidationListeners();
+  // Sync fast-path: bump local generation and abort local in-flight controllers immediately.
   invalidateLocalUserCache(targetUserId);
-  const {
-    chainId: cutoffChainId,
-    cutoffEpoch,
-    recoveredFromMissingKey,
-    token: nextEpoch,
-  } = advanceSharedUserCacheEpoch(targetUserId);
-  broadcastUserCacheInvalidation(targetUserId, nextEpoch);
-  removeStorageByPrefix("visualBackgroundImageCache", {
-    suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
-  });
 
-  const previousClear = pendingUserClears.get(targetUserId) ?? Promise.resolve(true);
-  const nextClear = previousClear
-    .catch(() => false)
-    .then(async () => {
-      if (!canAccessBackgroundCacheStorage()) return true;
-      try {
-        const cache = await window.caches.open(cacheName);
-        await withVisualBackgroundUserLock(targetUserId, async () => {
-          await removeUserCacheEntries(cache, targetUserId, {
-            cutoffChainId,
-            cutoffEpoch,
-            recoveredFromMissingKey,
-          });
-        });
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  const previousPhase1 = pendingUserClearPhase1.get(targetUserId) ?? Promise.resolve();
+  // Lock Phase 1 (fast localStorage-only critical section): atomically advance user epoch,
+  // remove all manifests for this user, and broadcast invalidation before releasing the lock.
+  const phase1 = previousPhase1
+    .catch(() => undefined)
+    .then(() => withVisualBackgroundUserLock(targetUserId, async () => {
+      const {
+        chainId: cutoffChainId,
+        cutoffEpoch,
+        persisted,
+        recoveredFromMissingKey,
+        token: nextEpoch,
+      } = advanceSharedUserCacheEpoch(targetUserId);
+      removeStorageByPrefix("visualBackgroundImageCache", {
+        suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
+      });
+      broadcastUserCacheInvalidation(targetUserId, nextEpoch);
+      return {
+        cutoffChainId,
+        cutoffEpoch,
+        persisted,
+        recoveredFromMissingKey,
+        token: nextEpoch,
+      };
+    }));
 
-  pendingUserClears.set(targetUserId, nextClear);
-  void nextClear.finally(() => {
-    if (pendingUserClears.get(targetUserId) === nextClear) {
-      pendingUserClears.delete(targetUserId);
+  const phase1Settled = phase1.then(
+    () => undefined,
+    () => undefined,
+  );
+  pendingUserClearPhase1.set(targetUserId, phase1Settled);
+  void phase1Settled.finally(() => {
+    if (pendingUserClearPhase1.get(targetUserId) === phase1Settled) {
+      pendingUserClearPhase1.delete(targetUserId);
     }
   });
-  return nextClear;
+
+  // Outside lock: open Cache Storage (never holding user lock across caches.open()).
+  // Lock Phase 2: execute 3-state Cache Storage cleanup inside the user lock.
+  return phase1
+    .then(async (cutoff) => {
+      if (!canAccessBackgroundCacheStorage()) return true;
+      const cache = await window.caches.open(cacheName);
+      return await withVisualBackgroundUserLock(targetUserId, async () => (
+        removeUserCacheEntriesLocked(cache, targetUserId, cutoff)
+      ));
+    })
+    .catch(() => false);
 }
 
 export function releaseCachedVisualBackgroundSelection(selection: CachedVisualBackgroundSelection | null) {
