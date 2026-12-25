@@ -23,8 +23,9 @@ const cacheInvalidationChannelName = "orf-visual-background-cache-invalidation-v
 const sharedEpochStoragePrefix = resolveClientStorageKey("visualBackgroundCacheInvalidationEpoch");
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
 const pendingUserLockChains = new Map<string, Promise<unknown>>();
-const pendingUserClearPhase1 = new Map<string, Promise<void>>();
-const pendingSceneClearPhase1 = new Map<string, Promise<void>>();
+const pendingUserClearPhase1 = new Map<string, Promise<PendingClearPhase1Result>>();
+const pendingSceneClearPhase1 = new Map<string, Promise<PendingClearPhase1Result>>();
+const pendingWriteGuardInits = new Map<string, PendingWriteGuardInitEntry>();
 const userCacheGenerations = new Map<string, number>();
 const sceneCacheGenerations = new Map<string, number>();
 const activeWriteAbortControllers = new Map<string, Set<ActiveWriteControllerEntry>>();
@@ -49,6 +50,20 @@ type SceneCacheGuard = {
   requireVerifiableEpochs: boolean;
   sharedSceneEpoch: string;
   sharedUserEpoch: string;
+};
+
+type PendingClearPhase1Result =
+  | { ok: true; persisted: boolean; token: string }
+  | { ok: false; persisted: false; token: null };
+
+type PendingWriteGuardInitEntry = {
+  initialLocalSceneGen: number;
+  initialLocalUserGen: number;
+  initialSceneEpoch: string | null;
+  initialUserEpoch: string | null;
+  pendingScenePhase1: Promise<PendingClearPhase1Result> | undefined;
+  pendingUserPhase1: Promise<PendingClearPhase1Result> | undefined;
+  promise: Promise<SceneCacheGuard | null>;
 };
 
 type ActiveWriteControllerEntry = {
@@ -189,6 +204,19 @@ function isEpochInitToken(epochToken: string | null): boolean {
   if (epochToken === null) return false;
   const segments = epochToken.split(":");
   return segments.length >= 3 && segments[2].startsWith("i");
+}
+
+function isExpectedSharedEpochCompatible(
+  expectedInitialEpoch: string | null,
+  currentRawEpoch: string | null,
+): boolean {
+  if (expectedInitialEpoch !== null) {
+    return currentRawEpoch === expectedInitialEpoch;
+  }
+  // When the epoch key was absent/unverifiable at request start (e.g. cold start),
+  // allow it to remain unset/unverifiable or be initialized by a concurrent write (`i...`),
+  // but never accept a clear invalidation token (`c...` / any non-init verifiable token).
+  return !isVerifiableSharedEpochToken(currentRawEpoch) || isEpochInitToken(currentRawEpoch);
 }
 
 function parseSharedEpochSequence(epochToken: string): number {
@@ -368,6 +396,22 @@ function recordSeenUserEpoch(userId: string, epochToken: string) {
 function recordSeenSceneEpoch(userId: string, scene: VisualBackgroundScene, epochToken: string) {
   const key = sceneCacheKey(userId, scene);
   recordObservedEpoch(observedSceneEpochByKey, highestSeenSceneEpochByKey, key, epochToken);
+}
+
+function recordSeenUserEpochIfValid(userId: string, rawToken: string | null) {
+  if (rawToken !== null && parseSharedEpochSequence(rawToken) > 0) {
+    recordSeenUserEpoch(userId, rawToken);
+  }
+}
+
+function recordSeenSceneEpochIfValid(
+  userId: string,
+  scene: VisualBackgroundScene,
+  rawToken: string | null,
+) {
+  if (rawToken !== null && parseSharedEpochSequence(rawToken) > 0) {
+    recordSeenSceneEpoch(userId, scene, rawToken);
+  }
 }
 
 function readRawSharedUserCacheEpoch(userId: string): string | null {
@@ -918,25 +962,43 @@ function captureReadSceneCacheGuard(userId: string, scene: VisualBackgroundScene
   };
 }
 
-function tryCaptureImmediateVerifiedSceneCacheGuard(
+function captureInitialWriteEpochSnapshot(
   userId: string,
   scene: VisualBackgroundScene,
-  localUserGeneration: number,
-  localSceneGeneration: number,
-): SceneCacheGuard | null {
-  const rawUserEpoch = readRawSharedUserCacheEpoch(userId);
-  const rawSceneEpoch = readRawSharedSceneCacheEpoch(userId, scene);
-  if (!isVerifiableSharedEpochToken(rawUserEpoch) || !isVerifiableSharedEpochToken(rawSceneEpoch)) {
-    return null;
-  }
-  recordSeenUserEpoch(userId, rawUserEpoch);
-  recordSeenSceneEpoch(userId, scene, rawSceneEpoch);
+  options: {
+    includeScene: boolean;
+    includeUser: boolean;
+    localSceneGeneration: number;
+    localUserGeneration: number;
+  },
+): {
+  immediateGuard: SceneCacheGuard | null;
+  initialSceneEpoch: string | null;
+  initialUserEpoch: string | null;
+} {
+  const rawUserEpoch = options.includeUser ? readRawSharedUserCacheEpoch(userId) : null;
+  const rawSceneEpoch = options.includeScene ? readRawSharedSceneCacheEpoch(userId, scene) : null;
+  recordSeenUserEpochIfValid(userId, rawUserEpoch);
+  recordSeenSceneEpochIfValid(userId, scene, rawSceneEpoch);
+  const initialUserEpoch = isVerifiableSharedEpochToken(rawUserEpoch) ? rawUserEpoch : null;
+  const initialSceneEpoch = isVerifiableSharedEpochToken(rawSceneEpoch) ? rawSceneEpoch : null;
+  const immediateGuard =
+    options.includeUser
+    && options.includeScene
+    && initialUserEpoch !== null
+    && initialSceneEpoch !== null
+      ? {
+        localSceneGeneration: options.localSceneGeneration,
+        localUserGeneration: options.localUserGeneration,
+        requireVerifiableEpochs: true,
+        sharedSceneEpoch: initialSceneEpoch,
+        sharedUserEpoch: initialUserEpoch,
+      }
+      : null;
   return {
-    localSceneGeneration,
-    localUserGeneration,
-    requireVerifiableEpochs: true,
-    sharedSceneEpoch: rawSceneEpoch,
-    sharedUserEpoch: rawUserEpoch,
+    immediateGuard,
+    initialSceneEpoch,
+    initialUserEpoch,
   };
 }
 
@@ -953,28 +1015,29 @@ async function ensureWriteSceneCacheGuard(
   if (!canUsePersistentBackgroundCache()) {
     return null;
   }
-  const checkExpectedState = () => (
+  const checkExpectedState = (
+    rawUser = readRawSharedUserCacheEpoch(userId),
+    rawScene = readRawSharedSceneCacheEpoch(userId, scene),
+  ) => (
     currentUserCacheGeneration(userId) === expected.initialLocalUserGen
     && currentSceneCacheGeneration(userId, scene) === expected.initialLocalSceneGen
-    && (
-      expected.initialUserEpoch === null
-      || readRawSharedUserCacheEpoch(userId) === expected.initialUserEpoch
-    )
-    && (
-      expected.initialSceneEpoch === null
-      || readRawSharedSceneCacheEpoch(userId, scene) === expected.initialSceneEpoch
-    )
+    && isExpectedSharedEpochCompatible(expected.initialUserEpoch, rawUser)
+    && isExpectedSharedEpochCompatible(expected.initialSceneEpoch, rawScene)
   );
-  if (!checkExpectedState()) {
-    return null;
-  }
-
   const immediateUser = readRawSharedUserCacheEpoch(userId);
   const immediateScene = readRawSharedSceneCacheEpoch(userId, scene);
+  if (!checkExpectedState(immediateUser, immediateScene)) {
+    return null;
+  }
+  recordSeenUserEpochIfValid(userId, immediateUser);
+  recordSeenSceneEpochIfValid(userId, scene, immediateScene);
   if (isVerifiableSharedEpochToken(immediateUser) && isVerifiableSharedEpochToken(immediateScene)) {
-    recordSeenUserEpoch(userId, immediateUser);
-    recordSeenSceneEpoch(userId, scene, immediateScene);
-    if (!checkExpectedState()) {
+    if (
+      currentUserCacheGeneration(userId) !== expected.initialLocalUserGen
+      || currentSceneCacheGeneration(userId, scene) !== expected.initialLocalSceneGen
+      || readRawSharedUserCacheEpoch(userId) !== immediateUser
+      || readRawSharedSceneCacheEpoch(userId, scene) !== immediateScene
+    ) {
       return null;
     }
     return {
@@ -998,7 +1061,11 @@ async function ensureWriteSceneCacheGuard(
     if (sharedSceneEpoch === null) {
       return null;
     }
-    if (!checkExpectedState()) {
+    if (
+      !checkExpectedState(sharedUserEpoch, sharedSceneEpoch)
+      || readRawSharedUserCacheEpoch(userId) !== sharedUserEpoch
+      || readRawSharedSceneCacheEpoch(userId, scene) !== sharedSceneEpoch
+    ) {
       return null;
     }
     return {
@@ -1009,6 +1076,51 @@ async function ensureWriteSceneCacheGuard(
       sharedUserEpoch,
     };
   });
+}
+
+async function resolveWriteSceneCacheGuard(
+  userId: string,
+  scene: VisualBackgroundScene,
+  input: {
+    initialLocalSceneGen: number;
+    initialLocalUserGen: number;
+    initialSceneEpoch: string | null;
+    initialUserEpoch: string | null;
+    pendingScenePhase1: Promise<PendingClearPhase1Result> | undefined;
+    pendingUserPhase1: Promise<PendingClearPhase1Result> | undefined;
+  },
+): Promise<SceneCacheGuard | null> {
+  try {
+    if (!canUsePersistentBackgroundCache()) {
+      return null;
+    }
+    let expectedUserEpoch = input.initialUserEpoch;
+    let expectedSceneEpoch = input.initialSceneEpoch;
+    if (input.pendingUserPhase1 || input.pendingScenePhase1) {
+      const [userPhase1Result, scenePhase1Result] = await Promise.all([
+        input.pendingUserPhase1,
+        input.pendingScenePhase1,
+      ]);
+      if (userPhase1Result) {
+        if (!userPhase1Result.ok) return null;
+        expectedUserEpoch = userPhase1Result.persisted ? userPhase1Result.token : null;
+        recordSeenUserEpochIfValid(userId, expectedUserEpoch);
+      }
+      if (scenePhase1Result) {
+        if (!scenePhase1Result.ok) return null;
+        expectedSceneEpoch = scenePhase1Result.persisted ? scenePhase1Result.token : null;
+        recordSeenSceneEpochIfValid(userId, scene, expectedSceneEpoch);
+      }
+    }
+    return await ensureWriteSceneCacheGuard(userId, scene, {
+      initialLocalSceneGen: input.initialLocalSceneGen,
+      initialLocalUserGen: input.initialLocalUserGen,
+      initialSceneEpoch: expectedSceneEpoch,
+      initialUserEpoch: expectedUserEpoch,
+    });
+  } catch {
+    return null;
+  }
 }
 
 function isSceneCacheGuardStale(
@@ -1294,6 +1406,7 @@ async function removeSceneCacheEntriesBeforeCutoffLocked(
     capturedUserEpoch: number;
     cutoffSceneChainId: string;
     cutoffSceneEpoch: number;
+    hasVerifiableUserEpoch: boolean;
     persisted: boolean;
     recoveredSceneFromMissingKey: boolean;
     token: string;
@@ -1335,9 +1448,14 @@ async function removeSceneCacheEntriesBeforeCutoffLocked(
     return deleteCacheRequests(cache, targets);
   }
 
-  const currentUser = parseSharedEpochToken(readRawSharedUserCacheEpoch(userId) ?? "0");
+  const rawCurrentUserEpoch = readRawSharedUserCacheEpoch(userId);
+  const currentUserHasVerifiableChain = isVerifiableSharedEpochToken(rawCurrentUserEpoch);
+  const currentUser = rawCurrentUserEpoch !== null
+    ? parseSharedEpochToken(rawCurrentUserEpoch)
+    : { chainId: null, sequence: 0 };
   const userChainSuperseded =
-    currentUser.chainId !== null
+    currentUserHasVerifiableChain
+    && currentUser.chainId !== null
     && currentUser.chainId !== cutoff.capturedUserChainId;
   const targets = requests.filter((request) => {
     if (!request.url.startsWith(prefix) || liveManifestUrls.has(request.url)) return false;
@@ -1347,7 +1465,11 @@ async function removeSceneCacheEntriesBeforeCutoffLocked(
       || (
         userChainSuperseded
           ? userChainId !== currentUser.chainId
-          : userEpoch <= cutoff.capturedUserEpoch
+          : (
+            !cutoff.hasVerifiableUserEpoch
+            || userChainId !== cutoff.capturedUserChainId
+            || userEpoch <= cutoff.capturedUserEpoch
+          )
       );
     const matchesSceneCutoff =
       sceneEpoch === null
@@ -1841,44 +1963,77 @@ export function cacheVisualBackgroundSelection(input: {
   const pendingScenePhase1 = normalizedUserId
     ? pendingSceneClearPhase1.get(sceneCacheKey(normalizedUserId, input.scene))
     : undefined;
-  const immediateGuard = !pendingUserPhase1 && !pendingScenePhase1
-    ? tryCaptureImmediateVerifiedSceneCacheGuard(
-      input.userId,
-      input.scene,
-      initialLocalUserGen,
-      initialLocalSceneGen,
-    )
-    : null;
-  const rawInitialUser = !pendingUserPhase1 && !pendingScenePhase1 && !immediateGuard
-    ? readRawSharedUserCacheEpoch(input.userId)
-    : null;
-  const rawInitialScene = !pendingUserPhase1 && !pendingScenePhase1 && !immediateGuard
-    ? readRawSharedSceneCacheEpoch(input.userId, input.scene)
-    : null;
-  const initialUserEpoch = isVerifiableSharedEpochToken(rawInitialUser) ? rawInitialUser : null;
-  const initialSceneEpoch = isVerifiableSharedEpochToken(rawInitialScene) ? rawInitialScene : null;
+  const {
+    immediateGuard,
+    initialSceneEpoch,
+    initialUserEpoch,
+  } = captureInitialWriteEpochSnapshot(input.userId, input.scene, {
+    includeScene: !pendingScenePhase1,
+    includeUser: !pendingUserPhase1,
+    localSceneGeneration: initialLocalSceneGen,
+    localUserGeneration: initialLocalUserGen,
+  });
+  // Establish (or share) epoch eligibility immediately — waiting only for any in-flight local
+  // clear Phase 1 and the fast localStorage-only user lock — before chaining behind slow network
+  // downloads in `pendingCacheMutations`.
+  let guardPromise: Promise<SceneCacheGuard | null>;
+  if (immediateGuard) {
+    guardPromise = Promise.resolve(immediateGuard);
+  } else {
+    const guardInitKey = sceneCacheKey(input.userId, input.scene);
+    const existingInit = pendingWriteGuardInits.get(guardInitKey);
+    if (
+      existingInit
+      && existingInit.initialLocalUserGen === initialLocalUserGen
+      && existingInit.initialLocalSceneGen === initialLocalSceneGen
+      && existingInit.initialUserEpoch === initialUserEpoch
+      && existingInit.initialSceneEpoch === initialSceneEpoch
+      && existingInit.pendingUserPhase1 === pendingUserPhase1
+      && existingInit.pendingScenePhase1 === pendingScenePhase1
+    ) {
+      guardPromise = existingInit.promise;
+    } else {
+      let settled = false;
+      const entry: PendingWriteGuardInitEntry = {
+        initialLocalSceneGen,
+        initialLocalUserGen,
+        initialSceneEpoch,
+        initialUserEpoch,
+        pendingScenePhase1,
+        pendingUserPhase1,
+        promise: Promise.resolve(null),
+      };
+      entry.promise = (async () => {
+        try {
+          return await resolveWriteSceneCacheGuard(input.userId, input.scene, {
+            initialLocalSceneGen,
+            initialLocalUserGen,
+            initialSceneEpoch,
+            initialUserEpoch,
+            pendingScenePhase1,
+            pendingUserPhase1,
+          });
+        } finally {
+          settled = true;
+          if (pendingWriteGuardInits.get(guardInitKey) === entry) {
+            pendingWriteGuardInits.delete(guardInitKey);
+          }
+        }
+      })();
+      if (!settled) {
+        pendingWriteGuardInits.set(guardInitKey, entry);
+      }
+      guardPromise = entry.promise;
+    }
+  }
   return enqueueCacheMutation(
     input.userId,
     input.scene,
     async () => {
       if (!canUsePersistentBackgroundCache()) return false;
-      let expectedGuard = immediateGuard;
-      if (!expectedGuard) {
-        if (pendingUserPhase1 || pendingScenePhase1) {
-          await Promise.all([
-            pendingUserPhase1?.catch(() => undefined),
-            pendingScenePhase1?.catch(() => undefined),
-          ]);
-        }
-        expectedGuard = await ensureWriteSceneCacheGuard(input.userId, input.scene, {
-          initialLocalSceneGen,
-          initialLocalUserGen,
-          initialSceneEpoch,
-          initialUserEpoch,
-        });
-        if (!expectedGuard) {
-          return false;
-        }
+      const expectedGuard = await guardPromise;
+      if (!expectedGuard || isSceneCacheGuardStale(input.userId, input.scene, expectedGuard)) {
+        return false;
       }
       return persistVisualBackgroundSelection(input, expectedGuard);
     },
@@ -1905,17 +2060,21 @@ export function clearCachedVisualBackgroundSelection(input: {
     .catch(() => undefined)
     .then(() => withVisualBackgroundUserLock(targetUserId, async () => {
       const rawStoredUserEpoch = readRawSharedUserCacheEpoch(targetUserId);
+      const hasVerifiableUserEpoch = isVerifiableSharedEpochToken(rawStoredUserEpoch);
       const parsedStoredUserEpoch = rawStoredUserEpoch !== null
         ? parseSharedEpochToken(rawStoredUserEpoch)
         : { chainId: null, sequence: 0 };
       const storedUserEpoch = parsedStoredUserEpoch.sequence;
-      const capturedUserChainId = parsedStoredUserEpoch.chainId;
+      const capturedUserChainId = hasVerifiableUserEpoch ? parsedStoredUserEpoch.chainId : null;
       const manifestEpochs = readManifestEntryEpochs(targetUserId, input.scene);
-      const manifestUserEpoch = manifestEpochs.userEpoch ?? 0;
+      const sameChainManifestUserEpoch =
+        hasVerifiableUserEpoch && manifestEpochs.userChainId === capturedUserChainId
+          ? (manifestEpochs.userEpoch ?? 0)
+          : 0;
       const manifestSceneEpoch = manifestEpochs.sceneEpoch ?? 0;
-      const capturedUserEpoch = rawStoredUserEpoch === null || storedUserEpoch <= 0
-        ? Math.max(manifestUserEpoch, missingEpochFallbackFloor())
-        : Math.max(storedUserEpoch, manifestUserEpoch);
+      const capturedUserEpoch = hasVerifiableUserEpoch
+        ? Math.max(storedUserEpoch, sameChainManifestUserEpoch)
+        : 0;
       removeStorage("visualBackgroundImageCache", {
         suffix: manifestStorageSuffix(targetUserId, input.scene),
       });
@@ -1932,15 +2091,16 @@ export function clearCachedVisualBackgroundSelection(input: {
         capturedUserEpoch,
         cutoffSceneChainId,
         cutoffSceneEpoch,
+        hasVerifiableUserEpoch,
         persisted,
         recoveredSceneFromMissingKey,
         token: nextSceneEpoch,
       };
     }));
 
-  const phase1Settled = phase1.then(
-    () => undefined,
-    () => undefined,
+  const phase1Settled: Promise<PendingClearPhase1Result> = phase1.then(
+    (cutoff) => ({ ok: true as const, persisted: cutoff.persisted, token: cutoff.token }),
+    () => ({ ok: false as const, persisted: false, token: null }),
   );
   pendingSceneClearPhase1.set(key, phase1Settled);
   void phase1Settled.finally(() => {
@@ -2003,9 +2163,9 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
       };
     }));
 
-  const phase1Settled = phase1.then(
-    () => undefined,
-    () => undefined,
+  const phase1Settled: Promise<PendingClearPhase1Result> = phase1.then(
+    (cutoff) => ({ ok: true as const, persisted: cutoff.persisted, token: cutoff.token }),
+    () => ({ ok: false as const, persisted: false, token: null }),
   );
   pendingUserClearPhase1.set(targetUserId, phase1Settled);
   void phase1Settled.finally(() => {
