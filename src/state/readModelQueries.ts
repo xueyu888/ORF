@@ -23,6 +23,11 @@ import {
 import type { DriveContextType, WorkLogReportScope } from "../types/orf";
 import { workLogActivityCollapsedLimit } from "../features/work-logs/workLogReadModelConfig";
 import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  type AuthSessionSnapshot,
+} from "./authSessionGuard";
+import {
   invalidateReadModel,
   invalidateReadModelPrefix,
   loadReadModel,
@@ -50,7 +55,7 @@ const keys = {
   driveContext: (contextType: DriveContextType, contextId: string, limit: number) => `drive.context:${contextType}:${contextId}:${limit}`,
   personalBackground: (userId: string, scene: VisualBackgroundScene) => `visual-background.personal:${userId}:${scene}`,
   workLogActivity: (limit: number) => `work-logs.activity:${limit}`,
-  workLogDay: (date: string) => `work-logs.day:${date}`,
+  workLogDay: (userId: string, date: string) => `work-logs.day:${encodeURIComponent(userId)}:${date}`,
   workLogObjectives: "work-logs.objectives",
   workLogReport: (from: string, to: string, scope: WorkLogReportScope) => `work-logs.report:${from}:${to}:${scope}`,
   reports: "reports",
@@ -101,9 +106,33 @@ export const loadPersonalBackground = (userId: string, scene: VisualBackgroundSc
 export const invalidatePersonalBackground = (userId: string, scene: VisualBackgroundScene) =>
   invalidateReadModel(keys.personalBackground(userId, scene));
 
+const emptyWorkLogDayResponse: WorkLogDayResponse = { entries: [] };
+
+function normalizeWorkLogUserId(userId?: string | null): string | null {
+  const resolved = userId === undefined ? getActiveAuthSessionSnapshot().userId : userId;
+  const normalized = typeof resolved === "string" ? resolved.trim() : "";
+  return normalized.length > 0 ? normalized : null;
+}
+
+function anonymousWorkLogDayQuery(date: string): ReadModelQuery<WorkLogDayResponse> {
+  return {
+    key: `work-logs.day:anonymous:${date}`,
+    snapshot: () => undefined,
+    error: () => undefined,
+    load: () => Promise.resolve(emptyWorkLogDayResponse),
+    invalidate: () => undefined,
+    subscribe: () => () => undefined,
+  };
+}
+
 export const workLogObjectives = cachedQuery(keys.workLogObjectives, () => getWorkLogObjectives(), 120_000);
-export const workLogDay = (date: string) =>
-  cachedQuery(keys.workLogDay(date), () => getMyWorkLogDay(date), 20_000);
+export const workLogDay = (date: string, userId?: string | null): ReadModelQuery<WorkLogDayResponse> => {
+  const scopedUserId = normalizeWorkLogUserId(userId);
+  if (!scopedUserId) {
+    return anonymousWorkLogDayQuery(date);
+  }
+  return cachedQuery(keys.workLogDay(scopedUserId, date), () => getMyWorkLogDay(date), 20_000);
+};
 export const workLogActivity = (limit: number) =>
   cachedQuery(keys.workLogActivity(limit), () => getWorkLogActivity({ limit }), 30_000);
 export const workLogReport = (from: string, to: string, scope: WorkLogReportScope) =>
@@ -114,8 +143,39 @@ export function invalidateWorkLogSummaries() {
   invalidateReadModelPrefix("work-logs.report:");
 }
 
-export function setWorkLogDaySnapshot(date: string, value: WorkLogDayResponse) {
-  setReadModelSnapshot(keys.workLogDay(date), value);
+export function invalidateWorkLogDay(
+  date: string,
+  userId?: string | null,
+  expectedSession?: AuthSessionSnapshot,
+): boolean {
+  const scopedUserId = normalizeWorkLogUserId(userId !== undefined ? userId : expectedSession?.userId);
+  if (!scopedUserId) return false;
+  if (
+    expectedSession !== undefined
+    && (expectedSession.userId !== scopedUserId || !isAuthSessionSnapshotCurrent(expectedSession))
+  ) {
+    return false;
+  }
+  invalidateReadModel(keys.workLogDay(scopedUserId, date));
+  return true;
+}
+
+export function setWorkLogDaySnapshot(
+  date: string,
+  value: WorkLogDayResponse,
+  userId?: string | null,
+  expectedSession?: AuthSessionSnapshot,
+): boolean {
+  const scopedUserId = normalizeWorkLogUserId(userId !== undefined ? userId : expectedSession?.userId);
+  if (!scopedUserId) return false;
+  if (
+    expectedSession !== undefined
+    && (expectedSession.userId !== scopedUserId || !isAuthSessionSnapshotCurrent(expectedSession))
+  ) {
+    return false;
+  }
+  setReadModelSnapshot(keys.workLogDay(scopedUserId, date), value);
+  return true;
 }
 
 export const reportsPageQuery = cachedQuery(keys.reports, () => apiJson<ReportsPageData>("/api/reports-page"), 30_000);
@@ -132,13 +192,14 @@ function localToday() {
   return `${year}-${month}-${day}`;
 }
 
-export async function preloadProductionReadModels() {
+export async function preloadProductionReadModels(userId?: string | null) {
+  const scopedUserId = normalizeWorkLogUserId(userId);
   const batches: Array<Array<() => Promise<unknown>>> = [
     [loadBountyHall, loadChatBootstrap],
     [loadChatUsers, loadDriveBootstrap],
     [
       workLogObjectives.load,
-      () => workLogDay(localToday()).load(),
+      ...(scopedUserId ? [() => workLogDay(localToday(), scopedUserId).load()] : []),
       workLogActivity(workLogActivityCollapsedLimit + 1).load,
     ],
     [loadReportsPage],

@@ -100,6 +100,7 @@ export function WorkLogsPage() {
 
   const reportRange = monthRange(reportMonth);
   const { objectives, day, activity, report, refreshSummaries } = useWorkLogReads({
+    userId: currentUser?.id ?? null,
     date: viewDate,
     activityLimit: activityExpanded
       ? workLogActivityExpandedLimit

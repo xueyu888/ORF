@@ -12,6 +12,7 @@ export {
   AuthSessionProvider,
   useAuthSession,
   type AuthSessionContextValue,
+  type AuthSessionSnapshot,
 } from "./AuthSessionContext";
 export {
   AttentionRealtimeProvider,

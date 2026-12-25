@@ -22,10 +22,20 @@ import {
   authFailureMessage,
   fetchCurrentAuthSession,
 } from "../orfProviderAuth";
+import {
+  getActiveAuthSessionSnapshot,
+  invalidateActiveAuthSession,
+  isAuthSessionSnapshotCurrent,
+  setActiveAuthSessionUser,
+  type AuthSessionSnapshot,
+} from "../authSessionGuard";
 import { clearReadModelCache } from "../readModelCache";
 import { useSetToastEnabled, useUiFeedbackActions } from "./UiFeedbackContext";
 
+export type { AuthSessionSnapshot };
+
 export interface AuthSessionContextValue {
+  authSessionGeneration: number;
   authUserId: string | null;
   currentUser: OrfUser | null;
   permissionRules: OrfState["permissionRules"];
@@ -34,6 +44,8 @@ export interface AuthSessionContextValue {
   isAuthenticated: boolean;
   isApproved: boolean;
   isAdmin: boolean;
+  getAuthSessionSnapshot: () => AuthSessionSnapshot;
+  isAuthSessionCurrent: (expected: AuthSessionSnapshot) => boolean;
   login: (email: string, password: string) => Promise<AuthResult>;
   loginWithPassword: (email: string, password: string) => Promise<AuthResult>;
   registerWithPassword: (input: { name: string; email: string; password: string }) => Promise<AuthResult>;
@@ -45,7 +57,10 @@ export interface AuthSessionContextValue {
 
 export interface AuthSessionSyncValue {
   syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
-  syncPermissionRules: (rules: OrfState["permissionRules"]) => void;
+  syncPermissionRules: (
+    rules: OrfState["permissionRules"],
+    expectedSession: AuthSessionSnapshot,
+  ) => boolean;
   clearSessionIfUserMatches: (userId: string) => void;
 }
 
@@ -69,8 +84,11 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const [permissionRules, setPermissionRules] = useState<OrfState["permissionRules"]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
+  const [authSessionGeneration, setAuthSessionGeneration] = useState(
+    () => getActiveAuthSessionSnapshot().generation,
+  );
   const authenticationExpiryConfirmationRef = useRef<Promise<void> | null>(null);
-  const authSessionVersionRef = useRef(0);
+  const authSessionVersionRef = useRef(authSessionGeneration);
   const currentUserRef = useRef<OrfUser | null>(null);
   currentUserRef.current = currentUser;
 
@@ -79,10 +97,23 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const isApproved = currentUser?.status === "active";
   const isAdmin = currentUser?.role === "admin";
 
+  const getAuthSessionSnapshot = useCallback<() => AuthSessionSnapshot>(() => ({
+    generation: authSessionVersionRef.current,
+    userId: currentUserRef.current?.id ?? null,
+  }), []);
+
+  const isAuthSessionCurrent = useCallback((expected: AuthSessionSnapshot) => (
+    authSessionVersionRef.current === expected.generation
+    && (currentUserRef.current?.id ?? null) === expected.userId
+    && isAuthSessionSnapshotCurrent(expected)
+  ), []);
+
   const applyAuthenticatedUser = useCallback((user: OrfUser) => {
     const previousUserId = currentUserRef.current?.id ?? null;
     if (previousUserId !== user.id) {
-      authSessionVersionRef.current += 1;
+      const nextSession = setActiveAuthSessionUser(user.id);
+      authSessionVersionRef.current = nextSession.generation;
+      setAuthSessionGeneration(nextSession.generation);
       setPermissionRules([]);
     }
     currentUserRef.current = user;
@@ -91,7 +122,9 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
 
   const clearAuthenticatedSession = useCallback(() => {
     if (currentUserRef.current !== null) {
-      authSessionVersionRef.current += 1;
+      const nextSession = setActiveAuthSessionUser(null);
+      authSessionVersionRef.current = nextSession.generation;
+      setAuthSessionGeneration(nextSession.generation);
     }
     currentUserRef.current = null;
     setCurrentUser(null);
@@ -183,7 +216,9 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     const loggingOutUserId = currentUserRef.current?.id ?? null;
-    authSessionVersionRef.current += 1;
+    const nextSession = invalidateActiveAuthSession(null);
+    authSessionVersionRef.current = nextSession.generation;
+    setAuthSessionGeneration(nextSession.generation);
     currentUserRef.current = null;
     setCurrentUser(null);
     setPermissionRules([]);
@@ -217,9 +252,16 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const syncPermissionRules = useCallback((rules: OrfState["permissionRules"]) => {
+  const syncPermissionRules = useCallback((
+    rules: OrfState["permissionRules"],
+    expectedSession: AuthSessionSnapshot,
+  ) => {
+    if (!expectedSession.userId || !isAuthSessionCurrent(expectedSession)) {
+      return false;
+    }
     setPermissionRules(rules);
-  }, []);
+    return true;
+  }, [isAuthSessionCurrent]);
 
   const clearSessionIfUserMatches = useCallback((userId: string) => {
     if (currentUserRef.current?.id === userId) {
@@ -262,10 +304,15 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
+    const sessionVersion = authSessionVersionRef.current;
     const refreshPersonalPreferences = () => {
       void getUserPreferences({ userId: authUserId })
         .then((preferences) => {
-          if (!cancelled) {
+          if (
+            !cancelled
+            && authSessionVersionRef.current === sessionVersion
+            && currentUserRef.current?.id === authUserId
+          ) {
             setToastEnabled(preferences.notificationDisplay.toastEnabled);
           }
         })
@@ -317,11 +364,14 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     () => ({
       authConnectionError,
       authReady,
+      authSessionGeneration,
       authUserId,
       currentUser,
+      getAuthSessionSnapshot,
       isAdmin,
       isApproved,
       isAuthenticated,
+      isAuthSessionCurrent,
       login: loginWithPassword,
       loginWithPassword,
       logout,
@@ -334,11 +384,14 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     [
       authConnectionError,
       authReady,
+      authSessionGeneration,
       authUserId,
       currentUser,
+      getAuthSessionSnapshot,
       isAdmin,
       isApproved,
       isAuthenticated,
+      isAuthSessionCurrent,
       loginWithPassword,
       logout,
       permissionRules,

@@ -6,6 +6,7 @@ import {
   uploadCurrentUserAvatarRequest,
   type UsersResponse,
 } from "./apiClient";
+import { type AuthSessionSnapshot } from "./authSessionGuard";
 import { mergePermissionRules, mergeUsers } from "./orfProviderData";
 import { avatarMutationFailureMessage, userMutationFailureMessage } from "./orfProviderMutationMessages";
 import { mergeUserDisplayProfiles } from "../domain/userDisplayProfile";
@@ -14,12 +15,17 @@ import type { OrfState, OrfUser, UserRole } from "../types/orf";
 interface UserActionOptions {
   authUserId: string | null;
   clearSessionIfUserMatches: (userId: string) => void;
+  getAuthSessionSnapshot: () => AuthSessionSnapshot;
+  isAuthSessionCurrent: (expected: AuthSessionSnapshot) => boolean;
   notify: (message: string) => void;
   refreshPermissionRules: () => Promise<void>;
   refreshUsers: () => Promise<void>;
   setState: Dispatch<SetStateAction<OrfState>>;
   syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
-  syncPermissionRules: (rules: OrfState["permissionRules"]) => void;
+  syncPermissionRules: (
+    rules: OrfState["permissionRules"],
+    expectedSession: AuthSessionSnapshot,
+  ) => boolean;
 }
 
 function mergeUser(state: OrfState, user: OrfUser): OrfState {
@@ -35,6 +41,8 @@ function mergeUser(state: OrfState, user: OrfUser): OrfState {
 export function useOrfProviderUserActions({
   authUserId,
   clearSessionIfUserMatches,
+  getAuthSessionSnapshot,
+  isAuthSessionCurrent,
   notify,
   refreshPermissionRules,
   refreshUsers,
@@ -179,16 +187,28 @@ export function useOrfProviderUserActions({
         }
       },
       updateRolePermissionRules: async (role: UserRole, rules: OrfState["permissionRules"]) => {
+        const capturedSession = getAuthSessionSnapshot();
+        if (!capturedSession.userId) {
+          return false;
+        }
         try {
           const data = await apiJson<PermissionRulesResponse>(`/api/permissions/${encodeURIComponent(role)}`, {
             method: "PUT",
             body: JSON.stringify({ permissionRules: rules }),
           });
+          if (!isAuthSessionCurrent(capturedSession)) {
+            return false;
+          }
           setState((current) => mergePermissionRules(current, data));
-          syncPermissionRules(data.permissionRules);
+          if (!syncPermissionRules(data.permissionRules, capturedSession)) {
+            return false;
+          }
           notify("角色权限已保存");
           return true;
         } catch {
+          if (!isAuthSessionCurrent(capturedSession)) {
+            return false;
+          }
           notify("角色权限保存失败");
           void refreshPermissionRules().catch(() => undefined);
           return false;
@@ -198,6 +218,8 @@ export function useOrfProviderUserActions({
     [
       authUserId,
       clearSessionIfUserMatches,
+      getAuthSessionSnapshot,
+      isAuthSessionCurrent,
       notify,
       refreshPermissionRules,
       refreshUsers,

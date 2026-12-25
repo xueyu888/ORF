@@ -17,7 +17,12 @@ import {
   suggestWorkLogClassification,
   updateMyWorkLogEntry,
 } from "../../../state/apiClient";
-import { setWorkLogDaySnapshot, workLogDay } from "../../../state/readModelQueries";
+import { useAuthSession } from "../../../state/contexts";
+import {
+  invalidateWorkLogDay,
+  setWorkLogDaySnapshot,
+  workLogDay,
+} from "../../../state/readModelQueries";
 import type {
   OrfUser,
   WorkLogCategoryOption,
@@ -96,6 +101,8 @@ export function useWorkLogDailyEditor({
   viewDate,
 }: UseWorkLogDailyEditorOptions) {
   const confirm = useConfirmDialog();
+  const { getAuthSessionSnapshot, isAuthSessionCurrent } = useAuthSession();
+  const mountedRef = useRef(true);
   const [classificationObservation, setClassificationObservation] =
     useState<WorkLogClassificationObservation | null>(null);
   const [classificationSuggestionLoading, setClassificationSuggestionLoading] =
@@ -107,6 +114,13 @@ export function useWorkLogDailyEditor({
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [workLogResourceRevision, setWorkLogResourceRevision] = useState(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const editorDraft = editorSession?.draft ?? blankWorkLogEditorDraft();
   const combinedError = error || dayError || objectivesError;
@@ -192,8 +206,8 @@ export function useWorkLogDailyEditor({
       ? workLogEditorDraftEditingWorkDate(storedDraft.draft, viewDate)
       : viewDate;
     const cachedDay = isDateOnlyString(storedEditingEntryWorkDate)
-      ? workLogDay(storedEditingEntryWorkDate).snapshot()
-      : workLogDay(viewDate).snapshot();
+      ? workLogDay(storedEditingEntryWorkDate, userId).snapshot()
+      : workLogDay(viewDate, userId).snapshot();
     const storedDraftAvailable = Boolean(
       storedDraft &&
         (!storedEditingEntryId ||
@@ -230,8 +244,8 @@ export function useWorkLogDailyEditor({
       session.workDate,
     );
     const daySnapshot = isDateOnlyString(editingEntryWorkDate)
-      ? workLogDay(editingEntryWorkDate).snapshot()
-      : workLogDay(viewDate).snapshot();
+      ? workLogDay(editingEntryWorkDate, session.userId).snapshot()
+      : workLogDay(viewDate, session.userId).snapshot();
     if (!daySnapshot || daySnapshot.entries.some((entry) => entry.id === editingEntryId)) {
       return;
     }
@@ -276,14 +290,18 @@ export function useWorkLogDailyEditor({
     }
 
     let cancelled = false;
+    const capturedSession = getAuthSessionSnapshot();
     const timeout = window.setTimeout(() => {
+      if (!isAuthSessionCurrent(capturedSession)) {
+        return;
+      }
       const analyzedBodyMarkdown = editorDraft.bodyMarkdown;
       setClassificationSuggestionLoading(true);
       void suggestWorkLogClassification({
         bodyMarkdown: analyzedBodyMarkdown,
       })
         .then((response) => {
-          if (!cancelled) {
+          if (!cancelled && isAuthSessionCurrent(capturedSession)) {
             setClassificationObservation(
               response.suggestion
                 ? { bodyMarkdown: analyzedBodyMarkdown, suggestion: response.suggestion }
@@ -292,12 +310,12 @@ export function useWorkLogDailyEditor({
           }
         })
         .catch(() => {
-          if (!cancelled) {
+          if (!cancelled && isAuthSessionCurrent(capturedSession)) {
             setClassificationObservation(null);
           }
         })
         .finally(() => {
-          if (!cancelled) {
+          if (!cancelled && isAuthSessionCurrent(capturedSession)) {
             setClassificationSuggestionLoading(false);
           }
         });
@@ -311,6 +329,8 @@ export function useWorkLogDailyEditor({
     canManageWorkLogCategories,
     classificationSuggestionEnabled,
     editorDraft.bodyMarkdown,
+    getAuthSessionSnapshot,
+    isAuthSessionCurrent,
   ]);
 
   const startNewEntry = () => {
@@ -395,8 +415,8 @@ export function useWorkLogDailyEditor({
     editorDraft,
     editorWorkDate,
   );
-  const editingEntry = editorDraft.editingEntryId
-    ? workLogDay(editingEntryWorkDate)
+  const editingEntry = currentUser?.id && editorDraft.editingEntryId
+    ? workLogDay(editingEntryWorkDate, currentUser.id)
         .snapshot()
         ?.entries.find((entry) => entry.id === editorDraft.editingEntryId) ?? null
     : null;
@@ -467,7 +487,15 @@ export function useWorkLogDailyEditor({
 
   const saveEntry = async () => {
     const submittedSession = editorSessionRef.current;
-    if (saveDisabled || !submittedSession) return;
+    const capturedSession = getAuthSessionSnapshot();
+    if (
+      saveDisabled ||
+      !submittedSession ||
+      !capturedSession.userId ||
+      capturedSession.userId !== submittedSession.userId
+    ) {
+      return;
+    }
     const submittedDraft = submittedSession.draft;
     const submittedDraftInput = canonicalWorkLogEditorDraft(submittedDraft);
     const originalEditingWorkDateCandidate = submittedDraft.editingEntryId
@@ -502,6 +530,11 @@ export function useWorkLogDailyEditor({
       const response = submittedDraft.editingEntryId
         ? await updateMyWorkLogEntry(submittedDraft.editingEntryId, saveInput)
         : await createMyWorkLogEntry(requestedWorkDate, saveInput);
+      // Verify auth session identity/generation BEFORE any shared cache writeback or invalidation
+      // (independent of the local editor draft revision check below).
+      if (!isAuthSessionCurrent(capturedSession)) {
+        return;
+      }
       const savedEditingEntry = submittedDraft.editingEntryId
         ? response.entries.find(
             (entry) => entry.id === submittedDraft.editingEntryId,
@@ -516,18 +549,39 @@ export function useWorkLogDailyEditor({
           userId: submittedSession.userId,
           workDate: originalEditingWorkDate,
         });
-        const previousDay = workLogDay(originalEditingWorkDate);
+        const previousDay = workLogDay(
+          originalEditingWorkDate,
+          submittedSession.userId,
+        );
         const previous = previousDay.snapshot();
         if (previous) {
-          setWorkLogDaySnapshot(originalEditingWorkDate, {
-            entries: previous.entries.filter(
-              (entry) => entry.id !== submittedDraft.editingEntryId,
-            ),
-          });
+          setWorkLogDaySnapshot(
+            originalEditingWorkDate,
+            {
+              entries: previous.entries.filter(
+                (entry) => entry.id !== submittedDraft.editingEntryId,
+              ),
+            },
+            submittedSession.userId,
+            capturedSession,
+          );
         }
-        previousDay.invalidate();
+        invalidateWorkLogDay(
+          originalEditingWorkDate,
+          submittedSession.userId,
+          capturedSession,
+        );
       }
-      setWorkLogDaySnapshot(savedWorkDate, response);
+      if (
+        !setWorkLogDaySnapshot(
+          savedWorkDate,
+          response,
+          submittedSession.userId,
+          capturedSession,
+        )
+      ) {
+        return;
+      }
       if (submittedDraftInput.categoryName) onRefreshObjectives();
       const currentSession = editorSessionRef.current;
       if (currentSession?.revision === submittedSession.revision) {
@@ -563,28 +617,52 @@ export function useWorkLogDailyEditor({
       }
       notify(submittedDraft.editingEntryId ? "工作日志已更新" : "工作日志已提交");
     } catch (saveError) {
+      if (!isAuthSessionCurrent(capturedSession)) {
+        return;
+      }
       setError(
         saveError instanceof Error ? saveError.message : "工作日志保存失败",
       );
     } finally {
-      setSaving(false);
+      if (mountedRef.current && isAuthSessionCurrent(capturedSession)) {
+        setSaving(false);
+      }
     }
   };
 
   const deleteEntry = async (entry: WorkLogEntry) => {
-    if (saving) return;
+    const capturedSession = getAuthSessionSnapshot();
+    if (
+      saving ||
+      !capturedSession.userId ||
+      capturedSession.userId !== currentUser?.id
+    ) {
+      return;
+    }
     const confirmed = await confirm({
       title: "删除工作日志",
       description: "删除这条工作日志？删除后不会影响目标、进度、验收或积分。",
       confirmLabel: "删除日志",
       tone: "danger",
     });
-    if (!confirmed) return;
+    if (!confirmed || !isAuthSessionCurrent(capturedSession)) return;
     setDeletingEntryId(entry.id);
     setError("");
     try {
       const response = await deleteMyWorkLogEntry(entry.id);
-      setWorkLogDaySnapshot(entry.workDate, response);
+      if (!isAuthSessionCurrent(capturedSession)) {
+        return;
+      }
+      if (
+        !setWorkLogDaySnapshot(
+          entry.workDate,
+          response,
+          capturedSession.userId,
+          capturedSession,
+        )
+      ) {
+        return;
+      }
       const currentSession = editorSessionRef.current;
       if (currentSession?.draft.editingEntryId === entry.id) {
         clearStoredWorkLogEditorDraft(currentSession);
@@ -598,11 +676,16 @@ export function useWorkLogDailyEditor({
       void refreshWorkLogReminderState().catch(() => undefined);
       notify("工作日志已删除");
     } catch (deleteError) {
+      if (!isAuthSessionCurrent(capturedSession)) {
+        return;
+      }
       setError(
         deleteError instanceof Error ? deleteError.message : "工作日志删除失败",
       );
     } finally {
-      setDeletingEntryId(null);
+      if (mountedRef.current && isAuthSessionCurrent(capturedSession)) {
+        setDeletingEntryId(null);
+      }
     }
   };
 
