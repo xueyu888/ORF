@@ -26,6 +26,10 @@ import {
   saveUserPreferences,
   type UserPreferences,
 } from "../state/apiClient";
+import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from "../state/authSessionGuard";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { useOrf } from "../state/OrfProvider";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
@@ -62,6 +66,7 @@ const displayDensityOptions: Array<{ label: string; value: UserDisplayPreference
 export function PersonalSettingsPage() {
   const { currentUser, deleteCurrentUserAvatar, notify, readModelInvalidations, uploadCurrentUserAvatar } = useOrf();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [preferencesStatus, setPreferencesStatus] = useState<RequestStatus>("idle");
   const [preferencesLoadRevision, setPreferencesLoadRevision] = useState(0);
@@ -79,7 +84,16 @@ export function PersonalSettingsPage() {
     : null;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
+    const capturedSession = getActiveAuthSessionSnapshot();
+    const expectedUserId = currentUser?.id ?? null;
     setPreferences(null);
     setPreferencesStatus("loading");
     setCachedAppearanceMode(readCachedUserAppearanceMode(currentUser?.id));
@@ -89,14 +103,30 @@ export function PersonalSettingsPage() {
       userId: currentUser?.id,
     })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted
+          || !mountedRef.current
+          || !isAuthSessionSnapshotCurrent(capturedSession)
+          || (capturedSession.userId !== null && data.userId !== capturedSession.userId)
+          || (expectedUserId !== null && data.userId !== expectedUserId)
+        ) {
+          return;
+        }
         setPreferences(data);
         setPreferencesStatus("success");
-        cacheConfirmedAppearanceMode(data.userId, data.appearanceMode);
+        cacheConfirmedAppearanceMode(data.userId, data.appearanceMode, {
+          authSession: capturedSession,
+        });
         setCachedAppearanceMode(data.appearanceMode);
       })
       .catch((error) => {
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted
+          || !mountedRef.current
+          || !isAuthSessionSnapshotCurrent(capturedSession)
+        ) {
+          return;
+        }
         setPreferencesStatus("error");
         setErrorMessage(error instanceof Error ? error.message : "个人设置加载失败");
       });
@@ -132,23 +162,39 @@ export function PersonalSettingsPage() {
   }, []);
 
   const savePreferencePatch = async (patch: Parameters<typeof saveUserPreferences>[0], message = "个人设置已保存") => {
+    const capturedSession = getActiveAuthSessionSnapshot();
     setSaveStatus("loading");
     setErrorMessage(null);
     try {
       const saved = await saveUserPreferences(patch);
-      setPreferences(saved);
-      setPreferencesStatus("success");
-      cacheConfirmedAppearanceMode(saved.userId, saved.appearanceMode);
-      setCachedAppearanceMode(saved.appearanceMode);
-      setSaveStatus("success");
+      if (
+        !isAuthSessionSnapshotCurrent(capturedSession)
+        || saved.userId !== capturedSession.userId
+      ) {
+        return null;
+      }
+      cacheConfirmedAppearanceMode(saved.userId, saved.appearanceMode, {
+        authSession: capturedSession,
+      });
       dispatchPersonalPreferencesChanged();
-      notify(message);
+      if (mountedRef.current) {
+        setPreferences(saved);
+        setPreferencesStatus("success");
+        setCachedAppearanceMode(saved.appearanceMode);
+        setSaveStatus("success");
+        notify(message);
+      }
       return saved;
     } catch (error) {
+      if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+        return null;
+      }
       const errorText = error instanceof Error ? error.message : "个人设置保存失败";
-      setSaveStatus("error");
-      setErrorMessage(errorText);
-      notify(errorText);
+      if (mountedRef.current) {
+        setSaveStatus("error");
+        setErrorMessage(errorText);
+        notify(errorText);
+      }
       return null;
     }
   };

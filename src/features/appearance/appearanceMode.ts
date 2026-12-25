@@ -137,17 +137,45 @@ export function syncConfirmedAppearanceMode(appearanceMode: AppearanceMode) {
   commitActiveAppearanceMode(appearanceMode);
 }
 
+function extractExpectedAuthSession(
+  optionsOrSession?: { authSession?: AuthSessionSnapshot } | AuthSessionSnapshot,
+): AuthSessionSnapshot | undefined {
+  if (!optionsOrSession) return undefined;
+  if ("authSession" in optionsOrSession) {
+    return optionsOrSession.authSession;
+  }
+  if ("generation" in optionsOrSession && "userId" in optionsOrSession) {
+    return optionsOrSession;
+  }
+  return undefined;
+}
+
 export function cacheConfirmedAppearanceMode(
   userId: string,
   appearanceMode: AppearanceMode,
-  options?: { authSession?: AuthSessionSnapshot },
+  optionsOrSession?: { authSession?: AuthSessionSnapshot } | AuthSessionSnapshot,
 ): boolean {
-  if (options?.authSession && !isAuthSessionSnapshotCurrent(options.authSession)) {
+  const normalizedUserId = normalizeUserId(userId);
+  if (!normalizedUserId) {
     return false;
   }
-  if (userId) {
-    writeConfirmedAppearanceCache(userId, appearanceMode);
+  const expectedSession = extractExpectedAuthSession(optionsOrSession);
+  const activeSession = getActiveAuthSessionSnapshot();
+  if (expectedSession) {
+    if (
+      !isAuthSessionSnapshotCurrent(expectedSession, activeSession) ||
+      expectedSession.userId !== normalizedUserId
+    ) {
+      return false;
+    }
+  } else {
+    const authSessionInitialized =
+      activeSession.generation > 0 || activeSession.userId !== null;
+    if (authSessionInitialized && activeSession.userId !== normalizedUserId) {
+      return false;
+    }
   }
+  writeConfirmedAppearanceCache(normalizedUserId, appearanceMode);
   syncConfirmedAppearanceMode(appearanceMode);
   return true;
 }
