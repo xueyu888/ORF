@@ -1,6 +1,17 @@
 import path from "node:path";
 import ts from "typescript";
 
+const CAP_NONE = 0;
+const CAP_REQUIRE = 1 << 0;
+const CAP_REQUIRE_RESOLVE = 1 << 1;
+const CAP_MODULE_OBJ = 1 << 2;
+const CAP_NODE_MODULE_NS = 1 << 3;
+const CAP_CREATE_REQUIRE = 1 << 4;
+const CAP_DYNAMIC_IMPORT = 1 << 5;
+const LOADER_CALL_MASK = CAP_DYNAMIC_IMPORT | CAP_REQUIRE | CAP_REQUIRE_RESOLVE;
+
+const EMPTY_VALUE = Object.freeze({ mask: CAP_NONE });
+
 export function extractModuleSpecifiers(source, filePath = "file.ts") {
   const sourceFile = ts.createSourceFile(
     filePath,
@@ -12,11 +23,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   const specifiers = [];
   const seenSpecifierNodes = new Set();
   const rootScope = createScope(null);
-  const deferredEntries = new Map();
-  const activeTryFrames = [];
+  const rootDeferredPool = new Map();
+  let activeDeferredPools = [rootDeferredPool];
+  let activeTryFrames = [];
+  let controlFrames = [];
+  let pendingLabels = [];
+  const currentlyEvaluatingEntries = new Set();
   let globalLoaderVersion = 0;
-  let lastFlushedLoaderVersion = 0;
-  let isFlushingDeferred = false;
+
+  function currentDeferredPool() {
+    return activeDeferredPools[activeDeferredPools.length - 1];
+  }
 
   function recordSpecifier(literalNode) {
     if (seenSpecifierNodes.has(literalNode)) {
@@ -26,20 +43,19 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     specifiers.push(literalNode.text);
   }
 
-  function setBinding(scope, name, kind) {
+  function setBinding(scope, name, mask) {
     const prev = scope.bindings.get(name);
-    if (prev && prev !== "shadowed" && kind === "shadowed") {
-      if (globalLoaderVersion !== lastFlushedLoaderVersion) {
-        flushDeferredFunctions();
-      }
+    const prevMask = prev ?? CAP_NONE;
+    if (prevMask !== CAP_NONE && (mask & prevMask) !== prevMask) {
       for (const frame of activeTryFrames) {
         const scopeIndex = frame.scopes.indexOf(scope);
-        if (scopeIndex !== -1 && !frame.everLoaders[scopeIndex].has(name)) {
-          frame.everLoaders[scopeIndex].set(name, prev);
+        if (scopeIndex !== -1) {
+          const existing = frame.everLoaders[scopeIndex].get(name) ?? CAP_NONE;
+          frame.everLoaders[scopeIndex].set(name, existing | prevMask);
         }
       }
     }
-    if (setScopeBinding(scope, name, kind)) {
+    if (setScopeBinding(scope, name, mask)) {
       globalLoaderVersion += 1;
     }
   }
@@ -47,6 +63,16 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   function mergeTrackedScopes(scopes, before, branchA, branchB) {
     if (mergeScopes(scopes, before, branchA, branchB)) {
       globalLoaderVersion += 1;
+    }
+  }
+
+  function mergeSnapshotsIntoCurrent(scopes, snapshots) {
+    if (snapshots.length === 0) {
+      return;
+    }
+    for (const snap of snapshots) {
+      const current = snapshotScopes(scopes);
+      mergeTrackedScopes(scopes, current, current, snap);
     }
   }
 
@@ -59,69 +85,323 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return result;
   }
 
-  function registerDeferredEntry(node, kind, outerScope, outerVarScope) {
-    const scopeChain = collectScopeChain(outerScope);
-    const recordedVersions = scopeChain.map((item) => item.loaderVersion);
-    deferredEntries.set(node, {
-      kind,
-      node,
-      outerScope,
-      outerVarScope,
-      recordedVersions,
-      scopeChain,
-    });
+  function visitInIsolatedScope(scope, varScope, evaluate) {
+    const { clonedScope, clonedVarScope } = cloneScopeChain(scope, varScope, false);
+    const isolatedPool = new Map();
+    const savedPools = activeDeferredPools;
+    const savedTryFrames = activeTryFrames;
+    const savedControlFrames = controlFrames;
+    const savedLabels = pendingLabels;
+    activeDeferredPools = [isolatedPool];
+    activeTryFrames = [];
+    controlFrames = [];
+    pendingLabels = [];
+    try {
+      const result = evaluate(clonedScope, clonedVarScope);
+      flushDeferredPool(isolatedPool, { accessorsOnly: false, includeUnescaped: true });
+      return result;
+    } finally {
+      activeDeferredPools = savedPools;
+      activeTryFrames = savedTryFrames;
+      controlFrames = savedControlFrames;
+      pendingLabels = savedLabels;
+    }
   }
 
-  function flushDeferredFunctions() {
-    if (isFlushingDeferred || globalLoaderVersion === lastFlushedLoaderVersion) {
+  function attachDeferredToBinding(binding, entry) {
+    if (!binding || !binding.scope || !binding.name) {
       return;
     }
-    isFlushingDeferred = true;
+    let set = binding.scope.deferredByName.get(binding.name);
+    if (!set) {
+      set = new Set();
+      binding.scope.deferredByName.set(binding.name, set);
+    } else if (!set.has(entry) && set.size > 0) {
+      binding.scope.deferredReassignVersion += 1;
+    }
+    set.add(entry);
+  }
+
+  function registerDeferredEntry(node, kind, outerScope, outerVarScope, options = {}) {
+    const {
+      escaped = false,
+      isAccessor = false,
+      ownerBinding = null,
+    } = options;
+    const pool = currentDeferredPool();
+    let entry = pool.get(node);
+    if (!entry) {
+      entry = {
+        escaped,
+        evaluatedSignatures: new Set(),
+        isAccessor,
+        kind,
+        node,
+        outerScope,
+        outerVarScope,
+        ownerScope: ownerBinding?.scope ?? null,
+        scopeChain: collectScopeChain(outerScope),
+      };
+      pool.set(node, entry);
+    } else {
+      if (escaped) {
+        entry.escaped = true;
+      }
+      if (ownerBinding && !entry.ownerScope) {
+        entry.ownerScope = ownerBinding.scope;
+      }
+    }
+    if (ownerBinding) {
+      attachDeferredToBinding(ownerBinding, entry);
+    }
+    return entry;
+  }
+
+  function lookupDeferredEntries(scope, name) {
+    const ownerScope = findBindingScope(scope, name);
+    if (!ownerScope) {
+      return null;
+    }
+    return ownerScope.deferredByName.get(name) ?? null;
+  }
+
+  function markBindingDeferredEscaped(scope, name) {
+    const entries = lookupDeferredEntries(scope, name);
+    if (!entries) {
+      return;
+    }
+    for (const entry of entries) {
+      entry.escaped = true;
+    }
+  }
+
+  function evaluateDeferredEntry(entry) {
+    if (currentlyEvaluatingEntries.has(entry)) {
+      return false;
+    }
+    const signature = computeDeferredSignature(entry);
+    if (entry.evaluatedSignatures.has(signature)) {
+      return false;
+    }
+    entry.evaluatedSignatures.add(signature);
+    currentlyEvaluatingEntries.add(entry);
+
+    const { clonedScope, clonedVarScope } = cloneScopeChain(
+      entry.outerScope,
+      entry.outerVarScope,
+      true,
+    );
+    const localPool = new Map();
+    const savedTryFrames = activeTryFrames;
+    const savedControlFrames = controlFrames;
+    const savedLabels = pendingLabels;
+    activeDeferredPools.push(localPool);
+    activeTryFrames = [];
+    controlFrames = [];
+    pendingLabels = [];
     try {
-      const maxPasses = 16;
-      for (let pass = 0; pass < maxPasses; pass += 1) {
-        lastFlushedLoaderVersion = globalLoaderVersion;
-        let ranAny = false;
-        for (const entry of Array.from(deferredEntries.values())) {
-          if (deferredEntries.get(entry.node) !== entry) {
+      if (entry.kind === "function") {
+        visitFunctionLikeBody(entry.node, clonedScope, clonedVarScope);
+      } else if (entry.kind === "propertyInitializer" && entry.node.initializer) {
+        const initScope = createScope(clonedScope, true);
+        visit(entry.node.initializer, initScope, initScope);
+      }
+      flushDeferredPool(localPool, { accessorsOnly: false, includeUnescaped: true });
+      return true;
+    } finally {
+      activeDeferredPools.pop();
+      activeTryFrames = savedTryFrames;
+      controlFrames = savedControlFrames;
+      pendingLabels = savedLabels;
+      currentlyEvaluatingEntries.delete(entry);
+    }
+  }
+
+  function flushDeferredEntriesIterable(entries, { accessorsOnly = false, includeUnescaped = false } = {}) {
+    let ranAny = false;
+    for (const entry of entries) {
+      if (!includeUnescaped && !entry.escaped) {
+        continue;
+      }
+      if (accessorsOnly && !entry.isAccessor) {
+        continue;
+      }
+      if (evaluateDeferredEntry(entry)) {
+        ranAny = true;
+      }
+    }
+    return ranAny;
+  }
+
+  function flushDeferredPool(pool, options = {}) {
+    const maxPasses = 16;
+    for (let pass = 0; pass < maxPasses; pass += 1) {
+      const versionBefore = globalLoaderVersion;
+      const ranAny = flushDeferredEntriesIterable(Array.from(pool.values()), options);
+      if (!ranAny || globalLoaderVersion === versionBefore) {
+        break;
+      }
+    }
+  }
+
+  function flushInvocationTargets(directEntries = null, { accessorsOnly = false } = {}) {
+    const maxPasses = 16;
+    for (let pass = 0; pass < maxPasses; pass += 1) {
+      const versionBefore = globalLoaderVersion;
+      let ranAny = false;
+      if (directEntries && directEntries.size > 0) {
+        for (const entry of Array.from(directEntries)) {
+          if (accessorsOnly && !entry.isAccessor) {
             continue;
           }
-          if (!hasDeferredEntryChanged(entry)) {
-            continue;
-          }
-          syncDeferredEntryVersions(entry);
-          ranAny = true;
-          if (entry.kind === "function") {
-            visitFunctionLike(entry.node, entry.outerScope, entry.outerVarScope, true);
-          } else if (entry.kind === "propertyInitializer" && entry.node.initializer) {
-            visit(entry.node.initializer, entry.outerScope, entry.outerVarScope);
+          if (evaluateDeferredEntry(entry)) {
+            ranAny = true;
           }
         }
-        if (!ranAny || globalLoaderVersion === lastFlushedLoaderVersion) {
+      }
+      for (let index = activeDeferredPools.length - 1; index >= 0; index -= 1) {
+        const pool = activeDeferredPools[index];
+        if (
+          flushDeferredEntriesIterable(Array.from(pool.values()), {
+            accessorsOnly,
+            includeUnescaped: false,
+          })
+        ) {
+          ranAny = true;
+        }
+      }
+      if (!ranAny || globalLoaderVersion === versionBefore) {
+        break;
+      }
+    }
+  }
+
+  function finalizeBlockDeferredEntries(blockScope) {
+    const pool = currentDeferredPool();
+    const blockLocalEntries = [];
+    for (const entry of pool.values()) {
+      if (entry.ownerScope === blockScope && !entry.escaped) {
+        blockLocalEntries.push(entry);
+      }
+    }
+    if (blockLocalEntries.length === 0) {
+      return;
+    }
+    const maxPasses = 16;
+    for (let pass = 0; pass < maxPasses; pass += 1) {
+      const versionBefore = globalLoaderVersion;
+      let ranAny = false;
+      for (const entry of blockLocalEntries) {
+        if (!entry.escaped && evaluateDeferredEntry(entry)) {
+          ranAny = true;
+        }
+      }
+      if (!ranAny || globalLoaderVersion === versionBefore) {
+        break;
+      }
+    }
+    for (const entry of blockLocalEntries) {
+      if (!entry.escaped && pool.get(entry.node) === entry) {
+        pool.delete(entry.node);
+      }
+    }
+  }
+
+  function registerHoistedFunctionDeclarations(statements, scope, varScope) {
+    for (const statement of statements) {
+      if (hasDeclareModifier(statement)) continue;
+      if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
+        registerDeferredEntry(statement, "function", scope, varScope, {
+          escaped: false,
+          ownerBinding: { name: statement.name.text, scope },
+        });
+      }
+    }
+  }
+
+  function consumePendingLabels() {
+    if (pendingLabels.length === 0) {
+      return [];
+    }
+    const labels = pendingLabels;
+    pendingLabels = [];
+    return labels;
+  }
+
+  function visitPossiblyZeroIterationLoop(loopScope, labels, runBody, runConditionAfterBody = null) {
+    const trackedScopes = collectCurrentFunctionScopes(loopScope);
+    const frame = {
+      breakSnapshots: [],
+      continueSnapshots: [],
+      kind: "loop",
+      labels,
+      scopes: trackedScopes,
+    };
+    controlFrames.push(frame);
+    try {
+      const maxPasses = 4;
+      for (let pass = 0; pass < maxPasses; pass += 1) {
+        const beforePass = snapshotScopes(trackedScopes);
+        const versionBeforePass = globalLoaderVersion;
+        if (pass > 0 && runConditionAfterBody) {
+          runConditionAfterBody();
+        }
+        runBody();
+        if (frame.continueSnapshots.length > 0) {
+          mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
+          frame.continueSnapshots = [];
+        }
+        const afterPass = snapshotScopes(trackedScopes);
+        mergeTrackedScopes(trackedScopes, beforePass, beforePass, afterPass);
+        if (globalLoaderVersion === versionBeforePass) {
           break;
         }
       }
+      mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
     } finally {
-      isFlushingDeferred = false;
+      controlFrames.pop();
     }
   }
 
-  function visitPossiblyZeroIterationLoop(loopScope, runBody, runConditionAfterBody = null) {
-    const trackedScopes = collectCurrentFunctionScopes(loopScope);
-    const beforePass1 = snapshotScopes(trackedScopes);
-    const versionBeforePass1 = globalLoaderVersion;
-    runBody();
-    const afterPass1 = snapshotScopes(trackedScopes);
-    mergeTrackedScopes(trackedScopes, beforePass1, beforePass1, afterPass1);
-
-    if (globalLoaderVersion !== versionBeforePass1) {
-      const beforePass2 = snapshotScopes(trackedScopes);
-      if (runConditionAfterBody) {
-        runConditionAfterBody();
+  function visitDoWhileLoop(node, scope, varScope, labels) {
+    const trackedScopes = collectCurrentFunctionScopes(scope);
+    const frame = {
+      breakSnapshots: [],
+      continueSnapshots: [],
+      kind: "loop",
+      labels,
+      scopes: trackedScopes,
+    };
+    controlFrames.push(frame);
+    try {
+      const versionBeforePass1 = globalLoaderVersion;
+      visit(node.statement, scope, varScope);
+      if (frame.continueSnapshots.length > 0) {
+        mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
+        frame.continueSnapshots = [];
       }
-      runBody();
-      const afterPass2 = snapshotScopes(trackedScopes);
-      mergeTrackedScopes(trackedScopes, beforePass2, beforePass2, afterPass2);
+      visit(node.expression, scope, varScope);
+      const condStatic = evaluateStaticLiteral(node.expression, scope);
+      if (!(condStatic.known && !condStatic.truthy)) {
+        let shouldRunBackEdge = globalLoaderVersion !== versionBeforePass1;
+        const maxBackEdgePasses = 4;
+        for (let pass = 0; pass < maxBackEdgePasses && shouldRunBackEdge; pass += 1) {
+          const beforePass = snapshotScopes(trackedScopes);
+          const versionBeforePass = globalLoaderVersion;
+          visit(node.statement, scope, varScope);
+          if (frame.continueSnapshots.length > 0) {
+            mergeSnapshotsIntoCurrent(trackedScopes, frame.continueSnapshots);
+            frame.continueSnapshots = [];
+          }
+          visit(node.expression, scope, varScope);
+          const afterPass = snapshotScopes(trackedScopes);
+          mergeTrackedScopes(trackedScopes, beforePass, beforePass, afterPass);
+          shouldRunBackEdge = globalLoaderVersion !== versionBeforePass;
+        }
+      }
+      mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
+    } finally {
+      controlFrames.pop();
     }
   }
 
@@ -129,33 +409,237 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   shadowDirectNonVariableDeclarations(sourceFile.statements, rootScope);
   shadowHoistedVarBindings(sourceFile, rootScope);
   shadowStatementLexicalBindings(sourceFile.statements, rootScope);
+  registerHoistedFunctionDeclarations(sourceFile.statements, rootScope, rootScope);
 
   function visitStatementList(statements, scope, varScope) {
     for (const statement of statements) {
       visit(statement, scope, varScope);
-      if (globalLoaderVersion !== lastFlushedLoaderVersion) {
-        flushDeferredFunctions();
+    }
+  }
+
+  function visitTypeNode(node) {
+    if (!node) {
+      return;
+    }
+    if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      recordSpecifier(node.argument.literal);
+    }
+    ts.forEachChild(node, (child) => {
+      visitTypeNode(child);
+    });
+  }
+
+  function evaluateStructuredRhs(rawNode, scope, varScope, ownerBinding = null) {
+    let current = rawNode;
+    while (
+      ts.isParenthesizedExpression(current) ||
+      ts.isNonNullExpression(current) ||
+      ts.isAsExpression(current) ||
+      ts.isTypeAssertionExpression(current) ||
+      ts.isSatisfiesExpression(current)
+    ) {
+      if (
+        (ts.isAsExpression(current) ||
+          ts.isTypeAssertionExpression(current) ||
+          ts.isSatisfiesExpression(current)) &&
+        current.type
+      ) {
+        visitTypeNode(current.type);
+      }
+      current = current.expression;
+    }
+
+    if (ts.isAwaitExpression(current)) {
+      const innerValue = evaluateStructuredRhs(current.expression, scope, varScope, ownerBinding);
+      flushInvocationTargets();
+      return innerValue;
+    }
+
+    if (ts.isBinaryExpression(current)) {
+      const op = current.operatorToken.kind;
+      if (op === ts.SyntaxKind.EqualsToken) {
+        const leftTarget = unwrapExpression(current.left);
+        if (ts.isIdentifier(leftTarget)) {
+          const bindingScope = findBindingScope(scope, leftTarget.text);
+          const nextOwner = bindingScope ? { name: leftTarget.text, scope: bindingScope } : null;
+          const rhsValue = evaluateStructuredRhs(current.right, scope, varScope, nextOwner);
+          assignIdentifier(leftTarget.text, rhsValue.mask, scope);
+          return rhsValue;
+        }
+        if (ts.isObjectLiteralExpression(leftTarget) || ts.isArrayLiteralExpression(leftTarget)) {
+          const rhsValue = evaluateStructuredRhs(current.right, scope, varScope);
+          if (ts.isObjectLiteralExpression(leftTarget)) {
+            flushInvocationTargets(null, { accessorsOnly: true });
+          }
+          assignDestructuringTarget(leftTarget, rhsValue, scope, varScope);
+          return rhsValue;
+        }
+      }
+      if (op === ts.SyntaxKind.CommaToken) {
+        visit(current.left, scope, varScope);
+        return evaluateStructuredRhs(current.right, scope, varScope, ownerBinding);
+      }
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+        const leftValue = evaluateStructuredRhs(current.left, scope, varScope);
+        const leftStatic = evaluateStaticLiteral(current.left, scope);
+        if (leftStatic.known) {
+          if (leftStatic.truthy) {
+            return evaluateStructuredRhs(current.right, scope, varScope, ownerBinding);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(current.right, clonedScope, clonedVarScope);
+          });
+          return leftValue;
+        }
+        return visitConditionally(scope, () =>
+          evaluateStructuredRhs(current.right, scope, varScope, ownerBinding),
+        );
+      }
+      if (op === ts.SyntaxKind.BarBarToken) {
+        const leftValue = evaluateStructuredRhs(current.left, scope, varScope, ownerBinding);
+        const leftStatic = evaluateStaticLiteral(current.left, scope);
+        if (leftStatic.known) {
+          if (!leftStatic.truthy) {
+            return evaluateStructuredRhs(current.right, scope, varScope, ownerBinding);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(current.right, clonedScope, clonedVarScope);
+          });
+          return leftValue;
+        }
+        const rightValue = visitConditionally(scope, () =>
+          evaluateStructuredRhs(current.right, scope, varScope, ownerBinding),
+        );
+        return mergeStructuredValues(leftValue, rightValue);
+      }
+      if (op === ts.SyntaxKind.QuestionQuestionToken) {
+        const leftValue = evaluateStructuredRhs(current.left, scope, varScope, ownerBinding);
+        const leftStatic = evaluateStaticLiteral(current.left, scope);
+        if (leftStatic.known) {
+          if (leftStatic.nullish) {
+            return evaluateStructuredRhs(current.right, scope, varScope, ownerBinding);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(current.right, clonedScope, clonedVarScope);
+          });
+          return leftValue;
+        }
+        const rightValue = visitConditionally(scope, () =>
+          evaluateStructuredRhs(current.right, scope, varScope, ownerBinding),
+        );
+        return mergeStructuredValues(leftValue, rightValue);
       }
     }
+
+    if (ts.isConditionalExpression(current)) {
+      visit(current.condition, scope, varScope);
+      const condStatic = evaluateStaticLiteral(current.condition, scope);
+      if (condStatic.known) {
+        if (condStatic.truthy) {
+          const result = evaluateStructuredRhs(current.whenTrue, scope, varScope, ownerBinding);
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(current.whenFalse, clonedScope, clonedVarScope);
+          });
+          return result;
+        }
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(current.whenTrue, clonedScope, clonedVarScope);
+        });
+        return evaluateStructuredRhs(current.whenFalse, scope, varScope, ownerBinding);
+      }
+      const trackedScopes = collectCurrentFunctionScopes(scope);
+      const before = snapshotScopes(trackedScopes);
+      const whenTrueValue = evaluateStructuredRhs(current.whenTrue, scope, varScope, ownerBinding);
+      const thenAfter = snapshotScopes(trackedScopes);
+      restoreScopes(trackedScopes, before);
+      const whenFalseValue = evaluateStructuredRhs(current.whenFalse, scope, varScope, ownerBinding);
+      const elseAfter = snapshotScopes(trackedScopes);
+      mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
+      return mergeStructuredValues(whenTrueValue, whenFalseValue);
+    }
+
+    if (ts.isArrayLiteralExpression(current)) {
+      const elements = [];
+      let spreadSeen = false;
+      for (const element of current.elements) {
+        if (ts.isOmittedExpression(element)) {
+          if (!spreadSeen) {
+            elements.push(EMPTY_VALUE);
+          }
+          continue;
+        }
+        if (ts.isSpreadElement(element)) {
+          visit(element.expression, scope, varScope);
+          spreadSeen = true;
+          continue;
+        }
+        if (!spreadSeen) {
+          elements.push(evaluateStructuredRhs(element, scope, varScope, ownerBinding));
+        } else {
+          visitWithOwner(element, scope, varScope, ownerBinding);
+        }
+      }
+      return { elements, mask: CAP_NONE };
+    }
+
+    if (ts.isObjectLiteralExpression(current)) {
+      const properties = new Map();
+      for (const property of current.properties) {
+        if (ts.isPropertyAssignment(property)) {
+          if (ts.isComputedPropertyName(property.name)) {
+            visit(property.name.expression, scope, varScope);
+          }
+          const propName = readPropertyNameText(property.name);
+          const propValue = evaluateStructuredRhs(property.initializer, scope, varScope, ownerBinding);
+          if (propName) {
+            properties.set(propName, propValue);
+          }
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+          const propMask = visit(property.name, scope, varScope);
+          properties.set(property.name.text, { mask: propMask });
+        } else if (ts.isSpreadAssignment(property)) {
+          visit(property.expression, scope, varScope);
+        } else {
+          visitWithOwner(property, scope, varScope, ownerBinding);
+        }
+      }
+      return { mask: CAP_NONE, properties };
+    }
+
+    const mask = visitWithOwner(current, scope, varScope, ownerBinding);
+    return { mask };
   }
 
   function evaluateVariableDeclarationList(declarationList, evalScope, varScope, targetScope) {
     for (const declaration of declarationList.declarations) {
       if (declaration.type) {
-        visit(declaration.type, evalScope, varScope);
+        visitTypeNode(declaration.type);
       }
       if (declaration.initializer) {
-        const initKind = visit(declaration.initializer, evalScope, varScope);
-        bindPatternFromExpressionKind(declaration.name, initKind, evalScope, varScope, targetScope);
+        if (ts.isIdentifier(declaration.name)) {
+          const ownerBinding = { name: declaration.name.text, scope: targetScope };
+          const initMask = visitWithOwner(declaration.initializer, evalScope, varScope, ownerBinding);
+          setBinding(targetScope, declaration.name.text, initMask);
+        } else {
+          const initValue = evaluateStructuredRhs(declaration.initializer, evalScope, varScope);
+          if (ts.isObjectBindingPattern(declaration.name)) {
+            flushInvocationTargets(null, { accessorsOnly: true });
+          }
+          bindPatternFromValue(declaration.name, initValue, evalScope, varScope, targetScope);
+        }
       } else if (!ts.isIdentifier(declaration.name)) {
-        bindPatternFromExpressionKind(declaration.name, null, evalScope, varScope, targetScope);
+        bindPatternFromValue(declaration.name, EMPTY_VALUE, evalScope, varScope, targetScope);
       }
     }
   }
 
-  function bindPatternFromExpressionKind(bindingName, expressionKind, evalScope, varScope, targetScope) {
+  function bindPatternFromValue(bindingName, value, evalScope, varScope, targetScope) {
     if (ts.isIdentifier(bindingName)) {
-      setBinding(targetScope, bindingName.text, expressionKind ?? "shadowed");
+      setBinding(targetScope, bindingName.text, value.mask);
       return;
     }
 
@@ -166,93 +650,101 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           visit(element.propertyName.expression, evalScope, varScope);
         }
         if (element.dotDotDotToken) {
-          addBindingNames(element.name, (name) => shadowBinding(targetScope, name));
+          addBindingNames(element.name, (name) => setBinding(targetScope, name, CAP_NONE));
           continue;
         }
         const propertyName = readBindingElementPropertyName(element);
-        const propKind = propertyKindFor(expressionKind, propertyName);
-        const defaultKind = element.initializer
-          ? visitConditionally(evalScope, () => visit(element.initializer, evalScope, varScope))
-          : null;
-        const memberKind = propKind ?? defaultKind;
-        bindPatternFromExpressionKind(element.name, memberKind, evalScope, varScope, targetScope);
+        const propValue = propertyValueFor(value, propertyName);
+        const defaultValue = element.initializer
+          ? visitConditionally(evalScope, () => evaluateStructuredRhs(element.initializer, evalScope, varScope))
+          : EMPTY_VALUE;
+        const memberValue = mergeStructuredValues(propValue, defaultValue);
+        bindPatternFromValue(element.name, memberValue, evalScope, varScope, targetScope);
       }
       return;
     }
 
     if (ts.isArrayBindingPattern(bindingName)) {
-      for (const element of bindingName.elements) {
+      for (let index = 0; index < bindingName.elements.length; index += 1) {
+        const element = bindingName.elements[index];
         if (!ts.isBindingElement(element)) continue;
         if (element.dotDotDotToken) {
-          addBindingNames(element.name, (name) => shadowBinding(targetScope, name));
+          addBindingNames(element.name, (name) => setBinding(targetScope, name, CAP_NONE));
           continue;
         }
-        const defaultKind = element.initializer
-          ? visitConditionally(evalScope, () => visit(element.initializer, evalScope, varScope))
-          : null;
-        bindPatternFromExpressionKind(element.name, defaultKind, evalScope, varScope, targetScope);
+        const elemValue = elementValueFor(value, index);
+        const defaultValue = element.initializer
+          ? visitConditionally(evalScope, () => evaluateStructuredRhs(element.initializer, evalScope, varScope))
+          : EMPTY_VALUE;
+        const memberValue = mergeStructuredValues(elemValue, defaultValue);
+        bindPatternFromValue(element.name, memberValue, evalScope, varScope, targetScope);
       }
     }
   }
 
-  function assignIdentifier(name, assignedKind, scope) {
+  function assignIdentifier(name, assignedMask, scope) {
     const ownerScope = findBindingScope(scope, name);
     if (!ownerScope) {
       return;
     }
     if (isWithinCurrentFunction(scope, ownerScope)) {
-      setBinding(ownerScope, name, assignedKind ?? "shadowed");
+      setBinding(ownerScope, name, assignedMask);
       return;
     }
-    setBinding(scope, name, assignedKind ?? "shadowed");
-    if (assignedKind) {
-      setBinding(ownerScope, name, assignedKind);
+    setBinding(scope, name, assignedMask);
+    if (assignedMask !== CAP_NONE) {
+      const targetOuter = ownerScope.liveScope ?? ownerScope;
+      const prevOuterMask = targetOuter.bindings.get(name) ?? CAP_NONE;
+      setBinding(targetOuter, name, prevOuterMask | assignedMask);
     }
   }
 
-  function assignDestructuringTarget(rawTarget, expressionKind, scope, varScope) {
+  function assignDestructuringTarget(rawTarget, value, scope, varScope) {
     const target = unwrapExpression(rawTarget);
 
     if (ts.isIdentifier(target)) {
-      assignIdentifier(target.text, expressionKind, scope);
+      assignIdentifier(target.text, value.mask, scope);
       return;
     }
 
     if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const defaultKind = visitConditionally(scope, () => visit(target.right, scope, varScope));
-      assignDestructuringTarget(target.left, expressionKind ?? defaultKind, scope, varScope);
+      const defaultValue = visitConditionally(scope, () => evaluateStructuredRhs(target.right, scope, varScope));
+      assignDestructuringTarget(target.left, mergeStructuredValues(value, defaultValue), scope, varScope);
       return;
     }
 
     if (ts.isObjectLiteralExpression(target)) {
       for (const property of target.properties) {
         if (ts.isShorthandPropertyAssignment(property)) {
-          const propKind = propertyKindFor(expressionKind, property.name.text);
-          const defaultKind = property.objectAssignmentInitializer
-            ? visitConditionally(scope, () => visit(property.objectAssignmentInitializer, scope, varScope))
-            : null;
-          assignIdentifier(property.name.text, propKind ?? defaultKind, scope);
+          const propValue = propertyValueFor(value, property.name.text);
+          const defaultValue = property.objectAssignmentInitializer
+            ? visitConditionally(scope, () =>
+                evaluateStructuredRhs(property.objectAssignmentInitializer, scope, varScope),
+              )
+            : EMPTY_VALUE;
+          assignIdentifier(property.name.text, propValue.mask | defaultValue.mask, scope);
         } else if (ts.isPropertyAssignment(property)) {
           if (ts.isComputedPropertyName(property.name)) {
             visit(property.name.expression, scope, varScope);
           }
           const propName = readPropertyNameText(property.name);
-          const propKind = propertyKindFor(expressionKind, propName);
-          assignDestructuringTarget(property.initializer, propKind, scope, varScope);
+          const propValue = propertyValueFor(value, propName);
+          assignDestructuringTarget(property.initializer, propValue, scope, varScope);
         } else if (ts.isSpreadAssignment(property)) {
-          assignDestructuringTarget(property.expression, null, scope, varScope);
+          assignDestructuringTarget(property.expression, EMPTY_VALUE, scope, varScope);
         }
       }
       return;
     }
 
     if (ts.isArrayLiteralExpression(target)) {
-      for (const element of target.elements) {
+      for (let index = 0; index < target.elements.length; index += 1) {
+        const element = target.elements[index];
         if (ts.isOmittedExpression(element)) continue;
         if (ts.isSpreadElement(element)) {
-          assignDestructuringTarget(element.expression, null, scope, varScope);
+          assignDestructuringTarget(element.expression, EMPTY_VALUE, scope, varScope);
         } else {
-          assignDestructuringTarget(element, null, scope, varScope);
+          assignDestructuringTarget(element, elementValueFor(value, index), scope, varScope);
         }
       }
       return;
@@ -261,19 +753,308 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     visit(target, scope, varScope);
   }
 
+  function visitWithOwner(node, scope, varScope, ownerBinding = null) {
+    if (!ownerBinding) {
+      return visit(node, scope, varScope);
+    }
+
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
+      return visitWithOwner(node.expression, scope, varScope, ownerBinding);
+    }
+
+    if (ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node)) {
+      if (node.type) {
+        visitTypeNode(node.type);
+      }
+      return visitWithOwner(node.expression, scope, varScope, ownerBinding);
+    }
+
+    if (isDeferredFunctionLikeNode(node)) {
+      visitFunctionDeclarationOrExpression(node, scope, varScope, ownerBinding);
+      return CAP_NONE;
+    }
+
+    if (ts.isClassExpression(node)) {
+      visitClassLike(node, scope, varScope, ownerBinding);
+      return CAP_NONE;
+    }
+
+    if (ts.isObjectLiteralExpression(node)) {
+      for (const property of node.properties) {
+        if (ts.isPropertyAssignment(property)) {
+          if (ts.isComputedPropertyName(property.name)) {
+            visit(property.name.expression, scope, varScope);
+          }
+          visitWithOwner(property.initializer, scope, varScope, ownerBinding);
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+          visit(property.name, scope, varScope);
+        } else if (ts.isSpreadAssignment(property)) {
+          visit(property.expression, scope, varScope);
+        } else {
+          visitWithOwner(property, scope, varScope, ownerBinding);
+        }
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isArrayLiteralExpression(node)) {
+      for (const element of node.elements) {
+        if (ts.isOmittedExpression(element)) continue;
+        if (ts.isSpreadElement(element)) {
+          visit(element.expression, scope, varScope);
+        } else {
+          visitWithOwner(element, scope, varScope, ownerBinding);
+        }
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isPropertyDeclaration(node) && !hasDeclareModifier(node) && !hasStaticModifier(node) && node.initializer) {
+      visitInstancePropertyDeclaration(node, scope, varScope, ownerBinding);
+      return CAP_NONE;
+    }
+
+    return visit(node, scope, varScope);
+  }
+
+  function visitInstancePropertyDeclaration(
+    node,
+    scope,
+    varScope,
+    ownerBinding = null,
+    keepUnescaped = false,
+  ) {
+    if (node.modifiers) {
+      for (const modifier of node.modifiers) {
+        visit(modifier, scope, varScope);
+      }
+    }
+    if (ts.isComputedPropertyName(node.name)) {
+      visit(node.name.expression, scope, varScope);
+    }
+    if (node.type) {
+      visitTypeNode(node.type);
+    }
+    registerDeferredEntry(node, "propertyInitializer", scope, varScope, {
+      escaped: !ownerBinding && !keepUnescaped,
+      ownerBinding,
+    });
+  }
+
+  function visitClassLike(node, scope, varScope, ownerBinding = null, keepUnescaped = false) {
+    const classOwner =
+      ts.isClassDeclaration(node) && node.name
+        ? { name: node.name.text, scope }
+        : ownerBinding;
+    const isDefaultExportClass =
+      keepUnescaped || (ts.isClassDeclaration(node) && !node.name);
+
+    if (node.modifiers) {
+      for (const modifier of node.modifiers) {
+        visit(modifier, scope, varScope);
+      }
+    }
+    if (node.typeParameters) {
+      for (const typeParam of node.typeParameters) {
+        visitTypeNode(typeParam);
+      }
+    }
+    if (node.heritageClauses) {
+      for (const clause of node.heritageClauses) {
+        for (const exprWithTypeArgs of clause.types) {
+          visit(exprWithTypeArgs.expression, scope, varScope);
+          if (exprWithTypeArgs.typeArguments) {
+            for (const typeArg of exprWithTypeArgs.typeArguments) {
+              visitTypeNode(typeArg);
+            }
+          }
+        }
+      }
+    }
+
+    let memberScope = scope;
+    if (ts.isClassExpression(node) && node.name) {
+      memberScope = createScope(scope);
+      shadowBinding(memberScope, node.name.text);
+    }
+
+    for (const member of node.members) {
+      if (hasDeclareModifier(member)) {
+        continue;
+      }
+      if (ts.isPropertyDeclaration(member) && !hasStaticModifier(member) && member.initializer) {
+        visitInstancePropertyDeclaration(
+          member,
+          memberScope,
+          varScope,
+          classOwner,
+          isDefaultExportClass,
+        );
+        continue;
+      }
+      if (isDeferredFunctionLikeNode(member)) {
+        visitFunctionDeclarationOrExpression(
+          member,
+          memberScope,
+          varScope,
+          classOwner,
+          isDefaultExportClass,
+        );
+        continue;
+      }
+      visit(member, memberScope, varScope);
+    }
+  }
+
+  function visitFunctionDeclarationOrExpression(
+    node,
+    scope,
+    varScope,
+    ownerBinding = null,
+    keepUnescaped = false,
+  ) {
+    if ("modifiers" in node && node.modifiers) {
+      for (const modifier of node.modifiers) {
+        visit(modifier, scope, varScope);
+      }
+    }
+    if ("name" in node && node.name && ts.isComputedPropertyName(node.name)) {
+      visit(node.name.expression, scope, varScope);
+    }
+    if ("typeParameters" in node && node.typeParameters) {
+      for (const typeParam of node.typeParameters) {
+        visitTypeNode(typeParam);
+      }
+    }
+    if ("parameters" in node && Array.isArray(node.parameters)) {
+      for (const parameter of node.parameters) {
+        if ("modifiers" in parameter && parameter.modifiers) {
+          for (const modifier of parameter.modifiers) {
+            visit(modifier, scope, varScope);
+          }
+        }
+        if (parameter.type) {
+          visitTypeNode(parameter.type);
+        }
+      }
+    }
+    if ("type" in node && node.type) {
+      visitTypeNode(node.type);
+    }
+
+    if (!isDeferredFunctionLikeNode(node)) {
+      if (ts.isClassStaticBlockDeclaration(node)) {
+        visitFunctionLikeBody(node, scope, varScope);
+      }
+      return;
+    }
+
+    const effectiveOwner =
+      ts.isFunctionDeclaration(node) && node.name
+        ? { name: node.name.text, scope }
+        : ownerBinding;
+    const isAccessor =
+      ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node);
+    const isDefaultExportFn =
+      keepUnescaped || (ts.isFunctionDeclaration(node) && !node.name);
+
+    registerDeferredEntry(node, "function", scope, varScope, {
+      escaped: !effectiveOwner && !isDefaultExportFn,
+      isAccessor,
+      ownerBinding: effectiveOwner,
+    });
+  }
+
+  function visitFunctionLikeBody(node, outerScope, outerVarScope) {
+    const paramScope = createScope(outerScope, true);
+    if (ts.isFunctionExpression(node) && node.name) {
+      shadowBinding(paramScope, node.name.text);
+    }
+
+    const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
+    for (const parameter of parameters) {
+      addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
+    }
+
+    for (const parameter of parameters) {
+      if (parameter.dotDotDotToken) {
+        addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
+        continue;
+      }
+      if (parameter.initializer) {
+        if (ts.isIdentifier(parameter.name)) {
+          const initMask = visitConditionally(paramScope, () =>
+            visit(parameter.initializer, paramScope, paramScope),
+          );
+          setBinding(paramScope, parameter.name.text, initMask);
+        } else {
+          const initValue = visitConditionally(paramScope, () =>
+            evaluateStructuredRhs(parameter.initializer, paramScope, paramScope),
+          );
+          bindPatternFromValue(parameter.name, initValue, paramScope, paramScope, paramScope);
+        }
+      } else {
+        bindPatternFromValue(parameter.name, EMPTY_VALUE, paramScope, paramScope, paramScope);
+      }
+    }
+
+    if ("body" in node && node.body) {
+      const bodyScope = createScope(paramScope);
+      if (ts.isBlock(node.body)) {
+        shadowDirectNonVariableDeclarations(node.body.statements, bodyScope);
+        shadowHoistedVarBindings(node.body, bodyScope, paramScope);
+        shadowStatementLexicalBindings(node.body.statements, bodyScope);
+        registerHoistedFunctionDeclarations(node.body.statements, bodyScope, bodyScope);
+        visitStatementList(node.body.statements, bodyScope, bodyScope);
+        finalizeBlockDeferredEntries(bodyScope);
+      } else {
+        visit(node.body, bodyScope, bodyScope);
+      }
+    }
+  }
+
   function visit(node, scope, varScope) {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
       recordSpecifier(node.moduleSpecifier);
-      return null;
+      return CAP_NONE;
     }
 
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteralLike(node.moduleSpecifier)
-    ) {
-      recordSpecifier(node.moduleSpecifier);
-      return null;
+    if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        recordSpecifier(node.moduleSpecifier);
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isExportAssignment(node)) {
+      let current = node.expression;
+      while (
+        ts.isParenthesizedExpression(current) ||
+        ts.isNonNullExpression(current) ||
+        ts.isAsExpression(current) ||
+        ts.isTypeAssertionExpression(current) ||
+        ts.isSatisfiesExpression(current)
+      ) {
+        if (
+          (ts.isAsExpression(current) ||
+            ts.isTypeAssertionExpression(current) ||
+            ts.isSatisfiesExpression(current)) &&
+          current.type
+        ) {
+          visitTypeNode(current.type);
+        }
+        current = current.expression;
+      }
+      if (isDeferredFunctionLikeNode(current)) {
+        visitFunctionDeclarationOrExpression(current, scope, varScope, null, true);
+        return CAP_NONE;
+      }
+      if (ts.isClassExpression(current)) {
+        visitClassLike(current, scope, varScope, null, true);
+        return CAP_NONE;
+      }
+      visit(current, scope, varScope);
+      return CAP_NONE;
     }
 
     if (
@@ -283,27 +1064,35 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       ts.isStringLiteralLike(node.moduleReference.expression)
     ) {
       recordSpecifier(node.moduleReference.expression);
-      return null;
+      return CAP_NONE;
     }
 
-    if (
-      ts.isImportTypeNode(node) &&
-      ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteralLike(node.argument.literal)
-    ) {
-      recordSpecifier(node.argument.literal);
-      ts.forEachChild(node, (child) => {
-        visit(child, scope, varScope);
-      });
-      return null;
+    if (ts.isImportTypeNode(node)) {
+      visitTypeNode(node);
+      return CAP_NONE;
     }
 
     if (ts.isIdentifier(node)) {
-      return resolveIdentifierExpressionKind(node.text, scope);
+      markBindingDeferredEscaped(scope, node.text);
+      return resolveIdentifierExpressionMask(node.text, scope);
     }
 
-    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node) || ts.isAwaitExpression(node)) {
+    if (ts.isParenthesizedExpression(node) || ts.isNonNullExpression(node)) {
       return visit(node.expression, scope, varScope);
+    }
+
+    if (ts.isAwaitExpression(node)) {
+      const innerMask = visit(node.expression, scope, varScope);
+      flushInvocationTargets();
+      return innerMask;
+    }
+
+    if (ts.isYieldExpression(node)) {
+      if (node.expression) {
+        visit(node.expression, scope, varScope);
+      }
+      flushInvocationTargets();
+      return CAP_NONE;
     }
 
     if (
@@ -312,18 +1101,22 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       ts.isSatisfiesExpression(node)
     ) {
       if (node.type) {
-        visit(node.type, scope, varScope);
+        visitTypeNode(node.type);
       }
       return visit(node.expression, scope, varScope);
     }
 
     if (ts.isPropertyAccessExpression(node)) {
-      const targetKind = visit(node.expression, scope, varScope);
-      return propertyKindFor(targetKind, node.name.text);
+      const targetMask = visit(node.expression, scope, varScope);
+      if (!isUnshadowedAmbientIdentifier(node.expression, scope)) {
+        flushInvocationTargets(null, { accessorsOnly: true });
+      }
+      return propertyMaskFor(targetMask, node.name.text);
     }
 
     if (ts.isElementAccessExpression(node)) {
-      const targetKind = visit(node.expression, scope, varScope);
+      const targetMask = visit(node.expression, scope, varScope);
+      let resultMask = CAP_NONE;
       if (node.argumentExpression) {
         if (ts.isOptionalChain(node)) {
           visitConditionally(scope, () => visit(node.argumentExpression, scope, varScope));
@@ -332,22 +1125,64 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         }
         const unwrappedArg = unwrapExpression(node.argumentExpression);
         if (ts.isStringLiteralLike(unwrappedArg)) {
-          return propertyKindFor(targetKind, unwrappedArg.text);
+          resultMask = propertyMaskFor(targetMask, unwrappedArg.text);
         }
       }
-      return null;
+      if (!isUnshadowedAmbientIdentifier(node.expression, scope)) {
+        flushInvocationTargets(null, { accessorsOnly: true });
+      }
+      return resultMask;
     }
 
     if (ts.isCallExpression(node)) {
       const unwrappedCallee = unwrapExpression(node.expression);
-      const calleeKind =
-        unwrappedCallee.kind === ts.SyntaxKind.ImportKeyword
-          ? "dynamicImport"
-          : visit(node.expression, scope, varScope);
+      let calleeMask = CAP_NONE;
+      let directEntries = null;
+
+      if (unwrappedCallee.kind === ts.SyntaxKind.ImportKeyword) {
+        calleeMask = CAP_DYNAMIC_IMPORT;
+      } else if (ts.isIdentifier(unwrappedCallee)) {
+        directEntries = lookupDeferredEntries(scope, unwrappedCallee.text);
+        calleeMask = resolveIdentifierExpressionMask(unwrappedCallee.text, scope);
+      } else if (
+        ts.isPropertyAccessExpression(unwrappedCallee) &&
+        ts.isIdentifier(unwrapExpression(unwrappedCallee.expression))
+      ) {
+        const baseIdent = unwrapExpression(unwrappedCallee.expression);
+        directEntries = lookupDeferredEntries(scope, baseIdent.text);
+        const baseMask = resolveIdentifierExpressionMask(baseIdent.text, scope);
+        calleeMask = propertyMaskFor(baseMask, unwrappedCallee.name.text);
+        if (!isUnshadowedAmbientIdentifier(baseIdent, scope)) {
+          flushInvocationTargets(directEntries, { accessorsOnly: true });
+        }
+      } else if (
+        ts.isElementAccessExpression(unwrappedCallee) &&
+        ts.isIdentifier(unwrapExpression(unwrappedCallee.expression))
+      ) {
+        const baseIdent = unwrapExpression(unwrappedCallee.expression);
+        directEntries = lookupDeferredEntries(scope, baseIdent.text);
+        const baseMask = resolveIdentifierExpressionMask(baseIdent.text, scope);
+        if (unwrappedCallee.argumentExpression) {
+          if (ts.isOptionalChain(unwrappedCallee)) {
+            visitConditionally(scope, () => visit(unwrappedCallee.argumentExpression, scope, varScope));
+          } else {
+            visit(unwrappedCallee.argumentExpression, scope, varScope);
+          }
+          const unwrappedArg = unwrapExpression(unwrappedCallee.argumentExpression);
+          if (ts.isStringLiteralLike(unwrappedArg)) {
+            calleeMask = propertyMaskFor(baseMask, unwrappedArg.text);
+          }
+        }
+        if (!isUnshadowedAmbientIdentifier(baseIdent, scope)) {
+          flushInvocationTargets(directEntries, { accessorsOnly: true });
+        }
+      } else {
+        calleeMask = visit(node.expression, scope, varScope);
+      }
 
       if (node.typeArguments) {
         for (const typeArg of node.typeArguments) {
-          visit(typeArg, scope, varScope);
+          visitTypeNode(typeArg);
         }
       }
 
@@ -356,7 +1191,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (
         unwrappedFirstArg &&
         ts.isStringLiteralLike(unwrappedFirstArg) &&
-        isLoaderCallKind(calleeKind)
+        isLoaderCallMask(calleeMask)
       ) {
         recordSpecifier(unwrappedFirstArg);
       }
@@ -372,24 +1207,61 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         visitCallArguments();
       }
 
-      if (calleeKind === "createRequire") {
-        return "requireAlias";
+      flushInvocationTargets(directEntries);
+
+      let returnMask = CAP_NONE;
+      if (calleeMask & CAP_CREATE_REQUIRE) {
+        returnMask |= CAP_REQUIRE;
       }
       if (
-        (calleeKind === "requireAlias" || calleeKind === "dynamicImport") &&
+        (calleeMask & (CAP_REQUIRE | CAP_DYNAMIC_IMPORT)) &&
         unwrappedFirstArg &&
         ts.isStringLiteralLike(unwrappedFirstArg) &&
         isNodeModuleSpecifier(unwrappedFirstArg.text)
       ) {
-        return "nodeModuleNamespace";
+        returnMask |= CAP_NODE_MODULE_NS;
       }
-      return null;
+      return returnMask;
+    }
+
+    if (ts.isNewExpression(node)) {
+      visit(node.expression, scope, varScope);
+      if (node.typeArguments) {
+        for (const typeArg of node.typeArguments) {
+          visitTypeNode(typeArg);
+        }
+      }
+      if (node.arguments) {
+        for (const arg of node.arguments) {
+          visit(arg, scope, varScope);
+        }
+      }
+      flushInvocationTargets();
+      return CAP_NONE;
+    }
+
+    if (ts.isTaggedTemplateExpression(node)) {
+      const unwrappedTag = unwrapExpression(node.tag);
+      let directEntries = null;
+      if (ts.isIdentifier(unwrappedTag)) {
+        directEntries = lookupDeferredEntries(scope, unwrappedTag.text);
+      } else {
+        visit(node.tag, scope, varScope);
+      }
+      if (node.typeArguments) {
+        for (const typeArg of node.typeArguments) {
+          visitTypeNode(typeArg);
+        }
+      }
+      visit(node.template, scope, varScope);
+      flushInvocationTargets(directEntries);
+      return CAP_NONE;
     }
 
     if (ts.isVariableStatement(node) && !hasDeclareModifier(node)) {
       const targetScope = isBlockScopedDeclarationList(node.declarationList) ? scope : varScope;
       evaluateVariableDeclarationList(node.declarationList, scope, varScope, targetScope);
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isBinaryExpression(node)) {
@@ -398,14 +1270,19 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (operatorKind === ts.SyntaxKind.EqualsToken) {
         const leftTarget = unwrapExpression(node.left);
         if (ts.isIdentifier(leftTarget)) {
-          const assignedKind = visit(node.right, scope, varScope);
-          assignIdentifier(leftTarget.text, assignedKind, scope);
-          return assignedKind;
+          const bindingScope = findBindingScope(scope, leftTarget.text);
+          const ownerBinding = bindingScope ? { name: leftTarget.text, scope: bindingScope } : null;
+          const assignedMask = visitWithOwner(node.right, scope, varScope, ownerBinding);
+          assignIdentifier(leftTarget.text, assignedMask, scope);
+          return assignedMask;
         }
         if (ts.isObjectLiteralExpression(leftTarget) || ts.isArrayLiteralExpression(leftTarget)) {
-          const assignedKind = visit(node.right, scope, varScope);
-          assignDestructuringTarget(leftTarget, assignedKind, scope, varScope);
-          return assignedKind;
+          const assignedValue = evaluateStructuredRhs(node.right, scope, varScope);
+          if (ts.isObjectLiteralExpression(leftTarget)) {
+            flushInvocationTargets(null, { accessorsOnly: true });
+          }
+          assignDestructuringTarget(leftTarget, assignedValue, scope, varScope);
+          return assignedValue.mask;
         }
         visit(node.left, scope, varScope);
         return visit(node.right, scope, varScope);
@@ -417,11 +1294,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       ) {
         const leftTarget = unwrapExpression(node.left);
         if (ts.isIdentifier(leftTarget)) {
-          const currentKind = resolveIdentifierExpressionKind(leftTarget.text, scope);
-          const rightKind = visitConditionally(scope, () => visit(node.right, scope, varScope));
-          const nextKind = currentKind ?? rightKind;
-          assignIdentifier(leftTarget.text, nextKind, scope);
-          return nextKind;
+          const currentMask = resolveIdentifierExpressionMask(leftTarget.text, scope);
+          const rightMask = visitConditionally(scope, () => visit(node.right, scope, varScope));
+          const nextMask = currentMask | rightMask;
+          assignIdentifier(leftTarget.text, nextMask, scope);
+          return nextMask;
         }
         visit(node.left, scope, varScope);
         return visitConditionally(scope, () => visit(node.right, scope, varScope));
@@ -430,9 +1307,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (operatorKind === ts.SyntaxKind.AmpersandAmpersandEqualsToken) {
         const leftTarget = unwrapExpression(node.left);
         if (ts.isIdentifier(leftTarget)) {
-          const rightKind = visitConditionally(scope, () => visit(node.right, scope, varScope));
-          assignIdentifier(leftTarget.text, rightKind, scope);
-          return rightKind;
+          const rightMask = visitConditionally(scope, () => visit(node.right, scope, varScope));
+          assignIdentifier(leftTarget.text, rightMask, scope);
+          return rightMask;
         }
         visit(node.left, scope, varScope);
         return visitConditionally(scope, () => visit(node.right, scope, varScope));
@@ -442,12 +1319,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const leftTarget = unwrapExpression(node.left);
         if (ts.isIdentifier(leftTarget)) {
           visit(node.right, scope, varScope);
-          assignIdentifier(leftTarget.text, null, scope);
-          return null;
+          assignIdentifier(leftTarget.text, CAP_NONE, scope);
+          return CAP_NONE;
         }
         visit(node.left, scope, varScope);
         visit(node.right, scope, varScope);
-        return null;
+        return CAP_NONE;
       }
 
       if (operatorKind === ts.SyntaxKind.CommaToken) {
@@ -455,40 +1332,106 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         return visit(node.right, scope, varScope);
       }
 
-      if (
-        operatorKind === ts.SyntaxKind.BarBarToken ||
-        operatorKind === ts.SyntaxKind.QuestionQuestionToken
-      ) {
-        const leftKind = visit(node.left, scope, varScope);
-        const rightKind = visitConditionally(scope, () => visit(node.right, scope, varScope));
-        return leftKind ?? rightKind;
+      if (operatorKind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        const leftMask = visit(node.left, scope, varScope);
+        const leftStatic = evaluateStaticLiteral(node.left, scope);
+        if (leftStatic.known) {
+          if (leftStatic.truthy) {
+            return visit(node.right, scope, varScope);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(node.right, clonedScope, clonedVarScope);
+          });
+          return leftMask;
+        }
+        return visitConditionally(scope, () => visit(node.right, scope, varScope));
       }
 
-      if (operatorKind === ts.SyntaxKind.AmpersandAmpersandToken) {
-        visit(node.left, scope, varScope);
-        return visitConditionally(scope, () => visit(node.right, scope, varScope));
+      if (operatorKind === ts.SyntaxKind.BarBarToken) {
+        const leftMask = visit(node.left, scope, varScope);
+        const leftStatic = evaluateStaticLiteral(node.left, scope);
+        if (leftStatic.known) {
+          if (!leftStatic.truthy) {
+            return visit(node.right, scope, varScope);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(node.right, clonedScope, clonedVarScope);
+          });
+          return leftMask;
+        }
+        const rightMask = visitConditionally(scope, () => visit(node.right, scope, varScope));
+        return leftMask | rightMask;
+      }
+
+      if (operatorKind === ts.SyntaxKind.QuestionQuestionToken) {
+        const leftMask = visit(node.left, scope, varScope);
+        const leftStatic = evaluateStaticLiteral(node.left, scope);
+        if (leftStatic.known) {
+          if (leftStatic.nullish) {
+            return visit(node.right, scope, varScope);
+          }
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(node.right, clonedScope, clonedVarScope);
+          });
+          return leftMask;
+        }
+        const rightMask = visitConditionally(scope, () => visit(node.right, scope, varScope));
+        return leftMask | rightMask;
       }
 
       visit(node.left, scope, varScope);
       visit(node.right, scope, varScope);
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isConditionalExpression(node)) {
       visit(node.condition, scope, varScope);
+      const condStatic = evaluateStaticLiteral(node.condition, scope);
+      if (condStatic.known) {
+        if (condStatic.truthy) {
+          const result = visit(node.whenTrue, scope, varScope);
+          visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+            visit(node.whenFalse, clonedScope, clonedVarScope);
+          });
+          return result;
+        }
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(node.whenTrue, clonedScope, clonedVarScope);
+        });
+        return visit(node.whenFalse, scope, varScope);
+      }
       const trackedScopes = collectCurrentFunctionScopes(scope);
       const before = snapshotScopes(trackedScopes);
-      const whenTrueKind = visit(node.whenTrue, scope, varScope);
+      const whenTrueMask = visit(node.whenTrue, scope, varScope);
       const thenAfter = snapshotScopes(trackedScopes);
       restoreScopes(trackedScopes, before);
-      const whenFalseKind = visit(node.whenFalse, scope, varScope);
+      const whenFalseMask = visit(node.whenFalse, scope, varScope);
       const elseAfter = snapshotScopes(trackedScopes);
       mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
-      return whenTrueKind ?? whenFalseKind;
+      return whenTrueMask | whenFalseMask;
     }
 
     if (ts.isIfStatement(node)) {
       visit(node.expression, scope, varScope);
+      const condStatic = evaluateStaticLiteral(node.expression, scope);
+      if (condStatic.known) {
+        if (condStatic.truthy) {
+          visit(node.thenStatement, scope, varScope);
+          if (node.elseStatement) {
+            visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+              visit(node.elseStatement, clonedScope, clonedVarScope);
+            });
+          }
+          return CAP_NONE;
+        }
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(node.thenStatement, clonedScope, clonedVarScope);
+        });
+        if (node.elseStatement) {
+          visit(node.elseStatement, scope, varScope);
+        }
+        return CAP_NONE;
+      }
       const trackedScopes = collectCurrentFunctionScopes(scope);
       const before = snapshotScopes(trackedScopes);
       visit(node.thenStatement, scope, varScope);
@@ -499,12 +1442,95 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       }
       const elseAfter = snapshotScopes(trackedScopes);
       mergeTrackedScopes(trackedScopes, before, thenAfter, elseAfter);
-      return null;
+      return CAP_NONE;
+    }
+
+    if (ts.isLabeledStatement(node)) {
+      const prevLabels = pendingLabels;
+      pendingLabels = [...pendingLabels, node.label.text];
+      const isControlTarget =
+        ts.isDoStatement(node.statement) ||
+        ts.isWhileStatement(node.statement) ||
+        ts.isForStatement(node.statement) ||
+        ts.isForInStatement(node.statement) ||
+        ts.isForOfStatement(node.statement) ||
+        ts.isSwitchStatement(node.statement) ||
+        ts.isLabeledStatement(node.statement);
+      if (isControlTarget) {
+        try {
+          visit(node.statement, scope, varScope);
+        } finally {
+          pendingLabels = prevLabels;
+        }
+        return CAP_NONE;
+      }
+      const labels = consumePendingLabels();
+      const trackedScopes = collectCurrentFunctionScopes(scope);
+      const frame = {
+        breakSnapshots: [],
+        continueSnapshots: [],
+        kind: "label",
+        labels,
+        scopes: trackedScopes,
+      };
+      controlFrames.push(frame);
+      try {
+        visit(node.statement, scope, varScope);
+        mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
+      } finally {
+        controlFrames.pop();
+        pendingLabels = prevLabels;
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isBreakStatement(node)) {
+      const targetLabel = node.label ? node.label.text : null;
+      for (let index = controlFrames.length - 1; index >= 0; index -= 1) {
+        const frame = controlFrames[index];
+        if (targetLabel) {
+          if (frame.labels.includes(targetLabel)) {
+            frame.breakSnapshots.push(snapshotScopes(frame.scopes));
+            break;
+          }
+        } else if (frame.kind === "loop" || frame.kind === "switch") {
+          frame.breakSnapshots.push(snapshotScopes(frame.scopes));
+          break;
+        }
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isContinueStatement(node)) {
+      const targetLabel = node.label ? node.label.text : null;
+      for (let index = controlFrames.length - 1; index >= 0; index -= 1) {
+        const frame = controlFrames[index];
+        if (frame.kind !== "loop") continue;
+        if (!targetLabel || frame.labels.includes(targetLabel)) {
+          frame.continueSnapshots.push(snapshotScopes(frame.scopes));
+          break;
+        }
+      }
+      return CAP_NONE;
+    }
+
+    if (ts.isSwitchStatement(node)) {
+      const labels = consumePendingLabels();
+      visit(node.expression, scope, varScope);
+      visitSwitchCaseBlock(node.caseBlock, scope, varScope, labels);
+      return CAP_NONE;
     }
 
     if (isFunctionLikeScopeNode(node)) {
-      visitFunctionLike(node, scope, varScope, false);
-      return null;
+      visitFunctionDeclarationOrExpression(node, scope, varScope, null);
+      return CAP_NONE;
+    }
+
+    if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+      if (!hasDeclareModifier(node)) {
+        visitClassLike(node, scope, varScope, null);
+      }
+      return CAP_NONE;
     }
 
     if (
@@ -513,37 +1539,18 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       !hasStaticModifier(node) &&
       node.initializer
     ) {
-      if (node.modifiers) {
-        for (const modifier of node.modifiers) {
-          visit(modifier, scope, varScope);
-        }
-      }
-      if (ts.isComputedPropertyName(node.name)) {
-        visit(node.name, scope, varScope);
-      }
-      if (node.type) {
-        visit(node.type, scope, varScope);
-      }
-      registerDeferredEntry(node, "propertyInitializer", scope, varScope);
-      visit(node.initializer, scope, varScope);
-      return null;
-    }
-
-    if (ts.isClassExpression(node) && node.name) {
-      const classScope = createScope(scope);
-      shadowBinding(classScope, node.name.text);
-      ts.forEachChild(node, (child) => {
-        visit(child, classScope, varScope);
-      });
-      return null;
+      visitInstancePropertyDeclaration(node, scope, varScope, null);
+      return CAP_NONE;
     }
 
     if (ts.isBlock(node)) {
       const blockScope = createScope(scope);
       shadowDirectNonVariableDeclarations(node.statements, blockScope);
       shadowStatementLexicalBindings(node.statements, blockScope);
+      registerHoistedFunctionDeclarations(node.statements, blockScope, varScope);
       visitStatementList(node.statements, blockScope, varScope);
-      return null;
+      finalizeBlockDeferredEntries(blockScope);
+      return CAP_NONE;
     }
 
     if (ts.isModuleBlock(node)) {
@@ -551,27 +1558,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       shadowDirectNonVariableDeclarations(node.statements, moduleScope);
       shadowHoistedVarBindings(node, moduleScope);
       shadowStatementLexicalBindings(node.statements, moduleScope);
+      registerHoistedFunctionDeclarations(node.statements, moduleScope, moduleScope);
       visitStatementList(node.statements, moduleScope, moduleScope);
-      return null;
-    }
-
-    if (ts.isCaseBlock(node)) {
-      const caseScope = createScope(scope);
-      for (const clause of node.clauses) {
-        shadowDirectNonVariableDeclarations(clause.statements, caseScope);
-        shadowStatementLexicalBindings(clause.statements, caseScope);
-      }
-      const trackedScopes = collectCurrentFunctionScopes(caseScope);
-      for (const clause of node.clauses) {
-        if (ts.isCaseClause(clause)) {
-          visitConditionally(caseScope, () => visit(clause.expression, caseScope, varScope));
-        }
-        const beforeClause = snapshotScopes(trackedScopes);
-        visitStatementList(clause.statements, caseScope, varScope);
-        const afterClause = snapshotScopes(trackedScopes);
-        mergeTrackedScopes(trackedScopes, beforeClause, beforeClause, afterClause);
-      }
-      return null;
+      finalizeBlockDeferredEntries(moduleScope);
+      return CAP_NONE;
     }
 
     if (ts.isTryStatement(node)) {
@@ -589,11 +1579,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       }
       const afterTry = snapshotScopes(trackedScopes);
       for (let index = 0; index < trackedScopes.length; index += 1) {
-        for (const [name, kind] of tryFrame.everLoaders[index]) {
-          const existing = afterTry[index].get(name);
-          if (!existing || existing === "shadowed") {
-            afterTry[index].set(name, kind);
-          }
+        for (const [name, everMask] of tryFrame.everLoaders[index]) {
+          const existing = afterTry[index].get(name) ?? CAP_NONE;
+          afterTry[index].set(name, existing | everMask);
         }
       }
       mergeTrackedScopes(trackedScopes, beforeTry, beforeTry, afterTry);
@@ -606,7 +1594,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (node.finallyBlock) {
         visit(node.finallyBlock, scope, varScope);
       }
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isCatchClause(node)) {
@@ -614,18 +1602,27 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (node.variableDeclaration) {
         addBindingNames(node.variableDeclaration.name, (name) => shadowBinding(catchScope, name));
         if (node.variableDeclaration.type) {
-          visit(node.variableDeclaration.type, catchScope, varScope);
+          visitTypeNode(node.variableDeclaration.type);
         }
-        bindPatternFromExpressionKind(node.variableDeclaration.name, null, catchScope, varScope, catchScope);
+        bindPatternFromValue(node.variableDeclaration.name, EMPTY_VALUE, catchScope, varScope, catchScope);
       }
       visit(node.block, catchScope, varScope);
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isWhileStatement(node)) {
+      const labels = consumePendingLabels();
       visit(node.expression, scope, varScope);
+      const condStatic = evaluateStaticLiteral(node.expression, scope);
+      if (condStatic.known && !condStatic.truthy) {
+        visitInIsolatedScope(scope, varScope, (clonedScope, clonedVarScope) => {
+          visit(node.statement, clonedScope, clonedVarScope);
+        });
+        return CAP_NONE;
+      }
       visitPossiblyZeroIterationLoop(
         scope,
+        labels,
         () => {
           visit(node.statement, scope, varScope);
         },
@@ -633,18 +1630,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           visit(node.expression, scope, varScope);
         },
       );
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isDoStatement(node)) {
-      visitPossiblyZeroIterationLoop(scope, () => {
-        visit(node.statement, scope, varScope);
-        visit(node.expression, scope, varScope);
-      });
-      return null;
+      const labels = consumePendingLabels();
+      visitDoWhileLoop(node, scope, varScope, labels);
+      return CAP_NONE;
     }
 
     if (ts.isForStatement(node)) {
+      const labels = consumePendingLabels();
       const loopScope = createScope(scope);
       if (node.initializer) {
         if (ts.isVariableDeclarationList(node.initializer)) {
@@ -660,9 +1656,20 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       }
       if (node.condition) {
         visit(node.condition, loopScope, varScope);
+        const condStatic = evaluateStaticLiteral(node.condition, loopScope);
+        if (condStatic.known && !condStatic.truthy) {
+          visitInIsolatedScope(loopScope, varScope, (clonedScope, clonedVarScope) => {
+            visit(node.statement, clonedScope, clonedVarScope);
+            if (node.incrementor) {
+              visit(node.incrementor, clonedScope, clonedVarScope);
+            }
+          });
+          return CAP_NONE;
+        }
       }
       visitPossiblyZeroIterationLoop(
         loopScope,
+        labels,
         () => {
           visit(node.statement, loopScope, varScope);
           if (node.incrementor) {
@@ -675,10 +1682,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
             }
           : null,
       );
-      return null;
+      return CAP_NONE;
     }
 
     if (ts.isForInStatement(node) || ts.isForOfStatement(node)) {
+      const labels = consumePendingLabels();
       const loopScope = createScope(scope);
       if (
         ts.isVariableDeclarationList(node.initializer) &&
@@ -687,109 +1695,111 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         shadowVariableDeclarationList(node.initializer, loopScope);
       }
       visit(node.expression, loopScope, varScope);
-      visitPossiblyZeroIterationLoop(loopScope, () => {
+      visitPossiblyZeroIterationLoop(loopScope, labels, () => {
         if (ts.isVariableDeclarationList(node.initializer)) {
           const targetScope = isBlockScopedDeclarationList(node.initializer) ? loopScope : varScope;
           evaluateVariableDeclarationList(node.initializer, loopScope, varScope, targetScope);
         } else {
-          assignDestructuringTarget(node.initializer, null, loopScope, varScope);
+          assignDestructuringTarget(node.initializer, EMPTY_VALUE, loopScope, varScope);
         }
         visit(node.statement, loopScope, varScope);
       });
-      return null;
+      return CAP_NONE;
     }
 
     ts.forEachChild(node, (child) => {
       visit(child, scope, varScope);
     });
-    return null;
+    return CAP_NONE;
   }
 
-  function visitFunctionLike(node, outerScope, outerVarScope, isRevisit = false) {
-    if (!isRevisit) {
-      if ("modifiers" in node && node.modifiers) {
-        for (const modifier of node.modifiers) {
-          visit(modifier, outerScope, outerVarScope);
+  function visitSwitchCaseBlock(node, scope, varScope, labels) {
+    const caseScope = createScope(scope);
+    for (const clause of node.clauses) {
+      shadowDirectNonVariableDeclarations(clause.statements, caseScope);
+      shadowStatementLexicalBindings(clause.statements, caseScope);
+      registerHoistedFunctionDeclarations(clause.statements, caseScope, varScope);
+    }
+    const trackedScopes = collectCurrentFunctionScopes(caseScope);
+    const frame = {
+      breakSnapshots: [],
+      continueSnapshots: [],
+      kind: "switch",
+      labels,
+      scopes: trackedScopes,
+    };
+    controlFrames.push(frame);
+    try {
+      for (const clause of node.clauses) {
+        if (ts.isCaseClause(clause)) {
+          visitConditionally(caseScope, () => visit(clause.expression, caseScope, varScope));
         }
+        const beforeClause = snapshotScopes(trackedScopes);
+        visitStatementList(clause.statements, caseScope, varScope);
+        const afterClause = snapshotScopes(trackedScopes);
+        mergeTrackedScopes(trackedScopes, beforeClause, beforeClause, afterClause);
       }
-      if ("name" in node && node.name && ts.isComputedPropertyName(node.name)) {
-        visit(node.name, outerScope, outerVarScope);
-      }
-      if (isDeferredFunctionLikeNode(node)) {
-        registerDeferredEntry(node, "function", outerScope, outerVarScope);
-      }
-    }
-
-    const paramScope = createScope(outerScope, true);
-    if (ts.isFunctionExpression(node) && node.name) {
-      shadowBinding(paramScope, node.name.text);
-    }
-
-    const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
-    for (const parameter of parameters) {
-      addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
-    }
-
-    if ("typeParameters" in node && node.typeParameters) {
-      for (const typeParam of node.typeParameters) {
-        visit(typeParam, paramScope, outerVarScope);
-      }
-    }
-
-    for (const parameter of parameters) {
-      if (!isRevisit && "modifiers" in parameter && parameter.modifiers) {
-        for (const modifier of parameter.modifiers) {
-          visit(modifier, outerScope, outerVarScope);
-        }
-      }
-      if (parameter.type) {
-        visit(parameter.type, paramScope, outerVarScope);
-      }
-      const initKind = parameter.initializer
-        ? visitConditionally(paramScope, () => visit(parameter.initializer, paramScope, paramScope))
-        : null;
-      if (parameter.dotDotDotToken) {
-        addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
-      } else {
-        bindPatternFromExpressionKind(parameter.name, initKind, paramScope, paramScope, paramScope);
-      }
-    }
-
-    if ("type" in node && node.type) {
-      visit(node.type, paramScope, outerVarScope);
-    }
-
-    if ("body" in node && node.body) {
-      const bodyScope = createScope(paramScope);
-      if (ts.isBlock(node.body)) {
-        shadowDirectNonVariableDeclarations(node.body.statements, bodyScope);
-        shadowHoistedVarBindings(node.body, bodyScope);
-        shadowStatementLexicalBindings(node.body.statements, bodyScope);
-        visitStatementList(node.body.statements, bodyScope, bodyScope);
-      } else {
-        visit(node.body, bodyScope, bodyScope);
-      }
+      mergeSnapshotsIntoCurrent(trackedScopes, frame.breakSnapshots);
+      finalizeBlockDeferredEntries(caseScope);
+    } finally {
+      controlFrames.pop();
     }
   }
 
   visitStatementList(sourceFile.statements, rootScope, rootScope);
-  flushDeferredFunctions();
+  flushDeferredPool(rootDeferredPool, { accessorsOnly: false, includeUnescaped: true });
   return specifiers;
 }
 
-function createScope(parent, isFunctionBoundary = false) {
+function createScope(parent, isFunctionBoundary = false, liveScope = null) {
   return {
     bindings: new Map(),
+    deferredByName: new Map(),
+    deferredReassignVersion: 0,
     isFunctionBoundary,
+    liveScope,
     loaderVersion: 0,
     parent,
   };
 }
 
-function setScopeBinding(scope, name, kind) {
+function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
+  const scopeMap = new Map();
+
+  function cloneOne(original) {
+    if (!original) return null;
+    const cached = scopeMap.get(original);
+    if (cached) return cached;
+    const clonedDeferredByName = new Map();
+    if (propagateLoaderWidening) {
+      for (const [name, entries] of original.deferredByName) {
+        clonedDeferredByName.set(name, new Set(entries));
+      }
+    }
+    const cloned = {
+      bindings: new Map(original.bindings),
+      deferredByName: clonedDeferredByName,
+      deferredReassignVersion: original.deferredReassignVersion,
+      isFunctionBoundary: original.isFunctionBoundary,
+      liveScope: propagateLoaderWidening ? (original.liveScope ?? original) : null,
+      loaderVersion: original.loaderVersion,
+      parent: null,
+    };
+    scopeMap.set(original, cloned);
+    cloned.parent = cloneOne(original.parent);
+    return cloned;
+  }
+
+  const clonedScope = cloneOne(scope);
+  const clonedVarScope = varScope ? cloneOne(varScope) : clonedScope;
+  return { clonedScope, clonedVarScope };
+}
+
+function setScopeBinding(scope, name, mask) {
   const prev = scope.bindings.get(name);
-  scope.bindings.set(name, kind);
-  if (kind !== "shadowed" && prev !== kind) {
+  const prevMask = prev ?? CAP_NONE;
+  scope.bindings.set(name, mask);
+  if (mask !== CAP_NONE && (prevMask & mask) !== mask) {
     scope.loaderVersion += 1;
     return true;
   }
@@ -797,7 +1807,7 @@ function setScopeBinding(scope, name, kind) {
 }
 
 function shadowBinding(scope, name) {
-  scope.bindings.set(name, "shadowed");
+  scope.bindings.set(name, CAP_NONE);
 }
 
 function collectScopeChain(scope) {
@@ -808,19 +1818,26 @@ function collectScopeChain(scope) {
   return chain;
 }
 
-function hasDeferredEntryChanged(entry) {
+function computeDeferredSignature(entry) {
+  let sig = "";
   for (let index = 0; index < entry.scopeChain.length; index += 1) {
-    if (entry.scopeChain[index].loaderVersion !== entry.recordedVersions[index]) {
-      return true;
+    const scope = entry.scopeChain[index];
+    if (scope.deferredReassignVersion > 0) {
+      sig += `${index}#${scope.deferredReassignVersion};`;
+    }
+    if (scope.bindings.size === 0) continue;
+    const parts = [];
+    for (const [name, mask] of scope.bindings) {
+      if (mask !== CAP_NONE || name === "require" || name === "module") {
+        parts.push(`${name}=${mask}`);
+      }
+    }
+    if (parts.length > 0) {
+      parts.sort();
+      sig += `${index}:${parts.join(",")};`;
     }
   }
-  return false;
-}
-
-function syncDeferredEntryVersions(entry) {
-  for (let index = 0; index < entry.scopeChain.length; index += 1) {
-    entry.recordedVersions[index] = entry.scopeChain[index].loaderVersion;
-  }
+  return sig;
 }
 
 function findBindingScope(scope, name) {
@@ -830,6 +1847,11 @@ function findBindingScope(scope, name) {
     }
   }
   return null;
+}
+
+function isUnshadowedAmbientIdentifier(rawNode, scope) {
+  const node = unwrapExpression(rawNode);
+  return ts.isIdentifier(node) && !findBindingScope(scope, node.text);
 }
 
 function isWithinCurrentFunction(scope, targetScope) {
@@ -875,19 +1897,20 @@ function mergeScopes(scopes, before, branchA, branchB) {
     const merged = new Map();
     const keys = new Set([...mapA.keys(), ...mapB.keys()]);
     for (const key of keys) {
-      const valueA = mapA.get(key);
-      const valueB = mapB.get(key);
-      const kindA = valueA && valueA !== "shadowed" ? valueA : null;
-      const kindB = valueB && valueB !== "shadowed" ? valueB : null;
-      const loaderKind = kindA ?? kindB;
-      if (loaderKind) {
-        merged.set(key, loaderKind);
-        if (beforeMap.get(key) !== loaderKind) {
+      const hasA = mapA.has(key);
+      const hasB = mapB.has(key);
+      const maskA = hasA ? mapA.get(key) : CAP_NONE;
+      const maskB = hasB ? mapB.get(key) : CAP_NONE;
+      const mergedMask = maskA | maskB;
+      if (mergedMask !== CAP_NONE) {
+        merged.set(key, mergedMask);
+        const beforeMask = beforeMap.get(key) ?? CAP_NONE;
+        if ((beforeMask & mergedMask) !== mergedMask) {
           scope.loaderVersion += 1;
           changedLoaderVersion = true;
         }
-      } else if (valueA !== undefined && valueB !== undefined) {
-        merged.set(key, "shadowed");
+      } else if (hasA && hasB) {
+        merged.set(key, CAP_NONE);
       }
     }
     scope.bindings = merged;
@@ -895,42 +1918,168 @@ function mergeScopes(scopes, before, branchA, branchB) {
   return changedLoaderVersion;
 }
 
-function resolveBindingKind(scope, name) {
+function resolveBindingMask(scope, name) {
   for (let current = scope; current; current = current.parent) {
-    const kind = current.bindings.get(name);
-    if (kind !== undefined) {
-      return kind;
+    if (current.bindings.has(name)) {
+      return current.bindings.get(name);
     }
   }
-  return "ambient";
+  return undefined;
 }
 
-function resolveIdentifierExpressionKind(name, scope) {
-  const kind = resolveBindingKind(scope, name);
-  if (kind === "ambient") {
-    if (name === "require") return "requireAlias";
-    if (name === "module") return "moduleAlias";
-    return null;
+function resolveIdentifierExpressionMask(name, scope) {
+  const boundMask = resolveBindingMask(scope, name);
+  if (boundMask === undefined) {
+    if (name === "require") return CAP_REQUIRE;
+    if (name === "module") return CAP_MODULE_OBJ;
+    return CAP_NONE;
   }
-  return kind === "shadowed" ? null : kind;
+  return boundMask;
 }
 
-function propertyKindFor(targetKind, propertyName) {
-  if (!targetKind || !propertyName) return null;
-  if (targetKind === "moduleAlias" && propertyName === "require") {
-    return "requireAlias";
+function propertyMaskFor(targetMask, propertyName) {
+  if (!targetMask || !propertyName) return CAP_NONE;
+  let result = CAP_NONE;
+  if ((targetMask & CAP_MODULE_OBJ) && propertyName === "require") {
+    result |= CAP_REQUIRE;
   }
-  if (targetKind === "requireAlias" && propertyName === "resolve") {
-    return "requireResolveAlias";
+  if ((targetMask & CAP_REQUIRE) && propertyName === "resolve") {
+    result |= CAP_REQUIRE_RESOLVE;
   }
-  if (targetKind === "nodeModuleNamespace" && propertyName === "createRequire") {
-    return "createRequire";
+  if ((targetMask & CAP_NODE_MODULE_NS) && propertyName === "createRequire") {
+    result |= CAP_CREATE_REQUIRE;
   }
-  return null;
+  return result;
 }
 
-function isLoaderCallKind(kind) {
-  return kind === "dynamicImport" || kind === "requireAlias" || kind === "requireResolveAlias";
+function propertyValueFor(value, propertyName) {
+  const fromProp = propertyName ? value.properties?.get(propertyName) : undefined;
+  const derivedMask = propertyMaskFor(value.mask, propertyName);
+  if (fromProp) {
+    if (derivedMask === CAP_NONE || (fromProp.mask & derivedMask) === derivedMask) {
+      return fromProp;
+    }
+    return {
+      ...fromProp,
+      mask: fromProp.mask | derivedMask,
+    };
+  }
+  return derivedMask === CAP_NONE ? EMPTY_VALUE : { mask: derivedMask };
+}
+
+function elementValueFor(value, index) {
+  if (value.elements && index < value.elements.length) {
+    return value.elements[index];
+  }
+  return EMPTY_VALUE;
+}
+
+function mergeStructuredValues(a, b) {
+  if (a === EMPTY_VALUE) return b;
+  if (b === EMPTY_VALUE) return a;
+  const mask = a.mask | b.mask;
+  let elements;
+  if (a.elements || b.elements) {
+    const len = Math.max(a.elements?.length ?? 0, b.elements?.length ?? 0);
+    elements = [];
+    for (let index = 0; index < len; index += 1) {
+      elements.push(mergeStructuredValues(elementValueFor(a, index), elementValueFor(b, index)));
+    }
+  }
+  let properties;
+  if (a.properties || b.properties) {
+    properties = new Map();
+    const keys = new Set([...(a.properties?.keys() ?? []), ...(b.properties?.keys() ?? [])]);
+    for (const key of keys) {
+      properties.set(
+        key,
+        mergeStructuredValues(a.properties?.get(key) ?? EMPTY_VALUE, b.properties?.get(key) ?? EMPTY_VALUE),
+      );
+    }
+  }
+  return {
+    ...(elements ? { elements } : {}),
+    mask,
+    ...(properties ? { properties } : {}),
+  };
+}
+
+function isLoaderCallMask(mask) {
+  return Boolean(mask & LOADER_CALL_MASK);
+}
+
+function evaluateStaticLiteral(rawNode, scope) {
+  const node = unwrapExpression(rawNode);
+
+  if (node.kind === ts.SyntaxKind.TrueKeyword) {
+    return { known: true, nullish: false, truthy: true };
+  }
+  if (node.kind === ts.SyntaxKind.FalseKeyword) {
+    return { known: true, nullish: false, truthy: false };
+  }
+  if (node.kind === ts.SyntaxKind.NullKeyword) {
+    return { known: true, nullish: true, truthy: false };
+  }
+  if (ts.isIdentifier(node) && node.text === "undefined" && !findBindingScope(scope, "undefined")) {
+    return { known: true, nullish: true, truthy: false };
+  }
+  if (ts.isIdentifier(node) && node.text === "NaN" && !findBindingScope(scope, "NaN")) {
+    return { known: true, nullish: false, truthy: false };
+  }
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return { known: true, nullish: false, truthy: node.text.length > 0 };
+  }
+  if (ts.isNumericLiteral(node)) {
+    const num = Number(node.text);
+    return { known: true, nullish: false, truthy: num !== 0 && !Number.isNaN(num) };
+  }
+  if (ts.isBigIntLiteral(node)) {
+    const text = node.text.replace(/_/g, "").replace(/n$/i, "");
+    try {
+      return { known: true, nullish: false, truthy: BigInt(text) !== 0n };
+    } catch {
+      return { known: false, nullish: false, truthy: false };
+    }
+  }
+  if (ts.isVoidExpression(node)) {
+    return { known: true, nullish: true, truthy: false };
+  }
+  if (ts.isPrefixUnaryExpression(node)) {
+    if (node.operator === ts.SyntaxKind.ExclamationToken) {
+      const inner = evaluateStaticLiteral(node.operand, scope);
+      if (inner.known) {
+        return { known: true, nullish: false, truthy: !inner.truthy };
+      }
+    }
+    if (node.operator === ts.SyntaxKind.MinusToken || node.operator === ts.SyntaxKind.PlusToken) {
+      const inner = unwrapExpression(node.operand);
+      if (ts.isNumericLiteral(inner)) {
+        const num = Number(inner.text);
+        return { known: true, nullish: false, truthy: num !== 0 && !Number.isNaN(num) };
+      }
+    }
+  }
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.AmpersandAmpersandToken ||
+      op === ts.SyntaxKind.BarBarToken ||
+      op === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      const left = evaluateStaticLiteral(node.left, scope);
+      if (!left.known) {
+        return { known: false, nullish: false, truthy: false };
+      }
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+        return left.truthy ? evaluateStaticLiteral(node.right, scope) : left;
+      }
+      if (op === ts.SyntaxKind.BarBarToken) {
+        return left.truthy ? left : evaluateStaticLiteral(node.right, scope);
+      }
+      return left.nullish ? evaluateStaticLiteral(node.right, scope) : left;
+    }
+  }
+  return { known: false, nullish: false, truthy: false };
 }
 
 function isNonLogicalCompoundAssignmentToken(kind) {
@@ -982,7 +2131,7 @@ function collectModuleImports(statements, scope) {
 
       if (clause.name) {
         if (isNodeModule) {
-          setScopeBinding(scope, clause.name.text, "nodeModuleNamespace");
+          setScopeBinding(scope, clause.name.text, CAP_NODE_MODULE_NS);
         } else {
           shadowBinding(scope, clause.name.text);
         }
@@ -992,7 +2141,7 @@ function collectModuleImports(statements, scope) {
       if (!bindings) continue;
       if (ts.isNamespaceImport(bindings)) {
         if (isNodeModule) {
-          setScopeBinding(scope, bindings.name.text, "nodeModuleNamespace");
+          setScopeBinding(scope, bindings.name.text, CAP_NODE_MODULE_NS);
         } else {
           shadowBinding(scope, bindings.name.text);
         }
@@ -1001,9 +2150,9 @@ function collectModuleImports(statements, scope) {
           if (element.isTypeOnly) continue;
           const importedName = element.propertyName ? element.propertyName.text : element.name.text;
           if (isNodeModule && importedName === "createRequire") {
-            setScopeBinding(scope, element.name.text, "createRequire");
+            setScopeBinding(scope, element.name.text, CAP_CREATE_REQUIRE);
           } else if (isNodeModule && importedName === "default") {
-            setScopeBinding(scope, element.name.text, "nodeModuleNamespace");
+            setScopeBinding(scope, element.name.text, CAP_NODE_MODULE_NS);
           } else {
             shadowBinding(scope, element.name.text);
           }
@@ -1016,7 +2165,7 @@ function collectModuleImports(statements, scope) {
         ts.isStringLiteralLike(statement.moduleReference.expression) &&
         isNodeModuleSpecifier(statement.moduleReference.expression.text);
       if (isNodeModule) {
-        setScopeBinding(scope, statement.name.text, "nodeModuleNamespace");
+        setScopeBinding(scope, statement.name.text, CAP_NODE_MODULE_NS);
       } else {
         shadowBinding(scope, statement.name.text);
       }
@@ -1024,7 +2173,22 @@ function collectModuleImports(statements, scope) {
   }
 }
 
-function shadowHoistedVarBindings(rootNode, functionScope) {
+function hoistVarBinding(functionScope, paramScope, name) {
+  if (functionScope.bindings.has(name)) {
+    return;
+  }
+  if (paramScope && paramScope.bindings.has(name)) {
+    const paramMask = paramScope.bindings.get(name);
+    functionScope.bindings.set(name, paramMask);
+    if (paramMask !== CAP_NONE) {
+      functionScope.loaderVersion += 1;
+    }
+    return;
+  }
+  shadowBinding(functionScope, name);
+}
+
+function shadowHoistedVarBindings(rootNode, functionScope, paramScope = null) {
   function walk(node) {
     if (node !== rootNode && isFunctionLikeScopeNode(node)) {
       return;
@@ -1032,7 +2196,9 @@ function shadowHoistedVarBindings(rootNode, functionScope) {
     if (ts.isVariableStatement(node)) {
       if (hasDeclareModifier(node)) return;
       if (!isBlockScopedDeclarationList(node.declarationList)) {
-        shadowVariableDeclarationList(node.declarationList, functionScope);
+        for (const declaration of node.declarationList.declarations) {
+          addBindingNames(declaration.name, (name) => hoistVarBinding(functionScope, paramScope, name));
+        }
       }
       return;
     }
@@ -1042,7 +2208,9 @@ function shadowHoistedVarBindings(rootNode, functionScope) {
       ts.isVariableDeclarationList(node.initializer) &&
       !isBlockScopedDeclarationList(node.initializer)
     ) {
-      shadowVariableDeclarationList(node.initializer, functionScope);
+      for (const declaration of node.initializer.declarations) {
+        addBindingNames(declaration.name, (name) => hoistVarBinding(functionScope, paramScope, name));
+      }
     }
     ts.forEachChild(node, walk);
   }
