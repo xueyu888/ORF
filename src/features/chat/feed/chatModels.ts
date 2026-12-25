@@ -922,7 +922,7 @@ export function mergeConfirmedChatMessage(
   return merged;
 }
 
-function applyProtectedFieldEntries(
+export function applyProtectedFieldEntries(
   message: ChatMessage,
   fieldSources: ChatMessageProtectedFieldSources,
   actorUserId?: string,

@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
+import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  type AuthSessionSnapshot,
+} from "../../../state/authSessionGuard";
 import { chatMessageTargetPath } from "../../../domain/chatNavigation";
 import {
   ApiError,
   closeChatPollRequest,
   createChatPollRequest,
   deleteChatMessageRequest,
+  getChatMessageContext,
+  getChatMessages,
+  getChatThread,
   requestChatMessageAcknowledgementRequest,
   sendChatMessageRequest,
   setChatMessagePinRequest,
@@ -22,10 +29,15 @@ import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
   beginChatReactionMutation,
-  isChatReactionConfirmedByNewerRead,
-  resolveChatReactionMutationFields,
+  collectChatMessageProtectedFields,
+  createChatMessageSyncScope,
+  observeChatAuthoritativeMessages,
+  resolveChatReactionSettlement,
+  resolveChatReactionUnmountRevert,
 } from "./chatMessageSyncTracker";
 import {
+  applyProtectedFieldEntries,
+  chatMessagePageSize,
   chatMessagePendingSend,
   chatMessageSendStatus,
   createPendingChatMessage,
@@ -108,13 +120,19 @@ export function useChatMessageActions({
   resolveThreadPendingMessage,
 }: UseChatMessageActionsInput) {
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
-  const activeReactionReleasesRef = useRef<Set<() => void>>(new Set());
+  const activeReactionCleanupsRef = useRef<Set<() => void>>(new Set());
+  const reactionConfirmScopeRef = useRef(createChatMessageSyncScope());
 
-  useEffect(() => () => {
-    for (const release of activeReactionReleasesRef.current) {
-      release();
-    }
-    activeReactionReleasesRef.current.clear();
+  useEffect(() => {
+    const cleanups = activeReactionCleanupsRef.current;
+    const confirmScope = reactionConfirmScopeRef.current;
+    return () => {
+      for (const cleanup of Array.from(cleanups).reverse()) {
+        cleanup();
+      }
+      cleanups.clear();
+      confirmScope.releaseAll();
+    };
   }, []);
   const [deletingMessage, setDeletingMessage] = useState<ChatMessage | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
@@ -445,6 +463,61 @@ export function useChatMessageActions({
     }
   }, [notify]);
 
+  const confirmReactionConflictFromServer = useCallback(async (
+    message: ChatMessage,
+    emojiName: string,
+    authSession: AuthSessionSnapshot,
+    actorUserId?: string,
+  ) => {
+    const confirmScope = reactionConfirmScopeRef.current;
+    const requestSeq = confirmScope.begin();
+    try {
+      let confirmed: ChatMessage | undefined;
+      if (message.rootMessageId) {
+        const threadResponse = await getChatThread(message.rootMessageId);
+        confirmed = threadResponse.thread?.replies.find((item) => item.id === message.id);
+      } else {
+        const latestResponse = await getChatMessages({ channelId: message.channelId, limit: chatMessagePageSize });
+        if (!isAuthSessionSnapshotCurrent(authSession) || !confirmScope.isActive(requestSeq)) return;
+        confirmed = latestResponse.messages?.find((item) => item.id === message.id);
+        if (!confirmed) {
+          const contextResponse = await getChatMessageContext({
+            channelId: message.channelId,
+            limit: chatMessagePageSize,
+            messageId: message.id,
+          });
+          confirmed = contextResponse.messages?.find((item) => item.id === message.id);
+        }
+      }
+      if (!confirmed || !isAuthSessionSnapshotCurrent(authSession) || !confirmScope.isActive(requestSeq)) return;
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields([confirmed], requestSeq, {
+        actorUserId,
+        channelId: message.channelId,
+      });
+      observeChatAuthoritativeMessages([confirmed], requestSeq);
+      const protectedEntries = protectedFieldsByMessageId?.get(confirmed.id);
+      const resolvedMessage = protectedEntries?.length
+        ? applyProtectedFieldEntries(confirmed, protectedEntries, actorUserId)
+        : confirmed;
+      const affectsSelfAck = Boolean(
+        actorUserId && (
+          message.acknowledgement?.recipientUserIds.includes(actorUserId) ||
+          resolvedMessage.acknowledgement?.recipientUserIds.includes(actorUserId)
+        ),
+      );
+      applyMessage(resolvedMessage, {
+        actorUserId,
+        mutationFields: affectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+        reactionEmojiName: emojiName,
+        updateOnly: true,
+      });
+    } catch {
+      // Bounded single-attempt conflict reconciliation; keep authoritative state on failure.
+    } finally {
+      confirmScope.finish(requestSeq);
+    }
+  }, [applyMessage]);
+
   const handleReaction = useCallback(
     async (message: ChatMessage, emojiName: string, options: { mode?: "add" | "toggle" } = {}) => {
       const authSession = getActiveAuthSessionSnapshot();
@@ -452,7 +525,6 @@ export function useChatMessageActions({
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
       const reacting = options.mode === "add" ? true : !currentReaction?.reactedByCurrentUser;
       const reactionLease = beginChatReactionMutation(message.id);
-      activeReactionReleasesRef.current.add(reactionLease.release);
       const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
         ? message
         : optimisticToggleChatReaction(message, emojiName, actorUserId);
@@ -461,6 +533,28 @@ export function useChatMessageActions({
         optimisticMessage.acknowledgement !== message.acknowledgement &&
         message.acknowledgement?.recipientUserIds.includes(actorUserId),
       );
+      const unmountCleanup = () => {
+        if (optimisticMessage !== message && isAuthSessionSnapshotCurrent(authSession) && reactionLease.isActive()) {
+          const revert = resolveChatReactionUnmountRevert({
+            actorUserId,
+            emojiName,
+            messageId: message.id,
+            mutationSeq: reactionLease.mutationSeq,
+            optimisticChangedSelfAck,
+            preClickMessage: message,
+          });
+          if (revert) {
+            applyMessage(revert.message, {
+              actorUserId,
+              mutationFields: revert.fields,
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
+        }
+        reactionLease.release();
+      };
+      activeReactionCleanupsRef.current.add(unmountCleanup);
       if (optimisticMessage !== message) {
         applyMessage(optimisticMessage, {
           actorUserId,
@@ -469,6 +563,7 @@ export function useChatMessageActions({
           updateOnly: true,
         });
       }
+      let needsServerConfirm = false;
       try {
         const response = await setChatReactionRequest({
           channelId: message.channelId,
@@ -483,55 +578,100 @@ export function useChatMessageActions({
             response.message.acknowledgement?.recipientUserIds.includes(actorUserId)
           ),
         );
-        const mutationFields = resolveChatReactionMutationFields(
-          message.id,
-          emojiName,
-          reactionLease.mutationSeq,
-          response.message,
+        const decision = resolveChatReactionSettlement({
           actorUserId,
-          responseAffectsSelfAck,
-        );
-        if (mutationFields.length > 0 || response.message.deletedAt || response.message.editedAt) {
+          affectsSelfAck: responseAffectsSelfAck,
+          emojiName,
+          messageId: message.id,
+          mutationSeq: reactionLease.mutationSeq,
+          reacting,
+          responseMessage: response.message,
+        });
+        if (decision.kind === "applyResponse") {
           applyMessage(response.message, {
             actorUserId,
-            mutationFields: mutationFields.length > 0 ? mutationFields : ["content"],
+            mutationFields: decision.fields,
+            reactionEmojiName: emojiName,
+            updateOnly: true,
+          });
+        } else if (decision.kind === "authoritativeTakeover") {
+          if (decision.authoritativeFields.length > 0) {
+            applyMessage(decision.authoritativeMessage, {
+              actorUserId,
+              mutationFields: decision.authoritativeFields,
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
+          if (response.message.deletedAt || response.message.editedAt) {
+            applyMessage(response.message, {
+              actorUserId,
+              mutationFields: ["content"],
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
+          needsServerConfirm = decision.needsServerConfirm;
+        } else if (response.message.deletedAt || response.message.editedAt) {
+          applyMessage(response.message, {
+            actorUserId,
+            mutationFields: ["content"],
             reactionEmojiName: emojiName,
             updateOnly: true,
           });
         }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession) || !reactionLease.isActive()) return;
-        const confirmedByNewerRead = isChatReactionConfirmedByNewerRead(
-          message.id,
-          emojiName,
-          reacting,
-          reactionLease.mutationSeq,
+        const rollbackAffectsSelfAck = Boolean(
+          actorUserId && message.acknowledgement?.recipientUserIds.includes(actorUserId),
         );
-        const rollbackFields = resolveChatReactionMutationFields(
-          message.id,
-          emojiName,
-          reactionLease.mutationSeq,
-          message,
+        const decision = resolveChatReactionSettlement({
           actorUserId,
-          optimisticChangedSelfAck,
-        );
-        if (rollbackFields.length > 0) {
-          applyMessage(message, {
-            actorUserId,
-            mutationFields: rollbackFields,
-            reactionEmojiName: emojiName,
-            updateOnly: true,
-          });
-        }
-        if (!confirmedByNewerRead) {
+          affectsSelfAck: rollbackAffectsSelfAck,
+          emojiName,
+          isRollback: true,
+          messageId: message.id,
+          mutationSeq: reactionLease.mutationSeq,
+          reacting,
+          responseMessage: message,
+        });
+        if (decision.kind === "applyResponse") {
+          const rollbackFields = decision.fields.filter(
+            (field) => field !== "selfAcknowledgement" || optimisticChangedSelfAck,
+          );
+          if (rollbackFields.length > 0) {
+            applyMessage(message, {
+              actorUserId,
+              mutationFields: rollbackFields,
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
+          notify(error instanceof Error ? error.message : "更新表情失败");
+        } else if (decision.kind === "authoritativeTakeover") {
+          if (decision.authoritativeFields.length > 0) {
+            applyMessage(decision.authoritativeMessage, {
+              actorUserId,
+              mutationFields: decision.authoritativeFields,
+              reactionEmojiName: emojiName,
+              updateOnly: true,
+            });
+          }
+          if (!decision.confirmedByNewerRead) {
+            notify(error instanceof Error ? error.message : "更新表情失败");
+          }
+        } else {
           notify(error instanceof Error ? error.message : "更新表情失败");
         }
       } finally {
-        activeReactionReleasesRef.current.delete(reactionLease.release);
+        activeReactionCleanupsRef.current.delete(unmountCleanup);
         reactionLease.release();
       }
+      if (needsServerConfirm && isAuthSessionSnapshotCurrent(authSession)) {
+        await confirmReactionConflictFromServer(message, emojiName, authSession, actorUserId);
+      }
     },
-    [applyMessage, currentUser?.id, notify],
+    [applyMessage, confirmReactionConflictFromServer, currentUser?.id, notify],
   );
 
   const handleRequestAcknowledgement = useCallback(

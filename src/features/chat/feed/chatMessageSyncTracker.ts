@@ -255,42 +255,68 @@ export function beginChatReactionMutation(messageId: string) {
   };
 }
 
-export function isChatReactionConfirmedByNewerRead(
-  messageId: string,
-  emojiName: string,
-  reacting: boolean,
-  mutationSeq: number,
-) {
-  const state = inFlightReactionStateByMessageId.get(messageId);
-  if (!state || mutationSeq >= state.latestAuthoritativeSeq || !state.latestAuthoritativeMessage) {
-    return false;
-  }
-  const authReacted = Boolean(
-    state.latestAuthoritativeMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
-  );
-  return authReacted === reacting;
-}
+export type ChatReactionSettlementDecision =
+  | { fields: ChatMessageMutationField[]; kind: "applyResponse" }
+  | {
+      authoritativeFields: ChatMessageMutationField[];
+      authoritativeMessage: ChatMessage;
+      confirmedByNewerRead: boolean;
+      kind: "authoritativeTakeover";
+      needsServerConfirm: boolean;
+    }
+  | { kind: "ignore" };
 
-export function resolveChatReactionMutationFields(
-  messageId: string,
-  emojiName: string,
-  mutationSeq: number,
-  responseMessage: ChatMessage,
-  actorUserId?: string,
-  affectsSelfAck?: boolean,
-): ChatMessageMutationField[] {
+export function resolveChatReactionSettlement({
+  actorUserId,
+  affectsSelfAck,
+  emojiName,
+  isRollback,
+  messageId,
+  mutationSeq,
+  reacting,
+  responseMessage,
+}: {
+  actorUserId?: string;
+  affectsSelfAck?: boolean;
+  emojiName: string;
+  isRollback?: boolean;
+  messageId: string;
+  mutationSeq: number;
+  reacting: boolean;
+  responseMessage: ChatMessage;
+}): ChatReactionSettlementDecision {
   const state = inFlightReactionStateByMessageId.get(messageId);
-  if (!state) return [];
-  if (mutationSeq < state.latestAuthoritativeSeq) {
-    return [];
-  }
+  if (!state) return { kind: "ignore" };
   const latestEmojiSeq = state.latestCommittedEmojiSeq.get(emojiName) ?? 0;
+  if (mutationSeq < state.latestAuthoritativeSeq) {
+    if (!state.latestAuthoritativeMessage) return { kind: "ignore" };
+    const authReacted = Boolean(
+      state.latestAuthoritativeMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
+    );
+    const responseSelfReacted = Boolean(
+      responseMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
+    );
+    const authoritativeFields: ChatMessageMutationField[] = [];
+    if (state.latestAuthoritativeSeq > latestEmojiSeq) {
+      authoritativeFields.push("selfReaction");
+    }
+    if (affectsSelfAck && actorUserId && state.latestAuthoritativeSeq >= state.latestCommittedSelfAckSeq) {
+      authoritativeFields.push("selfAcknowledgement");
+    }
+    return {
+      authoritativeFields,
+      authoritativeMessage: state.latestAuthoritativeMessage,
+      confirmedByNewerRead: authReacted === reacting,
+      kind: "authoritativeTakeover",
+      needsServerConfirm: !isRollback && state.latestAuthoritativeSeq > latestEmojiSeq && authReacted !== responseSelfReacted,
+    };
+  }
   if (mutationSeq < latestEmojiSeq) {
-    return [];
+    return { kind: "ignore" };
   }
   state.latestCommittedEmojiSeq.set(emojiName, mutationSeq);
   if (!affectsSelfAck || !actorUserId) {
-    return ["selfReaction"];
+    return { fields: ["selfReaction"], kind: "applyResponse" };
   }
   const latestAckSeq = state.latestCommittedSelfAckSeq;
   const responseSelfReacted = Boolean(
@@ -304,16 +330,56 @@ export function resolveChatReactionMutationFields(
       responseMessage.reactions.some(
         (reaction) => reaction.reactedByCurrentUser || reaction.userIds.includes(actorUserId),
       );
-    return ["selfReaction", "selfAcknowledgement"];
+    return { fields: ["selfReaction", "selfAcknowledgement"], kind: "applyResponse" };
   }
   if (responseSelfReacted) {
-    return ["selfReaction", "selfAcknowledgement"];
+    return { fields: ["selfReaction", "selfAcknowledgement"], kind: "applyResponse" };
   }
   if (!responseSelfAcked && state.latestCommittedSelfAckWasReactionOnly) {
     state.latestCommittedSelfAckWasReactionOnly = false;
-    return ["selfReaction", "selfAcknowledgement"];
+    return { fields: ["selfReaction", "selfAcknowledgement"], kind: "applyResponse" };
   }
-  return ["selfReaction"];
+  return { fields: ["selfReaction"], kind: "applyResponse" };
+}
+
+export function resolveChatReactionUnmountRevert({
+  actorUserId,
+  emojiName,
+  messageId,
+  mutationSeq,
+  optimisticChangedSelfAck,
+  preClickMessage,
+}: {
+  actorUserId?: string;
+  emojiName: string;
+  messageId: string;
+  mutationSeq: number;
+  optimisticChangedSelfAck: boolean;
+  preClickMessage: ChatMessage;
+}): { fields: ChatMessageMutationField[]; message: ChatMessage } | null {
+  const state = inFlightReactionStateByMessageId.get(messageId);
+  if (!state) return null;
+  const latestEmojiSeq = state.latestCommittedEmojiSeq.get(emojiName) ?? 0;
+  if (mutationSeq < state.latestAuthoritativeSeq) {
+    if (!state.latestAuthoritativeMessage || state.latestAuthoritativeSeq <= latestEmojiSeq) return null;
+    const fields: ChatMessageMutationField[] = ["selfReaction"];
+    if (
+      actorUserId &&
+      state.latestAuthoritativeMessage.acknowledgement?.recipientUserIds.includes(actorUserId) &&
+      state.latestAuthoritativeSeq >= state.latestCommittedSelfAckSeq
+    ) {
+      fields.push("selfAcknowledgement");
+    }
+    return { fields, message: state.latestAuthoritativeMessage };
+  }
+  if (mutationSeq < latestEmojiSeq) return null;
+  return {
+    fields:
+      optimisticChangedSelfAck && mutationSeq >= state.latestCommittedSelfAckSeq
+        ? ["selfReaction", "selfAcknowledgement"]
+        : ["selfReaction"],
+    message: preClickMessage,
+  };
 }
 
 export function observeChatAuthoritativeMessages(
