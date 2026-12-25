@@ -30,6 +30,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   let pendingLabels = [];
   const currentlyEvaluatingEntries = new Set();
   let globalLoaderVersion = 0;
+  let deferredPoolChangeVersion = 0;
 
   function currentDeferredPool() {
     return activeDeferredPools[activeDeferredPools.length - 1];
@@ -108,18 +109,37 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
+  function attachDeferredToScope(scope, name, entry, dedupeByNode = false) {
+    let set = scope.deferredByName.get(name);
+    if (!set) {
+      set = new Set();
+      scope.deferredByName.set(name, set);
+      set.add(entry);
+      scope.deferredReassignVersion += 1;
+      return;
+    }
+    if (set.has(entry)) {
+      return;
+    }
+    if (dedupeByNode) {
+      for (const existing of set) {
+        if (existing.node === entry.node) {
+          return;
+        }
+      }
+    }
+    set.add(entry);
+    scope.deferredReassignVersion += 1;
+  }
+
   function attachDeferredToBinding(binding, entry) {
     if (!binding || !binding.scope || !binding.name) {
       return;
     }
-    let set = binding.scope.deferredByName.get(binding.name);
-    if (!set) {
-      set = new Set();
-      binding.scope.deferredByName.set(binding.name, set);
-    } else if (!set.has(entry) && set.size > 0) {
-      binding.scope.deferredReassignVersion += 1;
+    attachDeferredToScope(binding.scope, binding.name, entry);
+    if (binding.scope.liveScope && binding.scope.liveScope !== binding.scope) {
+      attachDeferredToScope(binding.scope.liveScope, binding.name, entry, true);
     }
-    set.add(entry);
   }
 
   function registerDeferredEntry(node, kind, outerScope, outerVarScope, options = {}) {
@@ -140,12 +160,13 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         outerScope,
         outerVarScope,
         ownerScope: ownerBinding?.scope ?? null,
-        scopeChain: collectScopeChain(outerScope),
       };
       pool.set(node, entry);
+      deferredPoolChangeVersion += 1;
     } else {
-      if (escaped) {
+      if (escaped && !entry.escaped) {
         entry.escaped = true;
+        deferredPoolChangeVersion += 1;
       }
       if (ownerBinding && !entry.ownerScope) {
         entry.ownerScope = ownerBinding.scope;
@@ -171,7 +192,44 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       return;
     }
     for (const entry of entries) {
-      entry.escaped = true;
+      if (!entry.escaped) {
+        entry.escaped = true;
+        deferredPoolChangeVersion += 1;
+      }
+    }
+  }
+
+  function promoteEscapedDeferredEntries(localPool, clonedScope) {
+    if (activeDeferredPools.length < 2) {
+      return;
+    }
+    const parentPool = activeDeferredPools[activeDeferredPools.length - 2];
+    for (const [node, childEntry] of Array.from(localPool.entries())) {
+      const isOuterOwned =
+        childEntry.ownerScope !== null &&
+        !isStrictDescendantScope(childEntry.ownerScope, clonedScope);
+      if (!childEntry.escaped && !isOuterOwned) {
+        continue;
+      }
+      localPool.delete(node);
+      childEntry.outerScope = relinkScopeToLive(childEntry.outerScope);
+      childEntry.outerVarScope = relinkScopeToLive(childEntry.outerVarScope);
+      if (childEntry.ownerScope) {
+        childEntry.ownerScope = relinkScopeToLive(childEntry.ownerScope);
+      }
+      const existing = parentPool.get(node);
+      if (!existing) {
+        parentPool.set(node, childEntry);
+        deferredPoolChangeVersion += 1;
+      } else {
+        if (childEntry.escaped && !existing.escaped) {
+          existing.escaped = true;
+          deferredPoolChangeVersion += 1;
+        }
+        if (childEntry.ownerScope && !existing.ownerScope) {
+          existing.ownerScope = childEntry.ownerScope;
+        }
+      }
     }
   }
 
@@ -206,7 +264,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const initScope = createScope(clonedScope, true);
         visit(entry.node.initializer, initScope, initScope);
       }
+      promoteEscapedDeferredEntries(localPool, clonedScope);
       flushDeferredPool(localPool, { accessorsOnly: false, includeUnescaped: true });
+      promoteEscapedDeferredEntries(localPool, clonedScope);
       return true;
     } finally {
       activeDeferredPools.pop();
@@ -237,8 +297,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     const maxPasses = 16;
     for (let pass = 0; pass < maxPasses; pass += 1) {
       const versionBefore = globalLoaderVersion;
+      const poolVersionBefore = deferredPoolChangeVersion;
       const ranAny = flushDeferredEntriesIterable(Array.from(pool.values()), options);
-      if (!ranAny || globalLoaderVersion === versionBefore) {
+      if (
+        !ranAny ||
+        (globalLoaderVersion === versionBefore && deferredPoolChangeVersion === poolVersionBefore)
+      ) {
         break;
       }
     }
@@ -248,6 +312,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     const maxPasses = 16;
     for (let pass = 0; pass < maxPasses; pass += 1) {
       const versionBefore = globalLoaderVersion;
+      const poolVersionBefore = deferredPoolChangeVersion;
       let ranAny = false;
       if (directEntries && directEntries.size > 0) {
         for (const entry of Array.from(directEntries)) {
@@ -270,7 +335,10 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           ranAny = true;
         }
       }
-      if (!ranAny || globalLoaderVersion === versionBefore) {
+      if (
+        !ranAny ||
+        (globalLoaderVersion === versionBefore && deferredPoolChangeVersion === poolVersionBefore)
+      ) {
         break;
       }
     }
@@ -614,6 +682,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return { mask };
   }
 
+  function declareBinding(scope, name, mask) {
+    scope.declaredNames.add(name);
+    setBinding(scope, name, mask);
+  }
+
   function evaluateVariableDeclarationList(declarationList, evalScope, varScope, targetScope) {
     for (const declaration of declarationList.declarations) {
       if (declaration.type) {
@@ -623,7 +696,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (ts.isIdentifier(declaration.name)) {
           const ownerBinding = { name: declaration.name.text, scope: targetScope };
           const initMask = visitWithOwner(declaration.initializer, evalScope, varScope, ownerBinding);
-          setBinding(targetScope, declaration.name.text, initMask);
+          declareBinding(targetScope, declaration.name.text, initMask);
         } else {
           const initValue = evaluateStructuredRhs(declaration.initializer, evalScope, varScope);
           if (ts.isObjectBindingPattern(declaration.name)) {
@@ -639,7 +712,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
   function bindPatternFromValue(bindingName, value, evalScope, varScope, targetScope) {
     if (ts.isIdentifier(bindingName)) {
-      setBinding(targetScope, bindingName.text, value.mask);
+      declareBinding(targetScope, bindingName.text, value.mask);
       return;
     }
 
@@ -650,7 +723,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           visit(element.propertyName.expression, evalScope, varScope);
         }
         if (element.dotDotDotToken) {
-          addBindingNames(element.name, (name) => setBinding(targetScope, name, CAP_NONE));
+          addBindingNames(element.name, (name) => declareBinding(targetScope, name, CAP_NONE));
           continue;
         }
         const propertyName = readBindingElementPropertyName(element);
@@ -669,7 +742,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const element = bindingName.elements[index];
         if (!ts.isBindingElement(element)) continue;
         if (element.dotDotDotToken) {
-          addBindingNames(element.name, (name) => setBinding(targetScope, name, CAP_NONE));
+          addBindingNames(element.name, (name) => declareBinding(targetScope, name, CAP_NONE));
           continue;
         }
         const elemValue = elementValueFor(value, index);
@@ -691,7 +764,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       setBinding(ownerScope, name, assignedMask);
       return;
     }
-    setBinding(scope, name, assignedMask);
+    const overlayScope = getCurrentFunctionBoundaryScope(scope) ?? scope;
+    setBinding(overlayScope, name, assignedMask);
     if (assignedMask !== CAP_NONE) {
       const targetOuter = ownerScope.liveScope ?? ownerScope;
       const prevOuterMask = targetOuter.bindings.get(name) ?? CAP_NONE;
@@ -1746,14 +1820,48 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
+  function collectImportTypeSpecifiers(rootNode) {
+    function walk(node) {
+      if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteralLike(node.argument.literal)
+      ) {
+        recordSpecifier(node.argument.literal);
+      } else if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        recordSpecifier(node.moduleSpecifier);
+      } else if (
+        ts.isExportDeclaration(node) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
+        recordSpecifier(node.moduleSpecifier);
+      } else if (
+        ts.isImportEqualsDeclaration(node) &&
+        ts.isExternalModuleReference(node.moduleReference) &&
+        node.moduleReference.expression &&
+        ts.isStringLiteralLike(node.moduleReference.expression)
+      ) {
+        recordSpecifier(node.moduleReference.expression);
+      }
+      ts.forEachChild(node, (child) => {
+        walk(child);
+      });
+    }
+
+    walk(rootNode);
+  }
+
   visitStatementList(sourceFile.statements, rootScope, rootScope);
   flushDeferredPool(rootDeferredPool, { accessorsOnly: false, includeUnescaped: true });
+  collectImportTypeSpecifiers(sourceFile);
   return specifiers;
 }
 
 function createScope(parent, isFunctionBoundary = false, liveScope = null) {
   return {
     bindings: new Map(),
+    declaredNames: new Set(),
     deferredByName: new Map(),
     deferredReassignVersion: 0,
     isFunctionBoundary,
@@ -1778,6 +1886,7 @@ function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
     }
     const cloned = {
       bindings: new Map(original.bindings),
+      declaredNames: new Set(original.declaredNames),
       deferredByName: clonedDeferredByName,
       deferredReassignVersion: original.deferredReassignVersion,
       isFunctionBoundary: original.isFunctionBoundary,
@@ -1806,22 +1915,46 @@ function setScopeBinding(scope, name, mask) {
   return false;
 }
 
+function declareScopeBinding(scope, name, mask) {
+  scope.declaredNames.add(name);
+  return setScopeBinding(scope, name, mask);
+}
+
 function shadowBinding(scope, name) {
+  scope.declaredNames.add(name);
   scope.bindings.set(name, CAP_NONE);
 }
 
-function collectScopeChain(scope) {
-  const chain = [];
-  for (let current = scope; current; current = current.parent) {
-    chain.push(current);
+function isStrictDescendantScope(scope, ancestor) {
+  for (let current = scope?.parent; current; current = current.parent) {
+    if (current === ancestor) {
+      return true;
+    }
   }
-  return chain;
+  return false;
+}
+
+function relinkScopeToLive(scope) {
+  if (!scope) {
+    return null;
+  }
+  if (scope.liveScope) {
+    return scope.liveScope;
+  }
+  let current = scope;
+  while (current.parent) {
+    if (current.parent.liveScope) {
+      current.parent = current.parent.liveScope;
+      break;
+    }
+    current = current.parent;
+  }
+  return scope;
 }
 
 function computeDeferredSignature(entry) {
   let sig = "";
-  for (let index = 0; index < entry.scopeChain.length; index += 1) {
-    const scope = entry.scopeChain[index];
+  for (let scope = entry.outerScope, index = 0; scope; scope = scope.parent, index += 1) {
     if (scope.deferredReassignVersion > 0) {
       sig += `${index}#${scope.deferredReassignVersion};`;
     }
@@ -1842,7 +1975,16 @@ function computeDeferredSignature(entry) {
 
 function findBindingScope(scope, name) {
   for (let current = scope; current; current = current.parent) {
-    if (current.bindings.has(name)) {
+    if (current.declaredNames.has(name)) {
+      return current;
+    }
+  }
+  return null;
+}
+
+function getCurrentFunctionBoundaryScope(scope) {
+  for (let current = scope; current; current = current.parent) {
+    if (current.isFunctionBoundary) {
       return current;
     }
   }
@@ -2131,7 +2273,7 @@ function collectModuleImports(statements, scope) {
 
       if (clause.name) {
         if (isNodeModule) {
-          setScopeBinding(scope, clause.name.text, CAP_NODE_MODULE_NS);
+          declareScopeBinding(scope, clause.name.text, CAP_NODE_MODULE_NS);
         } else {
           shadowBinding(scope, clause.name.text);
         }
@@ -2141,7 +2283,7 @@ function collectModuleImports(statements, scope) {
       if (!bindings) continue;
       if (ts.isNamespaceImport(bindings)) {
         if (isNodeModule) {
-          setScopeBinding(scope, bindings.name.text, CAP_NODE_MODULE_NS);
+          declareScopeBinding(scope, bindings.name.text, CAP_NODE_MODULE_NS);
         } else {
           shadowBinding(scope, bindings.name.text);
         }
@@ -2150,9 +2292,9 @@ function collectModuleImports(statements, scope) {
           if (element.isTypeOnly) continue;
           const importedName = element.propertyName ? element.propertyName.text : element.name.text;
           if (isNodeModule && importedName === "createRequire") {
-            setScopeBinding(scope, element.name.text, CAP_CREATE_REQUIRE);
+            declareScopeBinding(scope, element.name.text, CAP_CREATE_REQUIRE);
           } else if (isNodeModule && importedName === "default") {
-            setScopeBinding(scope, element.name.text, CAP_NODE_MODULE_NS);
+            declareScopeBinding(scope, element.name.text, CAP_NODE_MODULE_NS);
           } else {
             shadowBinding(scope, element.name.text);
           }
@@ -2165,7 +2307,7 @@ function collectModuleImports(statements, scope) {
         ts.isStringLiteralLike(statement.moduleReference.expression) &&
         isNodeModuleSpecifier(statement.moduleReference.expression.text);
       if (isNodeModule) {
-        setScopeBinding(scope, statement.name.text, CAP_NODE_MODULE_NS);
+        declareScopeBinding(scope, statement.name.text, CAP_NODE_MODULE_NS);
       } else {
         shadowBinding(scope, statement.name.text);
       }
@@ -2174,11 +2316,12 @@ function collectModuleImports(statements, scope) {
 }
 
 function hoistVarBinding(functionScope, paramScope, name) {
-  if (functionScope.bindings.has(name)) {
+  if (functionScope.declaredNames.has(name)) {
     return;
   }
   if (paramScope && paramScope.bindings.has(name)) {
     const paramMask = paramScope.bindings.get(name);
+    functionScope.declaredNames.add(name);
     functionScope.bindings.set(name, paramMask);
     if (paramMask !== CAP_NONE) {
       functionScope.loaderVersion += 1;
