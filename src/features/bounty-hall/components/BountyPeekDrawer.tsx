@@ -154,6 +154,16 @@ export function BountyPeekDrawer({
           <BountyButton variant="secondary" onClick={onClose}>
             关闭
           </BountyButton>
+          {canNavigateToObjective &&
+          primaryAction?.kind !== "navigateChallenge" ? (
+            <BountyButton
+              variant="secondary"
+              onClick={() => navigateAndClose(challengePath)}
+            >
+              <ExternalLink className="bounty-peek-btn-icon" aria-hidden="true" />
+              查看目标
+            </BountyButton>
+          ) : null}
           {primaryAction ? (
             primaryAction.kind === "pendingNote" ? (
               <span className="bounty-action-note">{primaryAction.label}</span>

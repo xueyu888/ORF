@@ -128,8 +128,7 @@ function BountyListRow({
   const hasRevealedObjectiveInfo = Boolean(visibleObjectiveDescription || showObjectiveDefiner);
   const rowAriaLabel = [
     item.objective.title,
-    peekable ? "点击查看详情抽屉" : null,
-    openable ? "双击打开挑战页目标" : null,
+    peekable ? "点击查看详情抽屉" : openable ? "按回车打开挑战页目标" : null,
   ]
     .filter(Boolean)
     .join("，");
@@ -146,10 +145,6 @@ function BountyListRow({
       return;
     }
     onPeekBounty?.(item.objective.id);
-  };
-  const handleRowDoubleClick = () => {
-    if (!openable) return;
-    openObjective();
   };
   const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
@@ -168,13 +163,11 @@ function BountyListRow({
       className={`bounty-list-row${item.isRecruitment ? " bounty-list-row-priority" : ""}`}
       data-bounty-objective-id={item.objective.id}
       data-linked-target={active ? "true" : undefined}
-      data-open-target={openable ? "true" : undefined}
       data-peek-selected={peekSelected ? "true" : undefined}
       data-peekable={peekable ? "true" : undefined}
       tabIndex={0}
       aria-label={rowAriaLabel}
       onClick={handleRowClick}
-      onDoubleClick={handleRowDoubleClick}
       onKeyDown={handleRowKeyDown}
     >
       <div className="bounty-row-reward" data-label="奖励">
@@ -213,7 +206,6 @@ function BountyListRow({
         className="bounty-row-actions"
         data-label="操作"
         onClick={(event) => event.stopPropagation()}
-        onDoubleClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => event.stopPropagation()}
       >
         <BountyRowActions
@@ -260,7 +252,6 @@ function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenM
             event.stopPropagation();
             setExpanded((current) => !current);
           }}
-          onDoubleClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
         >
           <span>{resultCountLabel(item)}</span>
@@ -283,7 +274,6 @@ function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenM
                   event.stopPropagation();
                   onOpenMetricDetail(result);
                 }}
-                onDoubleClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => event.stopPropagation()}
               >
                 <strong>{result.title}</strong>
@@ -304,6 +294,9 @@ function BountyMetricDetailPanel({ item, onClose, result }: { item: BountyItem; 
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+        return;
+      }
       if (event.key === "Escape") onClose();
     };
     window.addEventListener("keydown", handleKeyDown);
