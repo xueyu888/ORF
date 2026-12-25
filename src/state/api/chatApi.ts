@@ -38,7 +38,10 @@ export type ChatAttachmentUploadResponse = { status?: "ok"; attachment: ChatAtta
 export type ChatMentionableUsersResponse = { status?: "ok"; users: ChatUser[] };
 export type ChatSearchResponse = { status?: "ok"; results: ChatSearchResult[] };
 
-export async function getChatBootstrap() {
+export async function getChatBootstrap(options: { fresh?: boolean } = {}) {
+  if (options.fresh) {
+    return apiJson<ChatBootstrapResponse>("/api/chat/bootstrap");
+  }
   return dedupeInFlightReadModel("api:chat.bootstrap", () => apiJson<ChatBootstrapResponse>("/api/chat/bootstrap"));
 }
 

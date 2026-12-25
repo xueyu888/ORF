@@ -3544,6 +3544,192 @@ test("superseded markUnread still reconciles uncertain transport/5xx failures be
   assert.deepEqual(readsD, [{ includeThreads: true }]);
 });
 
+test("failed or unavailable reconciliation after uncertain markUnread failure conservatively blocks superseded clear/send and detects newer V17 after V15", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({
+    members: channel().members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:03:00.000Z",
+      lastReadMessageId: "m-3",
+      lastViewedAt: "2026-07-11T00:03:00.000Z",
+      manuallyUnread: false,
+    } : member),
+    unreadCount: 0,
+  });
+  const ownV15 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:02:00.000Z",
+      lastReadMessageId: "m-2",
+      lastViewedAt: "2026-07-11T00:15:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 1,
+  });
+  const phoneV17 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:01:00.000Z",
+      lastReadMessageId: "m-1",
+      lastViewedAt: "2026-07-11T00:17:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 6,
+  });
+
+  // R9-P1-03 Exp A1 (CLEAR + reconcile returns null): conservatively cancel CLEAR & clear optimistic 0!
+  const unreadDefA1 = createDeferred<{ channel: ChatChannel }>();
+  const readsA1: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  let reconcileCallsA1 = 0;
+  const cA1 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      readsA1.push(input);
+      return { channel: base };
+    },
+    onReconcileChannel: async () => {
+      reconcileCallsA1 += 1;
+      return null;
+    },
+    setChannelUnread: async () => unreadDefA1.promise,
+  });
+  cA1.onChannelOpen("channel-1", base);
+  const pA1 = cA1.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearPA1 = cA1.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  unreadDefA1.reject(new Error("disconnect"));
+  await Promise.all([pA1, clearPA1]);
+  await flushMicrotasks();
+  assert.equal(reconcileCallsA1, 1);
+  assert.equal(readsA1.length, 0);
+  assert.equal(cA1.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(cA1.getOptimisticEntries().has("channel-1"), false);
+
+  // R9-P1-03 Exp A2 (SEND m13 + reconcile throws): conservatively cancel READ m13!
+  const unreadDefA2 = createDeferred<{ channel: ChatChannel }>();
+  const readsA2: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const cA2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      readsA2.push(input);
+      return { channel: base };
+    },
+    onReconcileChannel: async () => {
+      throw new Error("bootstrap offline");
+    },
+    setChannelUnread: async () => unreadDefA2.promise,
+  });
+  cA2.onChannelOpen("channel-1", base);
+  const pA2 = cA2.markUnread("channel-1");
+  await flushMicrotasks();
+  const tokenA2 = cA2.beginMainMessageSend({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1", sendId: "m13" });
+  cA2.completeMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:08:00.000Z", id: "m-13" }),
+    token: tokenA2,
+  });
+  unreadDefA2.reject(new Error("disconnect"));
+  await pA2;
+  await flushMicrotasks();
+  assert.equal(readsA2.length, 0);
+  assert.equal(cA2.isManualUnreadSuppressed("channel-1"), true);
+
+  // R9-P1-03 Exp B (subscriber unmounts before UNREAD HTTP drops -> uses session fallback or cancels conservatively):
+  const unreadDefB = createDeferred<{ channel: ChatChannel }>();
+  const readsB: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  let fallbackReconcileB = 0;
+  const cB = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      readsB.push(input);
+      return { channel: base };
+    },
+    onReconcileChannel: async () => {
+      fallbackReconcileB += 1;
+      return phoneV17;
+    },
+    setChannelUnread: async () => unreadDefB.promise,
+  });
+  const unsubB = cB.subscribe({
+    onReconcileChannel: async () => base,
+  });
+  cB.onChannelOpen("channel-1", base);
+  const pB = cB.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearPB = cB.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  unsubB();
+  unreadDefB.reject(new Error("disconnect"));
+  await Promise.all([pB, clearPB]);
+  await flushMicrotasks();
+  assert.equal(fallbackReconcileB, 1);
+  assert.equal(readsB.length, 0);
+  assert.equal(cB.isManualUnreadSuppressed("channel-1"), true);
+
+  // R9-P1-03 Exp C (UNREAD -> V15 rt -> CLEAR(V15) -> phone writes V17 -> UNREAD HTTP drops -> reconcile discovers V17 & cancels CLEAR!):
+  const unreadDefC = createDeferred<{ channel: ChatChannel }>();
+  const readsC: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  let reconcileCallsC = 0;
+  const cC = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      readsC.push(input);
+      return { channel: base };
+    },
+    onReconcileChannel: async () => {
+      reconcileCallsC += 1;
+      return phoneV17;
+    },
+    setChannelUnread: async () => unreadDefC.promise,
+  });
+  cC.onChannelOpen("channel-1", base);
+  const pC = cC.markUnread("channel-1");
+  await flushMicrotasks();
+  cC.reconcileServerChannel(ownV15);
+  const clearPC = cC.clearChannelUnread({ anchor: buildUnreadAnchor(ownV15, currentUserId), channel: ownV15, channelId: "channel-1" });
+  unreadDefC.reject(new Error("disconnect"));
+  await Promise.all([pC, clearPC]);
+  await flushMicrotasks();
+  assert.equal(reconcileCallsC, 1);
+  assert.equal(readsC.length, 0);
+  assert.equal(cC.isManualUnreadSuppressed("channel-1"), true);
+
+  // Reverse of Exp C: UNREAD -> V15 rt -> CLEAR(V15) -> UNREAD HTTP drops -> reconcile confirms still V15 => CLEAR runs!
+  const unreadDefC2 = createDeferred<{ channel: ChatChannel }>();
+  const readsC2: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const cC2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      readsC2.push(input);
+      return { channel: base };
+    },
+    onReconcileChannel: async () => ownV15,
+    setChannelUnread: async () => unreadDefC2.promise,
+  });
+  cC2.onChannelOpen("channel-1", base);
+  const pC2 = cC2.markUnread("channel-1");
+  await flushMicrotasks();
+  cC2.reconcileServerChannel(ownV15);
+  const clearPC2 = cC2.clearChannelUnread({ anchor: buildUnreadAnchor(ownV15, currentUserId), channel: ownV15, channelId: "channel-1" });
+  unreadDefC2.reject(new Error("disconnect"));
+  await Promise.all([pC2, clearPC2]);
+  await flushMicrotasks();
+  assert.deepEqual(readsC2, [{ includeThreads: true }]);
+  assert.equal(cC2.isManualUnreadSuppressed("channel-1"), false);
+});
+
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {
   const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
@@ -3574,15 +3760,17 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /feedWindowLoadIdRef/);
   assert.match(feedStateSource, /loadedChannelWindowIdRef/);
   assert.match(feedStateSource, /const feedWindowReady = Boolean/);
+  assert.match(feedStateSource, /claimFeedWindowOwnership/);
   assert.match(feedStateSource, /grantWindowReadEligibility/);
   assert.match(feedStateSource, /canGrantLatestWindowReadEligibility/);
+  assert.match(feedStateSource, /hasExpiredLatestIntent/);
   assert.match(feedStateSource, /restoreReadingPosition\(fallbackPosition, \{ grantReadEligibility: unreadTargetMissing \}\)/);
   assert.match(feedStateSource, /loadLatestFallback\(\{ grantReadEligibility: unreadTargetMissing \}\)/);
-  assert.match(feedStateSource, /feedWindowLoadIdRef\.current \+= 1;/);
+  assert.match(feedStateSource, /if \(isStale\(\) \|\| messagesRef\.current\[0\]\?\.id !== oldestMessage\.id\) return;/);
   assert.match(feedStateSource, /if \(loadedChannelWindowIdRef\.current === windowOwnerKey\(channelId\)\) \{\s+loadedChannelWindowIdRef\.current = null;\s+\}/);
   assert.match(feedStateSource, /standardWindowLoadRef/);
-  assert.match(feedStateSource, /const loadId = \+\+feedWindowLoadIdRef\.current;\s+standardWindowLoadRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
-  assert.match(feedStateSource, /mainWindowLoadId = \+\+feedWindowLoadIdRef\.current/);
+  assert.match(feedStateSource, /const loadId = claimFeedWindowOwnership\(\);\s+standardWindowLoadRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
+  assert.match(feedStateSource, /mainWindowLoadId = claimFeedWindowOwnership\(\)/);
   assert.match(feedStateSource, /if \(mainWindowLoadId !== null && feedWindowLoadIdRef\.current !== mainWindowLoadId\) return;/);
   assert.match(readObserverSource, /const derivedServerUnreadAnchor = useMemo/);
   assert.doesNotMatch(composerSource, /onFocusCapture|onPointerDownCapture/);

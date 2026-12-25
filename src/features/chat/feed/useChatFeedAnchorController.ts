@@ -104,7 +104,8 @@ export function useChatFeedAnchorController({
 
   const rememberLatestFeedScroll = useCallback(() => {
     rememberActiveFeedScroll(activeChannelIdRef.current, { persistReadingPosition: true });
-  }, [activeChannelIdRef, rememberActiveFeedScroll]);
+    window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
+  }, [activeChannelIdRef, onAfterAnchorSettleRef, rememberActiveFeedScroll]);
 
   const {
     handleScroll: handleLatestStickinessScroll,

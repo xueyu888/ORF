@@ -59,6 +59,9 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   scrollRef,
 }: UseChatLatestScrollStickinessInput<T>) {
   const appAttentionStateRef = useRef(appAttentionState);
+  const disabledRef = useRef(Boolean(disabled));
+  const latestScrollFrameRef = useRef<number | null>(null);
+  const latestScrollSettleTimerRef = useRef<number | null>(null);
   const latestScrollTokenRef = useRef(0);
   const layoutAnchorRef = useRef<ChatFeedScrollAnchor | null>(null);
   const layoutListenersRef = useRef(new Set<() => void>());
@@ -72,6 +75,18 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   const viewportModeRef = useRef<ChatFeedViewportMode>("followingLatest");
   const viewportRevisionRef = useRef(0);
   appAttentionStateRef.current = appAttentionState;
+  disabledRef.current = Boolean(disabled);
+
+  const cancelLatestScrollTimers = useCallback(() => {
+    if (latestScrollFrameRef.current !== null) {
+      window.cancelAnimationFrame(latestScrollFrameRef.current);
+      latestScrollFrameRef.current = null;
+    }
+    if (latestScrollSettleTimerRef.current !== null) {
+      window.clearTimeout(latestScrollSettleTimerRef.current);
+      latestScrollSettleTimerRef.current = null;
+    }
+  }, []);
 
   const clearProgrammaticClearTimer = useCallback(() => {
     if (programmaticClearTimerRef.current !== null) window.clearTimeout(programmaticClearTimerRef.current);
@@ -158,23 +173,54 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     }, behavior);
   }, [onAfterScrollToLatest, runProgrammaticScroll, scrollRef]);
 
+  const settlePendingLatestScroll = useCallback((token: number) => {
+    if (pendingLatestScrollRef.current?.token !== token) return;
+    pendingLatestScrollRef.current = null;
+    onAfterScrollToLatest?.();
+  }, [onAfterScrollToLatest]);
+
+  const schedulePendingLatestScrollExecution = useCallback((token: number, behavior: ScrollBehavior) => {
+    cancelLatestScrollTimers();
+    let remainingAttempts = behavior === "auto" ? 3 : 1;
+    const runAttempt = () => {
+      latestScrollFrameRef.current = null;
+      if (disabledRef.current || pendingLatestScrollRef.current?.token !== token) return;
+      scrollToLatest(behavior);
+      remainingAttempts -= 1;
+      if (remainingAttempts > 0) {
+        latestScrollFrameRef.current = window.requestAnimationFrame(runAttempt);
+        return;
+      }
+      if (behavior === "smooth") {
+        latestScrollSettleTimerRef.current = window.setTimeout(() => {
+          latestScrollSettleTimerRef.current = null;
+          settlePendingLatestScroll(token);
+        }, chatScrollProgrammaticSmoothSettleMs);
+      } else {
+        settlePendingLatestScroll(token);
+      }
+    };
+    latestScrollFrameRef.current = window.requestAnimationFrame(runAttempt);
+  }, [cancelLatestScrollTimers, scrollToLatest, settlePendingLatestScroll]);
+
   const requestScrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
     const token = latestScrollTokenRef.current + 1;
     latestScrollTokenRef.current = token;
     setViewportMode("followingLatest");
     pendingLatestScrollRef.current = { behavior, token };
-    window.requestAnimationFrame(() => {
-      if (pendingLatestScrollRef.current?.token === token) scrollToLatest(behavior);
-    });
-  }, [scrollToLatest, setViewportMode]);
+    if (!disabledRef.current) {
+      schedulePendingLatestScrollExecution(token, behavior);
+    }
+  }, [schedulePendingLatestScrollExecution, setViewportMode]);
 
   const setFollowingLatest = useCallback((following: boolean) => {
     setViewportMode(following ? "followingLatest" : "browsingHistory");
     if (!following) {
       latestScrollTokenRef.current += 1;
       pendingLatestScrollRef.current = null;
+      cancelLatestScrollTimers();
     }
-  }, [setViewportMode]);
+  }, [cancelLatestScrollTimers, setViewportMode]);
 
   const isFollowingLatest = useCallback(() => viewportModeRef.current === "followingLatest", []);
 
@@ -204,6 +250,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     if (source === "user" && movingAwayFromLatest && pendingLatestScrollRef.current) {
       latestScrollTokenRef.current += 1;
       pendingLatestScrollRef.current = null;
+      cancelLatestScrollTimers();
     }
     const nextMode = chatFeedViewportModeAfterScroll({
       atLatest: isChatFeedAtLatest(element),
@@ -218,7 +265,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     previousScrollTopRef.current = scrollTop;
     layoutAnchorRef.current = readChatFeedScrollAnchor(element);
     return { nearLatest, source };
-  }, [classifyCurrentScrollEvent, scrollRef, setViewportMode]);
+  }, [cancelLatestScrollTimers, classifyCurrentScrollEvent, scrollRef, setViewportMode]);
 
   useEffect(() => {
     const element = scrollRef.current;
@@ -245,44 +292,19 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   }, [markUserScrollIntent, scrollRef]);
 
   useEffect(() => () => {
+    cancelLatestScrollTimers();
     clearProgrammaticClearFrame();
     clearProgrammaticClearTimer();
     layoutListenersRef.current.clear();
     layoutAnchorRef.current = null;
-  }, [clearProgrammaticClearFrame, clearProgrammaticClearTimer]);
+  }, [cancelLatestScrollTimers, clearProgrammaticClearFrame, clearProgrammaticClearTimer]);
 
   useLayoutEffect(() => {
     const pending = pendingLatestScrollRef.current;
     if (!pending || disabled) return undefined;
-    const { behavior, token } = pending;
-    let cancelled = false;
-    let clearTimer: number | null = null;
-    let remainingAttempts = behavior === "auto" ? 3 : 1;
-    const scrollLatest = () => {
-      if (cancelled) return;
-      if (pendingLatestScrollRef.current?.token !== token) return;
-      scrollToLatest(behavior);
-      remainingAttempts -= 1;
-      if (remainingAttempts > 0) {
-        window.requestAnimationFrame(scrollLatest);
-        return;
-      }
-      if (pendingLatestScrollRef.current?.token === token) {
-        if (behavior === "smooth") {
-          clearTimer = window.setTimeout(() => {
-            if (pendingLatestScrollRef.current?.token === token) pendingLatestScrollRef.current = null;
-          }, chatScrollProgrammaticSmoothSettleMs);
-        } else {
-          pendingLatestScrollRef.current = null;
-        }
-      }
-    };
-    window.requestAnimationFrame(scrollLatest);
-    return () => {
-      cancelled = true;
-      if (clearTimer !== null) window.clearTimeout(clearTimer);
-    };
-  }, [disabled, scrollKey, scrollRef, scrollToLatest]);
+    schedulePendingLatestScrollExecution(pending.token, pending.behavior);
+    return cancelLatestScrollTimers;
+  }, [cancelLatestScrollTimers, disabled, schedulePendingLatestScrollExecution, scrollKey]);
 
   useEffect(() => {
     const element = scrollRef.current;

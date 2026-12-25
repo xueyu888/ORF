@@ -37,6 +37,7 @@ type UseChatFeedReadObserverInput = {
   currentUserIdRef: MutableRefObject<string | undefined>;
   feedWindowReady?: boolean;
   hasNewerMessagesRef: MutableRefObject<boolean>;
+  isLatestScrollPending?: () => boolean;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
   messages: ChatMessage[];
   messagesLoading: boolean;
@@ -65,6 +66,7 @@ export function useChatFeedReadObserver({
   currentUserIdRef,
   feedWindowReady = true,
   hasNewerMessagesRef,
+  isLatestScrollPending,
   messageScrollRef,
   messages,
   messagesLoading,
@@ -152,6 +154,8 @@ export function useChatFeedReadObserver({
   const applyServerAnchorIfCurrentRef = useRef(applyServerAnchorIfCurrent);
   applyServerAnchorIfCurrentRef.current = applyServerAnchorIfCurrent;
 
+  const hasReconcileChannel = Boolean(onReconcileChannel);
+
   useEffect(() => {
     controller.setSessionUnreadSummaryRefresh(() => onUnreadSummaryRefreshRef.current());
     const unsubscribe = controller.subscribe({
@@ -188,9 +192,9 @@ export function useChatFeedReadObserver({
       onReadResponseConfirmed: (channel) => {
         applyServerAnchorIfCurrentRef.current(channel.id, channel);
       },
-      onReconcileChannel: (channelId) => (
-        onReconcileChannelRef.current ? onReconcileChannelRef.current(channelId) : Promise.resolve(null)
-      ),
+      ...(hasReconcileChannel
+        ? { onReconcileChannel: (channelId: string) => onReconcileChannelRef.current?.(channelId) ?? Promise.resolve(null) }
+        : {}),
       onRetryReady: (channelId) => {
         if (activeChannelIdRef.current === channelId) {
           scheduleVisibleReadReceiptRef.current();
@@ -202,7 +206,7 @@ export function useChatFeedReadObserver({
       controller.flushAllForPageLeave();
       unsubscribe();
     };
-  }, [activeChannelIdRef, controller, currentUserIdRef]);
+  }, [activeChannelIdRef, controller, currentUserIdRef, hasReconcileChannel]);
 
   const flushPendingReadReceipt = useCallback((channelId = activeChannelIdRef.current) => {
     controllerRef.current.flushChannel(channelId);
@@ -252,7 +256,8 @@ export function useChatFeedReadObserver({
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
       controllerRef.current.isManualUnreadSuppressed(channelId) ||
-      isFeedPositioningBlocking(channelId)
+      isFeedPositioningBlocking(channelId) ||
+      Boolean(isLatestScrollPending?.())
     ) {
       return;
     }
@@ -297,6 +302,7 @@ export function useChatFeedReadObserver({
     currentUserIdRef,
     hasNewerMessagesRef,
     isFeedPositioningBlocking,
+    isLatestScrollPending,
     messageScrollRef,
     messagesLoadingRef,
     messagesRef,

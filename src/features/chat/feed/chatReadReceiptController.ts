@@ -3,7 +3,7 @@ import {
   isAuthSessionSnapshotCurrent,
   type AuthSessionSnapshot,
 } from "../../../state/authSessionGuard";
-import { ApiError, markChatChannelReadRequest, setChatChannelUnreadRequest } from "../../../state/apiClient";
+import { ApiError, getChatBootstrap, markChatChannelReadRequest, setChatChannelUnreadRequest } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
 import { registerChatSessionResetHandler } from "./chatFeedSessionCache";
 import { currentMembership, type UnreadAnchor } from "./chatModels";
@@ -1097,17 +1097,21 @@ export class ChatReadReceiptController {
   }
 
   private async resolveReconciledChannel(channelId: string): Promise<ChatChannel | null> {
-    const reconcilers: Array<(id: string) => Promise<ChatChannel | null>> = [];
-    if (this.deps.onReconcileChannel) reconcilers.push(this.deps.onReconcileChannel);
+    const subscriberReconcilers: Array<(id: string) => Promise<ChatChannel | null>> = [];
     for (const subscriber of this.subscribers) {
-      if (subscriber.onReconcileChannel) reconcilers.push(subscriber.onReconcileChannel);
+      if (subscriber.onReconcileChannel) subscriberReconcilers.push(subscriber.onReconcileChannel);
     }
+    const reconcilers = subscriberReconcilers.length > 0
+      ? subscriberReconcilers
+      : this.deps.onReconcileChannel
+        ? [this.deps.onReconcileChannel]
+        : [];
     for (const reconcile of reconcilers) {
       try {
         const channel = await reconcile(channelId);
         if (channel) return channel;
       } catch {
-        // Try next reconciler or fall back to conservative suppression.
+        // Return null so callers treat failed reconciliation conservatively.
       }
     }
     return null;
@@ -1332,8 +1336,8 @@ export class ChatReadReceiptController {
     } catch (error) {
       if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) return;
 
-      // 1. Server already confirmed manual unread via realtime before HTTP failed.
-      if (isConfirmedManualUnreadOnServer()) {
+      // 1. Unsuperseded mark-unread already confirmed via realtime: keep suppression immediately.
+      if (!supersededByReadOrClear() && isConfirmedManualUnreadOnServer()) {
         handleConfirmedServerManualUnreadOnFailure();
         return;
       }
@@ -1348,32 +1352,46 @@ export class ChatReadReceiptController {
         return;
       }
 
-      // 3. Ambiguous transport / 5xx failure: ALWAYS reconcile server truth BEFORE deciding
-      //    whether newer queued read/clear intents may proceed.
+      // 3. Ambiguous transport / 5xx failure: ALWAYS reconcile fresh server truth (even when
+      //    superseded or after an earlier realtime snapshot) before letting any read/clear run.
       const reconciledChannel = await this.resolveReconciledChannel(channelId);
       if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
         return;
       }
-      if (reconciledChannel) {
-        this.reconcileServerChannel(reconciledChannel);
+
+      // 3a. Reconciliation failed / unavailable: cannot prove server has no newer manual unread.
+      //     Conservatively revoke queued read/clear intents & clear optimistic overlay.
+      if (!reconciledChannel) {
+        if (supersededByReadOrClear()) {
+          if (!slot.explicitOps.some((pending) => pending.kind === "mark-unread" && !pending.cancelled)) {
+            this.applyExternalManualUnreadBoundary(channelId, slot);
+          }
+          this.triggerUnreadSummaryRefresh();
+          return;
+        }
+        slot.manualUnreadSuppressed = true;
+        this.triggerUnreadSummaryRefresh();
+        this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
+        return;
       }
+
+      // 3b. Authoritative server snapshot obtained: ingest and adjudicate causally.
+      this.reconcileServerChannel(reconciledChannel);
       if (isConfirmedManualUnreadOnServer()) {
         handleConfirmedServerManualUnreadOnFailure();
         return;
       }
       if (supersededByReadOrClear()) return;
 
-      if (reconciledChannel) {
-        const reconciledMember = currentMembership(reconciledChannel, userId);
-        if (reconciledMember && !reconciledMember.manuallyUnread) {
-          slot.manualUnreadSuppressed = false;
-          this.emit((sub) => sub.onChannelUpdate?.(reconciledChannel));
-          this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
-          shouldNotifySettled = true;
-          return;
-        }
+      const reconciledMember = currentMembership(reconciledChannel, userId);
+      if (reconciledMember && !reconciledMember.manuallyUnread) {
+        slot.manualUnreadSuppressed = false;
+        this.emit((sub) => sub.onChannelUpdate?.(reconciledChannel));
+        this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
+        shouldNotifySettled = true;
+        return;
       }
-      // Outcome still uncertain or server still manuallyUnread: keep suppression active.
+      // Server still manuallyUnread (e.g. prior markUnread): keep suppression active.
       slot.manualUnreadSuppressed = true;
       this.triggerUnreadSummaryRefresh();
       this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
@@ -1567,6 +1585,10 @@ export function getSessionChatReadReceiptController(): ChatReadReceiptController
     getAuthSession: getActiveAuthSessionSnapshot,
     isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
     markChannelRead: markChatChannelReadRequest,
+    onReconcileChannel: async (channelId) => {
+      const data = await getChatBootstrap({ fresh: true });
+      return data?.channels?.find((channel) => channel.id === channelId) ?? null;
+    },
     setChannelUnread: setChatChannelUnreadRequest,
   });
   sessionControllerEntry = {
