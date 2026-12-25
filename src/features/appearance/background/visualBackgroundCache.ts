@@ -361,11 +361,33 @@ async function removeSceneCacheEntries(
     .map((request) => (isStale?.() ? Promise.resolve(false) : cache.delete(request))));
 }
 
-async function removeUserCacheEntries(cache: Cache, userId: string) {
+function parseCacheEntryVersionEpoch(rawUrl: string): number | null {
+  try {
+    const parsed = new URL(rawUrl, cacheOrigin());
+    const versionToken = parsed.searchParams.get("v");
+    if (!versionToken) return null;
+    const match = /^(\d+)-/.exec(versionToken);
+    if (!match) return null;
+    const epoch = Number.parseInt(match[1], 10);
+    return Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : null;
+  } catch {
+    return null;
+  }
+}
+
+async function removeUserCacheEntries(
+  cache: Cache,
+  userId: string,
+  cutoffEpoch: number,
+) {
   const prefix = new URL(cacheUserUrlPrefix(userId), cacheOrigin()).href;
   const requests = await cache.keys();
   await Promise.all(requests
-    .filter((request) => request.url.startsWith(prefix))
+    .filter((request) => {
+      if (!request.url.startsWith(prefix)) return false;
+      const entryEpoch = parseCacheEntryVersionEpoch(request.url);
+      return entryEpoch === null || entryEpoch < cutoffEpoch;
+    })
     .map((request) => cache.delete(request)));
 }
 
@@ -627,8 +649,12 @@ async function persistVisualBackgroundSelection(
       await cleanupOwnedEntry();
       return false;
     }
-    if ((!previousManifest || previousManifest.cacheUrl !== targetUrl) && !isStale()) {
-      await removeSceneCacheEntries(cache, input.userId, input.scene, targetUrl, isStale);
+    const previousCacheUrl = previousManifest?.cacheUrl ?? null;
+    if (previousCacheUrl && previousCacheUrl !== targetUrl && !isStale()) {
+      const latestManifest = readManifest(input.userId, input.scene);
+      if (latestManifest?.cacheUrl !== previousCacheUrl && !isStale()) {
+        await cache.delete(previousCacheUrl).catch(() => undefined);
+      }
     }
     return true;
   } catch {
@@ -667,6 +693,7 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
   ensureCrossWindowInvalidationListeners();
   invalidateLocalUserCache(targetUserId);
   const nextEpoch = advanceSharedUserCacheEpoch(targetUserId);
+  const cutoffEpoch = parseSharedEpochSequence(nextEpoch);
   broadcastUserCacheInvalidation(targetUserId, nextEpoch);
   removeStorageByPrefix("visualBackgroundImageCache", {
     suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
@@ -679,7 +706,7 @@ export function clearUserVisualBackgroundCache(userId: string | null | undefined
       if (!canAccessBackgroundCacheStorage()) return true;
       try {
         const cache = await window.caches.open(cacheName);
-        await removeUserCacheEntries(cache, targetUserId);
+        await removeUserCacheEntries(cache, targetUserId, cutoffEpoch);
         return true;
       } catch {
         return false;
