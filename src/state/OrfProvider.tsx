@@ -49,33 +49,48 @@ export type OrfContextValue = DomainDataContextValue &
 
 function OrfSessionBoundary({ children }: { children: ReactNode }) {
   const { authUserId } = useAuthSession();
-  const [readModelSessionUserId, setReadModelSessionUserId] = useState<string | null>(null);
+  const { closeModal } = useUiFeedbackActions();
+  const [sessionState, setSessionState] = useState<{ generation: number; userId: string | null }>(() => ({
+    generation: 0,
+    userId: authUserId,
+  }));
 
   useLayoutEffect(() => {
-    if (readModelSessionUserId === authUserId) return;
-    const previousUserId = readModelSessionUserId;
+    if (sessionState.userId === authUserId) return;
+    const previousUserId = sessionState.userId;
     clearReadModelCache();
     clearChatFeedSessionCache();
     clearPreparedVisualBackgrounds();
     if (previousUserId !== null) {
+      closeModal();
       clearUserScopedStorage({ userId: previousUserId });
       clearWorkbenchNavigationMemory(previousUserId);
     }
-    setReadModelSessionUserId(authUserId);
-  }, [authUserId, readModelSessionUserId]);
+    setSessionState((current) => ({
+      generation: current.generation + 1,
+      userId: authUserId,
+    }));
+  }, [authUserId, closeModal, sessionState.userId]);
 
-  return readModelSessionUserId === authUserId ? <>{children}</> : null;
+  if (sessionState.userId !== authUserId) {
+    return null;
+  }
+
+  const sessionKey = `${sessionState.generation}:${sessionState.userId ?? "anonymous"}`;
+  return (
+    <AttentionRealtimeProvider key={sessionKey}>
+      <DomainDataProvider key={sessionKey}>
+        {children}
+      </DomainDataProvider>
+    </AttentionRealtimeProvider>
+  );
 }
 
 export function OrfProvider({ children }: { children: ReactNode }) {
   return (
     <UiFeedbackProvider>
       <AuthSessionProvider>
-        <AttentionRealtimeProvider>
-          <DomainDataProvider>
-            <OrfSessionBoundary>{children}</OrfSessionBoundary>
-          </DomainDataProvider>
-        </AttentionRealtimeProvider>
+        <OrfSessionBoundary>{children}</OrfSessionBoundary>
       </AuthSessionProvider>
     </UiFeedbackProvider>
   );

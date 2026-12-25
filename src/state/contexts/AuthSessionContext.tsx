@@ -69,6 +69,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
   const authenticationExpiryConfirmationRef = useRef<Promise<void> | null>(null);
+  const authSessionVersionRef = useRef(0);
   const currentUserRef = useRef<OrfUser | null>(null);
   currentUserRef.current = currentUser;
 
@@ -77,52 +78,78 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const isApproved = currentUser?.status === "active";
   const isAdmin = currentUser?.role === "admin";
 
+  const applyAuthenticatedUser = useCallback((user: OrfUser) => {
+    const previousUserId = currentUserRef.current?.id ?? null;
+    if (previousUserId !== user.id) {
+      authSessionVersionRef.current += 1;
+      setPermissionRules([]);
+    }
+    currentUserRef.current = user;
+    setCurrentUser(user);
+  }, []);
+
+  const clearAuthenticatedSession = useCallback(() => {
+    if (currentUserRef.current !== null) {
+      authSessionVersionRef.current += 1;
+    }
+    currentUserRef.current = null;
+    setCurrentUser(null);
+    setPermissionRules([]);
+  }, []);
+
   const refreshSession = useCallback(async () => {
+    const sessionVersion = authSessionVersionRef.current;
     try {
       const session = await fetchCurrentAuthSession();
+      if (authSessionVersionRef.current !== sessionVersion) return;
       setAuthConnectionError(null);
       if (!session.authenticated) {
-        setCurrentUser(null);
-        setPermissionRules([]);
+        clearAuthenticatedSession();
         return;
       }
-      setCurrentUser(session.user);
+      applyAuthenticatedUser(session.user);
     } catch (error) {
+      if (authSessionVersionRef.current !== sessionVersion) return;
       setAuthConnectionError(authFailureMessage(error, "login"));
-      setCurrentUser(null);
-      setPermissionRules([]);
+      clearAuthenticatedSession();
     } finally {
       setAuthReady(true);
     }
-  }, []);
+  }, [applyAuthenticatedUser, clearAuthenticatedSession]);
 
   const confirmApiAuthenticationExpired = useCallback(async (): Promise<ApiAuthenticationExpiryConfirmation> => {
+    const sessionVersion = authSessionVersionRef.current;
     try {
       const session = await fetchCurrentAuthSession();
+      if (authSessionVersionRef.current !== sessionVersion) {
+        return currentUserRef.current ? "authenticated" : "expired";
+      }
       setAuthConnectionError(null);
       if (!session.authenticated) {
-        setCurrentUser(null);
-        setPermissionRules([]);
+        clearAuthenticatedSession();
         return "expired";
       }
-      setCurrentUser(session.user);
+      applyAuthenticatedUser(session.user);
       return "authenticated";
     } catch (error) {
+      if (authSessionVersionRef.current !== sessionVersion) {
+        return currentUserRef.current ? "authenticated" : "expired";
+      }
       setAuthConnectionError(authFailureMessage(error, "login"));
       return "unavailable";
     }
-  }, []);
+  }, [applyAuthenticatedUser, clearAuthenticatedSession]);
 
   const authenticate = useCallback(
     async (path: "/api/auth/login" | "/api/auth/registration", body: unknown): Promise<AuthResult> => {
       const result = await authenticateWithPasswordRequest(path, body);
       if (result.ok) {
-        setCurrentUser(result.user);
+        applyAuthenticatedUser(result.user);
         setAuthConnectionError(null);
       }
       return result;
     },
-    [],
+    [applyAuthenticatedUser],
   );
 
   const loginWithPassword = useCallback(
@@ -136,17 +163,26 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshCurrentUserAccess = useCallback(async () => {
+    const sessionVersion = authSessionVersionRef.current;
     const data = await getCurrentUserAccess();
-    setCurrentUser(data.user);
+    if (authSessionVersionRef.current !== sessionVersion) return;
+    applyAuthenticatedUser(data.user);
     setPermissionRules(data.permissionRules);
-  }, []);
+  }, [applyAuthenticatedUser]);
 
   const refreshPermissionRules = useCallback(async () => {
+    const sessionVersion = authSessionVersionRef.current;
+    const expectedUserId = currentUserRef.current?.id ?? null;
     const data = await apiJson<PermissionRulesResponse>("/api/permissions");
+    if (authSessionVersionRef.current !== sessionVersion || currentUserRef.current?.id !== expectedUserId) {
+      return;
+    }
     setPermissionRules(data.permissionRules);
   }, []);
 
   const logout = useCallback(() => {
+    authSessionVersionRef.current += 1;
+    currentUserRef.current = null;
     setCurrentUser(null);
     setPermissionRules([]);
     clearReadModelCache();
@@ -178,10 +214,9 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
 
   const clearSessionIfUserMatches = useCallback((userId: string) => {
     if (currentUserRef.current?.id === userId) {
-      setCurrentUser(null);
-      setPermissionRules([]);
+      clearAuthenticatedSession();
     }
-  }, []);
+  }, [clearAuthenticatedSession]);
 
   useEffect(() => {
     void refreshSession();
@@ -196,10 +231,11 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     }
 
     let cancelled = false;
+    const sessionVersion = authSessionVersionRef.current;
     void getCurrentUserAccess()
       .then((data) => {
-        if (!cancelled) {
-          setCurrentUser(data.user);
+        if (!cancelled && authSessionVersionRef.current === sessionVersion) {
+          applyAuthenticatedUser(data.user);
           setPermissionRules(data.permissionRules);
         }
       })
@@ -208,7 +244,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, authUserId, isApproved, isAuthenticated]);
+  }, [applyAuthenticatedUser, authReady, authUserId, isApproved, isAuthenticated]);
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved || !authUserId) {

@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   attentionToastIntentFromNotification,
@@ -123,6 +123,32 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   const notifiedChatMessageIdsRef = useRef<string[]>([]);
   const chatRealtimeAttentionIntentsRef = useRef<ChatRealtimeAttentionIntent[]>([]);
   const requestChatAttentionRealtimeReconciliationRef = useRef<() => void>(() => undefined);
+  const mountedRef = useRef(true);
+  const activeUserIdRef = useRef<string | null>(authUserId);
+  const previousUserIdRef = useRef<string | null>(authUserId);
+  const sessionGenerationRef = useRef(0);
+  const workLogReminderVersionRef = useRef(0);
+  const latestAppliedWorkLogReminderVersionRef = useRef(0);
+  const chatUnreadSummaryVersionRef = useRef(0);
+  const latestAppliedChatUnreadSummaryVersionRef = useRef(0);
+
+  activeUserIdRef.current = authUserId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionGenerationRef.current += 1;
+    };
+  }, []);
+
+  const isCurrentSession = useCallback(
+    (generation: number, expectedUserId: string | null) =>
+      mountedRef.current
+      && sessionGenerationRef.current === generation
+      && activeUserIdRef.current === expectedUserId,
+    [],
+  );
 
   const {
     markAllNotificationsRead,
@@ -132,7 +158,25 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     refreshNotifications,
     resetNotificationState,
     unreadNotificationCount,
-  } = useNotificationState();
+  } = useNotificationState({ sessionKey: authUserId });
+
+  useLayoutEffect(() => {
+    if (previousUserIdRef.current === authUserId) return;
+    previousUserIdRef.current = authUserId;
+    sessionGenerationRef.current += 1;
+    workLogReminderVersionRef.current = 0;
+    latestAppliedWorkLogReminderVersionRef.current = 0;
+    chatUnreadSummaryVersionRef.current = 0;
+    latestAppliedChatUnreadSummaryVersionRef.current = 0;
+    notifiedChatMessageIdsRef.current = [];
+    chatRealtimeAttentionIntentsRef.current = [];
+    resetNotificationState();
+    setChatUnreadSummary(emptyChatUnreadSummary);
+    setChatRealtimeAttentionIntents([]);
+    setReadModelInvalidations([]);
+    setSystemBroadcasts([]);
+    setWorkLogReminderState(null);
+  }, [authUserId, resetNotificationState]);
 
   const currentPath = useMemo(
     () => `${location.pathname}${location.search}${location.hash}`,
@@ -158,6 +202,8 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, []);
 
   const sendDesktopAttentionToastIntent = useCallback((toast: AttentionToastIntent, source: DesktopToastSource) => {
+    const generation = sessionGenerationRef.current;
+    const expectedUserId = activeUserIdRef.current;
     const intent: DesktopToastIntent = {
       body: toast.body,
       eventId: `${source}:${toast.id}`,
@@ -168,10 +214,16 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       title: toast.title,
     };
     void prepareDesktopNotificationAvatar(intent)
-      .then(showDesktopToastIntent)
-      .catch(() => showDesktopToastIntent(intent))
+      .then((preparedIntent) => {
+        if (!isCurrentSession(generation, expectedUserId)) return;
+        return showDesktopToastIntent(preparedIntent);
+      })
+      .catch(() => {
+        if (!isCurrentSession(generation, expectedUserId)) return;
+        return showDesktopToastIntent(intent);
+      })
       .catch(() => undefined);
-  }, []);
+  }, [isCurrentSession]);
 
   const receiveRealtimeNotification = useCallback(
     (notification: AppNotification) => {
@@ -205,41 +257,66 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, []);
 
   const refreshWorkLogReminderState = useCallback(async () => {
+    const generation = sessionGenerationRef.current;
+    const expectedUserId = activeUserIdRef.current;
+    const version = ++workLogReminderVersionRef.current;
     const response = await getWorkLogReminderState();
+    if (!isCurrentSession(generation, expectedUserId) || version < latestAppliedWorkLogReminderVersionRef.current) {
+      return;
+    }
+    latestAppliedWorkLogReminderVersionRef.current = version;
     setWorkLogReminderState(response.reminder);
-  }, []);
+  }, [isCurrentSession]);
 
   const snoozeWorkLogReminder = useCallback(async () => {
+    const generation = sessionGenerationRef.current;
+    const expectedUserId = activeUserIdRef.current;
+    const version = ++workLogReminderVersionRef.current;
     const response = await snoozeWorkLogReminderRequest();
+    if (!isCurrentSession(generation, expectedUserId)) {
+      return;
+    }
+    latestAppliedWorkLogReminderVersionRef.current = Math.max(latestAppliedWorkLogReminderVersionRef.current, version);
     setWorkLogReminderState(response.reminder);
-  }, []);
+  }, [isCurrentSession]);
 
   const refreshChatUnreadSummary = useCallback(async () => {
+    const generation = sessionGenerationRef.current;
+    const expectedUserId = activeUserIdRef.current;
+    const version = ++chatUnreadSummaryVersionRef.current;
     const summary = await getChatUnreadSummary();
+    if (!isCurrentSession(generation, expectedUserId) || version < latestAppliedChatUnreadSummaryVersionRef.current) {
+      return summary;
+    }
+    latestAppliedChatUnreadSummaryVersionRef.current = version;
     setChatUnreadSummary(summary);
     return summary;
-  }, []);
+  }, [isCurrentSession]);
 
   const reconcileChatAttentionState = useCallback(async () => {
+    const generation = sessionGenerationRef.current;
+    const requestUserId = currentUser?.id ?? null;
     const settledRealtimeEventIds = new Set(chatRealtimeAttentionIntentsRef.current.map((intent) => intent.eventId));
     let synchronizedCursor: Awaited<ReturnType<typeof resolveChatSyncCheckpoint>> | null = null;
-    if (currentUser?.id) {
-      const storedCursor = readChatSyncCursor(currentUser.id);
+    if (requestUserId) {
+      const storedCursor = readChatSyncCursor(requestUserId);
       synchronizedCursor = await resolveChatSyncCheckpoint({ fetchPage: getChatSync, storedCursor });
+      if (!isCurrentSession(generation, requestUserId)) return;
     }
     await Promise.all([
       refreshChatUnreadSummary(),
       refreshNotifications(),
     ]);
-    if (currentUser?.id && synchronizedCursor) {
-      writeChatSyncCursor(currentUser.id, synchronizedCursor);
+    if (!isCurrentSession(generation, requestUserId)) return;
+    if (requestUserId && synchronizedCursor) {
+      writeChatSyncCursor(requestUserId, synchronizedCursor);
     }
     if (settledRealtimeEventIds.size > 0) {
       const remainingIntents = chatRealtimeAttentionIntentsRef.current.filter((intent) => !settledRealtimeEventIds.has(intent.eventId));
       chatRealtimeAttentionIntentsRef.current = remainingIntents;
       setChatRealtimeAttentionIntents(remainingIntents);
     }
-  }, [currentUser?.id, refreshChatUnreadSummary, refreshNotifications]);
+  }, [currentUser?.id, isCurrentSession, refreshChatUnreadSummary, refreshNotifications]);
 
   const reserveChatNotification = useCallback((messageId: string) => {
     const messageIds = notifiedChatMessageIdsRef.current;
@@ -285,6 +362,7 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, [appAttentionState.activelyViewed, currentUser?.id, location.pathname, reserveChatNotification]);
 
   const receiveWorkLogReminderRequired = useCallback((event: { reminder: WorkLogReminderState }) => {
+    latestAppliedWorkLogReminderVersionRef.current = ++workLogReminderVersionRef.current;
     setWorkLogReminderState(event.reminder);
     const toastIntent = attentionToastIntentFromWorkLogReminder(event.reminder, {
       appAttentionState,
@@ -296,6 +374,7 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, [appAttentionState, currentPath, sendDesktopAttentionToastIntent]);
 
   const receiveWorkLogReminderResolved = useCallback((event: { reminder: WorkLogReminderState }) => {
+    latestAppliedWorkLogReminderVersionRef.current = ++workLogReminderVersionRef.current;
     setWorkLogReminderState(event.reminder);
   }, []);
 
@@ -312,17 +391,18 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) return;
     void prepareNativeChatNotifications().catch(() => undefined);
-  }, [authReady, isApproved, isAuthenticated]);
+  }, [authReady, authUserId, isApproved, isAuthenticated]);
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) return;
     void registerOrfPushNotifications((targetPath) => {
       navigate(targetPath);
     }).catch(() => undefined);
-  }, [authReady, isApproved, isAuthenticated, navigate]);
+  }, [authReady, authUserId, isApproved, isAuthenticated, navigate]);
 
   const realtimeConnectionState = useRealtimeEvents({
     enabled: authReady && isAuthenticated && isApproved,
+    sessionKey: authUserId,
     onBroadcast: receiveRealtimeBroadcast,
     onChatEvent: receiveRealtimeChatEvent,
     onClientUpdateAvailable: receiveClientUpdateAvailable,
@@ -337,6 +417,7 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     connectionEpoch: realtimeConnectionState.connectionEpoch,
     enabled: authReady && isAuthenticated && isApproved,
     reconcile: reconcileChatAttentionState,
+    sessionKey: authUserId,
   });
 
   useEffect(() => {

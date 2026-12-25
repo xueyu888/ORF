@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiJson, type CurrentUserAccessData, type PermissionRulesResponse, type TaskManagementData, type UsersResponse } from "./apiClient";
 import { loadEmptyOrfStateSnapshot, normalizeState } from "./orfStateSnapshot";
 import { taskManagementPathForRole } from "./orfDataLoading";
@@ -136,13 +136,41 @@ export function useOrfDataState({
   const lastOnlineActivitySentAt = useRef(0);
   const lastUserInteractionAt = useRef<string | null>(new Date().toISOString());
   const loadedReadModelsRef = useRef(new Set<string>());
-  const loadedIdentityRef = useRef<string | null>(null);
+  const loadedIdentityRef = useRef<string | null>(authUserId);
+  const activeIdentityRef = useRef<string | null>(authUserId);
+  const mountedRef = useRef(true);
+  const sessionTokenRef = useRef(0);
+  const taskManagementRequestVersionRef = useRef(0);
+  const latestAppliedTaskManagementVersionRef = useRef(0);
+  const usersRequestVersion = useRef(0);
+
+  activeIdentityRef.current = authUserId;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      sessionTokenRef.current += 1;
+    };
+  }, []);
+
+  const isCurrentSession = useCallback(
+    (sessionToken: number, expectedUserId: string | null) =>
+      mountedRef.current
+      && sessionTokenRef.current === sessionToken
+      && activeIdentityRef.current === expectedUserId,
+    [],
+  );
+
+  useLayoutEffect(() => {
     if (loadedIdentityRef.current === authUserId) return;
     const previousIdentity = loadedIdentityRef.current;
     loadedReadModelsRef.current.clear();
     loadedIdentityRef.current = authUserId;
+    sessionTokenRef.current += 1;
+    taskManagementRequestVersionRef.current = 0;
+    latestAppliedTaskManagementVersionRef.current = 0;
+    usersRequestVersion.current += 1;
     if (previousIdentity !== null) {
       setState(loadEmptyOrfStateSnapshot());
     }
@@ -158,11 +186,22 @@ export function useOrfDataState({
   );
 
   const refreshTaskManagementData = useCallback(async () => {
-    const data = await apiJson<TaskManagementData>(taskManagementPathForRole(currentUserRole));
+    const sessionToken = sessionTokenRef.current;
+    const expectedUserId = activeIdentityRef.current;
+    const requestRole = currentUserRole;
+    const requestVersion = ++taskManagementRequestVersionRef.current;
+    const data = await apiJson<TaskManagementData>(taskManagementPathForRole(requestRole));
+    if (
+      !isCurrentSession(sessionToken, expectedUserId)
+      || requestVersion < latestAppliedTaskManagementVersionRef.current
+    ) {
+      return;
+    }
+    latestAppliedTaskManagementVersionRef.current = requestVersion;
     applyTaskManagementData(data);
-    loadedReadModelsRef.current.add(`task-management:${currentUserRole ?? "unknown"}`);
+    loadedReadModelsRef.current.add(`task-management:${requestRole ?? "unknown"}`);
     setDataReady(true);
-  }, [applyTaskManagementData, currentUserRole]);
+  }, [applyTaskManagementData, currentUserRole, isCurrentSession]);
 
   const applyUsers = useCallback(
     (data: UsersResponse) => {
@@ -177,12 +216,15 @@ export function useOrfDataState({
     [authUserId, onSyncCurrentUser, setState],
   );
 
-  const usersRequestVersion = useRef(0);
   const refreshUsers = useCallback(async () => {
+    const sessionToken = sessionTokenRef.current;
+    const expectedUserId = activeIdentityRef.current;
     const version = ++usersRequestVersion.current;
     const data = await apiJson<UsersResponse>("/api/users");
-    if (loadedIdentityRef.current === authUserId && version === usersRequestVersion.current) applyUsers(data);
-  }, [applyUsers, authUserId]);
+    if (isCurrentSession(sessionToken, expectedUserId) && version === usersRequestVersion.current) {
+      applyUsers(data);
+    }
+  }, [applyUsers, isCurrentSession]);
 
   const applyCommentThread = useCallback(
     (commentThread: CommentThread) => {
@@ -211,17 +253,28 @@ export function useOrfDataState({
       return;
     }
     let cancelled = false;
+    const sessionToken = sessionTokenRef.current;
+    const expectedUserId = authUserId;
+    const requestVersion = ++taskManagementRequestVersionRef.current;
     setDataReady(false);
     void apiJson<TaskManagementData>(taskManagementPathForRole(currentUserRole))
       .then((data) => {
-        if (!cancelled) applyTaskManagementData(data);
-      })
-      .then(() => {
-        if (!cancelled) loadedReadModelsRef.current.add(readModelKey);
+        if (
+          cancelled
+          || !isCurrentSession(sessionToken, expectedUserId)
+          || requestVersion < latestAppliedTaskManagementVersionRef.current
+        ) {
+          return;
+        }
+        latestAppliedTaskManagementVersionRef.current = requestVersion;
+        applyTaskManagementData(data);
+        loadedReadModelsRef.current.add(readModelKey);
       })
       .catch(() => undefined)
       .finally(() => {
-        if (!cancelled) setDataReady(true);
+        if (!cancelled && isCurrentSession(sessionToken, expectedUserId)) {
+          setDataReady(true);
+        }
       });
     return () => {
       cancelled = true;
@@ -233,6 +286,7 @@ export function useOrfDataState({
     currentUserRole,
     isApproved,
     isAuthenticated,
+    isCurrentSession,
   ]);
 
   useEffect(() => {
@@ -242,6 +296,8 @@ export function useOrfDataState({
     }
 
     let cancelled = false;
+    const sessionToken = sessionTokenRef.current;
+    const expectedUserId = authUserId;
     const reportActivity = (force = false) => {
       const now = Date.now();
       if (!force && now - lastOnlineActivitySentAt.current < ONLINE_ACTIVITY_THROTTLE_MS) {
@@ -251,7 +307,7 @@ export function useOrfDataState({
       lastOnlineActivitySentAt.current = now;
       void buildPresenceActivityPayload(lastUserInteractionAt.current)
         .then((payload) => {
-          if (cancelled) return null;
+          if (cancelled || !isCurrentSession(sessionToken, expectedUserId)) return null;
           return apiJson<OnlineActivityResponse>("/api/users/me/activity", {
             body: JSON.stringify(payload),
             keepalive: force,
@@ -259,13 +315,13 @@ export function useOrfDataState({
           });
         })
         .then((activity) => {
-          if (!activity?.lastOnlineAt || !authUserId) {
+          if (cancelled || !activity?.lastOnlineAt || !expectedUserId || !isCurrentSession(sessionToken, expectedUserId)) {
             return;
           }
 
           setState((current) => ({
             ...current,
-            users: current.users.map((user) => (user.id === authUserId ? { ...user, lastOnlineAt: activity.lastOnlineAt } : user)),
+            users: current.users.map((user) => (user.id === expectedUserId ? { ...user, lastOnlineAt: activity.lastOnlineAt } : user)),
           }));
         })
         .catch(() => undefined);
@@ -301,7 +357,7 @@ export function useOrfDataState({
       window.removeEventListener("pagehide", reportFinalActivity);
       document.removeEventListener("visibilitychange", reportVisibleActivity);
     };
-  }, [authReady, authUserId, isAuthenticated, isApproved, setState]);
+  }, [authReady, authUserId, isApproved, isAuthenticated, isCurrentSession, setState]);
 
   return {
     applyCommentThread,

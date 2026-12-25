@@ -17,6 +17,7 @@ import {
 
 type RealtimeEventOptions = {
   enabled: boolean;
+  sessionKey?: string | null;
   onBroadcast: (broadcast: SystemBroadcast) => void;
   onChatEvent?: (event: ChatRealtimeEvent) => void;
   onClientUpdateAvailable?: (update: ClientUpdateAvailable) => void;
@@ -28,6 +29,7 @@ type RealtimeEventOptions = {
 
 export function useRealtimeEvents({
   enabled,
+  sessionKey = null,
   onBroadcast,
   onChatEvent,
   onClientUpdateAvailable,
@@ -87,42 +89,49 @@ export function useRealtimeEvents({
     const source = new EventSource(`/api/events?${query.toString()}`, { withCredentials: true });
     let closed = false;
     const handleNotification = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "notification.created") {
         onNotificationRef.current(payload.notification);
       }
     };
     const handleBroadcast = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "system.broadcast") {
         onBroadcastRef.current(payload.broadcast);
       }
     };
     const handleChatEvent = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "chat.event") {
         onChatEventRef.current?.(payload);
       }
     };
     const handleClientUpdateAvailable = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "client.update.available") {
         onClientUpdateAvailableRef.current?.(payload.update);
       }
     };
     const handleReadModelInvalidation = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "orf.read-model.invalidated") {
         onReadModelInvalidationRef.current(payload.invalidation);
       }
     };
     const handleWorkLogReminderRequired = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "worklog.reminder.required") {
         onWorkLogReminderRequiredRef.current?.(payload);
       }
     };
     const handleWorkLogReminderResolved = (event: MessageEvent<string>) => {
+      if (closed) return;
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "worklog.reminder.resolved") {
         onWorkLogReminderResolvedRef.current?.(payload);
@@ -159,7 +168,7 @@ export function useRealtimeEvents({
       source.removeEventListener("worklog.reminder.resolved", handleWorkLogReminderResolved);
       source.close();
     };
-  }, [enabled]);
+  }, [enabled, sessionKey]);
 
   return connectionState;
 }
