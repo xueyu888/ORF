@@ -40,6 +40,7 @@ import { useAdminUsersSynchronization } from "../useAdminUsersSynchronization";
 import { useRealtimeInvalidations } from "./AttentionRealtimeContext";
 import { useAuthSession, useAuthSessionSync } from "./AuthSessionContext";
 import { useUiFeedbackActions } from "./UiFeedbackContext";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../authSessionGuard";
 
 export interface DomainDataContextValue {
   usersSyncFailed: boolean;
@@ -264,7 +265,11 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
 
   const refreshTaskManagementDataAfterCreate = useCallback(
     (failureMessage: string) => {
+      const capturedSession = getActiveAuthSessionSnapshot();
       void refreshTaskManagementData().catch((error) => {
+        if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+          return;
+        }
         notify(businessMutationFailureMessage(error, failureMessage));
       });
     },
@@ -294,9 +299,20 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
   });
 
   const resetState = useCallback(() => {
+    const capturedSession = getActiveAuthSessionSnapshot();
     void refreshTaskManagementData()
-      .then(() => notify("数据已从后端重新加载"))
-      .catch((error) => notify(businessMutationFailureMessage(error, "重新加载数据失败")));
+      .then(() => {
+        if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+          return;
+        }
+        notify("数据已从后端重新加载");
+      })
+      .catch((error) => {
+        if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+          return;
+        }
+        notify(businessMutationFailureMessage(error, "重新加载数据失败"));
+      });
   }, [notify, refreshTaskManagementData]);
 
   const value = useMemo<DomainDataContextValue>(
