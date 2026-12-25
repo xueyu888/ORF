@@ -45,51 +45,59 @@ export function isContributionPercentTotalValid(total: number) {
 }
 
 export function percentInputDefaults(
-  members: string[],
+  targets: readonly ContributionAllocationTarget[],
   current: Record<string, string>,
 ) {
+  const targetKeys = targets
+    .map((target) => contributionTargetKey(target))
+    .filter(Boolean);
   const next: Record<string, string> = {};
-  const defaults = balancedPercentDefaults(members);
-  for (const member of members) {
-    next[member] = current[member] ?? defaults[member] ?? "0";
+  const defaults = balancedPercentDefaults(targetKeys);
+  for (const target of targets) {
+    const targetKey = contributionTargetKey(target);
+    if (!targetKey) continue;
+    next[targetKey] = current[targetKey] ?? defaults[targetKey] ?? "0";
   }
   return next;
 }
 
 export function percentInputDefaultsFromRatios(
-  targets: ContributionAllocationTarget[],
-  ratios: ContributionAllocation[],
+  targets: readonly ContributionAllocationTarget[],
+  ratios: readonly ContributionAllocation[],
   current: Record<string, string>,
 ) {
-  const members = targets.map((target) => target.member);
-  const defaults = balancedPercentDefaults(members);
+  const targetKeys = targets
+    .map((target) => contributionTargetKey(target))
+    .filter(Boolean);
+  const defaults = balancedPercentDefaults(targetKeys);
   const ratioByTarget = new Map(
     ratios.map((ratio) => [contributionAllocationKey(ratio), ratio.ratio]),
   );
   const next: Record<string, string> = {};
   for (const target of targets) {
-    const member = target.member;
-    const ratio = ratioByTarget.get(contributionTargetKey(target));
-    next[member] =
+    const targetKey = contributionTargetKey(target);
+    if (!targetKey) continue;
+    const ratio = ratioByTarget.get(targetKey);
+    next[targetKey] =
       typeof ratio === "number"
         ? formatInputPercent(ratio * CONTRIBUTION_PERCENT_TOTAL)
-        : current[member] ?? defaults[member] ?? "0";
+        : current[targetKey] ?? defaults[targetKey] ?? "0";
   }
   return next;
 }
 
-export function balancedPercentDefaults(members: string[]) {
-  if (members.length === 0) return {};
+export function balancedPercentDefaults(targetKeys: readonly string[]) {
+  if (targetKeys.length === 0) return {};
   const next: Record<string, string> = {};
-  const base = Number((CONTRIBUTION_PERCENT_TOTAL / members.length).toFixed(2));
+  const base = Number((CONTRIBUTION_PERCENT_TOTAL / targetKeys.length).toFixed(2));
   let assigned = 0;
-  members.forEach((member, index) => {
+  targetKeys.forEach((targetKey, index) => {
     const value =
-      index === members.length - 1
+      index === targetKeys.length - 1
         ? CONTRIBUTION_PERCENT_TOTAL - assigned
         : base;
     assigned += value;
-    next[member] = formatInputPercent(value);
+    next[targetKey] = formatInputPercent(value);
   });
   return next;
 }
@@ -146,6 +154,134 @@ export function settlementEditContextKey(input: {
     input.participantsKey,
     input.latestLootId,
   ].join("\u001d");
+}
+
+export type SettlementResolutionSyncState = {
+  baselineSummarySignature: string;
+  resolutionEdited: boolean;
+  resolutionInputs: Record<string, string>;
+  summaryUpdatedWhileEdited: boolean;
+};
+
+export function initialSettlementResolutionSyncState(): SettlementResolutionSyncState {
+  return {
+    baselineSummarySignature: "",
+    resolutionEdited: false,
+    resolutionInputs: {},
+    summaryUpdatedWhileEdited: false,
+  };
+}
+
+export function settlementSummarySignature(
+  summary: LocalSettlementSummary | null,
+): string {
+  if (!summary) return "";
+  const ratioPart = summary.ratios
+    .map(
+      (ratio) =>
+        `${contributionAllocationKey(ratio)}:${Number(ratio.ratio).toFixed(6)}`,
+    )
+    .sort()
+    .join(",");
+  const submissionPart = summary.submissions
+    .map((submission) => {
+      const reviewerKey = contributionSubmissionKey(submission);
+      if (submission.status === "abstained") {
+        return `${reviewerKey}:abstained:${submission.submittedAt}:${submission.receivedAt ?? ""}:${submission.abstentionReason}`;
+      }
+      const allocationPart = submission.allocations
+        .map(
+          (allocation) =>
+            `${contributionAllocationKey(allocation)}:${Number(allocation.ratio).toFixed(6)}`,
+        )
+        .sort()
+        .join(",");
+      return `${reviewerKey}:scored:${submission.submittedAt}:${submission.receivedAt ?? ""}:${allocationPart}`;
+    })
+    .sort()
+    .join(";");
+  return [
+    summary.objectiveId,
+    summary.status,
+    String(summary.reviewers.length),
+    String(summary.abstainedReviewers.length),
+    String(summary.missingReviewers.length),
+    ratioPart,
+    submissionPart,
+  ].join("\u001d");
+}
+
+export function reconcileSettlementSummaryUpdate(input: {
+  current: SettlementResolutionSyncState;
+  summary: LocalSettlementSummary | null;
+  targets: readonly ContributionAllocationTarget[];
+}): SettlementResolutionSyncState {
+  const nextSignature = settlementSummarySignature(input.summary);
+  if (input.current.resolutionEdited) {
+    const updated =
+      Boolean(nextSignature) &&
+      nextSignature !== input.current.baselineSummarySignature;
+    return updated === input.current.summaryUpdatedWhileEdited
+      ? input.current
+      : {
+          ...input.current,
+          summaryUpdatedWhileEdited: updated,
+        };
+  }
+
+  const nextDefaults = input.summary
+    ? percentInputDefaultsFromRatios(input.targets, input.summary.ratios, {})
+    : percentInputDefaults(input.targets, input.current.resolutionInputs);
+  const inputsUnchanged = stringRecordShallowEqual(
+    input.current.resolutionInputs,
+    nextDefaults,
+  );
+  if (
+    inputsUnchanged &&
+    input.current.baselineSummarySignature === nextSignature &&
+    !input.current.summaryUpdatedWhileEdited
+  ) {
+    return input.current;
+  }
+
+  return {
+    baselineSummarySignature: nextSignature,
+    resolutionEdited: false,
+    resolutionInputs: inputsUnchanged
+      ? input.current.resolutionInputs
+      : nextDefaults,
+    summaryUpdatedWhileEdited: false,
+  };
+}
+
+export function applyManualSettlementInput(
+  current: SettlementResolutionSyncState,
+  targetKey: string,
+  value: string,
+): SettlementResolutionSyncState {
+  if (!targetKey) return current;
+  return {
+    ...current,
+    resolutionEdited: true,
+    resolutionInputs: {
+      ...current.resolutionInputs,
+      [targetKey]: value,
+    },
+  };
+}
+
+export function adoptSettlementSummaryDefaults(input: {
+  summary: LocalSettlementSummary | null;
+  targets: readonly ContributionAllocationTarget[];
+}): SettlementResolutionSyncState {
+  return {
+    baselineSummarySignature: settlementSummarySignature(input.summary),
+    resolutionEdited: false,
+    resolutionInputs: input.summary
+      ? percentInputDefaultsFromRatios(input.targets, input.summary.ratios, {})
+      : percentInputDefaults(input.targets, {}),
+    summaryUpdatedWhileEdited: false,
+  };
 }
 
 export function stringRecordShallowEqual(
@@ -303,12 +439,18 @@ export function fullCompletionMultiplierConfirmMessage({
 
 export function percentInputsToAllocations(
   values: Record<string, string>,
-  members: ContributionAllocationTarget[],
+  members: readonly ContributionAllocationTarget[],
 ) {
   const allocations: ContributionAllocation[] = [];
   for (const target of members) {
-    const member = target.member;
-    const rawValue = values[member]?.trim();
+    const targetKey = contributionTargetKey(target);
+    if (!targetKey) {
+      return {
+        status: "invalid" as const,
+        error: "缺少挑战者身份标识，请刷新后重试",
+      };
+    }
+    const rawValue = values[targetKey]?.trim();
     if (!rawValue) {
       return {
         status: "invalid" as const,
@@ -327,7 +469,7 @@ export function percentInputsToAllocations(
       };
     }
     allocations.push({
-      member,
+      member: target.member,
       memberUserId: target.memberUserId,
       ratio: percent / CONTRIBUTION_PERCENT_TOTAL,
     });
@@ -348,10 +490,11 @@ export function percentInputsToAllocations(
 
 export function percentInputTotal(
   values: Record<string, string>,
-  members: string[],
+  targets: readonly ContributionAllocationTarget[],
 ) {
-  return members.reduce((sum, member) => {
-    const value = Number(values[member] ?? 0);
+  return targets.reduce((sum, target) => {
+    const targetKey = contributionTargetKey(target);
+    const value = targetKey ? Number(values[targetKey] ?? 0) : 0;
     return Number.isFinite(value) ? sum + value : sum;
   }, 0);
 }
@@ -432,7 +575,9 @@ export function lootClaimLabel(value: LootResultClaimStatus) {
 }
 
 export function formatInputPercent(value: number) {
-  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+  if (!Number.isFinite(value)) return "0";
+  const rounded = Number(value.toFixed(2));
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
 }
 
 export function formatPercentInputText(value: string) {

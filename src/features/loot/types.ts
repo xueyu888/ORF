@@ -102,11 +102,13 @@ export interface PeerEvaluationStageProps {
 export interface SettlementStageProps {
   canSettle: boolean;
   currentMemberName: string;
+  currentUserId: string;
   latestLoot: ObjectiveLoot;
   objective: Objective;
   objectiveSettlementEvents: ObjectiveSettlementEvent[];
   settlementEventKind: ObjectiveSettlementEventKind | null;
   settlementWindowOpen: boolean;
+  summaryRefreshToken?: string;
   targets: ContributionAllocationTarget[];
   onCancel: () => void;
   onSettled: (achievementPeriod: AchievementPeriod) => void;

@@ -1,3 +1,4 @@
+import { Button } from "../../components/ui";
 import { formatContributionReviewPercent } from "../challenge/model/contributionReviewMatrix";
 import type { LocalSettlementSummary } from "../../services/localSettlementClient";
 import type { ContributionReviewMetricScore } from "../../types/orf";
@@ -21,11 +22,15 @@ import type {
 export function LocalSettlementSummaryView({
   error,
   loading,
+  onRefresh,
+  refreshing = false,
   summary,
   targets,
 }: {
   error: string;
   loading: boolean;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   summary: LocalSettlementSummary | null;
   targets: ContributionAllocationTarget[];
 }) {
@@ -33,16 +38,29 @@ export function LocalSettlementSummaryView({
     <div className="orf-loot-panel orf-loot-peer-review">
       <div className="orf-loot-peer-review-heading">
         <div className="orf-loot-card-heading orf-text-primary">匿名互评明细</div>
-        {summary && (
-          <span className="orf-loot-peer-review-summary-status orf-status-tag">
-            {summaryStatusLabel(summary.status)}
-          </span>
-        )}
+        <div className="orf-loot-panel-heading-actions">
+          {summary && (
+            <span className="orf-loot-peer-review-summary-status orf-status-tag">
+              {summaryStatusLabel(summary.status)}
+            </span>
+          )}
+          {onRefresh && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={loading || refreshing}
+              onClick={onRefresh}
+            >
+              {loading || refreshing ? "刷新中..." : "刷新互评"}
+            </Button>
+          )}
+        </div>
       </div>
       <div className="orf-loot-peer-review-description">
         这里只在指挥官结算页展示共享结算服务里的最新提交状态和目标级评分（历史记录如含逐指标明细也会一并展示）；挑战者页面不会读取其他人的评价。最终比例由指挥官在下方确认。
       </div>
-      {loading && (
+      {loading && !summary && (
         <div className="orf-loot-peer-review-empty">正在读取匿名互评数据。</div>
       )}
       {error && (

@@ -34,6 +34,7 @@ import { LootSubmissionStage } from "../features/loot/LootSubmissionStage";
 import { PeerEvaluationStage } from "../features/loot/PeerEvaluationStage";
 import { SettlementStage } from "../features/loot/SettlementStage";
 import { formatSummaryTime } from "../features/loot/shared";
+import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import {
   TrialReviewStage,
   TrialReviewSummaryCard,
@@ -49,6 +50,7 @@ export function LootSubmitPage() {
   const {
     currentUser,
     dataReady,
+    readModelInvalidations,
     reviewObjectiveLoot,
     reviewObjectiveTrialReview,
     settleObjectiveLoot,
@@ -57,6 +59,10 @@ export function LootSubmitPage() {
     submitLoot,
     submitObjectiveTrialReview,
   } = useOrf();
+  const taskManagementInvalidationKey = useMemo(
+    () => readModelInvalidationKey(readModelInvalidations, "taskManagement"),
+    [readModelInvalidations],
+  );
 
   const objective = state.objectives.find((item) => item.id === objectiveId);
   const results = useMemo(
@@ -334,6 +340,7 @@ export function LootSubmitPage() {
             key={objective.id}
             canSettle={canSettle}
             currentMemberName={currentMemberName}
+            currentUserId={currentMemberId}
             latestLoot={latestLoot}
             objective={objective}
             objectiveSettlementEvents={objectiveSettlementEvents}
@@ -347,6 +354,7 @@ export function LootSubmitPage() {
             settleObjectiveLoot={settleObjectiveLoot}
             settlementEventKind={settlementEventKind}
             settlementWindowOpen={settlementWindowOpen}
+            summaryRefreshToken={taskManagementInvalidationKey}
             targets={challengerAllocationTargets}
           />
         ) : activeStage === "trialReview" && latestTrialReview ? (

@@ -17,7 +17,10 @@ import {
 } from "../../services/localSettlementClient";
 import { LocalSettlementSummaryView } from "./SettlementPeerReviewSummary";
 import {
+  adoptSettlementSummaryDefaults,
+  applyManualSettlementInput,
   contributionResolutionForSettlement,
+  contributionTargetKey,
   contributionTargetsDisplaySignature,
   contributionTargetsIdentityKey,
   defaultContributionResolutionReason,
@@ -27,24 +30,29 @@ import {
   formatSettlementPoints,
   formatSummaryTime,
   fullCompletionMultiplierConfirmMessage,
+  initialSettlementResolutionSyncState,
   isContributionPercentTotalValid,
   percentInputDefaults,
   percentInputDefaultsFromRatios,
   percentInputsToAllocations,
   percentInputTotal,
+  reconcileSettlementSummaryUpdate,
   settlementEditContextKey,
-  stringRecordShallowEqual,
+  settlementSummarySignature,
+  type SettlementResolutionSyncState,
 } from "./shared";
 import type { ContributionAllocationTarget, SettlementStageProps } from "./types";
 
 export function SettlementStage({
   canSettle,
   currentMemberName,
+  currentUserId,
   latestLoot,
   objective,
   objectiveSettlementEvents,
   settlementEventKind,
   settlementWindowOpen,
+  summaryRefreshToken = "",
   targets,
   onCancel,
   onSettled,
@@ -52,10 +60,8 @@ export function SettlementStage({
   settleObjectiveLoot,
 }: SettlementStageProps) {
   const confirm = useConfirmDialog();
-  const [resolutionInputs, setResolutionInputs] = useState<
-    Record<string, string>
-  >({});
-  const [resolutionEdited, setResolutionEdited] = useState(false);
+  const [resolutionSyncState, setResolutionSyncState] =
+    useState<SettlementResolutionSyncState>(initialSettlementResolutionSyncState);
   const [resolutionReason, setResolutionReason] = useState("");
   const [achievementPeriod, setAchievementPeriod] = useState(
     () => suggestedAchievementPeriod(objective.cycle) ?? { start: "", end: "" },
@@ -67,8 +73,15 @@ export function SettlementStage({
   const [settlementSummaryError, setSettlementSummaryError] = useState("");
   const [settlementSummaryLoading, setSettlementSummaryLoading] =
     useState(false);
+  const [manualSummaryRefreshCount, setManualSummaryRefreshCount] = useState(0);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const {
+    resolutionEdited,
+    resolutionInputs,
+    summaryUpdatedWhileEdited,
+  } = resolutionSyncState;
 
   useEffect(() => {
     setAchievementPeriod(
@@ -173,13 +186,11 @@ export function SettlementStage({
     [stableTargets],
   );
 
-  const settlementParticipantNames = useMemo(
-    () => stableTargets.map((target) => target.member),
-    [stableTargets],
-  );
-
   const settlementParticipantUserIdsRef = useRef(settlementParticipantUserIds);
   settlementParticipantUserIdsRef.current = settlementParticipantUserIds;
+
+  const stableTargetsRef = useRef(stableTargets);
+  stableTargetsRef.current = stableTargets;
 
   const usesLocalContributionSettlement = stableTargets.length > 1;
   const needsContributionResolution = usesLocalContributionSettlement;
@@ -196,16 +207,46 @@ export function SettlementStage({
     settlementEventKind,
   });
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const activeIdentityRef = useRef({
+    currentUserId,
+    objectiveId: objective.id,
+    settlementContextKey,
+  });
+  activeIdentityRef.current = {
+    currentUserId,
+    objectiveId: objective.id,
+    settlementContextKey,
+  };
+
+  const settlementSummaryRef = useRef(settlementSummary);
+  settlementSummaryRef.current = settlementSummary;
+
+  const resolutionSyncStateRef = useRef(resolutionSyncState);
+  resolutionSyncStateRef.current = resolutionSyncState;
+
+  const summaryRequestSeqRef = useRef(0);
   const previousSettlementContextKeyRef = useRef(settlementContextKey);
   useEffect(() => {
     if (previousSettlementContextKeyRef.current === settlementContextKey) return;
     previousSettlementContextKeyRef.current = settlementContextKey;
-    setResolutionEdited(false);
-    setResolutionInputs({});
+    summaryRequestSeqRef.current += 1;
+    setResolutionSyncState(initialSettlementResolutionSyncState());
+    setSettlementSummary(null);
+    setSettlementSummaryError("");
+    setError("");
   }, [settlementContextKey]);
 
   useEffect(() => {
     if (!canLoadSettlementSummary) {
+      summaryRequestSeqRef.current += 1;
       setSettlementSummary(null);
       setSettlementSummaryError("");
       setSettlementSummaryLoading(false);
@@ -213,20 +254,47 @@ export function SettlementStage({
     }
 
     let cancelled = false;
-    setSettlementSummary(null);
+    const requestSeq = ++summaryRequestSeqRef.current;
+    const requestUserId = currentUserId;
+    const requestObjectiveId = objective.id;
+    const requestContextKey = settlementContextKey;
     setSettlementSummaryLoading(true);
     setSettlementSummaryError("");
     void fetchLocalSettlementSummary({
-      objectiveId: objective.id,
+      objectiveId: requestObjectiveId,
       participantUserIds: settlementParticipantUserIdsRef.current,
     })
       .then((summary) => {
-        if (cancelled) return;
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          requestSeq !== summaryRequestSeqRef.current ||
+          activeIdentityRef.current.currentUserId !== requestUserId ||
+          activeIdentityRef.current.objectiveId !== requestObjectiveId ||
+          activeIdentityRef.current.settlementContextKey !== requestContextKey
+        ) {
+          return;
+        }
         setSettlementSummary(summary);
+        setResolutionSyncState((current) =>
+          reconcileSettlementSummaryUpdate({
+            current,
+            summary,
+            targets: stableTargetsRef.current,
+          }),
+        );
       })
       .catch((summaryError) => {
-        if (cancelled) return;
-        setSettlementSummary(null);
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          requestSeq !== summaryRequestSeqRef.current ||
+          activeIdentityRef.current.currentUserId !== requestUserId ||
+          activeIdentityRef.current.objectiveId !== requestObjectiveId ||
+          activeIdentityRef.current.settlementContextKey !== requestContextKey
+        ) {
+          return;
+        }
         setSettlementSummaryError(
           summaryError instanceof Error
             ? summaryError.message
@@ -234,7 +302,13 @@ export function SettlementStage({
         );
       })
       .finally(() => {
-        if (!cancelled) setSettlementSummaryLoading(false);
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          requestSeq === summaryRequestSeqRef.current
+        ) {
+          setSettlementSummaryLoading(false);
+        }
       });
 
     return () => {
@@ -242,8 +316,11 @@ export function SettlementStage({
     };
   }, [
     canLoadSettlementSummary,
-    objective.id,
+    currentUserId,
+    manualSummaryRefreshCount,
+    objective,
     settlementContextKey,
+    summaryRefreshToken,
   ]);
 
   const onSettlementSummaryChangeRef = useRef(onSettlementSummaryChange);
@@ -262,22 +339,14 @@ export function SettlementStage({
 
   useEffect(() => {
     if (resolutionEdited) return;
-    setResolutionInputs((current) => {
-      const next = settlementSummary
-        ? percentInputDefaultsFromRatios(
-            stableTargets,
-            settlementSummary.ratios,
-            current,
-          )
-        : percentInputDefaults(settlementParticipantNames, current);
-      return stringRecordShallowEqual(current, next) ? current : next;
-    });
-  }, [
-    resolutionEdited,
-    stableTargets,
-    settlementParticipantNames,
-    settlementSummary,
-  ]);
+    setResolutionSyncState((current) =>
+      reconcileSettlementSummaryUpdate({
+        current,
+        summary: settlementSummary,
+        targets: stableTargets,
+      }),
+    );
+  }, [resolutionEdited, stableTargets, settlementSummary]);
 
   const settlementDefaultInputs = useMemo(
     () =>
@@ -287,8 +356,8 @@ export function SettlementStage({
             settlementSummary.ratios,
             {},
           )
-        : percentInputDefaults(settlementParticipantNames, {}),
-    [stableTargets, settlementParticipantNames, settlementSummary],
+        : percentInputDefaults(stableTargets, {}),
+    [stableTargets, settlementSummary],
   );
 
   const settlementTitle =
@@ -306,12 +375,16 @@ export function SettlementStage({
 
   const resolutionTotalPercent = percentInputTotal(
     resolutionInputs,
-    settlementParticipantNames,
+    stableTargets,
   );
 
-  const resetResolutionInputsToDefaults = () => {
-    setResolutionInputs(settlementDefaultInputs);
-    setResolutionEdited(false);
+  const adoptLatestSummaryDefaults = () => {
+    setResolutionSyncState(
+      adoptSettlementSummaryDefaults({
+        summary: settlementSummaryRef.current,
+        targets: stableTargetsRef.current,
+      }),
+    );
     if (error) setError("");
   };
 
@@ -321,62 +394,168 @@ export function SettlementStage({
       setError("只有指挥官能结算已验收的战利品");
       return;
     }
-    if (targets.length === 0) {
+    if (stableTargets.length === 0) {
       setError("缺少可结算的参与人");
       return;
     }
 
-    const finalResolutionReason =
-      resolutionReason.trim() ||
-      defaultContributionResolutionReason(settlementSummary);
-    const resolutionResult = needsContributionResolution
-      ? percentInputsToAllocations(resolutionInputs, targets)
+    const initialResolutionResult = needsContributionResolution
+      ? percentInputsToAllocations(resolutionInputs, stableTargets)
       : null;
-    if (resolutionResult?.status === "invalid") {
-      setError(resolutionResult.error);
+    if (initialResolutionResult?.status === "invalid") {
+      setError(initialResolutionResult.error);
       return;
     }
-    const contributionResolution = contributionResolutionForSettlement({
-      reason: finalResolutionReason,
-      resolutionResult,
-      settlementTargets: targets,
-    });
-    if (
-      canUseFullCompletionMultiplier &&
-      defaultSettlementEventPlan &&
-      selectedSettlementEventPlan
-    ) {
-      const confirmed = await confirm({
-        title: "确认结算倍率",
-        description: fullCompletionMultiplierConfirmMessage({
-          defaultPlan: defaultSettlementEventPlan,
-          finalDueAt: objective.finalDueAt,
-          lootSubmittedAt: latestLoot.submittedAt,
-          selectedMode: settlementMultiplierMode,
-          selectedPlan: selectedSettlementEventPlan,
-        }),
-        confirmLabel: "继续结算",
-      });
-      if (!confirmed) return;
-    }
-
     if (!isAchievementPeriod(achievementPeriod)) {
       setError("请选择有效的成果归属区间，开始日期不能晚于结束日期");
       return;
     }
+
+    const submitUserId = currentUserId;
+    const submitObjectiveId = objective.id;
+    const submitContextKey = settlementContextKey;
+    const isStillActiveSubmitTarget = () =>
+      mountedRef.current &&
+      activeIdentityRef.current.currentUserId === submitUserId &&
+      activeIdentityRef.current.objectiveId === submitObjectiveId &&
+      activeIdentityRef.current.settlementContextKey === submitContextKey;
+
+    const verifyLatestSummaryFreshness = async (
+      expectedSignature: string,
+      currentSummaryFallback: LocalSettlementSummary | null,
+    ) => {
+      try {
+        const latestSummary = await fetchLocalSettlementSummary({
+          objectiveId: submitObjectiveId,
+          participantUserIds: settlementParticipantUserIdsRef.current,
+        });
+        if (!isStillActiveSubmitTarget()) {
+          return { status: "aborted" as const };
+        }
+        summaryRequestSeqRef.current += 1;
+        const latestSignature = settlementSummarySignature(latestSummary);
+        setSettlementSummary(latestSummary);
+        setSettlementSummaryError("");
+        setResolutionSyncState((current) =>
+          reconcileSettlementSummaryUpdate({
+            current,
+            summary: latestSummary,
+            targets: stableTargetsRef.current,
+          }),
+        );
+        if (latestSignature !== expectedSignature) {
+          setError(
+            resolutionSyncStateRef.current.resolutionEdited
+              ? "匿名互评汇总刚有更新，已保留你的手动修改比例；请核对上方最新互评结果（或采用最新默认值）后再次确认结算。"
+              : "匿名互评汇总刚有更新，已同步最新默认比例；请核对后再次确认结算。",
+          );
+          return { status: "stale" as const };
+        }
+        return {
+          signature: latestSignature,
+          status: "fresh" as const,
+          summary: latestSummary,
+        };
+      } catch (summaryError) {
+        if (!isStillActiveSubmitTarget()) {
+          return { status: "aborted" as const };
+        }
+        setSettlementSummaryError(
+          summaryError instanceof Error
+            ? summaryError.message
+            : "匿名互评数据读取失败",
+        );
+        return {
+          signature: expectedSignature,
+          status: "unavailable" as const,
+          summary: currentSummaryFallback,
+        };
+      }
+    };
+
     setSubmitting(true);
     try {
-      const ok = await settleObjectiveLoot(objective.id, {
+      let verifiedSummary = settlementSummaryRef.current;
+      let verifiedSignature = settlementSummarySignature(verifiedSummary);
+
+      if (canLoadSettlementSummary) {
+        const preCheck = await verifyLatestSummaryFreshness(
+          verifiedSignature,
+          verifiedSummary,
+        );
+        if (preCheck.status === "aborted" || preCheck.status === "stale") {
+          return;
+        }
+        verifiedSummary = preCheck.summary;
+        verifiedSignature = preCheck.signature;
+      }
+
+      if (
+        canUseFullCompletionMultiplier &&
+        defaultSettlementEventPlan &&
+        selectedSettlementEventPlan
+      ) {
+        const confirmed = await confirm({
+          title: "确认结算倍率",
+          description: fullCompletionMultiplierConfirmMessage({
+            defaultPlan: defaultSettlementEventPlan,
+            finalDueAt: objective.finalDueAt,
+            lootSubmittedAt: latestLoot.submittedAt,
+            selectedMode: settlementMultiplierMode,
+            selectedPlan: selectedSettlementEventPlan,
+          }),
+          confirmLabel: "继续结算",
+        });
+        if (!confirmed || !isStillActiveSubmitTarget()) return;
+
+        if (canLoadSettlementSummary) {
+          const postCheck = await verifyLatestSummaryFreshness(
+            verifiedSignature,
+            verifiedSummary,
+          );
+          if (postCheck.status === "aborted" || postCheck.status === "stale") {
+            return;
+          }
+          verifiedSummary = postCheck.summary;
+        }
+      }
+
+      if (!isStillActiveSubmitTarget()) return;
+
+      const latestTargets = stableTargetsRef.current;
+      const latestResolutionInputs =
+        resolutionSyncStateRef.current.resolutionInputs;
+      const finalResolutionResult = needsContributionResolution
+        ? percentInputsToAllocations(latestResolutionInputs, latestTargets)
+        : null;
+      if (finalResolutionResult?.status === "invalid") {
+        setError(finalResolutionResult.error);
+        return;
+      }
+      const finalResolutionReason =
+        resolutionReason.trim() ||
+        defaultContributionResolutionReason(verifiedSummary);
+      const contributionResolution = contributionResolutionForSettlement({
+        reason: finalResolutionReason,
+        resolutionResult: finalResolutionResult,
+        settlementTargets: latestTargets,
+      });
+
+      const ok = await settleObjectiveLoot(submitObjectiveId, {
         achievementPeriod,
         contributionResolution,
         lootId: latestLoot.id,
         reason: finalResolutionReason,
         settlementMultiplierMode,
-        settlementParticipantUserIds,
+        settlementParticipantUserIds: settlementParticipantUserIdsRef.current,
       });
-      if (ok) onSettled(achievementPeriod);
+      if (ok && isStillActiveSubmitTarget()) {
+        onSettled(achievementPeriod);
+      }
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -436,12 +615,18 @@ export function SettlementStage({
             <LocalSettlementSummaryView
               error={settlementSummaryError}
               loading={settlementSummaryLoading}
+              onRefresh={
+                canLoadSettlementSummary
+                  ? () => setManualSummaryRefreshCount((count) => count + 1)
+                  : undefined
+              }
+              refreshing={settlementSummaryLoading}
               summary={settlementSummary}
-              targets={targets}
+              targets={stableTargets}
             />
           ) : (
             <SingleContributionSummaryView
-              member={targets[0]?.member ?? currentMemberName}
+              member={stableTargets[0]?.member ?? currentMemberName}
             />
           )}
           {defaultSettlementEventPlan && selectedSettlementEventPlan && (
@@ -482,22 +667,38 @@ export function SettlementStage({
                   <Button
                     type="button"
                     variant="ghost"
-                    onClick={resetResolutionInputsToDefaults}
+                    onClick={adoptLatestSummaryDefaults}
                   >
                     恢复默认
                   </Button>
                 </div>
               </div>
+              {summaryUpdatedWhileEdited && (
+                <div
+                  className="orf-loot-peer-review-notice orf-loot-peer-review-notice-warning"
+                  role="status"
+                >
+                  <span className="orf-loot-peer-review-notice-inline">
+                    匿名互评汇总已更新，当前仍保留你的手动修改比例。
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    onClick={adoptLatestSummaryDefaults}
+                  >
+                    采用最新互评默认值
+                  </Button>
+                </div>
+              )}
               <SettlementResolutionTable
                 defaultInputs={settlementDefaultInputs}
-                targets={targets}
+                targets={stableTargets}
                 values={resolutionInputs}
-                onChange={(member, value) => {
-                  setResolutionInputs((items) => ({
-                    ...items,
-                    [member]: value,
-                  }));
-                  setResolutionEdited(true);
+                onChange={(targetKey, value) => {
+                  setResolutionSyncState((current) =>
+                    applyManualSettlementInput(current, targetKey, value),
+                  );
                   if (error) setError("");
                 }}
               />
@@ -537,7 +738,7 @@ function SettlementResolutionTable({
   defaultInputs: Record<string, string>;
   targets: ContributionAllocationTarget[];
   values: Record<string, string>;
-  onChange: (member: string, value: string) => void;
+  onChange: (targetKey: string, value: string) => void;
 }) {
   return (
     <div className="orf-loot-table-wrap orf-loot-settlement-table-wrap">
@@ -550,26 +751,28 @@ function SettlementResolutionTable({
           </tr>
         </thead>
         <tbody>
-          {targets.map(({ member }) => {
-            const value = values[member] ?? defaultInputs[member] ?? "0";
+          {targets.map((target) => {
+            const targetKey = contributionTargetKey(target);
+            const value = values[targetKey] ?? defaultInputs[targetKey] ?? "0";
             return (
-              <tr key={member}>
+              <tr key={targetKey}>
                 <td className="orf-loot-table-member orf-text-primary">
-                  {member}
+                  {target.member}
                 </td>
                 <td className="orf-text-secondary">
-                  {formatPercentInputText(defaultInputs[member] ?? "0")}
+                  {formatPercentInputText(defaultInputs[targetKey] ?? "0")}
                 </td>
                 <td className="orf-text-secondary">
                   <input
                     className="orf-input orf-loot-percent-input"
+                    aria-label={`${target.member} 最终结算比例`}
                     type="number"
                     min="0"
                     max="100"
                     step="0.01"
                     inputMode="decimal"
                     value={value}
-                    onChange={(event) => onChange(member, event.target.value)}
+                    onChange={(event) => onChange(targetKey, event.target.value)}
                   />
                 </td>
               </tr>
