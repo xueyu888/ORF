@@ -109,8 +109,8 @@ export function PeerEvaluationStage({
           ) : (
             <>
               <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
-                按指标填写每位目标挑战者的整数贡献百分比；每一行合计必须为
-                100%。目标级汇总由匿名互评服务按服务端指标权重统一计算。
+                按目标整体填写每位目标挑战者的整数贡献百分比（0 到 100），合计必须为
+                100%；验收指标仅作为评估整体贡献的参考。
               </div>
               <ContributionReviewMatrixTable
                 currentMemberName={currentMemberName}
@@ -242,7 +242,7 @@ export function ContributionReviewMatrixTable({
             目标贡献分配
           </div>
           <div className="orf-loot-panel-subtitle orf-text-secondary">
-            直接按目标整体填写每位挑战者的贡献比例；合计必须为 100%。
+            直接按目标整体填写每位挑战者的整数贡献比例；合计必须为 100%。
           </div>
         </div>
         <span
@@ -266,7 +266,7 @@ export function ContributionReviewMatrixTable({
                   {target.member === currentMemberName ? "（你）" : ""}
                 </th>
               ))}
-              <th>行合计</th>
+              <th>合计</th>
             </tr>
           </thead>
           <tbody>

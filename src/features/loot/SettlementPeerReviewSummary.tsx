@@ -40,7 +40,7 @@ export function LocalSettlementSummaryView({
         )}
       </div>
       <div className="orf-loot-peer-review-description">
-        这里只在指挥官结算页展示共享结算服务里的最新提交状态、目标级评分和逐指标明细；挑战者页面不会读取其他人的评价。最终比例由指挥官在下方确认。
+        这里只在指挥官结算页展示共享结算服务里的最新提交状态和目标级评分（历史记录如含逐指标明细也会一并展示）；挑战者页面不会读取其他人的评价。最终比例由指挥官在下方确认。
       </div>
       {loading && (
         <div className="orf-loot-peer-review-empty">正在读取匿名互评数据。</div>
@@ -160,18 +160,14 @@ function PeerReviewSubmissionCard({
             submission={submission}
             targets={targets}
           />
-          {submission.metricScores && submission.metricScores.length > 0 ? (
+          {submission.metricScores && submission.metricScores.length > 0 && (
             <>
-              <div className="orf-loot-peer-review-block-title">逐指标评分</div>
+              <div className="orf-loot-peer-review-block-title">历史逐指标评分</div>
               <PeerReviewMetricScoreTable
                 metricScores={submission.metricScores}
                 targets={targets}
               />
             </>
-          ) : (
-            <div className="orf-loot-peer-review-empty">
-              这条旧提交只保存了目标最终比例，没有逐指标明细。
-            </div>
           )}
         </div>
       )}

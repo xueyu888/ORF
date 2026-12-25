@@ -251,7 +251,7 @@ export function ContributionReviewMobileCards({
             目标贡献分配
           </div>
           <div className="orf-loot-panel-subtitle orf-text-secondary">
-            逐位调整目标挑战者的整数贡献比例，合计需为 100%。
+            按目标整体逐位调整每位挑战者的整数贡献比例，合计必须为 100%。
           </div>
         </div>
         <div className="orf-loot-mobile-eval-head-meta">
@@ -489,7 +489,7 @@ function ContributionReviewMobileChallengerCard({
                 min="0"
                 max="100"
                 step="1"
-                inputMode="decimal"
+                inputMode="numeric"
                 disabled={!canEdit}
                 value={cell.input}
                 onChange={(event) => onChange(event.target.value)}
