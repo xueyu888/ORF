@@ -537,37 +537,26 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
       throw new DatabaseSchemaMismatchError(["Objective and ledger decimal point types are missing; apply migration 0103."]);
     }
 
-    let queryQueue = Promise.resolve();
-    const pool = {
-      query<T extends QueryResultRow = QueryResultRow>(queryText: string): Promise<QueryResult<T>> {
-        const result = queryQueue.then(() => schemaClient.query<T>(queryText));
-        queryQueue = result.then(() => undefined, () => undefined);
-        return result;
-      },
-    };
-
-    const [columnsResult, constraintsResult, enumsResult] = await Promise.all([
-      pool.query<RuntimeTableColumn>(
-        `select table_name as "tableName", column_name as "columnName", is_nullable as "isNullable"
-         from information_schema.columns
-         where table_schema = current_schema() and table_name in (${sqlStringList(hostValidatedTableNames)})`,
-      ),
-      pool.query<RuntimeTableConstraint>(
-        `select rel.relname as "tableName", con.contype as "constraintType", con.conname as "constraintName", pg_get_constraintdef(con.oid) as "definition"
-         from pg_constraint con
-         join pg_class rel on rel.oid = con.conrelid
-         join pg_namespace nsp on nsp.oid = rel.relnamespace
-         where nsp.nspname = current_schema() and rel.relname in (${sqlStringList(hostConstraintTableNames)})`,
-      ),
-      pool.query<RuntimeEnumRow>(
-        `select t.typname as "enumName", e.enumlabel as "label"
-         from pg_enum e
-         join pg_type t on t.oid = e.enumtypid
-         join pg_namespace nsp on nsp.oid = t.typnamespace
-         where nsp.nspname = current_schema() and t.typname in (${sqlStringList(hostValidatedEnumNames)})
-         order by t.typname, e.enumsortorder`,
-      ),
-    ]);
+    const columnsResult = await schemaClient.query<RuntimeTableColumn>(
+      `select table_name as "tableName", column_name as "columnName", is_nullable as "isNullable"
+       from information_schema.columns
+       where table_schema = current_schema() and table_name in (${sqlStringList(hostValidatedTableNames)})`,
+    );
+    const constraintsResult = await schemaClient.query<RuntimeTableConstraint>(
+      `select rel.relname as "tableName", con.contype as "constraintType", con.conname as "constraintName", pg_get_constraintdef(con.oid) as "definition"
+       from pg_constraint con
+       join pg_class rel on rel.oid = con.conrelid
+       join pg_namespace nsp on nsp.oid = rel.relnamespace
+       where nsp.nspname = current_schema() and rel.relname in (${sqlStringList(hostConstraintTableNames)})`,
+    );
+    const enumsResult = await schemaClient.query<RuntimeEnumRow>(
+      `select t.typname as "enumName", e.enumlabel as "label"
+       from pg_enum e
+       join pg_type t on t.oid = e.enumtypid
+       join pg_namespace nsp on nsp.oid = t.typnamespace
+       where nsp.nspname = current_schema() and t.typname in (${sqlStringList(hostValidatedEnumNames)})
+       order by t.typname, e.enumsortorder`,
+    );
 
     const columnsFor = (...tableNames: string[]) => {
       const tableSet = new Set(tableNames);
