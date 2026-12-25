@@ -227,9 +227,13 @@ export function useChatFeedAnchorController({
   ]);
 
   useLayoutEffect(() => {
+    const existingPending = pendingMessageScrollRef.current;
     if (
       !requestedMessageId ||
       !activeChannelId ||
+      !existingPending ||
+      existingPending.channelId !== activeChannelId ||
+      existingPending.messageId !== requestedMessageId ||
       messagesLoading ||
       !messages.some((message) => message.id === requestedMessageId || message.rootMessageId === requestedMessageId)
     ) return undefined;

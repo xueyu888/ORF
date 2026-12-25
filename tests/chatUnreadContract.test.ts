@@ -4017,7 +4017,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(richTextSource, /suppressEditorInteractFocusRef/);
   assert.match(richTextSource, /focusTextareaProgrammatically/);
   assert.match(actionsSource, /handleCreatePoll[\s\S]+onMainMessageSendStart\?\.\(channelId, \{ showsOverlay: false \}\)[\s\S]+onMainMessageSent\?\.\(channelId, response\.message, sendToken, response\.channel\)/);
-  assert.match(actionsSource, /submitPendingChatMessage[\s\S]+onMainMessageSendStart\?\.\(pendingSend\.channelId, \{ sendId: pendingMessage\.id \}\)/);
+  assert.match(actionsSource, /submitPendingChatMessage[\s\S]+onMainMessageSendStart\?\.\(originChannelId, \{ sendId: pendingMessage\.id \}\)/);
   assert.match(chatPageSource, /projectChannelsWithOptimisticRead/);
   assert.match(chatPageSource, /markChannelReadOnComposerFocus/);
   assert.match(chatPageSource, /reconcileChannelFromBootstrap/);
@@ -4029,6 +4029,17 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\?\.readStateVersion \?\? null/);
   assert.match(stickinessSource, /const \[scrollElement, setScrollElement\] = useState/);
   assert.match(stickinessSource, /userInterruptedLatestScroll/);
-  assert.match(stickinessSource, /pendingLatestScrollRef\.current\?\.behavior === "smooth" && atLatest/);
+  assert.match(stickinessSource, /pendingLatestScrollRef\.current\?\.behavior === "smooth"/);
+  assert.match(stickinessSource, /armSmoothLatestIdleFallback/);
+  assert.match(stickinessSource, /addEventListener\("touchmove"/);
+  assert.match(stickinessSource, /addEventListener\("pointermove"/);
+  assert.match(stickinessSource, /addEventListener\("scrollend"/);
+  assert.match(feedStateSource, /const targetInCurrentFeed = messagesRef\.current\.some/);
+  assert.match(feedStateSource, /if \(options\.expectedChannelId && options\.expectedChannelId !== channelId\) return;/);
+  assert.match(feedStateSource, /if \(options\.expectedChannelId && options\.expectedChannelId !== activeChannelIdRef\.current\) return;/);
+  assert.match(actionsSource, /channelVisitIdRef/);
+  assert.match(actionsSource, /stillSameChannelVisit/);
+  assert.match(actionsSource, /expectedChannelId: originChannelId/);
+  assert.match(actionsSource, /expectedChannelId: channelId/);
   assert.match(controllerSource, /error\.status !== 408/);
 });

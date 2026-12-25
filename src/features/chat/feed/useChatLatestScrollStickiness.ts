@@ -196,6 +196,16 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     onAfterScrollToLatest?.();
   }, [clearProgrammaticClearFrame, clearProgrammaticClearTimer, onAfterScrollToLatest]);
 
+  const armSmoothLatestIdleFallback = useCallback((token: number) => {
+    if (latestScrollSettleTimerRef.current !== null) {
+      window.clearTimeout(latestScrollSettleTimerRef.current);
+    }
+    latestScrollSettleTimerRef.current = window.setTimeout(() => {
+      latestScrollSettleTimerRef.current = null;
+      settlePendingLatestScroll(token);
+    }, chatScrollProgrammaticSmoothSettleMs);
+  }, [settlePendingLatestScroll]);
+
   const schedulePendingLatestScrollExecution = useCallback((token: number, behavior: ScrollBehavior) => {
     cancelLatestScrollTimers();
     let remainingAttempts = behavior === "auto" ? 3 : 1;
@@ -209,16 +219,13 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
         return;
       }
       if (behavior === "smooth" && !isChatFeedAtLatest(scrollRef.current)) {
-        latestScrollSettleTimerRef.current = window.setTimeout(() => {
-          latestScrollSettleTimerRef.current = null;
-          settlePendingLatestScroll(token);
-        }, chatScrollProgrammaticSmoothSettleMs);
+        armSmoothLatestIdleFallback(token);
       } else {
         settlePendingLatestScroll(token);
       }
     };
     latestScrollFrameRef.current = window.requestAnimationFrame(runAttempt);
-  }, [cancelLatestScrollTimers, scrollRef, scrollToLatest, settlePendingLatestScroll]);
+  }, [armSmoothLatestIdleFallback, cancelLatestScrollTimers, scrollRef, scrollToLatest, settlePendingLatestScroll]);
 
   const requestScrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
     const token = latestScrollTokenRef.current + 1;
@@ -300,17 +307,27 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     }
     previousScrollTopRef.current = scrollTop;
     layoutAnchorRef.current = readChatFeedScrollAnchor(element);
-    if (pendingLatestScrollRef.current?.behavior === "smooth" && atLatest) {
-      const settledToken = pendingLatestScrollRef.current.token;
-      cancelLatestScrollTimers();
-      settlePendingLatestScroll(settledToken);
+    if (pendingLatestScrollRef.current?.behavior === "smooth") {
+      const pendingToken = pendingLatestScrollRef.current.token;
+      if (atLatest) {
+        cancelLatestScrollTimers();
+        settlePendingLatestScroll(pendingToken);
+      } else if (scrollTop > previousScrollTop) {
+        // Defer idle fallback monotonically while smooth animation is actively progressing toward bottom.
+        armSmoothLatestIdleFallback(pendingToken);
+        if (pendingProgrammaticScrollRef.current?.kind === "latest") {
+          scheduleProgrammaticScrollClear(pendingProgrammaticScrollRef.current.token, "smooth");
+        }
+      }
     }
     return { nearLatest, source };
   }, [
+    armSmoothLatestIdleFallback,
     cancelLatestScrollTimers,
     classifyCurrentScrollEvent,
     clearProgrammaticClearFrame,
     clearProgrammaticClearTimer,
+    scheduleProgrammaticScrollClear,
     scrollRef,
     setViewportMode,
     settlePendingLatestScroll,
@@ -328,19 +345,35 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
       markUserScrollIntent();
     };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.buttons > 0) markUserScrollIntent();
+    };
+    const handleScrollEnd = () => {
+      if (pendingLatestScrollRef.current?.behavior === "smooth") {
+        const settledToken = pendingLatestScrollRef.current.token;
+        cancelLatestScrollTimers();
+        settlePendingLatestScroll(settledToken);
+      }
+    };
 
     element.addEventListener("wheel", markUserScrollIntent, { capture: true, passive: true });
     element.addEventListener("touchstart", markUserScrollIntent, { capture: true, passive: true });
+    element.addEventListener("touchmove", markUserScrollIntent, { capture: true, passive: true });
     element.addEventListener("pointerdown", markUserScrollIntent, { capture: true });
+    element.addEventListener("pointermove", handlePointerMove, { capture: true, passive: true });
+    element.addEventListener("scrollend", handleScrollEnd, { passive: true });
     window.addEventListener("keydown", handleKeyDown, { capture: true });
 
     return () => {
       element.removeEventListener("wheel", markUserScrollIntent, { capture: true });
       element.removeEventListener("touchstart", markUserScrollIntent, { capture: true });
+      element.removeEventListener("touchmove", markUserScrollIntent, { capture: true });
       element.removeEventListener("pointerdown", markUserScrollIntent, { capture: true });
+      element.removeEventListener("pointermove", handlePointerMove, { capture: true });
+      element.removeEventListener("scrollend", handleScrollEnd);
       window.removeEventListener("keydown", handleKeyDown, { capture: true });
     };
-  }, [markUserScrollIntent, scrollElement]);
+  }, [cancelLatestScrollTimers, markUserScrollIntent, scrollElement, settlePendingLatestScroll]);
 
   useEffect(() => () => {
     cancelLatestScrollTimers();
