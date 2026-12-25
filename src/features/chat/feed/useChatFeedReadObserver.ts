@@ -216,9 +216,7 @@ export function useChatFeedReadObserver({
     setAnchorOverride(null);
   }, [activeChannelIdRef]);
 
-  const scheduleVisibleReadReceipt = useCallback(() => {
-    const channelId = activeChannelIdRef.current;
-    const anchor = serverUnreadAnchorRef.current;
+  const isFeedPositioningBlocking = useCallback((channelId: string) => {
     const pendingUnreadScroll = pendingUnreadScrollRef.current;
     const unreadScrollBlocking = Boolean(pendingUnreadScroll?.channelId === channelId && !pendingUnreadScroll.positioned);
     const requestedMessageId = requestedMessageIdRef.current;
@@ -231,6 +229,21 @@ export function useChatFeedReadObserver({
         pendingMessageScroll.positioned
       ),
     );
+    return (
+      unreadScrollBlocking ||
+      messageScrollBlocking ||
+      pendingReadingPositionScrollRef.current?.channelId === channelId
+    );
+  }, [
+    pendingMessageScrollRef,
+    pendingReadingPositionScrollRef,
+    pendingUnreadScrollRef,
+    requestedMessageIdRef,
+  ]);
+
+  const scheduleVisibleReadReceipt = useCallback(() => {
+    const channelId = activeChannelIdRef.current;
+    const anchor = serverUnreadAnchorRef.current;
     if (
       !channelId ||
       !anchor ||
@@ -239,9 +252,7 @@ export function useChatFeedReadObserver({
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
       controllerRef.current.isManualUnreadSuppressed(channelId) ||
-      unreadScrollBlocking ||
-      messageScrollBlocking ||
-      pendingReadingPositionScrollRef.current?.channelId === channelId
+      isFeedPositioningBlocking(channelId)
     ) {
       return;
     }
@@ -285,13 +296,10 @@ export function useChatFeedReadObserver({
     appAttentionStateRef,
     currentUserIdRef,
     hasNewerMessagesRef,
+    isFeedPositioningBlocking,
     messageScrollRef,
     messagesLoadingRef,
     messagesRef,
-    pendingMessageScrollRef,
-    pendingReadingPositionScrollRef,
-    pendingUnreadScrollRef,
-    requestedMessageIdRef,
   ]);
   scheduleVisibleReadReceiptRef.current = scheduleVisibleReadReceipt;
 
@@ -305,7 +313,8 @@ export function useChatFeedReadObserver({
       !feedWindowReadyRef.current ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
-      controllerRef.current.isManualUnreadSuppressed(channelId)
+      controllerRef.current.isManualUnreadSuppressed(channelId) ||
+      isFeedPositioningBlocking(channelId)
     ) {
       return;
     }
@@ -346,6 +355,7 @@ export function useChatFeedReadObserver({
     currentUserIdRef,
     flushPendingReadReceipt,
     hasNewerMessagesRef,
+    isFeedPositioningBlocking,
     messagesLoadingRef,
     messagesRef,
     scheduleVisibleReadReceipt,

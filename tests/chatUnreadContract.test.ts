@@ -3051,6 +3051,181 @@ test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejec
   assert.equal(c6.isManualUnreadSuppressed("channel-1"), true);
 });
 
+test("causal intent adjudication preserves post-V7 user actions, blocks pre-V17 async-reconcile actions, and protects prior manual unread on 404", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({
+    members: channel().members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:03:00.000Z",
+      lastReadMessageId: "m-3",
+      lastViewedAt: "2026-07-11T00:03:00.000Z",
+      manuallyUnread: false,
+    } : member),
+    unreadCount: 0,
+  });
+  const ownV5 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:02:00.000Z",
+      lastReadMessageId: "m-2",
+      lastViewedAt: "2026-07-11T00:05:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 1,
+  });
+  const phoneV7 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:01:00.000Z",
+      lastReadMessageId: "m-1",
+      lastViewedAt: "2026-07-11T00:07:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 6,
+  });
+
+  // R6-P1-03 (Clear): UNREAD(V1) -> V7 visible -> User sees V7 and clicks CLEAR -> late V5 HTTP MUST keep CLEAR!
+  const unreadDef1 = createDeferred<{ channel: ChatChannel; readStateVersion: string }>();
+  const reads1: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c1 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads1.push(input);
+      return { channel: channel({ unreadCount: 0 }), readStateVersion: "2026-07-11T00:09:00.000Z" };
+    },
+    setChannelUnread: async () => unreadDef1.promise,
+  });
+  c1.onChannelOpen("channel-1", base);
+  const unreadP1 = c1.markUnread("channel-1");
+  await flushMicrotasks();
+  c1.reconcileServerChannel(phoneV7);
+  const clearP1 = c1.clearChannelUnread({ anchor: buildUnreadAnchor(phoneV7, currentUserId), channel: phoneV7, channelId: "channel-1" });
+  unreadDef1.resolve({ channel: ownV5, readStateVersion: "2026-07-11T00:05:00.000Z" });
+  await Promise.all([unreadP1, clearP1]);
+  await flushMicrotasks();
+  assert.deepEqual(reads1, [{ includeThreads: true }]);
+  assert.equal(c1.isManualUnreadSuppressed("channel-1"), false);
+
+  // R6-P1-03 (Send): UNREAD(V1) -> V7 visible -> User sees V7 and sends m6 -> late V5 HTTP MUST keep READ m6!
+  const unreadDef2 = createDeferred<{ channel: ChatChannel; readStateVersion: string }>();
+  const reads2: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads2.push(input);
+      return { channel: channel({ unreadCount: 0 }), readStateVersion: "2026-07-11T00:09:00.000Z" };
+    },
+    setChannelUnread: async () => unreadDef2.promise,
+  });
+  c2.onChannelOpen("channel-1", base);
+  const unreadP2 = c2.markUnread("channel-1");
+  await flushMicrotasks();
+  c2.reconcileServerChannel(phoneV7);
+  const token2 = c2.beginMainMessageSend({ anchor: buildUnreadAnchor(phoneV7, currentUserId), channel: phoneV7, channelId: "channel-1", sendId: "m6" });
+  c2.completeMainMessageSend({
+    anchor: buildUnreadAnchor(phoneV7, currentUserId),
+    channel: phoneV7,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:08:00.000Z", id: "m-6" }),
+    token: token2,
+  });
+  unreadDef2.resolve({ channel: ownV5, readStateVersion: "2026-07-11T00:05:00.000Z" });
+  await unreadP2;
+  await flushMicrotasks();
+  assert.deepEqual(reads2, [{ messageId: "m-6" }]);
+  assert.equal(c2.isManualUnreadSuppressed("channel-1"), false);
+
+  // R6-P1-02 (Exp A - Clear during async reconcile): UNREAD -> HTTP drops -> reconcile starts -> CLEAR(V1) -> external V7 -> reconcile returns V7 => MUST cancel CLEAR!
+  const unreadDef3 = createDeferred<{ channel: ChatChannel }>();
+  const reconcileDef3 = createDeferred<ChatChannel | null>();
+  const reads3: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c3 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads3.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    onReconcileChannel: async () => reconcileDef3.promise,
+    setChannelUnread: async () => unreadDef3.promise,
+  });
+  c3.onChannelOpen("channel-1", base);
+  const unreadP3 = c3.markUnread("channel-1");
+  await flushMicrotasks();
+  unreadDef3.reject(new Error("disconnect"));
+  await flushMicrotasks();
+  const clearP3 = c3.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  c3.reconcileServerChannel(phoneV7);
+  reconcileDef3.resolve(phoneV7);
+  await Promise.all([unreadP3, clearP3]);
+  await flushMicrotasks();
+  assert.equal(reads3.length, 0);
+  assert.equal(c3.isManualUnreadSuppressed("channel-1"), true);
+
+  // R6-P1-02 (Exp B - Send during async reconcile): UNREAD -> HTTP drops -> reconcile starts -> SEND m13(V1) -> external V7 -> reconcile returns V7 => MUST cancel READ m13!
+  const unreadDef4 = createDeferred<{ channel: ChatChannel }>();
+  const reconcileDef4 = createDeferred<ChatChannel | null>();
+  const reads4: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c4 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads4.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    onReconcileChannel: async () => reconcileDef4.promise,
+    setChannelUnread: async () => unreadDef4.promise,
+  });
+  c4.onChannelOpen("channel-1", base);
+  const unreadP4 = c4.markUnread("channel-1");
+  await flushMicrotasks();
+  unreadDef4.reject(new Error("disconnect"));
+  await flushMicrotasks();
+  const token4 = c4.beginMainMessageSend({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1", sendId: "m13" });
+  c4.completeMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:08:00.000Z", id: "m-13" }),
+    token: token4,
+  });
+  c4.reconcileServerChannel(phoneV7);
+  reconcileDef4.resolve(phoneV7);
+  await unreadP4;
+  await flushMicrotasks();
+  assert.equal(reads4.length, 0);
+  assert.equal(c4.isManualUnreadSuppressed("channel-1"), true);
+
+  // R6-P2-01: First markUnread(m-10) succeeds -> second markUnread(m-11) returns 404 => MUST keep first manual-unread suppression!
+  let unreadCallCount5 = 0;
+  const failures5: unknown[] = [];
+  const c5 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadFailed: (_channelId, err) => failures5.push(err),
+    setChannelUnread: async () => {
+      unreadCallCount5 += 1;
+      if (unreadCallCount5 === 1) return { channel: ownV5, readStateVersion: "2026-07-11T00:05:00.000Z" };
+      throw new ApiError(404, "/api/chat/channels/channel-1/unread", "Message deleted");
+    },
+  });
+  c5.onChannelOpen("channel-1", base);
+  await c5.markUnread("channel-1", "m-10");
+  assert.equal(c5.isManualUnreadSuppressed("channel-1"), true);
+  await c5.markUnread("channel-1", "m-11");
+  assert.equal(failures5.length, 1);
+  assert.equal(c5.isManualUnreadSuppressed("channel-1"), true);
+});
+
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {
   const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
@@ -3068,7 +3243,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(anchorControllerSource, /pendingMessageScroll\.positioned = true/);
   assert.match(anchorControllerSource, /if \(pendingUnreadScrollRef\.current !== pendingUnreadScroll\) return false/);
   assert.match(anchorControllerSource, /if \(pendingMessageScrollRef\.current !== pendingMessageScroll\) return false/);
-  assert.match(readObserverSource, /messageScrollBlocking/);
+  assert.match(readObserverSource, /isFeedPositioningBlocking/);
   assert.match(readObserverSource, /!feedWindowReadyRef\.current/);
   assert.match(readObserverSource, /onReconcileChannel/);
   assert.match(readObserverSource, /getSessionChatReadReceiptController/);
@@ -3081,6 +3256,8 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /feedWindowLoadIdRef/);
   assert.match(feedStateSource, /loadedChannelWindowIdRef/);
   assert.match(feedStateSource, /const feedWindowReady = Boolean/);
+  assert.match(feedStateSource, /canEstablishRecoveredWindow/);
+  assert.match(feedStateSource, /if \(loadedChannelWindowIdRef\.current === windowOwnerKey\(channelId\)\) \{\s+loadedChannelWindowIdRef\.current = null;\s+\}/);
   assert.match(feedStateSource, /standardWindowLoadChannelIdRef/);
   assert.match(feedStateSource, /const loadId = \+\+feedWindowLoadIdRef\.current;\s+standardWindowLoadChannelIdRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
   assert.match(feedStateSource, /mainWindowLoadId = \+\+feedWindowLoadIdRef\.current/);
@@ -3095,7 +3272,9 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(chatPageSource, /projectChannelsWithOptimisticRead/);
   assert.match(chatPageSource, /markChannelReadOnComposerFocus/);
   assert.match(chatPageSource, /reconcileChannelFromBootstrap/);
-  assert.match(readStateSource, /readStateVersion: readStateUpdatedAt/);
+  assert.match(readStateSource, /GREATEST\(\$\{paramRef\}::timestamptz, last_viewed_at \+ interval '1 millisecond'\)/);
+  assert.match(readStateSource, /RETURNING last_viewed_at/);
+  assert.match(readCoordinatorSource, /readStateVersion: chatRead\.readStateVersion/);
   assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\.readStateVersion/);
   assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\?\.readStateVersion \?\? null/);
 });

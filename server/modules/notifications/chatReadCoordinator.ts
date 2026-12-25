@@ -77,7 +77,7 @@ export async function markChatChannelRead(
     return {
       changed: {
         channelId: chatRead.channelId,
-        readStateVersion: chatRead.readAt,
+        readStateVersion: chatRead.readStateVersion,
         teamId: chatRead.teamId,
         userId: chatRead.userId,
       },

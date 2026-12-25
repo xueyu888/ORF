@@ -16,6 +16,7 @@ import {
   CHAT_BROADCAST_MENTION_SQL_PATTERN,
   type ChatActor,
   type Outcome,
+  iso,
   nowIso,
   ok,
   storageTeamId,
@@ -434,9 +435,17 @@ export async function getChatUnreadTarget(
   });
 }
 
+function monotonicMemberViewedAtSql(paramRef: string) {
+  return `CASE
+    WHEN last_viewed_at IS NULL THEN ${paramRef}::timestamptz
+    ELSE GREATEST(${paramRef}::timestamptz, last_viewed_at + interval '1 millisecond')
+  END`;
+}
+
 export type ChatChannelReadStateAdvance = {
   channelId: string;
   readAt: string;
+  readStateVersion: string;
   readThroughAt: Date | string;
   teamId: string;
   userId: string;
@@ -485,11 +494,11 @@ export async function advanceChatChannelReadState(
   }
   const lastReadAt = options.messageId && targetMessage ? targetMessage.created_at : readAt;
   const lastReadMessageId = targetMessage?.id ?? null;
-  await client.query(
+  const memberUpdateResult = await client.query<{ last_viewed_at: Date | string | null }>(
     `
       UPDATE chat_channel_members
       SET
-        last_viewed_at = $3,
+        last_viewed_at = ${monotonicMemberViewedAtSql("$3")},
         last_read_at = CASE
           WHEN last_read_at IS NULL OR last_read_at < $4::timestamptz THEN $4
           ELSE last_read_at
@@ -503,9 +512,11 @@ export async function advanceChatChannelReadState(
           ELSE manually_unread
         END
       WHERE channel_id = $1 AND user_id = $2
+      RETURNING last_viewed_at
     `,
     [channelId, actor.id, readAt, lastReadAt, lastReadMessageId],
   );
+  const readStateVersion = iso(memberUpdateResult.rows[0]?.last_viewed_at) ?? readAt;
   if (options.includeThreads && !options.messageId) {
     await client.query(
       `
@@ -557,6 +568,7 @@ export async function advanceChatChannelReadState(
   return ok({
     channelId,
     readAt,
+    readStateVersion,
     readThroughAt: lastReadAt,
     teamId,
     userId: actor.id,
@@ -600,17 +612,22 @@ export async function setChatChannelUnreadState(
       `,
       [teamId, input.channelId, rootMessage.created_at],
     );
-    await client.query(
+    const updateResult = await client.query<{ last_viewed_at: Date | string | null }>(
       `
         UPDATE chat_channel_members
-        SET last_read_at = $3, last_read_message_id = $4, manually_unread = true, last_viewed_at = $5
+        SET
+          last_read_at = $3,
+          last_read_message_id = $4,
+          manually_unread = true,
+          last_viewed_at = ${monotonicMemberViewedAtSql("$5")}
         WHERE channel_id = $1 AND user_id = $2
+        RETURNING last_viewed_at
       `,
       [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
     );
     return ok({
       channelId: input.channelId,
-      readStateVersion: readStateUpdatedAt,
+      readStateVersion: iso(updateResult.rows[0]?.last_viewed_at) ?? readStateUpdatedAt,
       targetMessageId: rootMessage.id,
       teamId,
       userId: actor.id,
@@ -654,17 +671,22 @@ export async function setChatChannelUnreadState(
     `,
     [teamId, input.channelId, latestRootMessage.created_at],
   );
-  await client.query(
+  const updateResult = await client.query<{ last_viewed_at: Date | string | null }>(
     `
       UPDATE chat_channel_members
-      SET last_read_at = $3, last_read_message_id = $4, manually_unread = true, last_viewed_at = $5
+      SET
+        last_read_at = $3,
+        last_read_message_id = $4,
+        manually_unread = true,
+        last_viewed_at = ${monotonicMemberViewedAtSql("$5")}
       WHERE channel_id = $1 AND user_id = $2
+      RETURNING last_viewed_at
     `,
     [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
   );
   return ok({
     channelId: input.channelId,
-    readStateVersion: readStateUpdatedAt,
+    readStateVersion: iso(updateResult.rows[0]?.last_viewed_at) ?? readStateUpdatedAt,
     targetMessageId: latestRootMessage.id,
     teamId,
     userId: actor.id,
