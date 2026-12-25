@@ -117,14 +117,26 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const isOpenRoot = item.rootMessage.id === message.id;
       const isOpenReply = message.rootMessageId === item.rootMessage.id;
       if (!isOpenRoot && !isOpenReply) return item;
-      const rootMessage = isOpenRoot
-        ? mergeConfirmedChatMessage(item.rootMessage, message, options.mutationFields, options.actorUserId)
+      const rootMessageBase = isOpenRoot
+        ? mergeConfirmedChatMessage(
+            item.rootMessage,
+            message,
+            options.mutationFields,
+            options.actorUserId,
+            options.reactionEmojiName,
+          )
         : item.rootMessage;
       let replies = item.replies;
       if (isOpenReply) {
         const existingReply = item.replies.find((reply) => reply.id === message.id);
         if (existingReply) {
-          const mergedReply = mergeConfirmedChatMessage(existingReply, message, options.mutationFields, options.actorUserId);
+          const mergedReply = mergeConfirmedChatMessage(
+            existingReply,
+            message,
+            options.mutationFields,
+            options.actorUserId,
+            options.reactionEmojiName,
+          );
           if (mergedReply !== existingReply) {
             replies = item.replies
               .map((reply) => (reply.id === message.id ? mergedReply : reply))
@@ -132,6 +144,15 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
           }
         } else if (!options.updateOnly) {
           replies = upsertMessage(item.replies, message).filter((reply) => reply.rootMessageId === item.rootMessage.id);
+        }
+      }
+      let rootMessage = rootMessageBase;
+      if (isOpenReply && replies !== item.replies) {
+        const activeReplies = replies.filter((reply) => !reply.deletedAt);
+        const replyCount = activeReplies.length;
+        const lastReplyAt = activeReplies.length > 0 ? activeReplies[activeReplies.length - 1]!.createdAt : null;
+        if (rootMessage.replyCount !== replyCount || rootMessage.lastReplyAt !== lastReplyAt) {
+          rootMessage = { ...rootMessage, lastReplyAt, replyCount };
         }
       }
       if (rootMessage === item.rootMessage && replies === item.replies) return item;
@@ -181,10 +202,21 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const isOpenRoot = item.rootMessage.id === message.id || item.rootMessage.id === pendingMessageId;
       const isOpenReply = message.rootMessageId === item.rootMessage.id;
       if (!isOpenRoot && !isOpenReply) return item;
+      const replies = isOpenReply ? replacePendingMessage(item.replies, pendingMessageId, message) : item.replies;
+      let rootMessage = isOpenRoot ? mergeConfirmedChatMessage(item.rootMessage, message) : item.rootMessage;
+      if (isOpenReply) {
+        const activeReplies = replies.filter((reply) => !reply.deletedAt);
+        const replyCount = activeReplies.length;
+        const lastReplyAt = activeReplies.length > 0 ? activeReplies[activeReplies.length - 1]!.createdAt : null;
+        if (rootMessage.replyCount !== replyCount || rootMessage.lastReplyAt !== lastReplyAt) {
+          rootMessage = { ...rootMessage, lastReplyAt, replyCount };
+        }
+      }
+      if (rootMessage === item.rootMessage && replies === item.replies) return item;
       return {
         ...item,
-        rootMessage: isOpenRoot ? message : item.rootMessage,
-        replies: isOpenReply ? replacePendingMessage(item.replies, pendingMessageId, message) : item.replies,
+        rootMessage,
+        replies,
       };
     });
   }, []);

@@ -20,9 +20,12 @@ import {
   mergeConfirmedChatMessage,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
+  reconcileChatSearchResults,
   reconcileChatThread,
+  reconcileChatThreadSummaries,
   reconcileFeedLatestWindow,
   replaceFeedMessages,
+  replacePendingMessage,
   resolveUnreadJumpTarget,
   selectChatFeedPrefetchChannelIds,
   selectFresherLatestMessages,
@@ -4284,7 +4287,10 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.deepEqual(sameTailStaleGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
   const saved180Source = snapshotAfterSave.messages.find((m) => m.id === "m180")!;
   const protectedMutationGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
-    protectedFieldsByMessageId: new Map([["m180", { reaction: saved180Source, save: saved180Source }]]),
+    protectedFieldsByMessageId: new Map([["m180", [
+      { field: "reaction", source: saved180Source },
+      { field: "save", source: saved180Source },
+    ]]]),
   }).messages;
   assert.equal(protectedMutationGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.deepEqual(protectedMutationGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
@@ -4296,7 +4302,7 @@ test("single incremental message never bridges disjoint historical window or cre
       : mkMsg(101 + i)
   ));
   const saveOnlyProtected = selectFresherLatestMessages(snapshotAfterSave, concurrentPinAndReactionIncoming, {
-    protectedFieldsByMessageId: new Map([["m180", { save: saved180Source }]]),
+    protectedFieldsByMessageId: new Map([["m180", [{ field: "save", source: saved180Source }]]]),
   }).messages;
   assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.pinnedBy, "user-b");
@@ -4428,16 +4434,40 @@ test("single incremental message never bridges disjoint historical window or cre
   };
   const delayedTail102To181 = Array.from({ length: 80 }, (_, i) => mkMsg(102 + i));
   const afterOutOfWindowEdit = selectFresherLatestMessages(tail101To180, delayedTail102To181, {
-    protectedFieldsByMessageId: new Map([["m181", { save: outOfWindowEdited181 }]]),
+    protectedFieldsByMessageId: new Map([["m181", [{ field: "save", source: outOfWindowEdited181 }]]]),
   }).messages;
   assert.equal(afterOutOfWindowEdit.find((m) => m.id === "m181")?.body, "edited-181-out-of-window");
   const afterOutOfWindowDelete = selectFresherLatestMessages(tail101To180, delayedTail102To181, {
-    protectedFieldsByMessageId: new Map([["m181", { save: outOfWindowDeleted181 }]]),
+    protectedFieldsByMessageId: new Map([["m181", [{ field: "save", source: outOfWindowDeleted181 }]]]),
   }).messages;
   assert.equal(afterOutOfWindowDelete.find((m) => m.id === "m181")?.deletedAt, "2026-07-11T00:11:00.000Z");
   assert.equal(afterOutOfWindowDelete.find((m) => m.id === "m181")?.body, "");
 
-  // R24-P1-03: reconcileChatThread preserves newer deleted/edited rootMessage and replies over stale thread GET.
+  // R25-P1-01: prependOlderFeedMessages honors protectedFieldsByMessageId (out-of-window delete & save state survive delayed older GET).
+  const outOfWindowDeleted100 = {
+    ...mkMsg(100),
+    acknowledgement: null,
+    attachments: [],
+    body: "",
+    deletedAt: "2026-07-11T00:11:30.000Z",
+    deletedBy: otherUserId,
+    poll: null,
+    reactions: [],
+    savedByCurrentUser: false,
+    updatedAt: "2026-07-11T00:11:30.000Z",
+  };
+  const older21To100Stale = Array.from({ length: 80 }, (_, i) => ({ ...mkMsg(21 + i), savedByCurrentUser: true }));
+  const afterProtectedPrepend = prependOlderFeedMessages(tail101To180, older21To100Stale, 80, {
+    protectedFieldsByMessageId: new Map([["m100", [{ field: "save", source: outOfWindowDeleted100 }]]]),
+  });
+  const prepended100 = afterProtectedPrepend.messages.find((m) => m.id === "m100")!;
+  assert.equal(prepended100.deletedAt, "2026-07-11T00:11:30.000Z");
+  assert.equal(prepended100.body, "");
+  assert.equal(prepended100.savedByCurrentUser, false);
+
+  // R24-P1-03, R25-P1-02 & R25-P1-03: reconcileChatThread preserves newer deleted/edited rootMessage/replies,
+  // retains newly confirmed replies missing from stale GET and derives root replyCount/lastReplyAt;
+  // replacePendingMessage never overwrites an already-confirmed deleted reply with a late pre-delete send response.
   const reply1Deleted = {
     ...mkMsg(182),
     body: "",
@@ -4448,16 +4478,40 @@ test("single incremental message never bridges disjoint historical window or cre
     updatedAt: "2026-07-11T00:12:00.000Z",
   };
   const reply1Stale = { ...mkMsg(182), body: "old-reply", id: "r1", rootMessageId: "m179" };
+  const reply2Confirmed = { ...mkMsg(183), body: "new-reply-2", id: "r2", rootMessageId: "m179" };
   const reconciledThread = reconcileChatThread(
-    { following: true, replies: [reply1Deleted], rootMessage: deletedFromSavePatch },
-    { following: true, replies: [reply1Stale], rootMessage: mkMsg(179) },
+    { following: true, replies: [reply1Deleted, reply2Confirmed], rootMessage: deletedFromSavePatch },
+    { following: true, replies: [reply1Stale], rootMessage: { ...mkMsg(179), lastReplyAt: null, replyCount: 0 } },
   );
   assert.equal(reconciledThread.rootMessage.deletedAt, "2026-07-11T00:10:00.000Z");
   assert.equal(reconciledThread.rootMessage.body, "");
+  assert.equal(reconciledThread.replies.length, 2);
   assert.equal(reconciledThread.replies[0]?.deletedAt, "2026-07-11T00:12:00.000Z");
   assert.equal(reconciledThread.replies[0]?.body, "");
+  assert.equal(reconciledThread.replies[1]?.id, "r2");
+  assert.equal(reconciledThread.rootMessage.replyCount, 1);
+  assert.equal(reconciledThread.rootMessage.lastReplyAt, reply2Confirmed.createdAt);
 
-  // R24-P2-02: selfAcknowledgement ignores non-recipient author reactions and updates only currentUserId for multi-recipient ack.
+  const afterLatePreDeleteSend = replacePendingMessage([reply1Deleted], "r1", reply1Stale);
+  assert.equal(afterLatePreDeleteSend[0]?.deletedAt, "2026-07-11T00:12:00.000Z");
+  assert.equal(afterLatePreDeleteSend[0]?.body, "");
+
+  // R25-P1-04: reconcileChatSearchResults excludes confirmed deletions (both from current list and in-flight knownVersions)
+  // and reconcileChatThreadSummaries preserves confirmed deletions on stale panel refresh.
+  const staleSearchResult = [{ channelId: "channel-1", channelName: "general", message: mkMsg(179) }];
+  const reconciledSaved = reconcileChatSearchResults([], staleSearchResult, {
+    excludeDeleted: true,
+    knownVersions: new Map([["m179", deletedFromSavePatch]]),
+  });
+  assert.equal(reconciledSaved.length, 0);
+  const reconciledSummaries = reconcileChatThreadSummaries(
+    [{ channelId: "channel-1", channelName: "general", following: true, lastViewedAt: null, rootMessage: deletedFromSavePatch, unreadCount: 0 }],
+    [{ channelId: "channel-1", channelName: "general", following: true, lastViewedAt: null, rootMessage: mkMsg(179), unreadCount: 0 }],
+  );
+  assert.equal(reconciledSummaries[0]?.rootMessage.deletedAt, "2026-07-11T00:10:00.000Z");
+  assert.equal(reconciledSummaries[0]?.rootMessage.body, "");
+
+  // R24-P2-02 & R25-P2-01: selfAcknowledgement + selfReaction update only actorUserId without wiping other members' ack or reactions.
   const ackWithMemberBDone = {
     ...mkMsg(180),
     acknowledgement: {
@@ -4469,6 +4523,10 @@ test("single incremental message never bridges disjoint historical window or cre
       requestedAt: "2026-07-11T00:05:00.000Z",
       requestedByUserId: "author-1",
     },
+    reactions: [
+      { count: 2, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId, otherUserId] },
+      { count: 1, emojiName: "🎉", reactedByCurrentUser: false, userIds: [otherUserId] },
+    ],
   };
   const delayedSelfReactionAck = {
     ...mkMsg(180),
@@ -4481,16 +4539,32 @@ test("single incremental message never bridges disjoint historical window or cre
       requestedAt: "2026-07-11T00:05:00.000Z",
       requestedByUserId: "author-1",
     },
+    reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId] }],
   };
   const mergedMultiRecipientAck = mergeConfirmedChatMessage(
     ackWithMemberBDone,
     delayedSelfReactionAck,
-    ["reaction", "selfAcknowledgement"],
+    ["selfReaction", "selfAcknowledgement"],
     currentUserId,
+    "👍",
   );
   assert.deepEqual(mergedMultiRecipientAck.acknowledgement?.acknowledgedUserIds, [otherUserId, currentUserId]);
   assert.deepEqual(mergedMultiRecipientAck.acknowledgement?.pendingUserIds, []);
   assert.equal(mergedMultiRecipientAck.acknowledgement?.currentUserAcknowledged, true);
+  assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "👍")?.userIds, [currentUserId, otherUserId]);
+  assert.equal(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "👍")?.count, 2);
+  assert.deepEqual(mergedMultiRecipientAck.reactions.find((r) => r.emojiName === "🎉")?.userIds, [otherUserId]);
+  // Self un-react removes only currentUserId and keeps otherUserId intact.
+  const afterSelfUnreact = mergeConfirmedChatMessage(
+    mergedMultiRecipientAck,
+    { ...mkMsg(180), reactions: [] },
+    ["selfReaction"],
+    currentUserId,
+    "👍",
+  );
+  assert.deepEqual(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.userIds, [otherUserId]);
+  assert.equal(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.count, 1);
+  assert.equal(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.reactedByCurrentUser, false);
   // Non-recipient author reaction cannot modify recipient ack list.
   const authorIgnoredAck = mergeConfirmedChatMessage(
     ackWithMemberBDone,
@@ -4506,8 +4580,9 @@ test("single incremental message never bridges disjoint historical window or cre
         requestedByUserId: "author-1",
       },
     },
-    ["reaction", "selfAcknowledgement"],
+    ["selfReaction", "selfAcknowledgement"],
     "author-1",
+    "👍",
   );
   assert.deepEqual(authorIgnoredAck.acknowledgement?.acknowledgedUserIds, [otherUserId]);
 
@@ -4634,7 +4709,11 @@ test("single incremental message never bridges disjoint historical window or cre
   const ackSource180 = ackSnapshot.messages.find((m) => m.id === "m180")!;
   const protectedContext = replaceFeedMessages(ackSnapshot, staleContextWithPendingAck, 80, {
     hasNewerMessages: false,
-    protectedFieldsByMessageId: new Map([["m180", { acknowledgement: ackSource180, reaction: ackSource180, save: ackSource180 }]]),
+    protectedFieldsByMessageId: new Map([["m180", [
+      { field: "acknowledgement", source: ackSource180 },
+      { field: "reaction", source: ackSource180 },
+      { field: "save", source: ackSource180 },
+    ]]]),
     windowKind: "context",
   });
   const ctx180 = protectedContext.messages.find((m) => m.id === "m180")!;
@@ -4655,7 +4734,11 @@ test("single incremental message never bridges disjoint historical window or cre
     80,
     {
       hasNewerMessages: false,
-      protectedFieldsByMessageId: new Map([["m180", { pin: fresherBg180, reaction: fresherBg180, save: fresherBg180 }]]),
+      protectedFieldsByMessageId: new Map([["m180", [
+        { field: "pin", source: fresherBg180 },
+        { field: "reaction", source: fresherBg180 },
+        { field: "save", source: fresherBg180 },
+      ]]]),
       windowKind: "context",
     },
   );

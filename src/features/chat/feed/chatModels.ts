@@ -1,4 +1,12 @@
-import type { ChatAttachment, ChatChannel, ChatMessage, ChatThread, ChatThreadSummary, ChatUser } from "../../../types/orf";
+import type {
+  ChatAttachment,
+  ChatChannel,
+  ChatMessage,
+  ChatSearchResult,
+  ChatThread,
+  ChatThreadSummary,
+  ChatUser,
+} from "../../../types/orf";
 import { isChatConversation } from "../../../domain/chatConversation";
 import { createClientChatMessageId, type ChatMessageSendRequest } from "../../../domain/chatMessageSend";
 import {
@@ -86,20 +94,27 @@ export type ChatMessageMutationField =
   | "poll"
   | "reaction"
   | "save"
-  | "selfAcknowledgement";
+  | "selfAcknowledgement"
+  | "selfReaction";
 
 export type ChatFeedMessageApplyOptions = {
   actorUserId?: string;
   mutationFields?: readonly ChatMessageMutationField[];
+  reactionEmojiName?: string;
   updateOnly?: boolean;
 };
 
-export type ChatMessageProtectedFieldSources = Partial<Record<ChatMessageMutationField, ChatMessage>>;
+export type ChatMessageProtectedFieldEntry = {
+  emojiName?: string;
+  field: ChatMessageMutationField;
+  source: ChatMessage;
+};
+
+export type ChatMessageProtectedFieldSources = readonly ChatMessageProtectedFieldEntry[];
 
 export const allChatMessageMutationFields: readonly ChatMessageMutationField[] = [
   "content",
   "acknowledgement",
-  "selfAcknowledgement",
   "pin",
   "poll",
   "reaction",
@@ -403,22 +418,45 @@ export function markPendingChatMessageSendError(message: ChatMessage, error: Cha
   };
 }
 
+function deriveThreadRootReplySummary(rootMessage: ChatMessage, replies: ChatMessage[]): ChatMessage {
+  const activeReplies = replies.filter((reply) => !reply.deletedAt);
+  const replyCount = activeReplies.length;
+  const lastReplyAt = activeReplies.length > 0 ? activeReplies[activeReplies.length - 1]!.createdAt : null;
+  if (rootMessage.replyCount === replyCount && rootMessage.lastReplyAt === lastReplyAt) {
+    return rootMessage;
+  }
+  return {
+    ...rootMessage,
+    lastReplyAt,
+    replyCount,
+  };
+}
+
 export function reconcileChatThread(current: ChatThread | null, confirmed: ChatThread): ChatThread {
   if (current?.rootMessage.id !== confirmed.rootMessage.id) return confirmed;
-  const currentConfirmedRepliesById = new Map<string, ChatMessage>();
+  const rootId = confirmed.rootMessage.id;
+  const confirmedById = new Map<string, ChatMessage>();
   for (const reply of current.replies) {
-    if (!chatMessagePendingSend(reply)) currentConfirmedRepliesById.set(reply.id, reply);
+    if (!chatMessagePendingSend(reply) && reply.rootMessageId === rootId) {
+      confirmedById.set(reply.id, reply);
+    }
   }
-  const mergedReplies = confirmed.replies.map((reply) => {
-    const existing = currentConfirmedRepliesById.get(reply.id);
-    return existing ? mergeConfirmedChatMessage(existing, reply) : reply;
-  });
-  const confirmedIds = new Set(mergedReplies.map((message) => message.id));
-  const pendingReplies = current.replies.filter((message) => chatMessagePendingSend(message) && !confirmedIds.has(message.id));
+  for (const reply of confirmed.replies) {
+    if (reply.rootMessageId !== rootId) continue;
+    const existing = confirmedById.get(reply.id);
+    confirmedById.set(reply.id, existing ? mergeConfirmedChatMessage(existing, reply) : reply);
+  }
+  const pendingReplies = current.replies.filter(
+    (message) => chatMessagePendingSend(message) && !confirmedById.has(message.id),
+  );
+  const replies = [...confirmedById.values(), ...pendingReplies].sort((left, right) =>
+    left.createdAt.localeCompare(right.createdAt),
+  );
+  const mergedRoot = mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage);
   return {
     ...confirmed,
-    rootMessage: mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage),
-    replies: [...mergedReplies, ...pendingReplies].sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
+    rootMessage: deriveThreadRootReplySummary(mergedRoot, replies),
+    replies,
   };
 }
 
@@ -427,7 +465,19 @@ export function removeMessageById(messages: ChatMessage[], messageId: string) {
 }
 
 export function replacePendingMessage(messages: ChatMessage[], pendingMessageId: string, message: ChatMessage) {
-  return upsertMessage(removeMessageById(messages, pendingMessageId), message);
+  const withoutPending = messages.filter(
+    (item) => !(chatMessagePendingSend(item) && (item.id === pendingMessageId || item.id === message.id)),
+  );
+  const existingConfirmed = withoutPending.find((item) => item.id === message.id && !chatMessagePendingSend(item));
+  if (existingConfirmed) {
+    const merged = mergeConfirmedChatMessage(existingConfirmed, message);
+    return merged === existingConfirmed
+      ? withoutPending
+      : withoutPending
+          .map((item) => (item.id === message.id ? merged : item))
+          .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  }
+  return upsertMessage(withoutPending, message);
 }
 
 export function updatePendingMessageDelivery(
@@ -682,11 +732,73 @@ function applySelfAcknowledgement(
   };
 }
 
+function applySelfReaction(
+  target: ChatMessage,
+  source: ChatMessage,
+  actorUserId?: string,
+  emojiName?: string,
+): ChatMessage {
+  if (!emojiName) return target;
+  const sourceReaction = source.reactions.find((reaction) => reaction.emojiName === emojiName);
+  const selfReacted = Boolean(sourceReaction?.reactedByCurrentUser);
+  const targetReaction = target.reactions.find((reaction) => reaction.emojiName === emojiName);
+  if (selfReacted) {
+    if (!targetReaction) {
+      return {
+        ...target,
+        reactions: [
+          ...target.reactions,
+          {
+            count: 1,
+            emojiName,
+            reactedByCurrentUser: true,
+            userIds: actorUserId ? [actorUserId] : [],
+          },
+        ],
+      };
+    }
+    const alreadyHasUser = !actorUserId || targetReaction.userIds.includes(actorUserId);
+    if (targetReaction.reactedByCurrentUser && alreadyHasUser) return target;
+    const userIds = actorUserId
+      ? (targetReaction.userIds.includes(actorUserId) ? targetReaction.userIds : [...targetReaction.userIds, actorUserId])
+      : targetReaction.userIds;
+    const count = actorUserId
+      ? Math.max(userIds.length, targetReaction.count + (targetReaction.reactedByCurrentUser ? 0 : 1))
+      : targetReaction.count + (targetReaction.reactedByCurrentUser ? 0 : 1);
+    return {
+      ...target,
+      reactions: target.reactions.map((reaction) => (
+        reaction.emojiName === emojiName
+          ? { ...reaction, count, reactedByCurrentUser: true, userIds }
+          : reaction
+      )),
+    };
+  }
+  if (!targetReaction) return target;
+  const hasUser = Boolean(actorUserId && targetReaction.userIds.includes(actorUserId));
+  if (!targetReaction.reactedByCurrentUser && !hasUser) return target;
+  const userIds = actorUserId
+    ? targetReaction.userIds.filter((userId) => userId !== actorUserId)
+    : targetReaction.userIds;
+  const count = actorUserId
+    ? userIds.length
+    : Math.max(0, targetReaction.count - (targetReaction.reactedByCurrentUser ? 1 : 0));
+  return {
+    ...target,
+    reactions: target.reactions.flatMap((reaction) => {
+      if (reaction.emojiName !== emojiName) return [reaction];
+      if (count <= 0) return [];
+      return [{ ...reaction, count, reactedByCurrentUser: false, userIds }];
+    }),
+  };
+}
+
 export function applyMessageMutationField(
   target: ChatMessage,
   source: ChatMessage,
   field: ChatMessageMutationField,
   actorUserId?: string,
+  reactionEmojiName?: string,
 ): ChatMessage {
   if (target === source || field === "content") return target;
   if (field === "save") {
@@ -704,6 +816,9 @@ export function applyMessageMutationField(
     return target.reactions === source.reactions
       ? target
       : { ...target, reactions: source.reactions };
+  }
+  if (field === "selfReaction") {
+    return applySelfReaction(target, source, actorUserId, reactionEmojiName);
   }
   if (field === "acknowledgement") {
     return target.acknowledgement === source.acknowledgement
@@ -724,6 +839,7 @@ export function mergeConfirmedChatMessage(
   incoming: ChatMessage,
   mutationFields?: readonly ChatMessageMutationField[],
   actorUserId?: string,
+  reactionEmojiName?: string,
 ): ChatMessage {
   if (existing === incoming) return existing;
   if (chatMessagePendingSend(existing) || chatMessagePendingSend(incoming)) {
@@ -754,7 +870,7 @@ export function mergeConfirmedChatMessage(
 
   let merged = base;
   for (const field of mutationFields) {
-    merged = applyMessageMutationField(merged, incoming, field, actorUserId);
+    merged = applyMessageMutationField(merged, incoming, field, actorUserId, reactionEmojiName);
   }
   return merged;
 }
@@ -770,11 +886,10 @@ function preserveProtectedMessageAuxiliaryState(
   const next = messages.map((message) => {
     if (chatMessagePendingSend(message)) return message;
     const fieldSources = protectedFieldsByMessageId.get(message.id);
-    if (!fieldSources) return message;
+    if (!fieldSources?.length) return message;
     let merged = message;
-    for (const field of allChatMessageMutationFields) {
-      const source = fieldSources[field];
-      if (source) merged = mergeConfirmedChatMessage(merged, source, [field], actorUserId);
+    for (const entry of fieldSources) {
+      merged = mergeConfirmedChatMessage(merged, entry.source, [entry.field], actorUserId, entry.emojiName);
     }
     if (merged === message) return message;
     versionIndex.set(merged.id, merged);
@@ -876,13 +991,14 @@ export function selectFresherLatestMessages(
   if (options.isStaleRequest && !existingPageIsNewer && existingSyncedPage.length > 0) {
     const mergedFields = new Map<string, ChatMessageProtectedFieldSources>();
     for (const message of existingSyncedPage) {
-      const sources: ChatMessageProtectedFieldSources = {};
-      for (const field of allChatMessageMutationFields) sources[field] = message;
-      mergedFields.set(message.id, sources);
+      mergedFields.set(
+        message.id,
+        allChatMessageMutationFields.map((field) => ({ field, source: message })),
+      );
     }
     if (protectedFields) {
       for (const [messageId, fieldSources] of protectedFields) {
-        mergedFields.set(messageId, { ...(mergedFields.get(messageId) ?? {}), ...fieldSources });
+        mergedFields.set(messageId, [...(mergedFields.get(messageId) ?? []), ...fieldSources]);
       }
     }
     protectedFields = mergedFields;
@@ -1017,12 +1133,13 @@ function updateConfirmedMessageInList(
   message: ChatMessage,
   mutationFields?: readonly ChatMessageMutationField[],
   actorUserId?: string,
+  reactionEmojiName?: string,
 ) {
   if (!mutationFields?.length) return upsertVersionedChannelMessage(messages, message);
   let changed = false;
   const next = messages.map((item) => {
     if (item.id !== message.id || chatMessagePendingSend(item)) return item;
-    const updated = mergeConfirmedChatMessage(item, message, mutationFields, actorUserId);
+    const updated = mergeConfirmedChatMessage(item, message, mutationFields, actorUserId, reactionEmojiName);
     if (updated !== item) changed = true;
     return updated;
   });
@@ -1048,11 +1165,23 @@ export function applyFeedMessage(
   );
   if (options.updateOnly) {
     const messages = confirmedMessageExists
-      ? updateConfirmedMessageInList(current.messages, message, options.mutationFields, options.actorUserId)
+      ? updateConfirmedMessageInList(
+          current.messages,
+          message,
+          options.mutationFields,
+          options.actorUserId,
+          options.reactionEmojiName,
+        )
       : current.messages;
     const latestWindowMessages =
       !chatMessagePendingSend(message) && current.latestWindowMessages.some((item) => item.id === message.id)
-        ? updateConfirmedMessageInList(current.latestWindowMessages, message, options.mutationFields, options.actorUserId)
+        ? updateConfirmedMessageInList(
+            current.latestWindowMessages,
+            message,
+            options.mutationFields,
+            options.actorUserId,
+            options.reactionEmojiName,
+          )
         : current.latestWindowMessages;
     return messages === current.messages &&
       latestWindowMessages === current.latestWindowMessages &&
@@ -1073,6 +1202,7 @@ export function applyFeedMessage(
         message,
         options.mutationFields,
         options.actorUserId,
+        options.reactionEmojiName,
       );
       return latestWindowMessages === current.latestWindowMessages && current === rawCurrent
         ? rawCurrent
@@ -1100,11 +1230,23 @@ export function applyFeedMessage(
     };
   }
   const messages = confirmedMessageExists && options.mutationFields?.length
-    ? updateConfirmedMessageInList(current.messages, message, options.mutationFields, options.actorUserId)
+    ? updateConfirmedMessageInList(
+        current.messages,
+        message,
+        options.mutationFields,
+        options.actorUserId,
+        options.reactionEmojiName,
+      )
     : upsertVersionedChannelMessage(current.messages, message);
   const latestWindowMessages =
     !chatMessagePendingSend(message) && current.latestWindowMessages.some((item) => item.id === message.id)
-      ? updateConfirmedMessageInList(current.latestWindowMessages, message, options.mutationFields, options.actorUserId)
+      ? updateConfirmedMessageInList(
+          current.latestWindowMessages,
+          message,
+          options.mutationFields,
+          options.actorUserId,
+          options.reactionEmojiName,
+        )
       : current.latestWindowMessages;
   if (
     messages === current.messages &&
@@ -1297,19 +1439,36 @@ export function optimisticSetChatMessageSaved(message: ChatMessage, saved: boole
   };
 }
 
-export function prependOlderFeedMessages(snapshot: ChatFeedSnapshot | undefined, olderMessages: ChatMessage[], pageSize = chatMessagePageSize) {
+export function prependOlderFeedMessages(
+  snapshot: ChatFeedSnapshot | undefined,
+  olderMessages: ChatMessage[],
+  pageSize = chatMessagePageSize,
+  options: {
+    actorUserId?: string;
+    protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+  } = {},
+) {
   const current = snapshot ?? createFeedSnapshot();
   const versionIndex = buildConfirmedVersionIndex(current, olderMessages);
   const versionedOlder = applyNewerConfirmedVersions(olderMessages, versionIndex);
+  const protectedOlder = options.protectedFieldsByMessageId?.size
+    ? preserveProtectedMessageAuxiliaryState(
+        versionedOlder,
+        options.protectedFieldsByMessageId,
+        versionIndex,
+        options.actorUserId,
+      )
+    : versionedOlder;
+  const currentVersioned = applyNewerConfirmedVersions(current.messages, versionIndex);
   const byId = new Map<string, ChatMessage>();
-  for (const message of [...versionedOlder, ...current.messages]) byId.set(message.id, message);
+  for (const message of [...protectedOlder, ...currentVersioned]) byId.set(message.id, message);
   const trimmed = trimFeedWindow(
     Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
     "older",
   );
   return {
     ...current,
-    hasOlderMessages: versionedOlder.length >= pageSize,
+    hasOlderMessages: protectedOlder.length >= pageSize,
     hasNewerMessages: current.hasNewerMessages || trimmed.droppedNewer,
     latestPageSyncedMessageAt: trimmed.droppedNewer ? null : current.latestPageSyncedMessageAt,
     messages: trimmed.messages,
@@ -1408,16 +1567,72 @@ export function resolveUnreadJumpTarget(input: {
   };
 }
 
+export function reconcileChatSearchResults(
+  current: ChatSearchResult[],
+  incoming: ChatSearchResult[],
+  options: { excludeDeleted?: boolean; knownVersions?: ReadonlyMap<string, ChatMessage> } = {},
+): ChatSearchResult[] {
+  const versionById = new Map<string, ChatMessage>();
+  for (const result of current) {
+    if (!chatMessagePendingSend(result.message)) versionById.set(result.message.id, result.message);
+  }
+  if (options.knownVersions) {
+    for (const [id, message] of options.knownVersions) {
+      const existing = versionById.get(id);
+      if (!existing || isConfirmedMessageNewerThan(message, existing)) {
+        versionById.set(id, message);
+      }
+    }
+  }
+  return incoming.flatMap((result) => {
+    const existing = versionById.get(result.message.id);
+    const merged = existing ? mergeConfirmedChatMessage(existing, result.message) : result.message;
+    if (options.excludeDeleted && merged.deletedAt) return [];
+    return [merged === result.message ? result : { ...result, message: merged }];
+  });
+}
+
+export function reconcileChatThreadSummaries(
+  current: ChatThreadSummary[],
+  incoming: ChatThreadSummary[],
+  knownVersions?: ReadonlyMap<string, ChatMessage>,
+): ChatThreadSummary[] {
+  const versionById = new Map<string, ChatMessage>();
+  for (const summary of current) {
+    if (!chatMessagePendingSend(summary.rootMessage)) versionById.set(summary.rootMessage.id, summary.rootMessage);
+  }
+  if (knownVersions) {
+    for (const [id, message] of knownVersions) {
+      const existing = versionById.get(id);
+      if (!existing || isConfirmedMessageNewerThan(message, existing)) {
+        versionById.set(id, message);
+      }
+    }
+  }
+  return incoming.map((summary) => {
+    const existing = versionById.get(summary.rootMessage.id);
+    const rootMessage = existing ? mergeConfirmedChatMessage(existing, summary.rootMessage) : summary.rootMessage;
+    return rootMessage === summary.rootMessage ? summary : { ...summary, rootMessage };
+  });
+}
+
 export function applyThreadSummaryMessage(
   summaries: ChatThreadSummary[],
   message: ChatMessage,
   currentUserId: string | undefined,
   activeRootMessageId?: string | null,
   mutationFields?: readonly ChatMessageMutationField[],
+  reactionEmojiName?: string,
 ) {
   return summaries.map((summary) => {
     if (summary.rootMessage.id === message.id) {
-      const rootMessage = mergeConfirmedChatMessage(summary.rootMessage, message, mutationFields, currentUserId);
+      const rootMessage = mergeConfirmedChatMessage(
+        summary.rootMessage,
+        message,
+        mutationFields,
+        currentUserId,
+        reactionEmojiName,
+      );
       return rootMessage === summary.rootMessage ? summary : { ...summary, rootMessage };
     }
     if (summary.rootMessage.id !== message.rootMessageId) return summary;

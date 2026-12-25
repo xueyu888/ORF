@@ -8,7 +8,10 @@ import {
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
 import {
   applyThreadSummaryMessage,
+  chatMessagePendingSend,
   mergeConfirmedChatMessage,
+  reconcileChatSearchResults,
+  reconcileChatThreadSummaries,
   type ChatFeedMessageApplyOptions,
 } from "../feed/chatModels";
 import type { ActivePanel, ChatSearchScope, ChatSearchTypeFilter } from "./chatPanelTypes";
@@ -45,8 +48,29 @@ export function useChatPanelState({
   const collectionRequestIdRef = useRef(0);
   const searchRequestIdRef = useRef(0);
   const threadSummariesRequestIdRef = useRef(0);
+  const inFlightPanelQueryCountRef = useRef(0);
+  const inFlightPanelContentRef = useRef(new Map<string, ChatMessage>());
   const pinnedCollectionChannelIdRef = useRef<string | null>(null);
   const currentSearchChannelIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    collectionRequestIdRef.current += 1;
+    searchRequestIdRef.current += 1;
+    threadSummariesRequestIdRef.current += 1;
+    inFlightPanelQueryCountRef.current = 0;
+    inFlightPanelContentRef.current.clear();
+  }, [currentUserId]);
+
+  const beginPanelQuery = useCallback(() => {
+    inFlightPanelQueryCountRef.current += 1;
+  }, []);
+
+  const finishPanelQuery = useCallback(() => {
+    inFlightPanelQueryCountRef.current = Math.max(0, inFlightPanelQueryCountRef.current - 1);
+    if (inFlightPanelQueryCountRef.current === 0) {
+      inFlightPanelContentRef.current.clear();
+    }
+  }, []);
 
   const closePanel = useCallback(() => setActivePanel(null), []);
 
@@ -87,18 +111,24 @@ export function useChatPanelState({
     setActivePanel("pins");
     setCollectionResults([]);
     setCollectionLoading(true);
+    beginPanelQuery();
     try {
       const response = await getPinnedChatMessages(activeChannelId);
       if (collectionRequestIdRef.current !== requestId) return;
-      setCollectionResults(response.results);
+      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+      setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+        excludeDeleted: true,
+        knownVersions,
+      }));
     } catch (error) {
       if (collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载固定消息失败");
       }
     } finally {
+      finishPanelQuery();
       if (collectionRequestIdRef.current === requestId) setCollectionLoading(false);
     }
-  }, [activeChannelId, notify]);
+  }, [activeChannelId, beginPanelQuery, finishPanelQuery, notify]);
 
   const loadSavedMessages = useCallback(async () => {
     pinnedCollectionChannelIdRef.current = null;
@@ -106,36 +136,45 @@ export function useChatPanelState({
     collectionRequestIdRef.current = requestId;
     setActivePanel("saved");
     setCollectionLoading(true);
+    beginPanelQuery();
     try {
       const response = await getSavedChatMessages();
       if (collectionRequestIdRef.current !== requestId) return;
-      setCollectionResults(response.results);
+      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+      setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+        excludeDeleted: true,
+        knownVersions,
+      }));
     } catch (error) {
       if (collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载已保存消息失败");
       }
     } finally {
+      finishPanelQuery();
       if (collectionRequestIdRef.current === requestId) setCollectionLoading(false);
     }
-  }, [notify]);
+  }, [beginPanelQuery, finishPanelQuery, notify]);
 
   const loadThreadSummaries = useCallback(async () => {
     const requestId = threadSummariesRequestIdRef.current + 1;
     threadSummariesRequestIdRef.current = requestId;
     setActivePanel("threads");
     setThreadSummariesLoading(true);
+    beginPanelQuery();
     try {
       const response = await getChatThreads();
       if (threadSummariesRequestIdRef.current !== requestId) return;
-      setThreadSummaries(response.threads);
+      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+      setThreadSummaries((current) => reconcileChatThreadSummaries(current, response.threads, knownVersions));
     } catch (error) {
       if (threadSummariesRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载话题收件箱失败");
       }
     } finally {
+      finishPanelQuery();
       if (threadSummariesRequestIdRef.current === requestId) setThreadSummariesLoading(false);
     }
-  }, [notify]);
+  }, [beginPanelQuery, finishPanelQuery, notify]);
 
   const searchMessages = useCallback(
     async (input?: ChatSearchInput) => {
@@ -165,6 +204,7 @@ export function useChatPanelState({
       }
       currentSearchChannelIdRef.current = scope === "current" ? activeChannelId ?? null : null;
       setSearchLoading(true);
+      beginPanelQuery();
       try {
         const response = await searchChat({
           q: value,
@@ -172,17 +212,22 @@ export function useChatPanelState({
           type: type === "all" ? undefined : type,
         });
         if (searchRequestIdRef.current !== requestId) return;
-        setSearchResults(response.results);
+        const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+        setSearchResults((current) => reconcileChatSearchResults(current, response.results, {
+          excludeDeleted: true,
+          knownVersions,
+        }));
         setSearchPerformed(true);
       } catch (error) {
         if (searchRequestIdRef.current === requestId) {
           notify(error instanceof Error ? error.message : "搜索聊天失败");
         }
       } finally {
+        finishPanelQuery();
         if (searchRequestIdRef.current === requestId) setSearchLoading(false);
       }
     },
-    [activeChannelId, notify, searchQuery, searchScope, searchType],
+    [activeChannelId, beginPanelQuery, finishPanelQuery, notify, searchQuery, searchScope, searchType],
   );
 
   const applyPanelMessage = useCallback((
@@ -191,21 +236,47 @@ export function useChatPanelState({
     options: ChatFeedMessageApplyOptions = {},
   ) => {
     const actorUserId = options.actorUserId ?? currentUserId;
+    if (
+      inFlightPanelQueryCountRef.current > 0 &&
+      !chatMessagePendingSend(message) &&
+      (message.deletedAt || message.editedAt)
+    ) {
+      const existing = inFlightPanelContentRef.current.get(message.id);
+      inFlightPanelContentRef.current.set(
+        message.id,
+        existing
+          ? mergeConfirmedChatMessage(existing, message, ["content"], actorUserId)
+          : message,
+      );
+    }
     setThreadSummaries((items) => applyThreadSummaryMessage(
       items,
       message,
       actorUserId,
       activePanel === "thread" ? threadRootMessageId ?? null : null,
       options.mutationFields,
+      options.reactionEmojiName,
     ));
     setSearchResults((items) => items.map((result) => {
       if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields, actorUserId);
+      const merged = mergeConfirmedChatMessage(
+        result.message,
+        message,
+        options.mutationFields,
+        actorUserId,
+        options.reactionEmojiName,
+      );
       return merged === result.message ? result : { ...result, message: merged };
     }));
     setCollectionResults((items) => items.map((result) => {
       if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields, actorUserId);
+      const merged = mergeConfirmedChatMessage(
+        result.message,
+        message,
+        options.mutationFields,
+        actorUserId,
+        options.reactionEmojiName,
+      );
       return merged === result.message ? result : { ...result, message: merged };
     }));
   }, [activePanel, currentUserId]);

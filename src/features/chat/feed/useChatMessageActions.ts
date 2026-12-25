@@ -449,7 +449,8 @@ export function useChatMessageActions({
       if (optimisticMessage !== message) {
         applyMessage(optimisticMessage, {
           actorUserId,
-          mutationFields: optimisticChangedSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
+          mutationFields: optimisticChangedSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+          reactionEmojiName: emojiName,
           updateOnly: true,
         });
       }
@@ -469,14 +470,16 @@ export function useChatMessageActions({
         );
         applyMessage(response.message, {
           actorUserId,
-          mutationFields: responseAffectsSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
+          mutationFields: responseAffectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+          reactionEmojiName: emojiName,
           updateOnly: true,
         });
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         applyMessage(message, {
           actorUserId,
-          mutationFields: optimisticChangedSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
+          mutationFields: optimisticChangedSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+          reactionEmojiName: emojiName,
           updateOnly: true,
         });
         notify(error instanceof Error ? error.message : "更新表情失败");

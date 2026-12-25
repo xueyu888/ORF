@@ -50,6 +50,7 @@ type UseChatFeedMessageMutationsInput = {
     channelId: string,
     message: ChatMessage,
     fields: readonly ChatMessageMutationField[],
+    reactionEmojiName?: string,
   ) => void;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
@@ -143,7 +144,7 @@ export function useChatFeedMessageMutations({
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
     if (!message.rootMessageId && !chatMessagePendingSend(message) && options.mutationFields?.length) {
-      onMessageMutated?.(message.channelId, message, options.mutationFields);
+      onMessageMutated?.(message.channelId, message, options.mutationFields, options.reactionEmojiName);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,

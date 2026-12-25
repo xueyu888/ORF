@@ -49,6 +49,7 @@ import {
   syncedLatestPageFromSnapshot,
   type ChatFeedSnapshot,
   type ChatMessageMutationField,
+  type ChatMessageProtectedFieldEntry,
   type ChatMessageProtectedFieldSources,
   type ChatUnreadJumpTarget,
 } from "./chatModels";
@@ -128,7 +129,10 @@ export function useChatFeedState({
   const latestPageCommittedSeqRef = useRef(new Map<string, number>());
   const loadedChannelWindowIdRef = useRef<string | null>(null);
   const messageMutationSeqRef = useRef(
-    new Map<string, Map<string, Map<ChatMessageMutationField, { message: ChatMessage; seq: number }>>>(),
+    new Map<
+      string,
+      Map<string, Map<string, { emojiName?: string; field: ChatMessageMutationField; message: ChatMessage; seq: number }>>
+    >(),
   );
   const standardWindowLoadRef = useRef<{ channelId: string; intent: "latest" | "restore" | "unread" } | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
@@ -225,6 +229,7 @@ export function useChatFeedState({
     channelId: string,
     message: ChatMessage,
     fields: readonly ChatMessageMutationField[],
+    reactionEmojiName?: string,
   ) => {
     const nextSeq = ++feedSyncSeqRef.current;
     const inFlight = inFlightSyncRequestsRef.current.get(channelId);
@@ -240,7 +245,9 @@ export function useChatFeedState({
       perChannel.set(message.id, fieldMap);
     }
     for (const field of fields) {
-      fieldMap.set(field, { message, seq: nextSeq });
+      const emojiName = field === "selfReaction" ? reactionEmojiName : undefined;
+      const key = emojiName ? `${field}:${emojiName}` : field;
+      fieldMap.set(key, { emojiName, field, message, seq: nextSeq });
     }
   }, []);
 
@@ -255,31 +262,35 @@ export function useChatFeedState({
     const isStaleRequest = requestSeq < committedSeq;
     const mutationMap = messageMutationSeqRef.current.get(channelId);
     let protectedFieldsByMessageId: Map<string, ChatMessageProtectedFieldSources> | undefined;
-    const setFieldSource = (messageId: string, field: ChatMessageMutationField, source: ChatMessage) => {
-      if (!protectedFieldsByMessageId) protectedFieldsByMessageId = new Map();
-      let sources = protectedFieldsByMessageId.get(messageId);
-      if (!sources) {
-        sources = {};
-        protectedFieldsByMessageId.set(messageId, sources);
-      }
-      sources[field] = source;
-    };
     const syncedLatestById = isStaleRequest && currentSnapshot
       ? new Map(syncedLatestPageFromSnapshot(currentSnapshot).map((message) => [message.id, message]))
       : null;
     for (const message of incomingMessages) {
       if (message.rootMessageId || chatMessagePendingSend(message)) continue;
+      let entriesByKey: Map<string, ChatMessageProtectedFieldEntry> | undefined;
+      const setFieldEntry = (key: string, entry: ChatMessageProtectedFieldEntry) => {
+        if (!entriesByKey) entriesByKey = new Map();
+        entriesByKey.set(key, entry);
+      };
       const committedLatestMessage = syncedLatestById?.get(message.id);
       if (committedLatestMessage) {
         for (const field of allChatMessageMutationFields) {
-          setFieldSource(message.id, field, committedLatestMessage);
+          setFieldEntry(field, { field, source: committedLatestMessage });
         }
       }
       const sourceSeq = committedLatestMessage ? committedSeq : requestSeq;
       const fieldSeqs = mutationMap?.get(message.id);
-      if (!fieldSeqs) continue;
-      for (const [field, entry] of fieldSeqs) {
-        if (entry.seq > sourceSeq) setFieldSource(message.id, field, entry.message);
+      if (fieldSeqs) {
+        const ordered = Array.from(fieldSeqs.entries())
+          .filter(([, entry]) => entry.seq > sourceSeq)
+          .sort(([, left], [, right]) => left.seq - right.seq);
+        for (const [key, entry] of ordered) {
+          setFieldEntry(key, { emojiName: entry.emojiName, field: entry.field, source: entry.message });
+        }
+      }
+      if (entriesByKey && entriesByKey.size > 0) {
+        if (!protectedFieldsByMessageId) protectedFieldsByMessageId = new Map();
+        protectedFieldsByMessageId.set(message.id, Array.from(entriesByKey.values()));
       }
     }
     return {
@@ -302,10 +313,16 @@ export function useChatFeedState({
       if (message.rootMessageId || chatMessagePendingSend(message)) continue;
       const fieldMap = mutationMap.get(message.id);
       if (!fieldMap) continue;
-      for (const [field, entry] of fieldMap) {
+      for (const [key, entry] of fieldMap) {
         if (entry.seq < requestSeq) {
-          const takenOver = mergeConfirmedChatMessage(entry.message, message, [field], actorUserId);
-          fieldMap.set(field, { message: takenOver, seq: requestSeq });
+          const takenOver = mergeConfirmedChatMessage(
+            entry.message,
+            message,
+            [entry.field],
+            actorUserId,
+            entry.emojiName,
+          );
+          fieldMap.set(key, { ...entry, message: takenOver, seq: requestSeq });
         }
       }
     }
@@ -1171,13 +1188,26 @@ export function useChatFeedState({
     olderLoadInFlightRef.current = true;
     setOlderMessagesLoading(true);
     const authSession = getActiveAuthSessionSnapshot();
+    const requestSeq = beginFeedSyncRequest(channelId);
     try {
       const response = await getChatMessages({ channelId, before: oldestMessage.createdAt, limit: chatMessagePageSize });
       acknowledgeChannelServerMessages(channelId, authSession, response.messages);
       if (!isAuthSessionSnapshotCurrent(authSession) || isStale() || messagesRef.current[0]?.id !== oldestMessage.id) return;
-      const snapshot = prependOlderFeedMessages(
-        feedCacheRef.current.get(channelId) ?? createFeedSnapshot({ messages: messagesRef.current, scrollTop: previousLayout.scrollTop }),
+      const currentSnapshot =
+        feedCacheRef.current.get(channelId) ??
+        createFeedSnapshot({ messages: messagesRef.current, scrollTop: previousLayout.scrollTop });
+      const { actorUserId, protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
+        channelId,
         response.messages,
+        requestSeq,
+        currentSnapshot,
+      );
+      takeoverTrackedMutations(channelId, response.messages, requestSeq);
+      const snapshot = prependOlderFeedMessages(
+        currentSnapshot,
+        response.messages,
+        chatMessagePageSize,
+        { actorUserId, protectedFieldsByMessageId },
       );
       feedCacheRef.current.set(channelId, snapshot);
       messagesRef.current = snapshot.messages;
@@ -1196,13 +1226,18 @@ export function useChatFeedState({
         notify(error instanceof Error ? error.message : "加载更早消息失败");
       }
     } finally {
+      finishFeedSyncRequest(channelId, requestSeq);
       if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
         olderLoadInFlightRef.current = false;
         setOlderMessagesLoading(false);
       }
     }
   }, [
+    acknowledgeChannelServerMessages,
     activeChannelId,
+    beginFeedSyncRequest,
+    collectProtectedFieldsForMessages,
+    finishFeedSyncRequest,
     hasOlderMessages,
     isLatestScrollPending,
     messages,
@@ -1210,6 +1245,7 @@ export function useChatFeedState({
     readViewportSnapshot,
     restoreActiveFeedAnchorUntilStable,
     setFollowingLatest,
+    takeoverTrackedMutations,
   ]);
 
   const handleMessageScroll = useCallback(() => {
@@ -1416,9 +1452,6 @@ export function useChatFeedState({
     : activeFeedIsState
       ? hasNewerMessages
       : activeFeedSnapshot?.hasNewerMessages ?? false;
-  const displayedCanLoadLatest = Boolean(
-    activeChannelId && (displayedHasNewerMessages || hasUnverifiedConfirmedTail(activeFeedSnapshot)),
-  );
   const displayedHasOlderMessages = !activeChannelId
     ? false
     : activeFeedIsState
@@ -1429,6 +1462,13 @@ export function useChatFeedState({
     : activeFeedIsState
       ? messagesLoading
       : !activeFeedSnapshot;
+  const displayedCanLoadLatest = Boolean(
+    activeChannelId && (
+      displayedHasNewerMessages ||
+      hasUnverifiedConfirmedTail(activeFeedSnapshot) ||
+      (!displayedMessagesLoading && !feedWindowReady)
+    ),
+  );
   hasNewerMessagesRef.current = displayedHasNewerMessages;
   messagesLoadingRef.current = displayedMessagesLoading;
   messagesRef.current = displayedMessages;

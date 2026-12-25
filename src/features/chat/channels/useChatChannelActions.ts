@@ -1,5 +1,6 @@
 import { useCallback, type Dispatch, type SetStateAction } from "react";
 import type { NavigateFunction } from "react-router-dom";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import {
   addChatChannelMembersRequest,
   archiveChatChannelRequest,
@@ -10,7 +11,7 @@ import {
   updateChatChannelRequest,
 } from "../../../state/apiClient";
 import type { ChatChannel, ChatThread } from "../../../types/orf";
-import { currentMembership } from "../feed/chatModels";
+import { currentMembership, reconcileChatThread } from "../feed/chatModels";
 import type { ChannelModal } from "./ChatDialogs";
 
 type CreateChatChannelInput = Parameters<Parameters<typeof ChannelModal>[0]["onCreate"]>[0];
@@ -116,9 +117,11 @@ export function useChatChannelActions({
 
   const handleToggleThreadFollow = useCallback(async (following: boolean) => {
     if (!thread) return;
+    const authSession = getActiveAuthSessionSnapshot();
     const response = await setChatThreadFollowRequest(thread.rootMessage.id, following);
+    if (!isAuthSessionSnapshotCurrent(authSession)) return;
     if (response.channel) applyChannel(response.channel);
-    setThread(response.thread);
+    setThread((current) => reconcileChatThread(current, response.thread));
     reconcileThreadFollow(thread.rootMessage.id, response.thread.following);
     await refreshChatUnreadSummary();
   }, [applyChannel, reconcileThreadFollow, refreshChatUnreadSummary, setThread, thread]);
