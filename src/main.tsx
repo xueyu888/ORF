@@ -43,11 +43,11 @@ try {
 
 function WorkbenchRuntime() {
   return (
-    <ConfirmDialogProvider>
-      <OrfProvider>
+    <OrfProvider>
+      <ConfirmDialogProvider>
         <App />
-      </OrfProvider>
-    </ConfirmDialogProvider>
+      </ConfirmDialogProvider>
+    </OrfProvider>
   );
 }
 

@@ -6,11 +6,18 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import {
+  isImeComposingEvent,
+  lockBodyScroll,
+  registerOverlayEscape,
+  trapFocusInContainer,
+} from "./primitives/overlayUtils";
 import { Button, IconButton } from "./ui";
 
 export type ConfirmDialogOptions = {
@@ -32,9 +39,16 @@ type ConfirmDialogContextValue = {
 
 const ConfirmDialogContext = createContext<ConfirmDialogContextValue | null>(null);
 
-export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
+export function ConfirmDialogProvider({
+  children,
+  resetKey,
+}: {
+  children: ReactNode;
+  resetKey?: string | number;
+}) {
   const [request, setRequest] = useState<ConfirmDialogRequest | null>(null);
   const requestRef = useRef<ConfirmDialogRequest | null>(null);
+  const previousResetKeyRef = useRef(resetKey);
 
   const close = useCallback((confirmed: boolean) => {
     const current = requestRef.current;
@@ -56,18 +70,21 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
     setRequest(nextRequest);
   }), []);
 
-  useEffect(() => () => {
-    requestRef.current?.resolve(false);
+  useLayoutEffect(() => {
+    if (previousResetKeyRef.current === resetKey) return;
+    previousResetKeyRef.current = resetKey;
+    close(false);
+  }, [close, resetKey]);
+
+  useLayoutEffect(() => () => {
+    const current = requestRef.current;
     requestRef.current = null;
+    current?.resolve(false);
   }, []);
 
   useEffect(() => {
     if (!request) return undefined;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close(false);
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    return registerOverlayEscape(() => close(false));
   }, [close, request]);
 
   const value = useMemo(() => ({ confirm }), [confirm]);
@@ -102,8 +119,7 @@ function ConfirmDialog({
   const titleId = "orf-confirm-dialog-title";
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const releaseScrollLock = lockBodyScroll();
     const focusFrame = window.requestAnimationFrame(() => {
       dialogRef.current
         ?.querySelector<HTMLElement>(".orf-confirm-dialog-confirm")
@@ -111,30 +127,16 @@ function ConfirmDialog({
     });
     return () => {
       window.cancelAnimationFrame(focusFrame);
-      document.body.style.overflow = previousOverflow;
-      request.returnFocusTo?.focus();
+      releaseScrollLock();
+      if (request.returnFocusTo?.isConnected) {
+        request.returnFocusTo.focus();
+      }
     };
   }, [request.returnFocusTo]);
 
   const keepFocusInsideDialog = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== "Tab" || !dialogRef.current) return;
-    const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    )).filter((element) => element.offsetParent !== null);
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialogRef.current.focus();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    if (isImeComposingEvent(event)) return;
+    trapFocusInContainer(event, dialogRef.current);
   };
 
   return (

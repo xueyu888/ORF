@@ -49,16 +49,25 @@ export type OrfContextValue = DomainDataContextValue &
   Pick<UiFeedbackContextValue, "modal" | "toasts" | "openModal" | "closeModal" | "notify" | "removeToast">;
 
 function OrfSessionBoundary({ children }: { children: ReactNode }) {
-  const { authUserId } = useAuthSession();
+  const { authSessionGeneration, authUserId } = useAuthSession();
   const { closeModal } = useUiFeedbackActions();
-  const [sessionState, setSessionState] = useState<{ generation: number; userId: string | null }>(() => ({
+  const [sessionState, setSessionState] = useState<{
+    authSessionGeneration: number;
+    generation: number;
+    userId: string | null;
+  }>(() => ({
+    authSessionGeneration,
     generation: 0,
     userId: authUserId,
   }));
 
+  const sessionChanged =
+    sessionState.userId !== authUserId
+    || sessionState.authSessionGeneration !== authSessionGeneration;
+
   useLayoutEffect(() => {
     clearLegacyUnscopedChatDrafts();
-    if (sessionState.userId === authUserId) return;
+    if (!sessionChanged) return;
     const previousUserId = sessionState.userId;
     clearReadModelCache();
     clearChatFeedSessionCache();
@@ -70,16 +79,17 @@ function OrfSessionBoundary({ children }: { children: ReactNode }) {
       void clearUserVisualBackgroundCache(previousUserId);
     }
     setSessionState((current) => ({
+      authSessionGeneration,
       generation: current.generation + 1,
       userId: authUserId,
     }));
-  }, [authUserId, closeModal, sessionState.userId]);
+  }, [authSessionGeneration, authUserId, closeModal, sessionChanged, sessionState.userId]);
 
-  if (sessionState.userId !== authUserId) {
+  if (sessionChanged) {
     return null;
   }
 
-  const sessionKey = `${sessionState.generation}:${sessionState.userId ?? "anonymous"}`;
+  const sessionKey = `${sessionState.generation}:${sessionState.authSessionGeneration}:${sessionState.userId ?? "anonymous"}`;
   return (
     <AttentionRealtimeProvider key={sessionKey}>
       <DomainDataProvider key={sessionKey}>
