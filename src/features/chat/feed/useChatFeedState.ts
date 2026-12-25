@@ -203,10 +203,21 @@ export function useChatFeedState({
     setMessages,
   });
 
-  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+  useEffect(() => subscribeChatAuthoritativeMessages((
+    authoritativeMessages,
+    sourceView,
+    actorUserId,
+    mutationFields,
+    reactionEmojiName,
+  ) => {
     if (sourceView === "feed" || authoritativeMessages.length === 0) return;
     if (actorUserId && currentUserIdRef.current && actorUserId !== currentUserIdRef.current) return;
-    applyAuthoritativeMessagesToFeed(authoritativeMessages, actorUserId ?? currentUserIdRef.current);
+    applyAuthoritativeMessagesToFeed(
+      authoritativeMessages,
+      actorUserId ?? currentUserIdRef.current,
+      mutationFields,
+      reactionEmojiName,
+    );
   }), [applyAuthoritativeMessagesToFeed]);
 
   const {

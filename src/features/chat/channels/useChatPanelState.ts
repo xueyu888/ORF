@@ -8,6 +8,7 @@ import {
 } from "../../../state/apiClient";
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
 import {
+  acknowledgeConfirmedThreadReplies,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
@@ -135,8 +136,10 @@ export function useChatPanelState({
     const requestSeq = collectionSyncScopeRef.current.begin();
     try {
       const response = await getPinnedChatMessages(activeChannelId);
-      if (!isAuthSessionSnapshotCurrent(authSession) || collectionRequestIdRef.current !== requestId) return;
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.results.map((result) => result.message);
+      acknowledgeConfirmedThreadReplies(incomingMessages);
+      if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
       });
@@ -175,8 +178,10 @@ export function useChatPanelState({
     const requestSeq = collectionSyncScopeRef.current.begin();
     try {
       const response = await getSavedChatMessages();
-      if (!isAuthSessionSnapshotCurrent(authSession) || collectionRequestIdRef.current !== requestId) return;
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.results.map((result) => result.message);
+      acknowledgeConfirmedThreadReplies(incomingMessages);
+      if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
       });
@@ -213,8 +218,10 @@ export function useChatPanelState({
     const requestSeq = threadSummariesSyncScopeRef.current.begin();
     try {
       const response = await getChatThreads();
-      if (!isAuthSessionSnapshotCurrent(authSession) || threadSummariesRequestIdRef.current !== requestId) return;
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.threads.map((summary) => summary.rootMessage);
+      acknowledgeConfirmedThreadReplies(incomingMessages);
+      if (threadSummariesRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
       });
@@ -287,8 +294,10 @@ export function useChatPanelState({
           channelId: scope === "current" ? activeChannelId ?? undefined : undefined,
           type: type === "all" ? undefined : type,
         });
-        if (!isAuthSessionSnapshotCurrent(authSession) || searchRequestIdRef.current !== requestId) return;
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
         const incomingMessages = response.results.map((result) => result.message);
+        acknowledgeConfirmedThreadReplies(incomingMessages);
+        if (searchRequestIdRef.current !== requestId) return;
         const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
           actorUserId: currentUserId,
         });
@@ -351,28 +360,40 @@ export function useChatPanelState({
     }));
   }, [activePanel, currentUserId]);
 
-  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+  useEffect(() => subscribeChatAuthoritativeMessages((
+    authoritativeMessages,
+    sourceView,
+    actorUserId,
+    mutationFields,
+    reactionEmojiName,
+  ) => {
     if (sourceView === "panel" || authoritativeMessages.length === 0) return;
     if (actorUserId && currentUserId && actorUserId !== currentUserId) return;
     const effectiveActorUserId = actorUserId ?? currentUserId;
+    const effectiveFields = mutationFields ?? allChatMessageMutationFields;
+    const isScopedMutation = sourceView === "mutation" && Boolean(mutationFields?.length);
     const messagesById = new Map<string, ChatMessage>();
     for (const message of authoritativeMessages) {
       messagesById.set(message.id, message);
     }
     setThreadSummaries((items) => applyThreadSummariesSyncMessages(items, messagesById, {
       actorUserId: effectiveActorUserId,
+      mutationFields: effectiveFields,
+      reactionEmojiName,
     }));
     setSearchResults((items) => applySearchResultsMessages(items, messagesById, {
       actorUserId: effectiveActorUserId,
       excludeDeleted: true,
-      mutationFields: allChatMessageMutationFields,
+      mutationFields: effectiveFields,
+      reactionEmojiName,
     }));
     setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
       actorUserId: effectiveActorUserId,
       excludeDeleted: true,
-      mutationFields: allChatMessageMutationFields,
-      requirePinned: collectionKindRef.current === "pins",
-      requireSaved: collectionKindRef.current === "saved",
+      mutationFields: effectiveFields,
+      reactionEmojiName,
+      requirePinned: collectionKindRef.current === "pins" && (!isScopedMutation || effectiveFields.includes("pin")),
+      requireSaved: collectionKindRef.current === "saved" && (!isScopedMutation || effectiveFields.includes("save")),
     }));
   }), [currentUserId]);
 

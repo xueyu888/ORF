@@ -1,12 +1,17 @@
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { getActiveAuthSessionSnapshot } from "../../../state/authSessionGuard";
 import { getChatMessages } from "../../../state/apiClient";
 import type { ChatMessage } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
-import { recordChatMessageMutation } from "./chatMessageSyncTracker";
+import {
+  broadcastChatAuthoritativeMessages,
+  recordChatMessageMutation,
+} from "./chatMessageSyncTracker";
 import {
   type ChatFeedMessageApplyOptions,
   type ChatFeedSnapshot,
   type ChatFeedWindowKind,
+  type ChatMessageMutationField,
   type ChatMessageProtectedFieldSources,
   type ChatMessageSendError,
   applyFeedMessage,
@@ -142,17 +147,27 @@ export function useChatFeedMessageMutations({
       : message.deletedAt || message.editedAt
         ? (["content"] as const)
         : undefined;
-    if (!chatMessagePendingSend(message) && trackedFields && options.source !== "sync") {
+    const isConfirmedLocalMutation = !chatMessagePendingSend(message) && Boolean(trackedFields) && options.source !== "sync";
+    if (isConfirmedLocalMutation && trackedFields) {
       recordChatMessageMutation(message, trackedFields, options.reactionEmojiName);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,
     });
+    if (isConfirmedLocalMutation && trackedFields) {
+      broadcastChatAuthoritativeMessages([message], "mutation", {
+        actorUserId: options.actorUserId ?? getActiveAuthSessionSnapshot().userId ?? undefined,
+        mutationFields: trackedFields,
+        reactionEmojiName: options.reactionEmojiName,
+      });
+    }
   }, [commitFeedSnapshotUpdate]);
 
   const applyAuthoritativeMessagesToFeed = useCallback((
     messages: readonly ChatMessage[],
     actorUserId?: string,
+    mutationFields?: readonly ChatMessageMutationField[],
+    reactionEmojiName?: string,
   ) => {
     const byChannel = new Map<string, Map<string, ChatMessage>>();
     for (const message of messages) {
@@ -167,11 +182,14 @@ export function useChatFeedMessageMutations({
     for (const [channelId, messagesById] of byChannel) {
       commitFeedSnapshotUpdate(channelId, (current) => {
         if (!current) return undefined;
-        const next = applyFeedSyncMessages(current, messagesById, actorUserId);
-        return next === current ? undefined : next;
+        const next = applyFeedSyncMessages(current, messagesById, actorUserId, mutationFields, reactionEmojiName);
+        if (next !== current) return next;
+        return activeChannelIdRef.current === channelId && messagesRef.current !== current.messages
+          ? current
+          : undefined;
       });
     }
-  }, [commitFeedSnapshotUpdate]);
+  }, [activeChannelIdRef, commitFeedSnapshotUpdate, messagesRef]);
 
   const applyPendingMessageToFeed = useCallback((message: ChatMessage) => {
     commitFeedSnapshotUpdate(

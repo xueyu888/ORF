@@ -419,6 +419,19 @@ export function markPendingChatMessageSendError(message: ChatMessage, error: Cha
   };
 }
 
+export function mergeThreadCandidateMessages(
+  threadMessages: readonly ChatMessage[],
+  protectedConfirmedReplies: readonly ChatMessage[],
+): ChatMessage[] {
+  if (protectedConfirmedReplies.length === 0) return [...threadMessages];
+  const byId = new Map<string, ChatMessage>();
+  for (const message of threadMessages) byId.set(message.id, message);
+  for (const reply of protectedConfirmedReplies) {
+    if (!byId.has(reply.id)) byId.set(reply.id, reply);
+  }
+  return Array.from(byId.values());
+}
+
 export function deriveThreadRootReplySummary(rootMessage: ChatMessage, replies: ChatMessage[]): ChatMessage {
   const activeReplies = replies.filter((reply) => !reply.deletedAt);
   const replyCount = activeReplies.length;
@@ -467,7 +480,7 @@ export function reconcileChatThread(
     for (const reply of options.protectedConfirmedReplies) {
       if (chatMessagePendingSend(reply) || reply.rootMessageId !== rootId) continue;
       const existing = confirmedById.get(reply.id);
-      const merged = existing ? mergeConfirmedChatMessage(existing, reply) : reply;
+      const merged = existing ? mergeConfirmedChatMessage(existing, reply, ["content"]) : reply;
       confirmedById.set(reply.id, applyProtected(merged));
     }
   }
@@ -1361,6 +1374,8 @@ export function applyFeedSyncMessages(
   snapshot: ChatFeedSnapshot | undefined,
   messagesById: ReadonlyMap<string, ChatMessage>,
   actorUserId?: string,
+  mutationFields: readonly ChatMessageMutationField[] = allChatMessageMutationFields,
+  reactionEmojiName?: string,
 ): ChatFeedSnapshot | undefined {
   if (!snapshot || messagesById.size === 0) return snapshot;
   const acknowledged = acknowledgeConfirmedMessagesInSnapshot(snapshot, Array.from(messagesById.values())) ?? snapshot;
@@ -1370,7 +1385,7 @@ export function applyFeedSyncMessages(
       if (chatMessagePendingSend(item)) return item;
       const incoming = messagesById.get(item.id);
       if (!incoming) return item;
-      const merged = mergeConfirmedChatMessage(item, incoming, allChatMessageMutationFields, actorUserId);
+      const merged = mergeConfirmedChatMessage(item, incoming, mutationFields, actorUserId, reactionEmojiName);
       if (merged !== item) changed = true;
       return merged;
     });
@@ -1808,9 +1823,12 @@ export function applyThreadSummariesSyncMessages(
   messagesById: ReadonlyMap<string, ChatMessage>,
   options: {
     actorUserId?: string;
+    mutationFields?: readonly ChatMessageMutationField[];
+    reactionEmojiName?: string;
   } = {},
 ): ChatThreadSummary[] {
   if (summaries.length === 0 || messagesById.size === 0) return summaries;
+  const fields = options.mutationFields ?? allChatMessageMutationFields;
   let changed = false;
   const next = summaries.map((summary) => {
     const incoming = messagesById.get(summary.rootMessage.id);
@@ -1818,8 +1836,9 @@ export function applyThreadSummariesSyncMessages(
     const rootMessage = mergeConfirmedChatMessage(
       summary.rootMessage,
       incoming,
-      allChatMessageMutationFields,
+      fields,
       options.actorUserId,
+      options.reactionEmojiName,
     );
     if (rootMessage === summary.rootMessage) return summary;
     changed = true;

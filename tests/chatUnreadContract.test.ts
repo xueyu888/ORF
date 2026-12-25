@@ -5078,17 +5078,29 @@ test("single incremental message never bridges disjoint historical window or cre
   finishChatMessageSyncRequest(coldOpenSeq);
   assert.deepEqual(collectProtectedThreadReplies("m180", coldOpenSeq), []);
 
-  // R34-P2-03 Repro B: pin/save field lease suppresses stale 403 rollback when a newer authoritative GET already updated the message.
+  // R34-P2-03 Repro B & R35-P2-03 & HISTORY-P2-01: field lease tracks object identity + confirmed baseline across rapid clicks & session resets!
   resetChatMessageSyncTracker();
-  const pinLease1 = beginChatFieldMutation("m180", "pin");
-  assert.equal(pinLease1.shouldRevert(), true);
-  const newerPinGetSeq = beginChatMessageSyncRequest();
-  observeChatAuthoritativeMessages([{ ...mkMsg(180), pinnedAt: null, pinnedBy: null }], newerPinGetSeq);
-  finishChatMessageSyncRequest(newerPinGetSeq);
-  assert.equal(pinLease1.shouldRevert(), false);
+  const pinned180 = { ...mkMsg(180), pinnedAt: "2026-07-11T00:05:00.000Z", pinnedBy: currentUserId };
+  const unpinned180 = { ...mkMsg(180), pinnedAt: null, pinnedBy: null };
+  const pinLease1 = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const pinLease2 = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  // Click 1 fails while Click 2 is still in-flight -> stays on Click 2's optimistic value; Click 2 fails -> restores original confirmed pinned180!
+  assert.equal(pinLease1.resolveRevertMessage()?.pinnedAt, pinned180.pinnedAt);
   pinLease1.release();
+  assert.equal(pinLease2.resolveRevertMessage()?.pinnedAt, pinned180.pinnedAt);
+  pinLease2.release();
+  // Session reset isolates old lease's release() from a new session's lease on the same message ID (R35-P2-03).
+  const oldSessionPinLease = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  resetChatMessageSyncTracker();
+  const newSessionPinLease = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const newerPinGetSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([unpinned180], newerPinGetSeq);
+  finishChatMessageSyncRequest(newerPinGetSeq);
+  oldSessionPinLease.release();
+  assert.equal(newSessionPinLease.resolveRevertMessage(), null);
+  newSessionPinLease.release();
 
-  // R34-P2-04: symmetric A->B arrival order (A returns [] ack=false, then B returns [heart] ack=true) detects conflict on "heart"!
+  // R34-P2-04 & R35-P2-04: symmetric A->B & parallel-TX double-delete return full conflicting emoji set for one bounded confirm!
   resetChatMessageSyncTracker();
   const symDelA = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "❤️", false, currentUserId);
   const symDelB = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "👍", false, currentUserId);
@@ -5116,7 +5128,7 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(symBDecision.kind, "applyResponse");
   if (symBDecision.kind === "applyResponse") {
     assert.equal(symBDecision.needsServerConfirm, true);
-    assert.equal(symBDecision.confirmEmojiName, "❤️");
+    assert.deepEqual(symBDecision.confirmEmojiNames?.sort(), ["❤️", "👍"]);
     assert.equal(symBDecision.displayMessage.acknowledgement?.currentUserPending, true);
   }
   symDelB.release();

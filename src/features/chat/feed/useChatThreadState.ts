@@ -3,6 +3,7 @@ import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../.
 import { ApiError, getChatThread } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
+  acknowledgeConfirmedThreadReplies,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   collectProtectedThreadReplies,
@@ -20,6 +21,7 @@ import {
   chatMessagePendingSend,
   deriveThreadRootReplySummary,
   mergeConfirmedChatMessage,
+  mergeThreadCandidateMessages,
   reconcileChatThread,
   markPendingChatMessageSendError,
   markPendingChatMessageSending,
@@ -204,9 +206,13 @@ export function useChatThreadState({
       const requestSeq = threadSyncScopeRef.current.begin();
       try {
         const response = await getChatThread(rootMessageId);
-        if (!isAuthSessionSnapshotCurrent(authSession) || threadRequestIdRef.current !== requestId) return;
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
         const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-        const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
+        acknowledgeConfirmedThreadReplies(threadMessages);
+        if (threadRequestIdRef.current !== requestId) return;
+        const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
+        const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
+        const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(candidateMessages, requestSeq, {
           actorUserId: authSession.userId ?? undefined,
         });
         const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
@@ -217,7 +223,6 @@ export function useChatThreadState({
           void onUnreadSummaryRefresh().catch(() => undefined);
         }
         const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId) ?? [];
-        const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
         const confirmedThread = resolvedFollowing === response.thread.following
           ? response.thread
           : { ...response.thread, following: resolvedFollowing };
@@ -316,16 +321,19 @@ export function useChatThreadState({
     const requestSeq = threadSyncScopeRef.current.begin();
     try {
       const response = await getChatThread(rootMessageId);
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
+      const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
+      acknowledgeConfirmedThreadReplies(threadMessages);
       if (
-        !isAuthSessionSnapshotCurrent(authSession) ||
         !isThreadPanelActiveRef.current ||
         threadRequestIdRef.current !== requestId ||
         threadRef.current?.rootMessage.id !== rootMessageId
       ) {
         return;
       }
-      const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
+      const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
+      const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(candidateMessages, requestSeq, {
         actorUserId: authSession.userId ?? undefined,
       });
       const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
@@ -333,7 +341,6 @@ export function useChatThreadState({
       observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
       if (response.channel) onChannelUpdate(response.channel);
       const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId) ?? [];
-      const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
       const confirmedThread = resolvedFollowing === response.thread.following
         ? response.thread
         : { ...response.thread, following: resolvedFollowing };
@@ -362,11 +369,18 @@ export function useChatThreadState({
     }
   }, [onChannelUpdate]);
 
-  useEffect(() => subscribeChatAuthoritativeMessages((authoritativeMessages, sourceView, actorUserId) => {
+  useEffect(() => subscribeChatAuthoritativeMessages((
+    authoritativeMessages,
+    sourceView,
+    actorUserId,
+    mutationFields,
+    reactionEmojiName,
+  ) => {
     if (sourceView === "thread" || authoritativeMessages.length === 0) return;
     const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
     if (actorUserId && sessionUserId && actorUserId !== sessionUserId) return;
     const effectiveActorUserId = actorUserId ?? sessionUserId;
+    const effectiveFields = mutationFields ?? allChatMessageMutationFields;
     const authoritativeById = new Map<string, ChatMessage>();
     for (const message of authoritativeMessages) {
       authoritativeById.set(message.id, message);
@@ -378,8 +392,9 @@ export function useChatThreadState({
         ? mergeConfirmedChatMessage(
             item.rootMessage,
             incomingRoot,
-            allChatMessageMutationFields,
+            effectiveFields,
             effectiveActorUserId,
+            reactionEmojiName,
           )
         : item.rootMessage;
       let repliesChanged = false;
@@ -389,8 +404,9 @@ export function useChatThreadState({
         const mergedReply = mergeConfirmedChatMessage(
           reply,
           incomingReply,
-          allChatMessageMutationFields,
+          effectiveFields,
           effectiveActorUserId,
+          reactionEmojiName,
         );
         if (mergedReply !== reply) repliesChanged = true;
         return mergedReply;

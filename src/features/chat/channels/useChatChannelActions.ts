@@ -12,14 +12,17 @@ import {
 } from "../../../state/apiClient";
 import type { ChatChannel, ChatThread } from "../../../types/orf";
 import {
+  acknowledgeConfirmedThreadReplies,
   beginChatMessageSyncRequest,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
+  collectProtectedThreadReplies,
   finishChatMessageSyncRequest,
   observeChatAuthoritativeMessages,
   recordChatThreadFollow,
 } from "../feed/chatMessageSyncTracker";
-import { currentMembership, reconcileChatThread } from "../feed/chatModels";
+import { chatThreadSessionPendingReplies } from "../feed/chatFeedSessionCache";
+import { currentMembership, mergeThreadCandidateMessages, reconcileChatThread } from "../feed/chatModels";
 import type { ChannelModal } from "./ChatDialogs";
 
 type CreateChatChannelInput = Parameters<Parameters<typeof ChannelModal>[0]["onCreate"]>[0];
@@ -150,23 +153,27 @@ export function useChatChannelActions({
     threadFollowSyncSeqRef.current.set(targetRootMessageId, requestSeq);
     try {
       const response = await setChatThreadFollowRequest(targetRootMessageId, following);
-      if (
-        !isAuthSessionSnapshotCurrent(authSession) ||
-        threadFollowRequestIdRef.current.get(targetRootMessageId) !== requestId
-      ) {
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
+      const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
+      acknowledgeConfirmedThreadReplies(threadMessages);
+      if (threadFollowRequestIdRef.current.get(targetRootMessageId) !== requestId) {
         return;
       }
-      const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(threadMessages, requestSeq, {
+      const protectedConfirmedReplies = collectProtectedThreadReplies(targetRootMessageId, requestSeq);
+      const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(candidateMessages, requestSeq, {
         actorUserId: currentUserId,
       });
       observeChatAuthoritativeMessages(threadMessages, requestSeq);
       recordChatThreadFollow(targetRootMessageId, response.thread.following);
       if (response.channel) applyChannel(response.channel);
+      const pendingReplies = chatThreadSessionPendingReplies().get(targetRootMessageId) ?? [];
       setThread((current) => (
         current?.rootMessage.id === targetRootMessageId
           ? reconcileChatThread(current, response.thread, {
               actorUserId: currentUserId,
+              pendingReplies,
+              protectedConfirmedReplies,
               protectedFieldsByMessageId,
             })
           : current

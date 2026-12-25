@@ -26,6 +26,7 @@ import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations"
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
+  acknowledgeConfirmedThreadReplies,
   beginChatFieldMutation,
   beginChatReactionMutation,
   collectChatMessageProtectedFields,
@@ -466,10 +467,12 @@ export function useChatMessageActions({
 
   const confirmReactionConflictFromServer = useCallback(async (
     message: ChatMessage,
-    emojiName: string,
+    emojiNames: readonly string[],
     authSession: AuthSessionSnapshot,
     actorUserId?: string,
   ) => {
+    const targetEmojis = Array.from(new Set(emojiNames.filter(Boolean)));
+    if (targetEmojis.length === 0) return;
     const confirmScope = reactionConfirmScopeRef.current;
     const requestSeq = confirmScope.begin();
     try {
@@ -477,7 +480,9 @@ export function useChatMessageActions({
         channelId: message.channelId,
         messageId: message.id,
       });
-      if (!confirmed || !isAuthSessionSnapshotCurrent(authSession) || !confirmScope.isActive(requestSeq)) return;
+      if (!confirmed || !isAuthSessionSnapshotCurrent(authSession)) return;
+      acknowledgeConfirmedThreadReplies([confirmed]);
+      if (!confirmScope.isActive(requestSeq)) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields([confirmed], requestSeq, {
         actorUserId,
         channelId: message.channelId,
@@ -493,12 +498,15 @@ export function useChatMessageActions({
           resolvedMessage.acknowledgement?.recipientUserIds.includes(actorUserId)
         ),
       );
-      applyMessage(resolvedMessage, {
-        actorUserId,
-        mutationFields: affectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
-        reactionEmojiName: emojiName,
-        source: "sync",
-        updateOnly: true,
+      targetEmojis.forEach((targetEmoji, index) => {
+        const isLast = index === targetEmojis.length - 1;
+        applyMessage(resolvedMessage, {
+          actorUserId,
+          mutationFields: isLast && affectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+          reactionEmojiName: targetEmoji,
+          source: "sync",
+          updateOnly: true,
+        });
       });
     } catch {
       // Bounded single-attempt conflict reconciliation; keep authoritative state on failure.
@@ -549,7 +557,7 @@ export function useChatMessageActions({
         });
       }
       let needsServerConfirm = false;
-      let confirmEmojiName = emojiName;
+      let confirmEmojiNames: string[] = [emojiName];
       try {
         const response = await setChatReactionRequest({
           channelId: message.channelId,
@@ -591,7 +599,7 @@ export function useChatMessageActions({
             });
           }
           needsServerConfirm = decision.needsServerConfirm;
-          if (decision.confirmEmojiName) confirmEmojiName = decision.confirmEmojiName;
+          if (decision.confirmEmojiNames?.length) confirmEmojiNames = decision.confirmEmojiNames;
         } else if (decision.kind === "authoritativeTakeover") {
           if (decision.authoritativeFields.length > 0) {
             applyMessage(decision.authoritativeMessage, {
@@ -645,7 +653,7 @@ export function useChatMessageActions({
         reactionLease.release();
       }
       if (needsServerConfirm && isAuthSessionSnapshotCurrent(authSession)) {
-        await confirmReactionConflictFromServer(message, confirmEmojiName, authSession, actorUserId);
+        await confirmReactionConflictFromServer(message, confirmEmojiNames, authSession, actorUserId);
       }
     },
     [applyMessage, confirmReactionConflictFromServer, currentUser?.id, notify],
@@ -676,8 +684,9 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const pinned = !message.pinnedAt;
-      const pinLease = beginChatFieldMutation(message.id, "pin");
-      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), {
+      const optimistic = optimisticSetChatMessagePinned(message, pinned, currentUser?.id);
+      const pinLease = beginChatFieldMutation(message, "pin", optimistic);
+      applyMessage(optimistic, {
         mutationFields: ["pin"],
         source: "sync",
         updateOnly: true,
@@ -689,12 +698,17 @@ export function useChatMessageActions({
           pinned,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(response.message, { mutationFields: ["pin"], updateOnly: true });
-        reconcilePinnedCollection(response.message);
+        if (pinLease.confirm(response.message)) {
+          applyMessage(response.message, { mutationFields: ["pin"], updateOnly: true });
+          reconcilePinnedCollection(response.message);
+        } else if (response.message.deletedAt || response.message.editedAt) {
+          applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
+        }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        if (pinLease.shouldRevert()) {
-          applyMessage(message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
+        const revertMessage = pinLease.resolveRevertMessage();
+        if (revertMessage) {
+          applyMessage(revertMessage, { mutationFields: ["pin"], source: "sync", updateOnly: true });
         }
         notify(error instanceof Error ? error.message : "更新固定消息失败");
       } finally {
@@ -708,8 +722,9 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const saved = !message.savedByCurrentUser;
-      const saveLease = beginChatFieldMutation(message.id, "save");
-      applyMessage(optimisticSetChatMessageSaved(message, saved), {
+      const optimistic = optimisticSetChatMessageSaved(message, saved);
+      const saveLease = beginChatFieldMutation(message, "save", optimistic);
+      applyMessage(optimistic, {
         mutationFields: ["save"],
         source: "sync",
         updateOnly: true,
@@ -721,12 +736,17 @@ export function useChatMessageActions({
           saved,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(response.message, { mutationFields: ["save"], updateOnly: true });
-        reconcileSavedCollection(response.message);
+        if (saveLease.confirm(response.message)) {
+          applyMessage(response.message, { mutationFields: ["save"], updateOnly: true });
+          reconcileSavedCollection(response.message);
+        } else if (response.message.deletedAt || response.message.editedAt) {
+          applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
+        }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        if (saveLease.shouldRevert()) {
-          applyMessage(message, { mutationFields: ["save"], source: "sync", updateOnly: true });
+        const revertMessage = saveLease.resolveRevertMessage();
+        if (revertMessage) {
+          applyMessage(revertMessage, { mutationFields: ["save"], source: "sync", updateOnly: true });
         }
         notify(error instanceof Error ? error.message : "更新保存消息失败");
       } finally {
