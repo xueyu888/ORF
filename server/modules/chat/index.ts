@@ -17,6 +17,7 @@ export {
 export {
   deleteChatMessage,
   deliverChatPushDelivery,
+  getChatMessage,
   getChatMessageContext,
   getChatThread,
   listChatMessages,

@@ -70,6 +70,12 @@ export async function getChatMessages(input: { before?: string; channelId: strin
   return apiJson<ChatMessagesResponse>(`/api/chat/channels/${encodeURIComponent(input.channelId)}/messages${suffix}`);
 }
 
+export async function getChatMessage(input: { channelId: string; messageId: string }) {
+  return apiJson<{ message: ChatMessage }>(
+    `/api/chat/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}`,
+  );
+}
+
 export async function getChatMessageContext(input: { channelId: string; limit?: number; messageId: string }) {
   const query = new URLSearchParams();
   if (input.limit) query.set("limit", String(input.limit));

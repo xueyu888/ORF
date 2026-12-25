@@ -141,7 +141,7 @@ export function useChatFeedMessageMutations({
       : message.deletedAt || message.editedAt
         ? (["content"] as const)
         : undefined;
-    if (!chatMessagePendingSend(message) && trackedFields) {
+    if (!chatMessagePendingSend(message) && trackedFields && options.source !== "sync") {
       recordChatMessageMutation(message, trackedFields, options.reactionEmojiName);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {

@@ -10,9 +10,7 @@ import {
   closeChatPollRequest,
   createChatPollRequest,
   deleteChatMessageRequest,
-  getChatMessageContext,
-  getChatMessages,
-  getChatThread,
+  getChatMessage,
   requestChatMessageAcknowledgementRequest,
   sendChatMessageRequest,
   setChatMessagePinRequest,
@@ -32,18 +30,16 @@ import {
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
+  resolveChatReactionRevert,
   resolveChatReactionSettlement,
-  resolveChatReactionUnmountRevert,
 } from "./chatMessageSyncTracker";
 import {
   applyProtectedFieldEntries,
-  chatMessagePageSize,
   chatMessagePendingSend,
   chatMessageSendStatus,
   createPendingChatMessage,
   optimisticSetChatMessagePinned,
   optimisticSetChatMessageSaved,
-  optimisticToggleChatReaction,
   serializeDraft,
   type ChatMessageSendError,
   type ChatSendInput,
@@ -472,23 +468,10 @@ export function useChatMessageActions({
     const confirmScope = reactionConfirmScopeRef.current;
     const requestSeq = confirmScope.begin();
     try {
-      let confirmed: ChatMessage | undefined;
-      if (message.rootMessageId) {
-        const threadResponse = await getChatThread(message.rootMessageId);
-        confirmed = threadResponse.thread?.replies.find((item) => item.id === message.id);
-      } else {
-        const latestResponse = await getChatMessages({ channelId: message.channelId, limit: chatMessagePageSize });
-        if (!isAuthSessionSnapshotCurrent(authSession) || !confirmScope.isActive(requestSeq)) return;
-        confirmed = latestResponse.messages?.find((item) => item.id === message.id);
-        if (!confirmed) {
-          const contextResponse = await getChatMessageContext({
-            channelId: message.channelId,
-            limit: chatMessagePageSize,
-            messageId: message.id,
-          });
-          confirmed = contextResponse.messages?.find((item) => item.id === message.id);
-        }
-      }
+      const { message: confirmed } = await getChatMessage({
+        channelId: message.channelId,
+        messageId: message.id,
+      });
       if (!confirmed || !isAuthSessionSnapshotCurrent(authSession) || !confirmScope.isActive(requestSeq)) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields([confirmed], requestSeq, {
         actorUserId,
@@ -509,6 +492,7 @@ export function useChatMessageActions({
         actorUserId,
         mutationFields: affectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
         reactionEmojiName: emojiName,
+        source: "sync",
         updateOnly: true,
       });
     } catch {
@@ -524,30 +508,25 @@ export function useChatMessageActions({
       const actorUserId = currentUser?.id;
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
       const reacting = options.mode === "add" ? true : !currentReaction?.reactedByCurrentUser;
-      const reactionLease = beginChatReactionMutation(message.id);
-      const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
-        ? message
-        : optimisticToggleChatReaction(message, emojiName, actorUserId);
-      const optimisticChangedSelfAck = Boolean(
-        actorUserId &&
-        optimisticMessage.acknowledgement !== message.acknowledgement &&
-        message.acknowledgement?.recipientUserIds.includes(actorUserId),
+      const reactionLease = beginChatReactionMutation(message, emojiName, reacting, actorUserId);
+      const optimisticAffectsSelfAck = Boolean(
+        actorUserId && reactionLease.optimisticMessage.acknowledgement?.recipientUserIds.includes(actorUserId),
       );
       const unmountCleanup = () => {
-        if (optimisticMessage !== message && isAuthSessionSnapshotCurrent(authSession) && reactionLease.isActive()) {
-          const revert = resolveChatReactionUnmountRevert({
+        if (isAuthSessionSnapshotCurrent(authSession) && reactionLease.isActive()) {
+          const revert = resolveChatReactionRevert({
             actorUserId,
             emojiName,
             messageId: message.id,
             mutationSeq: reactionLease.mutationSeq,
-            optimisticChangedSelfAck,
-            preClickMessage: message,
+            reacting,
           });
-          if (revert) {
+          if (revert && revert.fields.length > 0) {
             applyMessage(revert.message, {
               actorUserId,
               mutationFields: revert.fields,
               reactionEmojiName: emojiName,
+              source: "sync",
               updateOnly: true,
             });
           }
@@ -555,11 +534,12 @@ export function useChatMessageActions({
         reactionLease.release();
       };
       activeReactionCleanupsRef.current.add(unmountCleanup);
-      if (optimisticMessage !== message) {
-        applyMessage(optimisticMessage, {
+      if (reactionLease.optimisticMessage !== message) {
+        applyMessage(reactionLease.optimisticMessage, {
           actorUserId,
-          mutationFields: optimisticChangedSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
+          mutationFields: optimisticAffectsSelfAck ? ["selfReaction", "selfAcknowledgement"] : ["selfReaction"],
           reactionEmojiName: emojiName,
+          source: "sync",
           updateOnly: true,
         });
       }
@@ -584,7 +564,6 @@ export function useChatMessageActions({
           emojiName,
           messageId: message.id,
           mutationSeq: reactionLease.mutationSeq,
-          reacting,
           responseMessage: response.message,
         });
         if (decision.kind === "applyResponse") {
@@ -600,6 +579,7 @@ export function useChatMessageActions({
               actorUserId,
               mutationFields: decision.authoritativeFields,
               reactionEmojiName: emojiName,
+              source: "sync",
               updateOnly: true,
             });
           }
@@ -622,45 +602,23 @@ export function useChatMessageActions({
         }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession) || !reactionLease.isActive()) return;
-        const rollbackAffectsSelfAck = Boolean(
-          actorUserId && message.acknowledgement?.recipientUserIds.includes(actorUserId),
-        );
-        const decision = resolveChatReactionSettlement({
+        const revert = resolveChatReactionRevert({
           actorUserId,
-          affectsSelfAck: rollbackAffectsSelfAck,
           emojiName,
-          isRollback: true,
           messageId: message.id,
           mutationSeq: reactionLease.mutationSeq,
           reacting,
-          responseMessage: message,
         });
-        if (decision.kind === "applyResponse") {
-          const rollbackFields = decision.fields.filter(
-            (field) => field !== "selfAcknowledgement" || optimisticChangedSelfAck,
-          );
-          if (rollbackFields.length > 0) {
-            applyMessage(message, {
-              actorUserId,
-              mutationFields: rollbackFields,
-              reactionEmojiName: emojiName,
-              updateOnly: true,
-            });
-          }
-          notify(error instanceof Error ? error.message : "更新表情失败");
-        } else if (decision.kind === "authoritativeTakeover") {
-          if (decision.authoritativeFields.length > 0) {
-            applyMessage(decision.authoritativeMessage, {
-              actorUserId,
-              mutationFields: decision.authoritativeFields,
-              reactionEmojiName: emojiName,
-              updateOnly: true,
-            });
-          }
-          if (!decision.confirmedByNewerRead) {
-            notify(error instanceof Error ? error.message : "更新表情失败");
-          }
-        } else {
+        if (revert && revert.fields.length > 0) {
+          applyMessage(revert.message, {
+            actorUserId,
+            mutationFields: revert.fields,
+            reactionEmojiName: emojiName,
+            source: "sync",
+            updateOnly: true,
+          });
+        }
+        if (!revert?.confirmedByNewerRead) {
           notify(error instanceof Error ? error.message : "更新表情失败");
         }
       } finally {

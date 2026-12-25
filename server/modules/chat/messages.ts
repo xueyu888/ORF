@@ -351,6 +351,17 @@ export async function getChatMessageContext(
   });
 }
 
+export async function getChatMessage(
+  input: { channelId: string; messageId: string },
+  actor: ChatActor,
+): Promise<Outcome<{ message: ChatMessage }>> {
+  if (!actor.canRead) return { status: "forbidden" };
+  if (!(await hasReadableChannel(actor, input.channelId))) return { status: "notFound" };
+  const message = await getMessageById(actor, input.messageId);
+  if (!message || message.channelId !== input.channelId) return { status: "notFound" };
+  return ok({ message });
+}
+
 export async function getChatThread(
   rootMessageId: string,
   actor: ChatActor,

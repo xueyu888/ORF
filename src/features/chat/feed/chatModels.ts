@@ -101,6 +101,7 @@ export type ChatFeedMessageApplyOptions = {
   actorUserId?: string;
   mutationFields?: readonly ChatMessageMutationField[];
   reactionEmojiName?: string;
+  source?: "mutation" | "sync";
   updateOnly?: boolean;
 };
 

@@ -26,6 +26,7 @@ import {
   endChatPoll,
   getChatAttachmentContent,
   getChatBootstrap,
+  getChatMessage,
   getChatMessageContext,
   getChatUnreadTarget,
   getChatUnreadSummary,
@@ -413,6 +414,13 @@ export function registerChatRoutes(app: FastifyInstance) {
         visibility: body.visibility,
       },
     }, actor));
+  });
+
+  app.get("/api/chat/channels/:channelId/messages/:messageId", async (request, reply) => {
+    const actor = await chatActorFromRequest(request, reply);
+    if (!actor) return reply;
+    const params = messageParamsSchema.parse(request.params);
+    return sendOutcome(reply, await getChatMessage(params, actor));
   });
 
   app.get("/api/chat/channels/:channelId/messages/:messageId/context", async (request, reply) => {

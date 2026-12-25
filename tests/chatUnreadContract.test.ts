@@ -15,8 +15,8 @@ import {
   recordChatMessageMutation,
   recordChatThreadFollow,
   resetChatMessageSyncTracker,
+  resolveChatReactionRevert,
   resolveChatReactionSettlement,
-  resolveChatReactionUnmountRevert,
   resolveChatThreadFollowing,
 } from "../src/features/chat/feed/chatMessageSyncTracker";
 import {
@@ -4643,8 +4643,6 @@ test("single incremental message never bridges disjoint historical window or cre
   finishChatMessageSyncRequest(freshFollowSeq);
 
   // R27-P2-02: double-delete reverse arrival does not forge ack=true after newer delete/GET confirmed pending.
-  const delThumbsLease = beginChatReactionMutation("m180");
-  const delHeartLease = beginChatReactionMutation("m180");
   const pendingMsg180 = {
     ...mkMsg(180),
     acknowledgement: {
@@ -4669,6 +4667,15 @@ test("single incremental message never bridges disjoint historical window or cre
     },
     reactions: [{ count: 1, emojiName: "❤️", reactedByCurrentUser: true, userIds: [currentUserId] }],
   };
+  const bothReactionsMsg180 = {
+    ...heartAckMsg180,
+    reactions: [
+      { count: 1, emojiName: "👍", reactedByCurrentUser: true, userIds: [currentUserId] },
+      { count: 1, emojiName: "❤️", reactedByCurrentUser: true, userIds: [currentUserId] },
+    ],
+  };
+  const delThumbsLease = beginChatReactionMutation(bothReactionsMsg180, "👍", false, currentUserId);
+  const delHeartLease = beginChatReactionMutation(bothReactionsMsg180, "❤️", false, currentUserId);
   assert.deepEqual(
     resolveChatReactionSettlement({
       actorUserId: currentUserId,
@@ -4676,7 +4683,6 @@ test("single incremental message never bridges disjoint historical window or cre
       emojiName: "❤️",
       messageId: "m180",
       mutationSeq: delHeartLease.mutationSeq,
-      reacting: false,
       responseMessage: pendingMsg180,
     }),
     { fields: ["selfReaction", "selfAcknowledgement"], kind: "applyResponse" },
@@ -4689,7 +4695,6 @@ test("single incremental message never bridges disjoint historical window or cre
       emojiName: "👍",
       messageId: "m180",
       mutationSeq: delThumbsLease.mutationSeq,
-      reacting: false,
       responseMessage: heartAckMsg180,
     }),
     { fields: ["selfReaction"], kind: "applyResponse" },
@@ -4726,76 +4731,76 @@ test("single incremental message never bridges disjoint historical window or cre
   );
   finishChatMessageSyncRequest(reqB);
 
-  // R28-P2-02 / R28-P2-03 / R29-P2-01 / R29-P2-02 / R29-P2-03: reaction settlement decision & unmount revert.
-  const postHeartLease = beginChatReactionMutation("m180");
+  // R28-P2-02 / R28-P2-03 / R29 / R30-P2-02: confirmedBase + pendingOptimistic projection across failure, authoritative read & unmount.
+  const postHeartLease = beginChatReactionMutation(pendingMsg180, "❤️", true, currentUserId);
+  const delHeartSameLease = beginChatReactionMutation(postHeartLease.optimisticMessage, "❤️", false, currentUserId);
   assert.equal(postHeartLease.isActive(), true);
-  // Before any newer authoritative read, unmount revert safely unwinds the unconfirmed optimistic toggle.
-  assert.deepEqual(
-    resolveChatReactionUnmountRevert({
-      actorUserId: currentUserId,
-      emojiName: "❤️",
-      messageId: "m180",
-      mutationSeq: postHeartLease.mutationSeq,
-      optimisticChangedSelfAck: true,
-      preClickMessage: pendingMsg180,
-    }),
-    { fields: ["selfReaction", "selfAcknowledgement"], message: pendingMsg180 },
-  );
+  // R30-P2-02 Exp A: POST heart fails 403 while DELETE heart is still pending -> re-projects from confirmedBase ([], pending=true), NOT stale preClick!
+  const revertAfterA403 = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: postHeartLease.mutationSeq,
+    reacting: true,
+  });
+  postHeartLease.release();
+  assert.deepEqual(revertAfterA403?.message.reactions, []);
+  assert.equal(revertAfterA403?.message.acknowledgement?.currentUserPending, true);
+  const revertAfterBUnmount = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: delHeartSameLease.mutationSeq,
+    reacting: false,
+  });
+  delHeartSameLease.release();
+  assert.deepEqual(revertAfterBUnmount?.message.reactions, []);
+  assert.equal(revertAfterBUnmount?.message.acknowledgement?.currentUserPending, true);
+
   // Newer authoritative read confirming heart supersedes delayed rollback with confirmedByNewerRead=true.
+  const postHeartLease2 = beginChatReactionMutation(pendingMsg180, "❤️", true, currentUserId);
   const newerAuthGetSeq = beginChatMessageSyncRequest();
   observeChatAuthoritativeMessages([heartAckMsg180], newerAuthGetSeq);
   finishChatMessageSyncRequest(newerAuthGetSeq);
-  assert.deepEqual(
-    resolveChatReactionSettlement({
-      actorUserId: currentUserId,
-      affectsSelfAck: true,
-      emojiName: "❤️",
-      isRollback: true,
-      messageId: "m180",
-      mutationSeq: postHeartLease.mutationSeq,
-      reacting: true,
-      responseMessage: pendingMsg180,
-    }),
-    {
-      authoritativeFields: ["selfReaction", "selfAcknowledgement"],
-      authoritativeMessage: heartAckMsg180,
-      confirmedByNewerRead: true,
-      kind: "authoritativeTakeover",
-      needsServerConfirm: false,
-    },
-  );
+  const rollbackAfterConfirm = resolveChatReactionRevert({
+    actorUserId: currentUserId,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: postHeartLease2.mutationSeq,
+    reacting: true,
+  });
+  assert.equal(rollbackAfterConfirm?.confirmedByNewerRead, true);
+  assert.deepEqual(rollbackAfterConfirm?.message.reactions.map((r) => r.emojiName), ["❤️"]);
+
   // Newer authoritative read disagreeing with HTTP 200 success requests one bounded server confirm (R29-P2-02).
+  const postHeartLease3 = beginChatReactionMutation(pendingMsg180, "❤️", true, currentUserId);
   const newerPendingGetSeq = beginChatMessageSyncRequest();
   observeChatAuthoritativeMessages([pendingMsg180], newerPendingGetSeq);
   finishChatMessageSyncRequest(newerPendingGetSeq);
+  const conflictDecision = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: postHeartLease3.mutationSeq,
+    responseMessage: heartAckMsg180,
+  });
+  assert.equal(conflictDecision.kind, "authoritativeTakeover");
+  if (conflictDecision.kind === "authoritativeTakeover") {
+    assert.equal(conflictDecision.needsServerConfirm, true);
+    assert.deepEqual(conflictDecision.authoritativeFields, ["selfReaction", "selfAcknowledgement"]);
+    assert.deepEqual(conflictDecision.authoritativeMessage.reactions, []);
+  }
+  postHeartLease2.release();
+  postHeartLease3.release();
+  assert.equal(postHeartLease3.isActive(), false);
   assert.deepEqual(
     resolveChatReactionSettlement({
       actorUserId: currentUserId,
       affectsSelfAck: true,
       emojiName: "❤️",
       messageId: "m180",
-      mutationSeq: postHeartLease.mutationSeq,
-      reacting: true,
-      responseMessage: heartAckMsg180,
-    }),
-    {
-      authoritativeFields: ["selfReaction", "selfAcknowledgement"],
-      authoritativeMessage: pendingMsg180,
-      confirmedByNewerRead: false,
-      kind: "authoritativeTakeover",
-      needsServerConfirm: true,
-    },
-  );
-  postHeartLease.release();
-  assert.equal(postHeartLease.isActive(), false);
-  assert.deepEqual(
-    resolveChatReactionSettlement({
-      actorUserId: currentUserId,
-      affectsSelfAck: true,
-      emojiName: "❤️",
-      messageId: "m180",
-      mutationSeq: postHeartLease.mutationSeq,
-      reacting: true,
+      mutationSeq: postHeartLease3.mutationSeq,
       responseMessage: heartAckMsg180,
     }),
     { kind: "ignore" },
@@ -5255,5 +5260,12 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(mainColumnSource, /canLoadLatest=\{props\.canLoadLatest\}/);
   assert.match(feedComponentSource, /\{canLoadLatest && \(/);
   assert.match(actionsSource, /mutationFields: \["content"\], updateOnly: true/);
+  assert.match(actionsSource, /getChatMessage\(\{/);
+  assert.doesNotMatch(actionsSource, /getChatThread\(/);
+  assert.match(mutationsSource, /options\.source !== "sync"/);
+  const serverMessagesSource = readFileSync(new URL("../server/modules/chat/messages.ts", import.meta.url), "utf8");
+  const serverChatRoutesSource = readFileSync(new URL("../server/routes/chatRoutes.ts", import.meta.url), "utf8");
+  assert.match(serverMessagesSource, /export async function getChatMessage\(/);
+  assert.match(serverChatRoutesSource, /app\.get\("\/api\/chat\/channels\/:channelId\/messages\/:messageId"/);
   assert.match(controllerSource, /error\.status !== 408/);
 });
