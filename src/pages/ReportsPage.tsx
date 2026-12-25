@@ -1,6 +1,6 @@
 import "../styles/pages/reports.css";
 import { isAchievementPeriod } from "../domain/achievementPeriod";
-import { Award, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Medal, Minus, Target, TrendingDown, TrendingUp, Trophy, Users } from "lucide-react";
+import { AlertTriangle, Award, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Medal, Minus, RefreshCw, Target, TrendingDown, TrendingUp, Trophy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { DatePicker, buildDateGrid, monthLabel } from "../components/DatePicker";
@@ -52,7 +52,13 @@ export function ReportsPage() {
     () => readModelInvalidationKey(readModelInvalidations, "taskManagement"),
     [readModelInvalidations],
   );
-  const { data: reportsData } = useReadModelQuery(reportsPageQuery, {
+  const {
+    data: reportsData,
+    error: reportsError,
+    loading: reportsLoading,
+    refreshing: reportsRefreshing,
+    refresh: refreshReports,
+  } = useReadModelQuery(reportsPageQuery, {
     enabled: authReady && isAuthenticated && isApproved,
     failureMessage: "统计数据加载失败",
     invalidationKey: taskManagementInvalidationKey,
@@ -119,6 +125,10 @@ export function ReportsPage() {
     setCalendarDisplayMonth(monthForDate(linkedSettlementDate));
   }, [linkedObjectiveId, linkedSettlementDate, searchParams]);
 
+  const hasReportsData = reportsData !== undefined;
+  const hasInitialLoadError = !hasReportsData && Boolean(reportsError);
+  const hasRefreshError = hasReportsData && Boolean(reportsError);
+
   return (
     <PageScaffold title="统计">
       <ReportsPeriodCard
@@ -133,49 +143,161 @@ export function ReportsPage() {
         today={today}
       />
 
-      {linkedSettlement && (
-        <Card className="reports-linked-settlement-card">
-          <div className="reports-linked-settlement-icon">
-            <Target className="h-4 w-4" />
+      {hasRefreshError && (
+        <Card
+          className="reports-linked-settlement-card"
+          role="alert"
+          style={{ borderColor: "var(--orf-danger-border)" }}
+        >
+          <div
+            className="reports-linked-settlement-icon"
+            aria-hidden="true"
+            style={{
+              background: "var(--orf-danger-bg)",
+              borderColor: "var(--orf-danger-border)",
+              color: "var(--orf-danger-text)",
+            }}
+          >
+            <AlertTriangle className="h-4 w-4" />
           </div>
-          <div>
-            <h2>目标结算定位</h2>
-            <p>
-              {linkedSettlement.objectiveTitle}
-              {linkedSettlement.ledgerCount > 0 ? ` · ${formatSignedPoints(linkedSettlement.points)} 分 · ${linkedSettlement.ledgerCount} 条流水` : " · 暂无匹配流水"}
-            </p>
+          <div
+            style={{
+              alignItems: "center",
+              display: "flex",
+              flexWrap: "wrap",
+              gap: "10px 14px",
+              justifyContent: "space-between",
+              minWidth: 0,
+            }}
+          >
+            <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+              <h2>统计数据刷新失败</h2>
+              <p style={{ overflowWrap: "anywhere" }}>
+                {reportsError}，当前展示最近一次成功加载的数据。
+              </p>
+            </div>
+            <Button
+              loading={reportsRefreshing}
+              onClick={() => void refreshReports()}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              <RefreshCw className="h-4 w-4" />
+              重试
+            </Button>
           </div>
         </Card>
       )}
 
-      <Card className="reports-leaderboard-card">
-        <div className="reports-leaderboard-heading">
-          <div>
-            <h2>成员积分排行榜</h2>
-            <p>{leaderboardDescription(timeRange, rangeBounds)} 移入积分色段可以查看来源。</p>
+      {hasInitialLoadError ? (
+        <Card
+          className="reports-leaderboard-card"
+          role="alert"
+          style={{ borderColor: "var(--orf-danger-border)" }}
+        >
+          <div
+            className="reports-empty-state"
+            style={{
+              alignContent: "center",
+              borderColor: "var(--orf-danger-border)",
+              gap: "12px",
+              justifyItems: "center",
+              padding: "24px 16px",
+              textAlign: "center",
+            }}
+          >
+            <div
+              className="reports-linked-settlement-icon"
+              aria-hidden="true"
+              style={{
+                background: "var(--orf-danger-bg)",
+                borderColor: "var(--orf-danger-border)",
+                color: "var(--orf-danger-text)",
+              }}
+            >
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div style={{ display: "grid", gap: "4px", maxWidth: "420px" }}>
+              <strong style={{ color: "var(--orf-text-primary)", fontSize: "14px" }}>统计数据加载失败</strong>
+              <p
+                style={{
+                  color: "var(--orf-text-secondary)",
+                  fontSize: "12.5px",
+                  fontWeight: 400,
+                  lineHeight: 1.5,
+                  margin: 0,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {reportsError}
+              </p>
+            </div>
+            <Button
+              loading={reportsLoading || reportsRefreshing}
+              onClick={() => void refreshReports()}
+              size="sm"
+              type="button"
+              variant="secondary"
+            >
+              <RefreshCw className="h-4 w-4" />
+              重试
+            </Button>
           </div>
-          <div className="reports-leaderboard-count">
-            <Trophy className="h-4 w-4" />
-            {rows.length} 名成员
-          </div>
-        </div>
+        </Card>
+      ) : (
+        <>
+          {hasReportsData && linkedSettlement && (
+            <Card className="reports-linked-settlement-card">
+              <div className="reports-linked-settlement-icon">
+                <Target className="h-4 w-4" />
+              </div>
+              <div>
+                <h2>目标结算定位</h2>
+                <p>
+                  {linkedSettlement.objectiveTitle}
+                  {linkedSettlement.ledgerCount > 0 ? ` · ${formatSignedPoints(linkedSettlement.points)} 分 · ${linkedSettlement.ledgerCount} 条流水` : " · 暂无匹配流水"}
+                </p>
+              </div>
+            </Card>
+          )}
 
-        {rows.length > 0 ? (
-          <Leaderboard rows={rows} maxPoints={maxPoints} />
-        ) : (
-          <div className="reports-empty-state">暂无积分记录</div>
-        )}
-      </Card>
+          <Card className="reports-leaderboard-card">
+            <div className="reports-leaderboard-heading">
+              <div>
+                <h2>成员积分排行榜</h2>
+                <p>{leaderboardDescription(timeRange, rangeBounds)} 移入积分色段可以查看来源。</p>
+              </div>
+              <div className="reports-leaderboard-count">
+                <Trophy className="h-4 w-4" />
+                {hasReportsData ? `${rows.length} 名成员` : "加载中"}
+              </div>
+            </div>
 
-      <ReportsExcludedEntries title="跨界成果（未计入当前周期）" entries={excluded.crossing} objectives={reportsProjection.objectives} />
-      <ReportsExcludedEntries title={timeRange === "all" ? "归属待确认（已保留在全部积分）" : "归属待确认（未计入当前周期）"} entries={excluded.unassigned} objectives={reportsProjection.objectives} />
-      <ReportsSettlementHeatmap
-        dailySummaryByDate={settlementDaySummaryByDate}
-        displayMonth={calendarDisplayMonth}
-        expanded={heatmapExpanded}
-        onExpandedChange={setHeatmapExpanded}
-        onDisplayMonthChange={setCalendarDisplayMonth}
-      />
+            {!hasReportsData && reportsLoading ? (
+              <div className="reports-empty-state" role="status" aria-live="polite">正在加载统计数据...</div>
+            ) : rows.length > 0 ? (
+              <Leaderboard rows={rows} maxPoints={maxPoints} />
+            ) : (
+              <div className="reports-empty-state">暂无积分记录</div>
+            )}
+          </Card>
+
+          {hasReportsData && (
+            <>
+              <ReportsExcludedEntries title="跨界成果（未计入当前周期）" entries={excluded.crossing} objectives={reportsProjection.objectives} />
+              <ReportsExcludedEntries title={timeRange === "all" ? "归属待确认（已保留在全部积分）" : "归属待确认（未计入当前周期）"} entries={excluded.unassigned} objectives={reportsProjection.objectives} />
+              <ReportsSettlementHeatmap
+                dailySummaryByDate={settlementDaySummaryByDate}
+                displayMonth={calendarDisplayMonth}
+                expanded={heatmapExpanded}
+                onExpandedChange={setHeatmapExpanded}
+                onDisplayMonthChange={setCalendarDisplayMonth}
+              />
+            </>
+          )}
+        </>
+      )}
     </PageScaffold>
   );
 }
