@@ -7,6 +7,7 @@ import { Button } from "./ui";
 import { CommandMenu } from "./CommandMenu";
 import { GlobalModals } from "./GlobalModals";
 import { MobileBottomNav } from "./MobileBottomNav";
+import { isImeComposingEvent } from "./primitives/overlayUtils";
 import { Toasts } from "./Toasts";
 import { breadcrumb } from "./appShellBreadcrumb";
 import { orfAssetLibrary } from "../config/assetLibrary";
@@ -269,6 +270,9 @@ function AppShellFrame() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || isImeComposingEvent(event)) {
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         setCommandOpen(true);

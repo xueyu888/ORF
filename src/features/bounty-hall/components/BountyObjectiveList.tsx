@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronUp, ShieldAlert, X } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { registerOverlayEscape } from "../../../components/primitives/overlayUtils";
 import { IconButton } from "../../../components/ui";
 import { canApplyForObjectiveChallenge } from "../../../domain/orfLifecycle";
 import { resultDetailText } from "../../../domain/orfResultDetails";
@@ -291,17 +292,10 @@ function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenM
 function BountyMetricDetailPanel({ item, onClose, result }: { item: BountyItem; onClose: () => void; result: Result }) {
   const panelDrag = useDraggableFloating<HTMLElement>({ resetKey: result.id });
   const detailText = resultDetailText(result);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
-        return;
-      }
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [onClose]);
+  useEffect(() => registerOverlayEscape(() => onCloseRef.current()), []);
 
   return (
     <aside
