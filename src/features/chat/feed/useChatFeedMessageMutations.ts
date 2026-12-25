@@ -172,33 +172,50 @@ export function useChatFeedMessageMutations({
     channelId: string,
     pendingMessageId: string,
     updater: (message: ChatMessage) => ChatMessage,
-  ): "confirmed" | "hidden" | "visible" => {
-    let alreadyConfirmed = false;
+  ): "inactive" | "hidden" | "visible" => {
+    const state: { outcome: "inactive" | "hidden" | "visible" } = { outcome: "inactive" };
     const result = commitFeedSnapshotUpdate(channelId, (current) => {
       if (!current) return undefined;
-      if (
+      const stillPending = current.pendingMessages.some(
+        (item) => item.id === pendingMessageId && Boolean(chatMessagePendingSend(item)),
+      );
+      const alreadyConfirmed =
         hasConfirmedMessageById(current.messages, pendingMessageId) ||
-        hasConfirmedMessageById(current.latestWindowMessages, pendingMessageId)
-      ) {
-        alreadyConfirmed = true;
+        hasConfirmedMessageById(current.latestWindowMessages, pendingMessageId);
+      if (!stillPending || alreadyConfirmed) {
+        const nextLatest = removePendingMessageById(current.latestWindowMessages, pendingMessageId);
+        const nextMessages = removePendingMessageById(current.messages, pendingMessageId);
+        const nextPending = removePendingMessageById(current.pendingMessages, pendingMessageId);
+        if (
+          nextLatest === current.latestWindowMessages &&
+          nextMessages === current.messages &&
+          nextPending === current.pendingMessages
+        ) {
+          return undefined;
+        }
         return {
           ...current,
-          latestWindowMessages: removePendingMessageById(current.latestWindowMessages, pendingMessageId),
-          messages: removePendingMessageById(current.messages, pendingMessageId),
-          pendingMessages: removePendingMessageById(current.pendingMessages, pendingMessageId),
+          latestWindowMessages: nextLatest,
+          messages: nextMessages,
+          pendingMessages: nextPending,
         };
+      }
+      const nextMessages = updatePendingMessageDelivery(current.messages, pendingMessageId, updater);
+      const nextPending = updatePendingMessageDelivery(current.pendingMessages, pendingMessageId, updater);
+      state.outcome = nextMessages.some((item) => item.id === pendingMessageId && Boolean(chatMessagePendingSend(item)))
+        ? "visible"
+        : "hidden";
+      if (nextMessages === current.messages && nextPending === current.pendingMessages) {
+        return undefined;
       }
       return {
         ...current,
-        messages: updatePendingMessageDelivery(current.messages, pendingMessageId, updater),
-        pendingMessages: updatePendingMessageDelivery(current.pendingMessages, pendingMessageId, updater),
+        messages: nextMessages,
+        pendingMessages: nextPending,
       };
     });
-    if (alreadyConfirmed) return "confirmed";
-    return result?.isActive &&
-      result.snapshot.messages.some((item) => item.id === pendingMessageId && Boolean(chatMessagePendingSend(item)))
-      ? "visible"
-      : "hidden";
+    if (state.outcome === "inactive") return "inactive";
+    return result?.isActive && state.outcome === "visible" ? "visible" : "hidden";
   }, [commitFeedSnapshotUpdate]);
 
   const markPendingMessageSendingInFeed = useCallback((channelId: string, pendingMessageId: string) => {

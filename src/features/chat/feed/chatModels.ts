@@ -397,7 +397,14 @@ export function updatePendingMessageDelivery(
   pendingMessageId: string,
   updater: (message: ChatMessage) => ChatMessage,
 ) {
-  return messages.map((message) => (message.id === pendingMessageId ? updater(message) : message));
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.id !== pendingMessageId) return message;
+    const updated = updater(message);
+    if (updated !== message) changed = true;
+    return updated;
+  });
+  return changed ? next : messages;
 }
 
 export function upsertChannelMessage(messages: ChatMessage[], next: ChatMessage) {
@@ -486,6 +493,20 @@ function syncedLatestTailFromSnapshot(snapshot: ChatFeedSnapshot | undefined) {
   return [];
 }
 
+function isConfirmedMessageNewerThan(candidate: ChatMessage, baseline: ChatMessage) {
+  if (chatMessagePendingSend(candidate) || chatMessagePendingSend(baseline)) return false;
+  if (candidate.deletedAt && !baseline.deletedAt) return true;
+  if (!candidate.deletedAt && baseline.deletedAt) return false;
+  if (candidate.deletedAt && baseline.deletedAt && candidate.deletedAt !== baseline.deletedAt) {
+    return candidate.deletedAt > baseline.deletedAt;
+  }
+  if (candidate.editedAt !== baseline.editedAt) {
+    if (candidate.editedAt && (!baseline.editedAt || candidate.editedAt > baseline.editedAt)) return true;
+    if (baseline.editedAt && (!candidate.editedAt || baseline.editedAt > candidate.editedAt)) return false;
+  }
+  return Boolean(candidate.updatedAt && baseline.updatedAt && candidate.updatedAt > baseline.updatedAt);
+}
+
 export function selectFresherLatestMessages(
   snapshot: ChatFeedSnapshot | undefined,
   incomingMessages: ChatMessage[],
@@ -493,10 +514,27 @@ export function selectFresherLatestMessages(
 ) {
   const existingTail = syncedLatestTailFromSnapshot(snapshot);
   if (existingTail.length === 0) return incomingMessages;
-  if (requiredMessageId && !existingTail.some((message) => message.id === requiredMessageId && !chatMessagePendingSend(message))) {
-    return incomingMessages;
-  }
-  return hasNewerConfirmedMessageThan(existingTail, incomingMessages) ? existingTail : incomingMessages;
+  const preferExistingRange =
+    (!requiredMessageId ||
+      existingTail.some((message) => message.id === requiredMessageId && !chatMessagePendingSend(message))) &&
+    hasNewerConfirmedMessageThan(existingTail, incomingMessages);
+  const primary = preferExistingRange ? existingTail : incomingMessages;
+  const secondary = preferExistingRange ? incomingMessages : existingTail;
+  const secondaryById = new Map(
+    secondary
+      .filter((message) => !chatMessagePendingSend(message))
+      .map((message) => [message.id, message] as const),
+  );
+  let changed = false;
+  const reconciled = primary.map((message) => {
+    const counterpart = secondaryById.get(message.id);
+    if (counterpart && isConfirmedMessageNewerThan(counterpart, message)) {
+      changed = true;
+      return counterpart;
+    }
+    return message;
+  });
+  return changed ? reconciled : primary;
 }
 
 function collectUnconfirmedPendingMessages(
@@ -660,7 +698,13 @@ export function reconcileFeedLatestWindow(
   }
 
   const byId = new Map<string, ChatMessage>();
-  for (const message of [...current.messages, ...pendingMessages, ...latestMessages]) byId.set(message.id, message);
+  for (const message of [...current.messages, ...pendingMessages]) byId.set(message.id, message);
+  for (const message of latestMessages) {
+    const existing = byId.get(message.id);
+    if (!existing || !isConfirmedMessageNewerThan(existing, message)) {
+      byId.set(message.id, message);
+    }
+  }
   const merged = Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   const trimmed = trimFeedWindow(merged, "newer");
   return {

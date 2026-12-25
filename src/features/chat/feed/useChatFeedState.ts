@@ -303,7 +303,9 @@ export function useChatFeedState({
     const grantReadEligibility = options.grantReadEligibility ?? true;
     const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
     if (isCancelled()) return;
-    const snapshot = replaceFeedMessages(feedCacheRef.current.get(channelId), response.messages);
+    const currentSnapshot = feedCacheRef.current.get(channelId);
+    const effectiveMessages = selectFresherLatestMessages(currentSnapshot, response.messages);
+    const snapshot = replaceFeedMessages(currentSnapshot, effectiveMessages);
     feedCacheRef.current.set(channelId, snapshot);
     if (grantReadEligibility) {
       grantWindowReadEligibility(channelId);
@@ -505,12 +507,22 @@ export function useChatFeedState({
     applyLatestMessagesToViewport(channelId, response.messages, "auto");
   }, [applyLatestMessagesToViewport]);
 
+  const clearCachedPromotableLatestTail = useCallback((channelId: string) => {
+    const existing = feedCacheRef.current.get(channelId);
+    if (existing?.latestWindowMessages.length) {
+      feedCacheRef.current.set(channelId, { ...existing, latestWindowMessages: [] });
+    }
+  }, []);
+
   const startStandardChannelOpen = useCallback((
     channel: ChatChannel,
     options: { initialRequestedMessageId?: string | null; resetReadObserver?: boolean } = {},
   ) => {
     const loadId = claimFeedWindowOwnership();
     const channelId = channel.id;
+    if (options.resetReadObserver) {
+      clearCachedPromotableLatestTail(channelId);
+    }
     const initialRequestedMessageId = options.initialRequestedMessageId ?? null;
     const anchor = buildUnreadAnchor(channel, currentUserId);
     const cachedFeed = feedCacheRef.current.get(channelId);
@@ -671,6 +683,7 @@ export function useChatFeedState({
   }, [
     applyContextWindowToFeed,
     claimFeedWindowOwnership,
+    clearCachedPromotableLatestTail,
     currentUserId,
     grantWindowReadEligibility,
     loadLatestMessages,
@@ -719,11 +732,13 @@ export function useChatFeedState({
       if (standardWindowLoadRef.current?.channelId === channelId) {
         standardWindowLoadRef.current = null;
       }
+      clearCachedPromotableLatestTail(channelId);
       flushPendingReadReceipt(channelId);
     };
   }, [
     activeChannelId,
     claimFeedWindowOwnership,
+    clearCachedPromotableLatestTail,
     currentUserId,
     flushPendingReadReceipt,
     setFollowingLatest,

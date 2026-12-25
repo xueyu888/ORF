@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import { chatMessageTargetPath } from "../../../domain/chatNavigation";
 import {
   ApiError,
@@ -45,7 +46,7 @@ type UseChatMessageActionsInput = {
     behavior?: ScrollBehavior,
     options?: { explicitUserLatest?: boolean; requiredMessageId?: string; viewportOwnership?: ChatFeedViewportOwnership },
   ) => Promise<void>;
-  markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => "confirmed" | "hidden" | "visible";
+  markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => "inactive" | "hidden" | "visible";
   markPendingMessageSendingInFeed: (channelId: string, pendingMessageId: string) => void;
   markThreadPendingMessageSendError: (pendingMessageId: string, error: ChatMessageSendError) => void;
   markThreadPendingMessageSending: (pendingMessageId: string) => void;
@@ -122,10 +123,12 @@ export function useChatMessageActions({
           ? onMainMessageSendStart?.(originChannelId, { sendId: pendingMessage.id })
           : undefined
       );
+      const authSession = sendToken?.sessionSnapshot ?? getActiveAuthSessionSnapshot();
       markPendingMessageSendingInFeed(originChannelId, pendingMessage.id);
       markThreadPendingMessageSending(pendingMessage.id);
       void sendChatMessageRequest(pendingSend)
         .then((response) => {
+          if (!isAuthSessionSnapshotCurrent(authSession)) return;
           applyChannel(response.channel, { preserveNewerMessageActivity: true });
           resolvePendingMessageInFeed(pendingMessage.id, response.message);
           resolveThreadPendingMessage(pendingMessage.id, response.message);
@@ -139,6 +142,7 @@ export function useChatMessageActions({
           }
         })
         .catch((error) => {
+          if (!isAuthSessionSnapshotCurrent(authSession)) return;
           if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSendFailed?.(originChannelId, sendToken);
           }
@@ -248,8 +252,10 @@ export function useChatMessageActions({
     const channelId = activeChannel.id;
     const viewportOwnership = captureFeedViewportOwnership(channelId);
     const sendToken = onMainMessageSendStart?.(channelId, { showsOverlay: false });
+    const authSession = sendToken?.sessionSnapshot ?? getActiveAuthSessionSnapshot();
     try {
       const response = await createChatPollRequest({ channelId, ...input });
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
       applyChannel(response.channel, { preserveNewerMessageActivity: true });
       applyMessage(response.message);
       if (sendToken) {
@@ -261,7 +267,7 @@ export function useChatMessageActions({
         requestScrollToLatest("auto", { viewportOwnership });
       }
     } catch (error) {
-      if (sendToken) {
+      if (sendToken && isAuthSessionSnapshotCurrent(authSession)) {
         onMainMessageSendFailed?.(channelId, sendToken);
       }
       throw error;

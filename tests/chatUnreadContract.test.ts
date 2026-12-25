@@ -18,6 +18,7 @@ import {
   resolveUnreadJumpTarget,
   selectChatFeedPrefetchChannelIds,
   selectFresherLatestMessages,
+  updatePendingMessageDelivery,
   upsertChannel,
 } from "../src/features/chat/chatModels";
 import { buildChatSidebarNavigation } from "../src/features/chat/chatSidebarModel";
@@ -4090,11 +4091,32 @@ test("single incremental message never bridges disjoint historical window or cre
   const returnedToLatest = replaceFeedMessages(switchedToContext, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), 80);
   assert.equal(returnedToLatest.messages.some((m) => m.id === pendingUnconfirmed.id), true);
 
-  // R15-P2-03: selectFresherLatestMessages keeps newer reconciled tail m103..m182 over older poll GET m102..m181
+  // R15-P2-03 & R16-P1-03: selectFresherLatestMessages keeps newer reconciled tail m103..m182 over older poll GET m102..m181,
+  // AND preserves newer deleted/edited versions of overlapping same-ID messages even when tail end ID matches!
   const tailWith182 = Array.from({ length: 80 }, (_, i) => mkMsg(103 + i));
   const snapshotWith182 = reconcileFeedLatestWindow(switchedToContext, tailWith182, 80).snapshot;
   const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail, "m181");
   assert.equal(chosenLatest[79]?.id, "m182");
+
+  const tailWithDeletedAndEdited = fullTail.map((item) => {
+    if (item.id === "m150") {
+      return { ...item, body: "", deletedAt: "2026-07-11T00:09:00.000Z", deletedBy: currentUserId, updatedAt: "2026-07-11T00:09:00.000Z" };
+    }
+    if (item.id === "m160") {
+      return { ...item, body: "edited-v2", editedAt: "2026-07-11T00:09:05.000Z", updatedAt: "2026-07-11T00:09:05.000Z" };
+    }
+    return item;
+  });
+  const snapshotWithMutations = reconcileFeedLatestWindow(switchedToContext, tailWithDeletedAndEdited, 80).snapshot;
+  const reconciledSameTail = selectFresherLatestMessages(snapshotWithMutations, fullTail, "m181");
+  assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
+  assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.body, "");
+  assert.equal(reconciledSameTail.find((m) => m.id === "m160")?.body, "edited-v2");
+  assert.equal(reconciledSameTail.find((m) => m.id === "m160")?.editedAt, "2026-07-11T00:09:05.000Z");
+
+  // R16-P2-01: updatePendingMessageDelivery keeps exact array reference when pending ID is not present
+  const unchangedDelivery = updatePendingMessageDelivery(switchedToContext.messages, pendingUnconfirmed.id, (m) => m);
+  assert.equal(unchangedDelivery, switchedToContext.messages);
 
   // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
   const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
@@ -4235,7 +4257,10 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
   assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
   assert.match(feedStateSource, /selectFresherLatestMessages/);
+  assert.match(feedStateSource, /clearCachedPromotableLatestTail/);
   assert.match(feedStateSource, /hasUnreadyDeepLink/);
+  assert.match(actionsSource, /isAuthSessionSnapshotCurrent\(authSession\)/);
+  assert.match(mutationsSource, /const stillPending = current\.pendingMessages\.some/);
   assert.match(mutationsSource, /if \(activeChannelIdRef\.current === channelId \|\| feedCacheRef\.current\.has\(channelId\)\)/);
   assert.match(controllerSource, /error\.status !== 408/);
 });
