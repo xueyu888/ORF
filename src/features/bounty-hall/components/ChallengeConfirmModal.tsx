@@ -1,5 +1,5 @@
 import { Check, Loader2, Send } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { BountyBadge, BountyButton, BountyCardSurface, BountyDialog } from "../BountyHallSkin";
 import { bountyPointsLabel, resultCountLabel } from "../model/bountyHallItems";
 import type { ChallengeConfirmTarget } from "../model/bountyHallTypes";
@@ -15,7 +15,6 @@ export function ChallengeConfirmModal({
   onCancel: () => void;
   onConfirm: (reason?: string) => void;
 }) {
-  useEscape(onCancel);
   const [reason, setReason] = useState("");
   const actionLabel = item.action === "accept" ? "接受挑战" : "申请挑战";
   const reasonRequired = !item.blocked && item.action === "apply";
@@ -84,17 +83,4 @@ export function ChallengeConfirmModal({
 
 function Chip({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "accent" | "gold" | "warning" | "success" }) {
   return <BountyBadge tone={tone}>{children}</BountyBadge>;
-}
-
-function useEscape(onEscape: () => void) {
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onEscape();
-      }
-    };
-
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onEscape]);
 }
