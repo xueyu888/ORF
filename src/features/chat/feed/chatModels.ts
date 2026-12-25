@@ -418,7 +418,7 @@ export function markPendingChatMessageSendError(message: ChatMessage, error: Cha
   };
 }
 
-function deriveThreadRootReplySummary(rootMessage: ChatMessage, replies: ChatMessage[]): ChatMessage {
+export function deriveThreadRootReplySummary(rootMessage: ChatMessage, replies: ChatMessage[]): ChatMessage {
   const activeReplies = replies.filter((reply) => !reply.deletedAt);
   const replyCount = activeReplies.length;
   const lastReplyAt = activeReplies.length > 0 ? activeReplies[activeReplies.length - 1]!.createdAt : null;
@@ -432,8 +432,27 @@ function deriveThreadRootReplySummary(rootMessage: ChatMessage, replies: ChatMes
   };
 }
 
-export function reconcileChatThread(current: ChatThread | null, confirmed: ChatThread): ChatThread {
-  if (current?.rootMessage.id !== confirmed.rootMessage.id) return confirmed;
+export function reconcileChatThread(
+  current: ChatThread | null,
+  confirmed: ChatThread,
+  options: {
+    actorUserId?: string;
+    protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+  } = {},
+): ChatThread {
+  const applyProtected = (message: ChatMessage) => {
+    const entries = options.protectedFieldsByMessageId?.get(message.id);
+    return entries?.length ? applyProtectedFieldEntries(message, entries, options.actorUserId) : message;
+  };
+  if (current?.rootMessage.id !== confirmed.rootMessage.id) {
+    const replies = confirmed.replies.map(applyProtected);
+    const rootMessage = deriveThreadRootReplySummary(applyProtected(confirmed.rootMessage), replies);
+    return {
+      ...confirmed,
+      rootMessage,
+      replies,
+    };
+  }
   const rootId = confirmed.rootMessage.id;
   const confirmedById = new Map<string, ChatMessage>();
   for (const reply of current.replies) {
@@ -444,7 +463,8 @@ export function reconcileChatThread(current: ChatThread | null, confirmed: ChatT
   for (const reply of confirmed.replies) {
     if (reply.rootMessageId !== rootId) continue;
     const existing = confirmedById.get(reply.id);
-    confirmedById.set(reply.id, existing ? mergeConfirmedChatMessage(existing, reply) : reply);
+    const merged = existing ? mergeConfirmedChatMessage(existing, reply) : reply;
+    confirmedById.set(reply.id, applyProtected(merged));
   }
   const pendingReplies = current.replies.filter(
     (message) => chatMessagePendingSend(message) && !confirmedById.has(message.id),
@@ -452,7 +472,7 @@ export function reconcileChatThread(current: ChatThread | null, confirmed: ChatT
   const replies = [...confirmedById.values(), ...pendingReplies].sort((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   );
-  const mergedRoot = mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage);
+  const mergedRoot = applyProtected(mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage));
   return {
     ...confirmed,
     rootMessage: deriveThreadRootReplySummary(mergedRoot, replies),
@@ -470,7 +490,7 @@ export function replacePendingMessage(messages: ChatMessage[], pendingMessageId:
   );
   const existingConfirmed = withoutPending.find((item) => item.id === message.id && !chatMessagePendingSend(item));
   if (existingConfirmed) {
-    const merged = mergeConfirmedChatMessage(existingConfirmed, message);
+    const merged = mergeConfirmedChatMessage(existingConfirmed, message, ["content"]);
     return merged === existingConfirmed
       ? withoutPending
       : withoutPending
@@ -700,10 +720,37 @@ function applySelfAcknowledgement(
 ): ChatMessage {
   const sourceAck = source.acknowledgement;
   if (!actorUserId || !sourceAck || !sourceAck.recipientUserIds.includes(actorUserId)) return target;
+  const hasActiveSelfReaction = target.reactions.some(
+    (reaction) => reaction.reactedByCurrentUser || reaction.userIds.includes(actorUserId),
+  );
   const targetAck = target.acknowledgement;
-  if (!targetAck) return { ...target, acknowledgement: sourceAck };
+  const selfAcknowledged = sourceAck.currentUserAcknowledged || hasActiveSelfReaction;
+  if (!targetAck) {
+    if (selfAcknowledged === sourceAck.currentUserAcknowledged) {
+      return { ...target, acknowledgement: sourceAck };
+    }
+    const acknowledgedUserIds = selfAcknowledged
+      ? (sourceAck.acknowledgedUserIds.includes(actorUserId)
+        ? sourceAck.acknowledgedUserIds
+        : [...sourceAck.acknowledgedUserIds, actorUserId])
+      : sourceAck.acknowledgedUserIds.filter((userId) => userId !== actorUserId);
+    const pendingUserIds = selfAcknowledged
+      ? sourceAck.pendingUserIds.filter((userId) => userId !== actorUserId)
+      : (sourceAck.pendingUserIds.includes(actorUserId)
+        ? sourceAck.pendingUserIds
+        : [...sourceAck.pendingUserIds, actorUserId]);
+    return {
+      ...target,
+      acknowledgement: {
+        ...sourceAck,
+        acknowledgedUserIds,
+        currentUserAcknowledged: selfAcknowledged,
+        currentUserPending: !selfAcknowledged,
+        pendingUserIds,
+      },
+    };
+  }
   if (!targetAck.recipientUserIds.includes(actorUserId)) return target;
-  const selfAcknowledged = sourceAck.currentUserAcknowledged;
   const alreadyMatches =
     targetAck.currentUserAcknowledged === selfAcknowledged &&
     targetAck.currentUserPending === !selfAcknowledged &&
@@ -875,6 +922,29 @@ export function mergeConfirmedChatMessage(
   return merged;
 }
 
+function applyProtectedFieldEntries(
+  message: ChatMessage,
+  fieldSources: ChatMessageProtectedFieldSources,
+  actorUserId?: string,
+) {
+  let merged = message;
+  let deferredSelfAck: ChatMessageProtectedFieldEntry[] | undefined;
+  for (const entry of fieldSources) {
+    if (entry.field === "selfAcknowledgement") {
+      if (!deferredSelfAck) deferredSelfAck = [];
+      deferredSelfAck.push(entry);
+      continue;
+    }
+    merged = mergeConfirmedChatMessage(merged, entry.source, [entry.field], actorUserId, entry.emojiName);
+  }
+  if (deferredSelfAck) {
+    for (const entry of deferredSelfAck) {
+      merged = mergeConfirmedChatMessage(merged, entry.source, [entry.field], actorUserId, entry.emojiName);
+    }
+  }
+  return merged;
+}
+
 function preserveProtectedMessageAuxiliaryState(
   messages: ChatMessage[],
   protectedFieldsByMessageId: ReadonlyMap<string, ChatMessageProtectedFieldSources>,
@@ -887,10 +957,7 @@ function preserveProtectedMessageAuxiliaryState(
     if (chatMessagePendingSend(message)) return message;
     const fieldSources = protectedFieldsByMessageId.get(message.id);
     if (!fieldSources?.length) return message;
-    let merged = message;
-    for (const entry of fieldSources) {
-      merged = mergeConfirmedChatMessage(merged, entry.source, [entry.field], actorUserId, entry.emojiName);
-    }
+    const merged = applyProtectedFieldEntries(message, fieldSources, actorUserId);
     if (merged === message) return message;
     versionIndex.set(merged.id, merged);
     changed = true;
@@ -1570,24 +1637,26 @@ export function resolveUnreadJumpTarget(input: {
 export function reconcileChatSearchResults(
   current: ChatSearchResult[],
   incoming: ChatSearchResult[],
-  options: { excludeDeleted?: boolean; knownVersions?: ReadonlyMap<string, ChatMessage> } = {},
+  options: {
+    actorUserId?: string;
+    excludeDeleted?: boolean;
+    protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+    requirePinned?: boolean;
+    requireSaved?: boolean;
+  } = {},
 ): ChatSearchResult[] {
   const versionById = new Map<string, ChatMessage>();
   for (const result of current) {
     if (!chatMessagePendingSend(result.message)) versionById.set(result.message.id, result.message);
   }
-  if (options.knownVersions) {
-    for (const [id, message] of options.knownVersions) {
-      const existing = versionById.get(id);
-      if (!existing || isConfirmedMessageNewerThan(message, existing)) {
-        versionById.set(id, message);
-      }
-    }
-  }
   return incoming.flatMap((result) => {
     const existing = versionById.get(result.message.id);
-    const merged = existing ? mergeConfirmedChatMessage(existing, result.message) : result.message;
+    const base = existing ? mergeConfirmedChatMessage(existing, result.message) : result.message;
+    const entries = options.protectedFieldsByMessageId?.get(result.message.id);
+    const merged = entries?.length ? applyProtectedFieldEntries(base, entries, options.actorUserId) : base;
     if (options.excludeDeleted && merged.deletedAt) return [];
+    if (options.requireSaved && !merged.savedByCurrentUser) return [];
+    if (options.requirePinned && !merged.pinnedAt) return [];
     return [merged === result.message ? result : { ...result, message: merged }];
   });
 }
@@ -1595,23 +1664,20 @@ export function reconcileChatSearchResults(
 export function reconcileChatThreadSummaries(
   current: ChatThreadSummary[],
   incoming: ChatThreadSummary[],
-  knownVersions?: ReadonlyMap<string, ChatMessage>,
+  options: {
+    actorUserId?: string;
+    protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+  } = {},
 ): ChatThreadSummary[] {
   const versionById = new Map<string, ChatMessage>();
   for (const summary of current) {
     if (!chatMessagePendingSend(summary.rootMessage)) versionById.set(summary.rootMessage.id, summary.rootMessage);
   }
-  if (knownVersions) {
-    for (const [id, message] of knownVersions) {
-      const existing = versionById.get(id);
-      if (!existing || isConfirmedMessageNewerThan(message, existing)) {
-        versionById.set(id, message);
-      }
-    }
-  }
   return incoming.map((summary) => {
     const existing = versionById.get(summary.rootMessage.id);
-    const rootMessage = existing ? mergeConfirmedChatMessage(existing, summary.rootMessage) : summary.rootMessage;
+    const base = existing ? mergeConfirmedChatMessage(existing, summary.rootMessage) : summary.rootMessage;
+    const entries = options.protectedFieldsByMessageId?.get(summary.rootMessage.id);
+    const rootMessage = entries?.length ? applyProtectedFieldEntries(base, entries, options.actorUserId) : base;
     return rootMessage === summary.rootMessage ? summary : { ...summary, rootMessage };
   });
 }

@@ -2,11 +2,11 @@ import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction 
 import { getChatMessages } from "../../../state/apiClient";
 import type { ChatMessage } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
+import { recordChatMessageMutation } from "./chatMessageSyncTracker";
 import {
   type ChatFeedMessageApplyOptions,
   type ChatFeedSnapshot,
   type ChatFeedWindowKind,
-  type ChatMessageMutationField,
   type ChatMessageProtectedFieldSources,
   type ChatMessageSendError,
   applyFeedMessage,
@@ -46,12 +46,6 @@ type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   messagesRef: MutableRefObject<ChatMessage[]>;
-  onMessageMutated?: (
-    channelId: string,
-    message: ChatMessage,
-    fields: readonly ChatMessageMutationField[],
-    reactionEmojiName?: string,
-  ) => void;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
@@ -76,7 +70,6 @@ export function useChatFeedMessageMutations({
   activeChannelIdRef,
   feedCacheRef,
   messagesRef,
-  onMessageMutated,
   prefetchRequestsRef,
   setFeedChannelId,
   setHasNewerMessages,
@@ -143,13 +136,18 @@ export function useChatFeedMessageMutations({
   }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
-    if (!message.rootMessageId && !chatMessagePendingSend(message) && options.mutationFields?.length) {
-      onMessageMutated?.(message.channelId, message, options.mutationFields, options.reactionEmojiName);
+    const trackedFields = options.mutationFields?.length
+      ? options.mutationFields
+      : message.deletedAt || message.editedAt
+        ? (["content"] as const)
+        : undefined;
+    if (!chatMessagePendingSend(message) && trackedFields) {
+      recordChatMessageMutation(message, trackedFields, options.reactionEmojiName);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,
     });
-  }, [commitFeedSnapshotUpdate, onMessageMutated]);
+  }, [commitFeedSnapshotUpdate]);
 
   const applyPendingMessageToFeed = useCallback((message: ChatMessage) => {
     commitFeedSnapshotUpdate(

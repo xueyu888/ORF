@@ -4496,14 +4496,39 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(afterLatePreDeleteSend[0]?.deletedAt, "2026-07-11T00:12:00.000Z");
   assert.equal(afterLatePreDeleteSend[0]?.body, "");
 
-  // R25-P1-04: reconcileChatSearchResults excludes confirmed deletions (both from current list and in-flight knownVersions)
+  // R26-P2-03: replacePendingMessage preserves concurrent reactions on an already-confirmed reply when late POST returns.
+  const confirmedReplyWithB = {
+    ...reply1Stale,
+    reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: [otherUserId] }],
+  };
+  const afterLateReplyPost = replacePendingMessage([confirmedReplyWithB], "r1", reply1Stale);
+  assert.equal(afterLateReplyPost[0]?.reactions.length, 1);
+  assert.deepEqual(afterLateReplyPost[0]?.reactions[0]?.userIds, [otherUserId]);
+
+  // R26-P1-01 & R26-P2-04: reconcileChatThread applies protectedFieldsByMessageId even on cold open (current === null)
+  // and protects local unsave during reconcileOpenThread.
+  const coldOpenAfterDelete = reconcileChatThread(
+    null,
+    { following: true, replies: [], rootMessage: mkMsg(179) },
+    { protectedFieldsByMessageId: new Map([["m179", [{ field: "content", source: deletedFromSavePatch }]]]) },
+  );
+  assert.equal(coldOpenAfterDelete.rootMessage.deletedAt, "2026-07-11T00:10:00.000Z");
+  assert.equal(coldOpenAfterDelete.rootMessage.body, "");
+
+  // R25-P1-04 & R26-P2-04: reconcileChatSearchResults excludes confirmed deletions AND unsaved/unpinned items via protectedFieldsByMessageId,
   // and reconcileChatThreadSummaries preserves confirmed deletions on stale panel refresh.
-  const staleSearchResult = [{ channelId: "channel-1", channelName: "general", message: mkMsg(179) }];
-  const reconciledSaved = reconcileChatSearchResults([], staleSearchResult, {
+  const staleSearchResult = [{ channelId: "channel-1", channelName: "general", message: { ...mkMsg(179), savedByCurrentUser: true } }];
+  const reconciledDeletedSaved = reconcileChatSearchResults([], staleSearchResult, {
     excludeDeleted: true,
-    knownVersions: new Map([["m179", deletedFromSavePatch]]),
+    protectedFieldsByMessageId: new Map([["m179", [{ field: "content", source: deletedFromSavePatch }]]]),
   });
-  assert.equal(reconciledSaved.length, 0);
+  assert.equal(reconciledDeletedSaved.length, 0);
+  const reconciledUnsaved = reconcileChatSearchResults([], staleSearchResult, {
+    excludeDeleted: true,
+    protectedFieldsByMessageId: new Map([["m179", [{ field: "save", source: { ...mkMsg(179), savedByCurrentUser: false } }]]]),
+    requireSaved: true,
+  });
+  assert.equal(reconciledUnsaved.length, 0);
   const reconciledSummaries = reconcileChatThreadSummaries(
     [{ channelId: "channel-1", channelName: "general", following: true, lastViewedAt: null, rootMessage: deletedFromSavePatch, unreadCount: 0 }],
     [{ channelId: "channel-1", channelName: "general", following: true, lastViewedAt: null, rootMessage: mkMsg(179), unreadCount: 0 }],
@@ -4565,6 +4590,53 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.deepEqual(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.userIds, [otherUserId]);
   assert.equal(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.count, 1);
   assert.equal(afterSelfUnreact.reactions.find((r) => r.emojiName === "👍")?.reactedByCurrentUser, false);
+  // R26-P2-02: delayed DELETE of thumbsup after adding heart MUST NOT revert currentUserPending to true while heart remains active!
+  const withHeartAndAckDone = {
+    ...mkMsg(180),
+    acknowledgement: {
+      acknowledgedUserIds: [currentUserId],
+      currentUserAcknowledged: true,
+      currentUserPending: false,
+      pendingUserIds: [],
+      recipientUserIds: [currentUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: otherUserId,
+    },
+    reactions: [{ count: 1, emojiName: "heart", reactedByCurrentUser: true, userIds: [currentUserId] }],
+  };
+  const delayedDeleteThumbsup = {
+    ...mkMsg(180),
+    acknowledgement: {
+      acknowledgedUserIds: [],
+      currentUserAcknowledged: false,
+      currentUserPending: true,
+      pendingUserIds: [currentUserId],
+      recipientUserIds: [currentUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: otherUserId,
+    },
+    reactions: [],
+  };
+  const afterDelayedThumbsupDelete = mergeConfirmedChatMessage(
+    withHeartAndAckDone,
+    delayedDeleteThumbsup,
+    ["selfReaction", "selfAcknowledgement"],
+    currentUserId,
+    "thumbsup",
+  );
+  assert.deepEqual(afterDelayedThumbsupDelete.reactions.map((r) => r.emojiName), ["heart"]);
+  assert.equal(afterDelayedThumbsupDelete.acknowledgement?.currentUserPending, false);
+  assert.equal(afterDelayedThumbsupDelete.acknowledgement?.currentUserAcknowledged, true);
+  // Control: removing heart (the only active self reaction, with no server reply) cleanly reverts to pending!
+  const afterLastReactionRemoved = mergeConfirmedChatMessage(
+    afterDelayedThumbsupDelete,
+    delayedDeleteThumbsup,
+    ["selfReaction", "selfAcknowledgement"],
+    currentUserId,
+    "heart",
+  );
+  assert.deepEqual(afterLastReactionRemoved.reactions, []);
+  assert.equal(afterLastReactionRemoved.acknowledgement?.currentUserPending, true);
   // Non-recipient author reaction cannot modify recipient ack list.
   const authorIgnoredAck = mergeConfirmedChatMessage(
     ackWithMemberBDone,
@@ -4954,7 +5026,8 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   const feedComponentSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
   const mainColumnSource = readFileSync(new URL("../src/features/chat/channels/ChatMainColumn.tsx", import.meta.url), "utf8");
   assert.match(feedStateSource, /canLoadLatest: displayedCanLoadLatest/);
-  assert.match(feedStateSource, /takeoverTrackedMutations/);
+  assert.match(feedStateSource, /observeChatAuthoritativeMessages/);
+  assert.match(feedStateSource, /collectChatMessageProtectedFields/);
   assert.match(chatPageSource, /canLoadLatest=\{canLoadLatest\}/);
   assert.match(mainColumnSource, /canLoadLatest=\{props\.canLoadLatest\}/);
   assert.match(feedComponentSource, /\{canLoadLatest && \(/);

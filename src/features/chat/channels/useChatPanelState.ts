@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import {
   getChatThreads,
   getPinnedChatMessages,
@@ -6,6 +7,13 @@ import {
   searchChat,
 } from "../../../state/apiClient";
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
+import {
+  beginChatMessageSyncRequest,
+  collectChatMessageProtectedFields,
+  finishChatMessageSyncRequest,
+  observeChatAuthoritativeMessages,
+  recordChatMessageMutation,
+} from "../feed/chatMessageSyncTracker";
 import {
   applyThreadSummaryMessage,
   chatMessagePendingSend,
@@ -48,8 +56,6 @@ export function useChatPanelState({
   const collectionRequestIdRef = useRef(0);
   const searchRequestIdRef = useRef(0);
   const threadSummariesRequestIdRef = useRef(0);
-  const inFlightPanelQueryCountRef = useRef(0);
-  const inFlightPanelContentRef = useRef(new Map<string, ChatMessage>());
   const pinnedCollectionChannelIdRef = useRef<string | null>(null);
   const currentSearchChannelIdRef = useRef<string | null>(null);
 
@@ -57,19 +63,12 @@ export function useChatPanelState({
     collectionRequestIdRef.current += 1;
     searchRequestIdRef.current += 1;
     threadSummariesRequestIdRef.current += 1;
-    inFlightPanelQueryCountRef.current = 0;
-    inFlightPanelContentRef.current.clear();
   }, [currentUserId]);
 
-  const beginPanelQuery = useCallback(() => {
-    inFlightPanelQueryCountRef.current += 1;
-  }, []);
-
-  const finishPanelQuery = useCallback(() => {
-    inFlightPanelQueryCountRef.current = Math.max(0, inFlightPanelQueryCountRef.current - 1);
-    if (inFlightPanelQueryCountRef.current === 0) {
-      inFlightPanelContentRef.current.clear();
-    }
+  useEffect(() => () => {
+    collectionRequestIdRef.current += 1;
+    searchRequestIdRef.current += 1;
+    threadSummariesRequestIdRef.current += 1;
   }, []);
 
   const closePanel = useCallback(() => setActivePanel(null), []);
@@ -111,24 +110,33 @@ export function useChatPanelState({
     setActivePanel("pins");
     setCollectionResults([]);
     setCollectionLoading(true);
-    beginPanelQuery();
+    const authSession = getActiveAuthSessionSnapshot();
+    const requestSeq = beginChatMessageSyncRequest();
     try {
       const response = await getPinnedChatMessages(activeChannelId);
-      if (collectionRequestIdRef.current !== requestId) return;
-      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+      if (!isAuthSessionSnapshotCurrent(authSession) || collectionRequestIdRef.current !== requestId) return;
+      const incomingMessages = response.results.map((result) => result.message);
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
+        actorUserId: currentUserId,
+      });
+      observeChatAuthoritativeMessages(incomingMessages, requestSeq, currentUserId);
       setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+        actorUserId: currentUserId,
         excludeDeleted: true,
-        knownVersions,
+        protectedFieldsByMessageId,
+        requirePinned: true,
       }));
     } catch (error) {
-      if (collectionRequestIdRef.current === requestId) {
+      if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载固定消息失败");
       }
     } finally {
-      finishPanelQuery();
-      if (collectionRequestIdRef.current === requestId) setCollectionLoading(false);
+      finishChatMessageSyncRequest(requestSeq);
+      if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
+        setCollectionLoading(false);
+      }
     }
-  }, [activeChannelId, beginPanelQuery, finishPanelQuery, notify]);
+  }, [activeChannelId, currentUserId, notify]);
 
   const loadSavedMessages = useCallback(async () => {
     pinnedCollectionChannelIdRef.current = null;
@@ -136,45 +144,64 @@ export function useChatPanelState({
     collectionRequestIdRef.current = requestId;
     setActivePanel("saved");
     setCollectionLoading(true);
-    beginPanelQuery();
+    const authSession = getActiveAuthSessionSnapshot();
+    const requestSeq = beginChatMessageSyncRequest();
     try {
       const response = await getSavedChatMessages();
-      if (collectionRequestIdRef.current !== requestId) return;
-      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+      if (!isAuthSessionSnapshotCurrent(authSession) || collectionRequestIdRef.current !== requestId) return;
+      const incomingMessages = response.results.map((result) => result.message);
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
+        actorUserId: currentUserId,
+      });
+      observeChatAuthoritativeMessages(incomingMessages, requestSeq, currentUserId);
       setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+        actorUserId: currentUserId,
         excludeDeleted: true,
-        knownVersions,
+        protectedFieldsByMessageId,
+        requireSaved: true,
       }));
     } catch (error) {
-      if (collectionRequestIdRef.current === requestId) {
+      if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载已保存消息失败");
       }
     } finally {
-      finishPanelQuery();
-      if (collectionRequestIdRef.current === requestId) setCollectionLoading(false);
+      finishChatMessageSyncRequest(requestSeq);
+      if (isAuthSessionSnapshotCurrent(authSession) && collectionRequestIdRef.current === requestId) {
+        setCollectionLoading(false);
+      }
     }
-  }, [beginPanelQuery, finishPanelQuery, notify]);
+  }, [currentUserId, notify]);
 
   const loadThreadSummaries = useCallback(async () => {
     const requestId = threadSummariesRequestIdRef.current + 1;
     threadSummariesRequestIdRef.current = requestId;
     setActivePanel("threads");
     setThreadSummariesLoading(true);
-    beginPanelQuery();
+    const authSession = getActiveAuthSessionSnapshot();
+    const requestSeq = beginChatMessageSyncRequest();
     try {
       const response = await getChatThreads();
-      if (threadSummariesRequestIdRef.current !== requestId) return;
-      const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
-      setThreadSummaries((current) => reconcileChatThreadSummaries(current, response.threads, knownVersions));
+      if (!isAuthSessionSnapshotCurrent(authSession) || threadSummariesRequestIdRef.current !== requestId) return;
+      const incomingMessages = response.threads.map((summary) => summary.rootMessage);
+      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
+        actorUserId: currentUserId,
+      });
+      observeChatAuthoritativeMessages(incomingMessages, requestSeq, currentUserId);
+      setThreadSummaries((current) => reconcileChatThreadSummaries(current, response.threads, {
+        actorUserId: currentUserId,
+        protectedFieldsByMessageId,
+      }));
     } catch (error) {
-      if (threadSummariesRequestIdRef.current === requestId) {
+      if (isAuthSessionSnapshotCurrent(authSession) && threadSummariesRequestIdRef.current === requestId) {
         notify(error instanceof Error ? error.message : "加载话题收件箱失败");
       }
     } finally {
-      finishPanelQuery();
-      if (threadSummariesRequestIdRef.current === requestId) setThreadSummariesLoading(false);
+      finishChatMessageSyncRequest(requestSeq);
+      if (isAuthSessionSnapshotCurrent(authSession) && threadSummariesRequestIdRef.current === requestId) {
+        setThreadSummariesLoading(false);
+      }
     }
-  }, [beginPanelQuery, finishPanelQuery, notify]);
+  }, [currentUserId, notify]);
 
   const searchMessages = useCallback(
     async (input?: ChatSearchInput) => {
@@ -204,30 +231,38 @@ export function useChatPanelState({
       }
       currentSearchChannelIdRef.current = scope === "current" ? activeChannelId ?? null : null;
       setSearchLoading(true);
-      beginPanelQuery();
+      const authSession = getActiveAuthSessionSnapshot();
+      const requestSeq = beginChatMessageSyncRequest();
       try {
         const response = await searchChat({
           q: value,
           channelId: scope === "current" ? activeChannelId ?? undefined : undefined,
           type: type === "all" ? undefined : type,
         });
-        if (searchRequestIdRef.current !== requestId) return;
-        const knownVersions = inFlightPanelContentRef.current.size > 0 ? new Map(inFlightPanelContentRef.current) : undefined;
+        if (!isAuthSessionSnapshotCurrent(authSession) || searchRequestIdRef.current !== requestId) return;
+        const incomingMessages = response.results.map((result) => result.message);
+        const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
+          actorUserId: currentUserId,
+        });
+        observeChatAuthoritativeMessages(incomingMessages, requestSeq, currentUserId);
         setSearchResults((current) => reconcileChatSearchResults(current, response.results, {
+          actorUserId: currentUserId,
           excludeDeleted: true,
-          knownVersions,
+          protectedFieldsByMessageId,
         }));
         setSearchPerformed(true);
       } catch (error) {
-        if (searchRequestIdRef.current === requestId) {
+        if (isAuthSessionSnapshotCurrent(authSession) && searchRequestIdRef.current === requestId) {
           notify(error instanceof Error ? error.message : "搜索聊天失败");
         }
       } finally {
-        finishPanelQuery();
-        if (searchRequestIdRef.current === requestId) setSearchLoading(false);
+        finishChatMessageSyncRequest(requestSeq);
+        if (isAuthSessionSnapshotCurrent(authSession) && searchRequestIdRef.current === requestId) {
+          setSearchLoading(false);
+        }
       }
     },
-    [activeChannelId, beginPanelQuery, finishPanelQuery, notify, searchQuery, searchScope, searchType],
+    [activeChannelId, currentUserId, notify, searchQuery, searchScope, searchType],
   );
 
   const applyPanelMessage = useCallback((
@@ -236,18 +271,13 @@ export function useChatPanelState({
     options: ChatFeedMessageApplyOptions = {},
   ) => {
     const actorUserId = options.actorUserId ?? currentUserId;
-    if (
-      inFlightPanelQueryCountRef.current > 0 &&
-      !chatMessagePendingSend(message) &&
-      (message.deletedAt || message.editedAt)
-    ) {
-      const existing = inFlightPanelContentRef.current.get(message.id);
-      inFlightPanelContentRef.current.set(
-        message.id,
-        existing
-          ? mergeConfirmedChatMessage(existing, message, ["content"], actorUserId)
-          : message,
-      );
+    const trackedFields = options.mutationFields?.length
+      ? options.mutationFields
+      : message.deletedAt || message.editedAt
+        ? (["content"] as const)
+        : undefined;
+    if (!chatMessagePendingSend(message) && trackedFields) {
+      recordChatMessageMutation(message, trackedFields, options.reactionEmojiName);
     }
     setThreadSummaries((items) => applyThreadSummaryMessage(
       items,
