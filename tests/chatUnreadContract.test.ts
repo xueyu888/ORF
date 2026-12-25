@@ -2415,6 +2415,376 @@ test("sibling sends after in-flight manual unread converge to highest message an
   assert.deepEqual(readsA, [{ messageId: "m-6" }]);
 });
 
+test("old-epoch read HTTP response carrying newer external manual unread cancels queued clear-all", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({ unreadCount: 12 });
+  const slowM3 = createDeferred<{ channel: ChatChannel }>();
+  const sentReads: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+
+  const controller = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      sentReads.push(input);
+      if (input.messageId === "m-3") return slowM3.promise;
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => ({ channel: base }),
+  });
+
+  controller.onChannelOpen("channel-1", base);
+  controller.commitReadTarget(
+    {
+      baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+      baselineMainMentionCount: 0,
+      baselineUnreadCount: 12,
+      channelId: "channel-1",
+      clearsAllMainUnread: false,
+      clearsThreads: false,
+      coveredUnreadCount: 3,
+      remainingMainMentionCount: 0,
+      remainingMainUnreadCount: 9,
+      targetCreatedAt: "2026-07-11T00:03:00.000Z",
+      targetMessageId: "m-3",
+    },
+    { immediate: true },
+  );
+  await flushMicrotasks();
+
+  // User clicks clear-all (bumps epoch 0 -> 1); meanwhile phone marks unread V15.
+  const clearPromise = controller.clearChannelUnread({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+  });
+  const phoneV15 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastViewedAt: "2026-07-11T00:15:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 12,
+  });
+
+  // Old-epoch m-3 HTTP response carries V15 manual unread -> must still ingest V15 and cancel clear-all!
+  slowM3.resolve({ channel: phoneV15 });
+  await clearPromise;
+  await flushMicrotasks();
+
+  assert.deepEqual(sentReads, [{ messageId: "m-3" }]);
+  assert.equal(controller.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(controller.getOptimisticEntries().has("channel-1"), false);
+});
+
+test("own unread claims at most one version: V5->V7 external update overrides send, while V5 HTTP->late V5 realtime never falsely suppresses", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({ unreadCount: 3 });
+  const ownV5 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:02:00.000Z",
+      lastReadMessageId: "m-2",
+      lastViewedAt: "2026-07-11T00:05:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 1,
+  });
+  const phoneV7 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:01:00.000Z",
+      lastReadMessageId: "m-1",
+      lastViewedAt: "2026-07-11T00:07:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 2,
+  });
+
+  // Negative direction (over-claim guard): own UNREAD in flight -> own realtime V5 -> send m6 -> phone V7 -> own HTTP V5.
+  const unreadDef1 = createDeferred<{ channel: ChatChannel }>();
+  const reads1: Array<{ messageId?: string }> = [];
+  const c1 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads1.push({ messageId: input.messageId });
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef1.promise,
+  });
+  c1.onChannelOpen("channel-1", base);
+  const unreadP1 = c1.markUnread("channel-1");
+  await flushMicrotasks();
+
+  c1.reconcileServerChannel(ownV5);
+  const token1 = c1.beginMainMessageSend({ anchor: buildUnreadAnchor(ownV5, currentUserId), channel: ownV5, channelId: "channel-1", sendId: "m6" });
+  c1.completeMainMessageSend({
+    anchor: buildUnreadAnchor(ownV5, currentUserId),
+    channel: ownV5,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:06:00.000Z", id: "m-6" }),
+    token: token1,
+  });
+
+  // Phone emits strictly newer V7 manual unread -> MUST NOT be claimed as our own V5!
+  c1.reconcileServerChannel(phoneV7);
+  assert.equal(c1.isManualUnreadSuppressed("channel-1"), true);
+
+  unreadDef1.resolve({ channel: ownV5 });
+  await unreadP1;
+  await flushMicrotasks();
+  assert.equal(reads1.length, 0);
+  assert.equal(c1.isManualUnreadSuppressed("channel-1"), true);
+
+  // Positive direction A (under-claim guard): UNREAD -> immediate clearChannelUnread -> own realtime V5 -> UNREAD HTTP V5.
+  const unreadDef2 = createDeferred<{ channel: ChatChannel }>();
+  const reads2: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads2.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef2.promise,
+  });
+  c2.onChannelOpen("channel-1", base);
+  const unreadP2 = c2.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearP2 = c2.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  c2.reconcileServerChannel(ownV5);
+  unreadDef2.resolve({ channel: ownV5 });
+  await Promise.all([unreadP2, clearP2]);
+  await flushMicrotasks();
+  assert.deepEqual(reads2, [{ includeThreads: true }]);
+  assert.equal(c2.isManualUnreadSuppressed("channel-1"), false);
+
+  // Positive direction B (late duplicate V5 realtime after V5 HTTP): UNREAD -> send m4 -> V5 HTTP -> READ m4 starts -> late V5 realtime -> V8 -> m5 auto-reads!
+  const unreadDef3 = createDeferred<{ channel: ChatChannel }>();
+  const readM4Def = createDeferred<{ channel: ChatChannel }>();
+  const reads3: Array<{ messageId?: string }> = [];
+  const c3 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads3.push({ messageId: input.messageId });
+      if (input.messageId === "m-4") return readM4Def.promise;
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef3.promise,
+  });
+  c3.onChannelOpen("channel-1", base);
+  const unreadP3 = c3.markUnread("channel-1");
+  await flushMicrotasks();
+  const token3 = c3.beginMainMessageSend({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1", sendId: "m4" });
+  c3.completeMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:04:00.000Z", id: "m-4" }),
+    token: token3,
+  });
+
+  // Own V5 HTTP arrives FIRST, then READ m4 begins (inside the same pump loop), then late duplicate V5 realtime arrives!
+  unreadDef3.resolve({ channel: ownV5 });
+  await flushMicrotasks();
+  assert.deepEqual(reads3, [{ messageId: "m-4" }]);
+
+  c3.reconcileServerChannel(ownV5);
+  assert.equal(c3.isManualUnreadSuppressed("channel-1"), false);
+
+  readM4Def.resolve({
+    channel: channel({
+      members: base.members.map((member) => member.userId === currentUserId ? {
+        ...member,
+        lastReadAt: "2026-07-11T00:04:00.000Z",
+        lastReadMessageId: "m-4",
+        lastViewedAt: "2026-07-11T00:08:00.000Z",
+        manuallyUnread: false,
+      } : member),
+      unreadCount: 0,
+    }),
+  });
+  await unreadP3;
+  await flushMicrotasks();
+  assert.equal(c3.isManualUnreadSuppressed("channel-1"), false);
+
+  c3.commitReadTarget(
+    {
+      baselineLastViewedAt: "2026-07-11T00:08:00.000Z",
+      baselineMainMentionCount: 0,
+      baselineUnreadCount: 1,
+      channelId: "channel-1",
+      clearsAllMainUnread: true,
+      clearsThreads: false,
+      coveredUnreadCount: 1,
+      remainingMainMentionCount: 0,
+      remainingMainUnreadCount: 0,
+      targetCreatedAt: "2026-07-11T00:09:00.000Z",
+      targetMessageId: "m-5",
+    },
+    { immediate: true },
+  );
+  await flushMicrotasks();
+  assert.deepEqual(reads3, [{ messageId: "m-4" }, { messageId: "m-5" }]);
+});
+
+test("lower-watermark send success during backoff preserves higher queued watermark timer and honest unread badge", async () => {
+  const { advanceBy, clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({ unreadCount: 12 });
+  const readCalls: Array<{ deferred: ReturnType<typeof createDeferred<{ channel: ChatChannel }>>; input: { includeThreads?: boolean; messageId?: string } }> = [];
+
+  const controller = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      const deferred = createDeferred<{ channel: ChatChannel }>();
+      readCalls.push({ deferred, input });
+      return deferred.promise;
+    },
+    setChannelUnread: async () => ({ channel: base }),
+  });
+
+  controller.onChannelOpen("channel-1", base);
+  controller.commitReadTarget(
+    {
+      baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+      baselineMainMentionCount: 0,
+      baselineUnreadCount: 12,
+      channelId: "channel-1",
+      clearsAllMainUnread: false,
+      clearsThreads: false,
+      coveredUnreadCount: 3,
+      remainingMainMentionCount: 0,
+      remainingMainUnreadCount: 9,
+      targetCreatedAt: "2026-07-11T00:03:00.000Z",
+      targetMessageId: "m-3",
+    },
+    { immediate: true },
+  );
+  await flushMicrotasks();
+
+  const olderSendToken = controller.beginMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sendId: "older-send-m4",
+  });
+  // User sees newer m-12 while m-3 is in flight; m-3 fails -> 3000ms backoff for m-12.
+  controller.commitReadTarget(
+    {
+      baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+      baselineMainMentionCount: 0,
+      baselineUnreadCount: 12,
+      channelId: "channel-1",
+      clearsAllMainUnread: true,
+      clearsThreads: false,
+      coveredUnreadCount: 12,
+      remainingMainMentionCount: 0,
+      remainingMainUnreadCount: 0,
+      targetCreatedAt: "2026-07-11T00:12:00.000Z",
+      targetMessageId: "m-12",
+    },
+    { immediate: true },
+  );
+  readCalls[0].deferred.reject(new Error("transient failure"));
+  await flushMicrotasks();
+
+  // Lower-watermark m-4 send succeeds during backoff -> MUST NOT cancel m-12's backoff timer or fake 0!
+  await advanceBy(100);
+  controller.completeMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:04:00.000Z", id: "m-4" }),
+    token: olderSendToken,
+  });
+  assert.equal(controller.getOptimisticEntries().has("channel-1"), false);
+  assert.equal(readCalls.length, 1);
+
+  await advanceBy(2899);
+  assert.equal(readCalls.length, 1);
+  await advanceBy(1);
+  assert.equal(readCalls.length, 2);
+  assert.deepEqual(readCalls[1].input, { messageId: "m-12" });
+});
+
+test("queued explicit clear-all keeps sidebar and anchor optimistically at 0 when earlier partial read realtime arrives", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({ unreadCount: 12 });
+  const slowM3 = createDeferred<{ channel: ChatChannel }>();
+
+  const controller = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      if (input.messageId === "m-3") return slowM3.promise;
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => ({ channel: base }),
+  });
+
+  controller.onChannelOpen("channel-1", base);
+  controller.commitReadTarget(
+    {
+      baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+      baselineMainMentionCount: 0,
+      baselineUnreadCount: 12,
+      channelId: "channel-1",
+      clearsAllMainUnread: false,
+      clearsThreads: false,
+      coveredUnreadCount: 3,
+      remainingMainMentionCount: 0,
+      remainingMainUnreadCount: 9,
+      targetCreatedAt: "2026-07-11T00:03:00.000Z",
+      targetMessageId: "m-3",
+    },
+    { immediate: true },
+  );
+  await flushMicrotasks();
+
+  const clearPromise = controller.clearChannelUnread({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+  });
+
+  const m3Realtime = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:03:00.000Z",
+      lastReadMessageId: "m-3",
+      lastViewedAt: "2026-07-11T00:03:10.000Z",
+      manuallyUnread: false,
+    } : member),
+    unreadCount: 9,
+  });
+
+  // First commit BEFORE reconcileServerChannel runs -> MUST stay 0!
+  const beforeReconcileEntry = controller.getOptimisticEntries().get("channel-1");
+  assert.equal(projectChannelWithOptimisticRead(m3Realtime, beforeReconcileEntry, currentUserId).unreadCount, 0);
+  assert.equal(projectUnreadAnchorWithOptimisticRead(buildUnreadAnchor(m3Realtime, currentUserId), beforeReconcileEntry), null);
+
+  // After reconcileServerChannel -> MUST still stay 0 while waiting 2s for slow m-3 HTTP!
+  controller.reconcileServerChannel(m3Realtime);
+  const afterReconcileEntry = controller.getOptimisticEntries().get("channel-1");
+  assert.equal(projectChannelWithOptimisticRead(m3Realtime, afterReconcileEntry, currentUserId).unreadCount, 0);
+  assert.equal(projectUnreadAnchorWithOptimisticRead(buildUnreadAnchor(m3Realtime, currentUserId), afterReconcileEntry), null);
+
+  slowM3.resolve({ channel: m3Realtime });
+  await clearPromise;
+});
+
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {
   const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
@@ -2442,6 +2812,9 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /loadedChannelWindowIdRef/);
   assert.match(feedStateSource, /standardWindowLoadChannelIdRef/);
   assert.match(feedStateSource, /const loadId = \+\+feedWindowLoadIdRef\.current;\s+standardWindowLoadChannelIdRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
+  assert.match(feedStateSource, /mainWindowLoadId = \+\+feedWindowLoadIdRef\.current/);
+  assert.match(feedStateSource, /if \(mainWindowLoadId !== null && feedWindowLoadIdRef\.current !== mainWindowLoadId\) return;/);
+  assert.match(readObserverSource, /const derivedServerUnreadAnchor = useMemo/);
   assert.doesNotMatch(composerSource, /onFocusCapture|onPointerDownCapture/);
   assert.match(composerSource, /onEditorInteract=\{!disabled && !rootMessageId \? onInteract : undefined\}/);
   assert.match(richTextSource, /suppressEditorInteractFocusRef/);

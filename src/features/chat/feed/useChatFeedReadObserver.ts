@@ -77,11 +77,34 @@ export function useChatFeedReadObserver({
   subscribeLayoutChanges,
 }: UseChatFeedReadObserverInput) {
   const controller = injectedController ?? getSessionChatReadReceiptController();
-  const [serverUnreadAnchor, setServerUnreadAnchor] = useState<UnreadAnchor | null>(null);
+  const [anchorOverride, setAnchorOverride] = useState<{
+    anchor: UnreadAnchor | null;
+    channelId: string;
+    lastViewedAt: string | null;
+  } | null>(null);
   const [optimisticReadByChannelId, setOptimisticReadByChannelId] = useState<ReadonlyMap<string, OptimisticChannelReadEntry>>(
     () => controller.getOptimisticEntries(),
   );
   const [readReceiptRevision, setReadReceiptRevision] = useState(0);
+
+  // Derive serverUnreadAnchor synchronously from activeChannel so unreadAnchor and ChatSidebar
+  // ALWAYS share the exact same render commit (eliminating 1-commit lag behind channels updates).
+  const derivedServerUnreadAnchor = useMemo(
+    () => (activeChannel ? buildUnreadAnchor(activeChannel, currentUserId) : null),
+    [activeChannel, currentUserId],
+  );
+  const serverUnreadAnchor = useMemo(() => {
+    if (!activeChannelId) return null;
+    if (!anchorOverride || anchorOverride.channelId !== activeChannelId) {
+      return derivedServerUnreadAnchor;
+    }
+    const channelViewedAt = currentMembership(activeChannel, currentUserId)?.lastViewedAt ?? null;
+    const overrideNewerThanChannel = Boolean(
+      anchorOverride.lastViewedAt &&
+      (!channelViewedAt || anchorOverride.lastViewedAt > channelViewedAt),
+    );
+    return overrideNewerThanChannel ? anchorOverride.anchor : derivedServerUnreadAnchor;
+  }, [activeChannel, activeChannelId, anchorOverride, currentUserId, derivedServerUnreadAnchor]);
 
   const activeChannelRef = useRef<ChatChannel | null>(activeChannel);
   activeChannelRef.current = activeChannel;
@@ -111,7 +134,11 @@ export function useChatFeedReadObserver({
     const responseViewedAt = currentMembership(responseChannel, currentUserIdRef.current)?.lastViewedAt ?? null;
     const responseNotOlderThanActive = !currentViewedAt || (responseViewedAt !== null && responseViewedAt >= currentViewedAt);
     if (responseNotOlderThanActive) {
-      setServerUnreadAnchor(buildUnreadAnchor(responseChannel, currentUserIdRef.current));
+      setAnchorOverride({
+        anchor: buildUnreadAnchor(responseChannel, currentUserIdRef.current),
+        channelId,
+        lastViewedAt: responseViewedAt,
+      });
     }
   }, [activeChannelIdRef, currentUserIdRef]);
   const applyServerAnchorIfCurrentRef = useRef(applyServerAnchorIfCurrent);
@@ -124,16 +151,20 @@ export function useChatFeedReadObserver({
       onManualUnreadConfirmed: (channel) => {
         if (activeChannelIdRef.current !== channel.id) return;
         const member = currentMembership(channel, currentUserIdRef.current);
-        setServerUnreadAnchor({
+        setAnchorOverride({
+          anchor: {
+            channelId: channel.id,
+            lastReadAt: member?.lastReadAt ?? null,
+            lastReadMessageId: member?.lastReadMessageId ?? null,
+            manuallyUnread: true,
+            mainMentionCount: channel.mainMentionCount,
+            mentionCount: channel.mentionCount,
+            threadMentionCount: channel.threadMentionCount,
+            threadUnreadCount: channel.threadUnreadCount,
+            unreadCount: channel.unreadCount,
+          },
           channelId: channel.id,
-          lastReadAt: member?.lastReadAt ?? null,
-          lastReadMessageId: member?.lastReadMessageId ?? null,
-          manuallyUnread: true,
-          mainMentionCount: channel.mainMentionCount,
-          mentionCount: channel.mentionCount,
-          threadMentionCount: channel.threadMentionCount,
-          threadUnreadCount: channel.threadUnreadCount,
-          unreadCount: channel.unreadCount,
+          lastViewedAt: member?.lastViewedAt ?? null,
         });
       },
       onManualUnreadFailed: (channelId, error) => {
@@ -171,7 +202,7 @@ export function useChatFeedReadObserver({
     if (channelId) {
       controllerRef.current.onChannelOpen(channelId, channel);
     }
-    setServerUnreadAnchor(anchor);
+    setAnchorOverride(null);
   }, [activeChannelIdRef]);
 
   const scheduleVisibleReadReceipt = useCallback(() => {
@@ -361,10 +392,6 @@ export function useChatFeedReadObserver({
   useLayoutEffect(() => {
     controllerRef.current.reconcileServerChannels(channels, activeChannel?.id ?? null);
   }, [activeChannel?.id, channels]);
-
-  useEffect(() => {
-    setServerUnreadAnchor(activeChannel ? buildUnreadAnchor(activeChannel, currentUserId) : null);
-  }, [activeChannel, currentUserId]);
 
   useEffect(() => {
     if (appAttentionState.activelyViewed) {

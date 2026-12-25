@@ -78,13 +78,20 @@ type QueuedChannelOperation =
       sessionSnapshot: AuthSessionSnapshot;
     };
 
+type ActiveUnreadOperation = {
+  claimedViewedAt: string | null;
+  epoch: number;
+  supersededByLocalAction: boolean;
+};
+
 type ChannelReadSlot = {
-  cancelledUnreadUpToEpoch: number;
+  activeUnreadOp: ActiveUnreadOperation | null;
   coalesceTarget: BoundReadReceiptTarget | null;
   coalesceTimer: ReturnType<typeof setTimeout> | null;
   epoch: number;
   explicitOps: QueuedChannelOperation[];
   inFlightReadTarget: BoundReadReceiptTarget | null;
+  lastConfirmedOwnUnreadViewedAt: string | null;
   lastKnownReadAt: string | null;
   lastKnownViewedAt: string | null;
   latestServerChannel: ChatChannel | null;
@@ -128,12 +135,13 @@ const defaultClock: ReadReceiptClock = {
 
 function createChannelReadSlot(): ChannelReadSlot {
   return {
-    cancelledUnreadUpToEpoch: -1,
+    activeUnreadOp: null,
     coalesceTarget: null,
     coalesceTimer: null,
     epoch: 0,
     explicitOps: [],
     inFlightReadTarget: null,
+    lastConfirmedOwnUnreadViewedAt: null,
     lastKnownReadAt: null,
     lastKnownViewedAt: null,
     latestServerChannel: null,
@@ -155,7 +163,7 @@ function toOptimisticEntry(
   const activeAhead =
     aheadInFlight &&
     aheadInFlight !== target &&
-    aheadInFlight.epoch === target.epoch &&
+    (aheadInFlight.epoch === target.epoch || target.clearsThreads) &&
     !aheadInFlight.alreadyAccountedForInRebase &&
     aheadInFlight.targetCreatedAt !== null
       ? aheadInFlight
@@ -410,17 +418,56 @@ export class ChatReadReceiptController {
     const readCursorRegressed = Boolean(
       previousReadAt && (!incomingReadAt || incomingReadAt < previousReadAt),
     );
-    const isExternalManualUnreadOrRegression = Boolean(
-      versionAdvanced &&
-      slot.pendingUnreadMutations === 0 &&
-      (member?.manuallyUnread || readCursorRegressed),
+    const isManualUnreadOrRegression = Boolean(
+      versionAdvanced && (member?.manuallyUnread || readCursorRegressed),
+    );
+
+    // An in-flight local mark-unread operation can claim AT MOST ONE server lastViewedAt version
+    // (its own DB write); any second strictly newer manual-unread version (e.g. V7 after V5)
+    // is unambiguously an external device action and must never be claimed as our own.
+    const activeUnread = slot.activeUnreadOp;
+    const isDuplicateConfirmedOwnUnread = Boolean(
+      incomingViewedAt !== null &&
+      slot.lastConfirmedOwnUnreadViewedAt === incomingViewedAt &&
+      member?.manuallyUnread,
+    );
+    const canClaimForActiveUnread = Boolean(
+      isManualUnreadOrRegression &&
+      member?.manuallyUnread &&
+      activeUnread !== null &&
+      incomingViewedAt !== null &&
+      (activeUnread.claimedViewedAt === null || activeUnread.claimedViewedAt === incomingViewedAt),
     );
 
     slot.latestServerChannel = channel;
     slot.lastKnownViewedAt = incomingViewedAt ?? slot.lastKnownViewedAt;
     slot.lastKnownReadAt = incomingReadAt;
 
-    if (isExternalManualUnreadOrRegression) {
+    if (isDuplicateConfirmedOwnUnread) {
+      this.syncOptimisticEntryForSlot(channel.id, slot);
+      return;
+    }
+
+    if (canClaimForActiveUnread && activeUnread) {
+      activeUnread.claimedViewedAt = incomingViewedAt;
+      if (activeUnread.supersededByLocalAction) {
+        // Own mark-unread realtime snapshot arrived after a newer local clear-all or valid send
+        // already superseded it: preserve newer intent and rebase queued ops onto this version.
+        this.rebaseQueuedTargetsOnVersionOnly(slot, channel, incomingViewedAt);
+        this.syncOptimisticEntryForSlot(channel.id, slot);
+        return;
+      }
+      // Own active mark-unread confirmed via realtime before HTTP response: keep suppression
+      // active and cancel stale pre-unread targets without wiping newer post-unread sends.
+      this.clearTimers(slot);
+      slot.coalesceTarget = null;
+      slot.queuedReadTarget = null;
+      slot.manualUnreadSuppressed = true;
+      this.syncOptimisticEntryForSlot(channel.id, slot);
+      return;
+    }
+
+    if (isManualUnreadOrRegression) {
       // External higher-version manual unread or read-cursor regression is a hard invalidation boundary:
       // invalidate pending/queued auto-reads, queued clear-all ops, and in-flight send tokens, and
       // suppress automatic re-sampling until an explicit new reading intent occurs.
@@ -429,24 +476,6 @@ export class ChatReadReceiptController {
       slot.coalesceTarget = null;
       slot.queuedReadTarget = null;
       slot.pendingSends.clear();
-      slot.manualUnreadSuppressed = true;
-      this.syncOptimisticEntryForSlot(channel.id, slot);
-      return;
-    }
-
-    if (versionAdvanced && member?.manuallyUnread) {
-      if (slot.cancelledUnreadUpToEpoch >= slot.epoch) {
-        // Own mark-unread realtime snapshot arrived after a newer user send already superseded it:
-        // keep manualUnreadSuppressed false and rebase the queued post-send watermark onto this version!
-        this.rebaseQueuedTargetsOnVersionOnly(slot, channel, incomingViewedAt);
-        this.syncOptimisticEntryForSlot(channel.id, slot);
-        return;
-      }
-      // Own mark-unread realtime snapshot arrived before HTTP response: keep suppression active
-      // and cancel any stale read targets without wiping newer post-unread pending sends.
-      this.clearTimers(slot);
-      slot.coalesceTarget = null;
-      slot.queuedReadTarget = null;
       slot.manualUnreadSuppressed = true;
       this.syncOptimisticEntryForSlot(channel.id, slot);
       return;
@@ -663,11 +692,13 @@ export class ChatReadReceiptController {
     }
 
     // Valid, accepted main message send clears manual-unread suppression for this channel and
-    // cancels older pending mark-unread operations WITHOUT bumping slot.epoch (so sibling sends
-    // created after the same mark-unread remain valid and converge to the highest sent message).
+    // marks older pending mark-unread operations superseded WITHOUT bumping slot.epoch (so
+    // sibling sends created after the same mark-unread remain valid and converge to highest).
     slot.manualUnreadSuppressed = false;
     if (hadPendingUnread) {
-      slot.cancelledUnreadUpToEpoch = Math.max(slot.cancelledUnreadUpToEpoch, slot.epoch);
+      if (slot.activeUnreadOp && slot.activeUnreadOp.epoch <= slot.epoch) {
+        slot.activeUnreadOp.supersededByLocalAction = true;
+      }
       for (const op of slot.explicitOps) {
         if (op.kind === "mark-unread" && op.epoch <= slot.epoch) {
           op.cancelled = true;
@@ -676,8 +707,6 @@ export class ChatReadReceiptController {
       this.clearCoalesceTimer(slot);
       slot.coalesceTarget = null;
     }
-    slot.retryAfter = 0;
-    this.clearRetryTimer(slot);
 
     const currentBaseline = this.readBaseline(currentChannel, input.anchor, userId);
     // When multiple snapshots share the same lastViewedAt (e.g. realtime bootstrap + send response),
@@ -719,10 +748,19 @@ export class ChatReadReceiptController {
 
     const currentEpochHighWater = this.currentEpochHighWater(slot);
     if (currentEpochHighWater && !isReadTargetNewer(currentEpochHighWater, target)) {
+      // Do NOT clear slot.retryAfter / slot.retryTimer when a higher watermark already owns
+      // the channel; preserve its backoff timer and ensure it still has an active executor!
       this.syncOptimisticEntryForSlot(input.channelId, slot);
+      if (slot.queuedReadTarget && this.isTargetExecutable(slot, slot.queuedReadTarget)) {
+        if (!this.ensureRetryTimer(input.channelId) && !slot.pumpRunning) {
+          void this.pumpChannel(input.channelId);
+        }
+      }
       return true;
     }
 
+    slot.retryAfter = 0;
+    this.clearRetryTimer(slot);
     this.clearCoalesceTimer(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = target;
@@ -756,6 +794,14 @@ export class ChatReadReceiptController {
     const slot = this.getOrCreateSlot(input.channelId);
     slot.epoch += 1;
     const capturedEpoch = slot.epoch;
+    if (slot.activeUnreadOp && slot.activeUnreadOp.epoch < capturedEpoch) {
+      slot.activeUnreadOp.supersededByLocalAction = true;
+    }
+    for (const op of slot.explicitOps) {
+      if (op.kind === "mark-unread" && op.epoch < capturedEpoch) {
+        op.cancelled = true;
+      }
+    }
     this.clearTimers(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = null;
@@ -795,7 +841,7 @@ export class ChatReadReceiptController {
       sessionSnapshot,
       target,
     });
-    this.setOptimisticEntry(input.channelId, toOptimisticEntry(target, "inFlight"));
+    this.syncOptimisticEntryForSlot(input.channelId, slot);
     return this.pumpChannel(input.channelId);
   }
 
@@ -828,6 +874,7 @@ export class ChatReadReceiptController {
     for (const slot of this.slots.values()) {
       slot.epoch += 1;
       this.clearTimers(slot);
+      slot.activeUnreadOp = null;
       slot.coalesceTarget = null;
       slot.queuedReadTarget = null;
       slot.pendingSends.clear();
@@ -1122,6 +1169,20 @@ export class ChatReadReceiptController {
   }
 
   private syncOptimisticEntryForSlot(channelId: string, slot: ChannelReadSlot) {
+    // Active queued explicit clear-all takes highest display priority (including while
+    // waiting behind an earlier in-flight partial read whose realtime snapshot already arrived).
+    const queuedClearAll = slot.explicitOps.find(
+      (op): op is Extract<QueuedChannelOperation, { kind: "clear-all" }> =>
+        op.kind === "clear-all" && op.epoch === slot.epoch && this.isTargetExecutable(slot, op.target),
+    );
+    if (queuedClearAll) {
+      this.setOptimisticEntry(
+        channelId,
+        toOptimisticEntry(queuedClearAll.target, "inFlight", slot.inFlightReadTarget),
+      );
+      return;
+    }
+
     const inBackoff = slot.retryAfter > this.clock.now();
     const queued = !inBackoff && slot.queuedReadTarget && this.isTargetExecutable(slot, slot.queuedReadTarget)
       ? slot.queuedReadTarget
@@ -1215,33 +1276,69 @@ export class ChatReadReceiptController {
     op: QueuedChannelOperation,
   ): Promise<void> {
     if (op.kind === "mark-unread") {
+      const activeUnread: ActiveUnreadOperation = {
+        claimedViewedAt: null,
+        epoch: op.epoch,
+        supersededByLocalAction: false,
+      };
       try {
         if (
           this.destroyed ||
           op.cancelled ||
-          op.epoch <= slot.cancelledUnreadUpToEpoch ||
           op.epoch !== slot.epoch ||
           !this.deps.isAuthSessionCurrent(op.sessionSnapshot)
         ) {
           return;
         }
+        slot.activeUnreadOp = activeUnread;
         const response = await this.deps.setChannelUnread(
           op.messageId ? { channelId, messageId: op.messageId } : { channelId },
         );
-        if (
-          this.destroyed ||
-          op.cancelled ||
-          op.epoch <= slot.cancelledUnreadUpToEpoch ||
-          op.epoch !== slot.epoch ||
-          !this.deps.isAuthSessionCurrent(op.sessionSnapshot)
-        ) {
+        if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
           return;
         }
+
         const userId = op.sessionSnapshot.userId ?? undefined;
         const member = currentMembership(response.channel, userId);
-        if (!isChannelReadStateNewer(slot.latestServerChannel, response.channel, userId)) {
+        const responseViewedAt = member?.lastViewedAt ?? null;
+        const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, userId);
+
+        // Even when a newer local send or clear-all superseded this mark-unread while it was
+        // awaiting HTTP, record the confirmed own version so a late duplicate realtime snapshot
+        // of the same V5 is never misclassified as a brand-new external manual unread!
+        const superseded = op.cancelled || activeUnread.supersededByLocalAction || op.epoch !== slot.epoch;
+        if (superseded) {
+          if (member?.manuallyUnread && responseViewedAt) {
+            if (activeUnread.claimedViewedAt === null || activeUnread.claimedViewedAt === responseViewedAt) {
+              activeUnread.claimedViewedAt = responseViewedAt;
+              slot.lastConfirmedOwnUnreadViewedAt = responseViewedAt;
+              if (responseNotStale) {
+                slot.latestServerChannel = response.channel;
+                slot.lastKnownViewedAt = responseViewedAt;
+                slot.lastKnownReadAt = member.lastReadAt ?? null;
+                this.rebaseQueuedTargetsOnVersionOnly(slot, response.channel, responseViewedAt);
+                this.syncOptimisticEntryForSlot(channelId, slot);
+              }
+            } else if (responseNotStale) {
+              // Response carries a DIFFERENT newer manual-unread version than our already-claimed V5!
+              slot.activeUnreadOp = null;
+              this.reconcileServerChannel(response.channel);
+              this.notifyChannelUpdate(response.channel);
+              this.notifyManualUnreadConfirmed(response.channel, op.sessionSnapshot);
+            }
+          }
+          return;
+        }
+
+        if (member?.manuallyUnread && responseViewedAt) {
+          if (activeUnread.claimedViewedAt === null || activeUnread.claimedViewedAt === responseViewedAt) {
+            activeUnread.claimedViewedAt = responseViewedAt;
+            slot.lastConfirmedOwnUnreadViewedAt = responseViewedAt;
+          }
+        }
+        if (responseNotStale) {
           slot.latestServerChannel = response.channel;
-          slot.lastKnownViewedAt = member?.lastViewedAt ?? slot.lastKnownViewedAt;
+          slot.lastKnownViewedAt = responseViewedAt ?? slot.lastKnownViewedAt;
           slot.lastKnownReadAt = member?.lastReadAt ?? null;
         }
         this.triggerUnreadSummaryRefresh();
@@ -1251,7 +1348,7 @@ export class ChatReadReceiptController {
         if (
           this.destroyed ||
           op.cancelled ||
-          op.epoch <= slot.cancelledUnreadUpToEpoch ||
+          activeUnread.supersededByLocalAction ||
           op.epoch !== slot.epoch ||
           !this.deps.isAuthSessionCurrent(op.sessionSnapshot)
         ) {
@@ -1260,6 +1357,9 @@ export class ChatReadReceiptController {
         slot.manualUnreadSuppressed = false;
         this.notifyManualUnreadFailed(channelId, error, op.sessionSnapshot);
       } finally {
+        if (slot.activeUnreadOp === activeUnread) {
+          slot.activeUnreadOp = null;
+        }
         slot.pendingUnreadMutations = Math.max(0, slot.pendingUnreadMutations - 1);
       }
       return;
@@ -1277,12 +1377,24 @@ export class ChatReadReceiptController {
     this.setOptimisticEntry(channelId, toOptimisticEntry(op.target, "inFlight"));
     try {
       const response = await this.deps.markChannelRead(channelId, { includeThreads: true });
-      if (this.destroyed || op.epoch !== slot.epoch || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
         return;
       }
       const userId = op.sessionSnapshot.userId ?? undefined;
       const member = currentMembership(response.channel, userId);
       const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, userId);
+      if (op.epoch !== slot.epoch) {
+        // Stale op cannot commit its own completion, but still ingest any newer server fact
+        // (such as an external manual unread carried by response.channel).
+        if (responseNotStale) {
+          this.reconcileServerChannel(response.channel);
+          this.notifyChannelUpdate(response.channel);
+          if (member?.manuallyUnread) {
+            this.notifyManualUnreadConfirmed(response.channel, op.sessionSnapshot);
+          }
+        }
+        return;
+      }
       const concurrentExternalManualUnread = Boolean(
         responseNotStale &&
         member?.manuallyUnread &&
@@ -1340,14 +1452,27 @@ export class ChatReadReceiptController {
 
     try {
       const response = await this.deps.markChannelRead(channelId, requestInput);
-      if (this.destroyed || target.epoch !== slot.epoch || !this.deps.isAuthSessionCurrent(target.sessionSnapshot)) {
+      if (this.destroyed || !this.deps.isAuthSessionCurrent(target.sessionSnapshot)) {
+        return;
+      }
+
+      const responseUserId = target.sessionSnapshot.userId ?? undefined;
+      const responseMember = currentMembership(response.channel, responseUserId);
+      const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, responseUserId);
+      if (target.epoch !== slot.epoch) {
+        // Stale epoch read cannot commit its own completion, but still ingest any newer server
+        // fact (e.g. a concurrent external manual unread that must cancel queued clear-all).
+        if (responseNotStale) {
+          this.reconcileServerChannel(response.channel);
+          this.notifyChannelUpdate(response.channel);
+          if (responseMember?.manuallyUnread) {
+            this.notifyManualUnreadConfirmed(response.channel, target.sessionSnapshot);
+          }
+        }
         return;
       }
 
       slot.retryAfter = 0;
-      const responseUserId = target.sessionSnapshot.userId ?? undefined;
-      const responseMember = currentMembership(response.channel, responseUserId);
-      const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, responseUserId);
       const responseViewedAt = responseMember?.lastViewedAt ?? null;
       const responseReadAt = responseMember?.lastReadAt ?? null;
       const concurrentExternalManualUnread = Boolean(

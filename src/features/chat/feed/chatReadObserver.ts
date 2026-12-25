@@ -201,12 +201,25 @@ function isPartialForwardAdvanceUnderTarget(
 ) {
   const member = currentMembership(channel, currentUserId);
   if (!member || member.manuallyUnread) return false;
-  if (entry.clearsThreads || !entry.targetMessageId || !entry.targetCreatedAt) return false;
   const memberLastViewedAt = member.lastViewedAt ?? null;
   const versionAdvanced = entry.baselineLastViewedAt === null
     ? memberLastViewedAt !== null
     : memberLastViewedAt !== null && memberLastViewedAt > entry.baselineLastViewedAt;
   if (!versionAdvanced) return false;
+
+  if (entry.clearsThreads) {
+    // Explicit clear-all queued behind an earlier in-flight partial read stays active when
+    // that earlier read's realtime snapshot arrives before clear-all executes.
+    const hasRemainingUnread = channel.unreadCount > 0 || channel.threadUnreadCount > 0;
+    const matchesAheadPartialRead = Boolean(
+      entry.aheadInFlightTargetCreatedAt &&
+      member.lastReadAt &&
+      member.lastReadAt <= entry.aheadInFlightTargetCreatedAt,
+    );
+    return hasRemainingUnread && matchesAheadPartialRead;
+  }
+
+  if (!entry.targetMessageId || !entry.targetCreatedAt) return false;
   return !member.lastReadAt || member.lastReadAt < entry.targetCreatedAt;
 }
 
@@ -239,6 +252,12 @@ function computeProjectedCountsForChannel(
   entry: OptimisticChannelReadEntry,
   currentUserId?: string,
 ) {
+  if (entry.clearsThreads) {
+    return {
+      mainMentionCount: 0,
+      unreadCount: 0,
+    };
+  }
   if (isPartialForwardAdvanceUnderTarget(channel, entry, currentUserId)) {
     const member = currentMembership(channel, currentUserId);
     const totalCoveredUnread = entry.coveredUnreadCount ??

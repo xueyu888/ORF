@@ -704,7 +704,14 @@ export function useChatFeedState({
       }
     }
 
-    if (target.surface === "main") setMessagesLoading(true);
+    let mainWindowLoadId: number | null = null;
+    if (target.surface === "main") {
+      mainWindowLoadId = ++feedWindowLoadIdRef.current;
+      standardWindowLoadChannelIdRef.current = null;
+      pendingMessageScrollRef.current = null;
+      pendingReadingPositionScrollRef.current = null;
+      setMessagesLoading(true);
+    }
     try {
       const response = await getChatUnreadTarget({
         anchor: unreadAnchor,
@@ -713,6 +720,7 @@ export function useChatFeedState({
         surface: target.surface,
       });
       if (activeChannelIdRef.current !== channelId) return;
+      if (mainWindowLoadId !== null && feedWindowLoadIdRef.current !== mainWindowLoadId) return;
       if (response.target.kind === "threadMention") {
         onThreadTarget({
           focusMessageId: response.target.targetMessageId,
@@ -732,6 +740,7 @@ export function useChatFeedState({
         },
       );
       feedCacheRef.current.set(channelId, snapshot);
+      loadedChannelWindowIdRef.current = channelId;
       if (applySnapshotToActiveFeed(channelId, snapshot)) {
         pendingUnreadScrollRef.current = {
           channelId,
@@ -740,11 +749,21 @@ export function useChatFeedState({
         };
       }
     } catch (error) {
-      if (activeChannelIdRef.current === channelId) {
+      if (
+        activeChannelIdRef.current === channelId &&
+        (mainWindowLoadId === null || feedWindowLoadIdRef.current === mainWindowLoadId)
+      ) {
         notify(error instanceof Error ? error.message : "加载未读消息失败");
       }
     } finally {
-      if (target.surface === "main" && activeChannelIdRef.current === channelId) setMessagesLoading(false);
+      if (
+        target.surface === "main" &&
+        activeChannelIdRef.current === channelId &&
+        mainWindowLoadId !== null &&
+        feedWindowLoadIdRef.current === mainWindowLoadId
+      ) {
+        setMessagesLoading(false);
+      }
     }
   }, [
     bumpViewportLayoutIntentRevision,
