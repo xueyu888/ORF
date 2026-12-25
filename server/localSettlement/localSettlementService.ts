@@ -161,18 +161,30 @@ function inputAllocationByTarget<T extends { member: string; memberUserId: strin
   allocations: T[],
   targets: ContributionTarget[],
 ) {
+  if (targets.length === 0 || allocations.length !== targets.length) {
+    return null;
+  }
+
+  const targetKeys = new Set(targets.map(contributionTargetKey).filter(Boolean));
+  if (targetKeys.size !== targets.length) {
+    return null;
+  }
+
   const byKey = new Map<string, T>();
   for (const allocation of allocations) {
     const key = allocation.memberUserId?.trim();
-    if (!key || byKey.has(key)) return null;
+    if (!key || !targetKeys.has(key) || byKey.has(key)) return null;
     byKey.set(key, allocation);
+  }
+  if (byKey.size !== targetKeys.size) {
+    return null;
   }
 
   const ordered = targets.map((target) => byKey.get(contributionTargetKey(target)) ?? null);
   return ordered.every((allocation): allocation is T => allocation !== null) ? ordered : null;
 }
 
-function buildDraftAllocations(input: {
+export function buildDraftAllocations(input: {
   allocations: Extract<LocalSettlementDraftInput, { kind: "score" }>["allocations"];
   targets: ContributionTarget[];
 }): ContributionReviewDraftPercentAllocation[] | null {
@@ -185,14 +197,23 @@ function buildDraftAllocations(input: {
   }));
 }
 
-function buildSubmitAllocations(input: {
+export function buildSubmitAllocations(input: {
   allocations: Extract<LocalSettlementSubmitInput, { kind: "score" }>["allocations"];
   targets: ContributionTarget[];
 }): ContributionReviewPercentAllocation[] | null {
+  if (
+    input.allocations.some(
+      (allocation) =>
+        !Number.isInteger(allocation.percent) || allocation.percent < 0 || allocation.percent > 100,
+    )
+  ) {
+    return null;
+  }
+  const rawTotalPercent = input.allocations.reduce((sum, allocation) => sum + allocation.percent, 0);
+  if (rawTotalPercent !== 100) return null;
+
   const allocations = inputAllocationByTarget(input.allocations, input.targets);
   if (!allocations) return null;
-  const totalPercent = allocations.reduce((sum, allocation) => sum + allocation.percent, 0);
-  if (totalPercent !== 100) return null;
   return allocations.map((allocation, index) => ({
     member: input.targets[index]!.member,
     memberUserId: input.targets[index]!.memberUserId,
