@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildContributionReviewMatrix,
   contributionReviewMatrixInputsFromAllocations,
@@ -16,7 +16,12 @@ import {
   type LocalSettlementReview,
 } from "../../services/localSettlementClient";
 import type { SubmitContributionReviewInput } from "../../state/orfProviderObjectiveActions";
-import type { Result } from "../../types/orf";
+import type { ObjectiveSettlementEventKind, Result } from "../../types/orf";
+import {
+  contributionTargetsDisplaySignature,
+  contributionTargetsIdentityKey,
+  peerEvaluationEditContextKey,
+} from "./shared";
 import type {
   ContributionAllocationTarget,
   ContributionReviewFormSnapshot,
@@ -120,6 +125,7 @@ export interface UsePeerEvaluationStateParams {
   objectiveId: string;
   objectiveTitle: string;
   results: Result[];
+  settlementEventKind?: ObjectiveSettlementEventKind | null;
   targets: ContributionAllocationTarget[];
   onSubmitted: () => void;
   submitContributionReview: (
@@ -153,6 +159,7 @@ export function usePeerEvaluationState({
   objectiveId,
   objectiveTitle,
   results,
+  settlementEventKind = null,
   targets,
   onSubmitted,
   submitContributionReview,
@@ -175,21 +182,56 @@ export function usePeerEvaluationState({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const usesLocalContributionSettlement = targets.length > 1;
+  const participantsKey = contributionTargetsIdentityKey(targets);
+  const targetsDisplaySignature = contributionTargetsDisplaySignature(targets);
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+  const resultsRef = useRef(results);
+  resultsRef.current = results;
+  const objectiveTitleRef = useRef(objectiveTitle);
+  objectiveTitleRef.current = objectiveTitle;
+
+  const stableTargets = useMemo(
+    () => targetsRef.current,
+    // Keep stable reference unless participant IDs or display names actually change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [targetsDisplaySignature],
+  );
+
+  const usesLocalContributionSettlement = stableTargets.length > 1;
   const canLoadMyContributionReview = Boolean(
     canPeerReview && objectiveId && usesLocalContributionSettlement,
   );
+  const editContextKey = peerEvaluationEditContextKey({
+    canLoad: canLoadMyContributionReview,
+    objectiveId,
+    participantsKey,
+    settlementEventKind,
+  });
 
   const matrixSummary = useMemo(
     () =>
       buildContributionReviewMatrix({
         inputs: contributionMatrixInputs,
         objectiveTitle: objectiveTitle || "目标整体",
-        results,
-        targets,
+        results: [],
+        targets: stableTargets,
       }),
-    [contributionMatrixInputs, objectiveTitle, results, targets],
+    [contributionMatrixInputs, objectiveTitle, stableTargets],
   );
+
+  const draftAllocations = useMemo(
+    () => contributionReviewMatrixToDraftAllocations(matrixSummary),
+    [matrixSummary],
+  );
+  const draftAllocationsRef = useRef(draftAllocations);
+  draftAllocationsRef.current = draftAllocations;
+  const draftPayloadSignature =
+    peerReviewMode === "abstain"
+      ? `abstain\u001f${abstentionReason}`
+      : `score\u001f${draftAllocations
+          .map((item) => `${item.memberUserId}\u001e${item.input}`)
+          .join("\u001f")}`;
 
   const hasSubmittedReview = latestReview !== null;
   const isLoadingLatest = canLoadMyContributionReview && loadingLatest;
@@ -206,6 +248,10 @@ export function usePeerEvaluationState({
         : "提交匿名互评";
 
   useEffect(() => {
+    const activeTargets = targetsRef.current;
+    const activeResults = resultsRef.current;
+    const activeObjectiveTitle = objectiveTitleRef.current;
+
     if (!canLoadMyContributionReview || !objectiveId) {
       setLatestDraft(null);
       setLatestReview(null);
@@ -216,9 +262,9 @@ export function usePeerEvaluationState({
         objectiveId
           ? normalizeContributionReviewMatrixInputs({
               current: {},
-              objectiveTitle,
-              results,
-              targets,
+              objectiveTitle: activeObjectiveTitle,
+              results: activeResults,
+              targets: activeTargets,
             })
           : {},
       );
@@ -237,30 +283,33 @@ export function usePeerEvaluationState({
     void fetchMyLocalSettlementReview({ objectiveId })
       .then((result) => {
         if (cancelled) return;
+        const resolvedTargets = targetsRef.current;
+        const resolvedResults = resultsRef.current;
+        const resolvedObjectiveTitle = objectiveTitleRef.current;
         const draft = result.draft
           ? contributionReviewDraftFromServerDraft({
               draft: result.draft,
-              objectiveTitle,
-              results,
-              targets,
+              objectiveTitle: resolvedObjectiveTitle,
+              results: resolvedResults,
+              targets: resolvedTargets,
             })
           : result.review
             ? contributionReviewDraftFromLatestSubmission({
-                objectiveTitle,
-                results,
+                objectiveTitle: resolvedObjectiveTitle,
+                results: resolvedResults,
                 review: result.review,
-                targets,
+                targets: resolvedTargets,
               }) ??
               emptyContributionReviewDraft({
-                objectiveTitle,
-                results,
-                targets,
+                objectiveTitle: resolvedObjectiveTitle,
+                results: resolvedResults,
+                targets: resolvedTargets,
                 updatedAt: result.review.submittedAt,
               })
             : emptyContributionReviewDraft({
-                objectiveTitle,
-                results,
-                targets,
+                objectiveTitle: resolvedObjectiveTitle,
+                results: resolvedResults,
+                targets: resolvedTargets,
                 updatedAt: new Date().toISOString(),
               });
 
@@ -295,7 +344,7 @@ export function usePeerEvaluationState({
     return () => {
       cancelled = true;
     };
-  }, [canLoadMyContributionReview, objectiveId, objectiveTitle, results, targets]);
+  }, [canLoadMyContributionReview, editContextKey, objectiveId]);
 
   useEffect(() => {
     if (
@@ -319,8 +368,7 @@ export function usePeerEvaluationState({
             })
           : saveLocalSettlementReviewDraft({
               kind: "score",
-              allocations:
-                contributionReviewMatrixToDraftAllocations(matrixSummary),
+              allocations: draftAllocationsRef.current,
               objectiveId,
             });
 
@@ -348,8 +396,9 @@ export function usePeerEvaluationState({
     abstentionReason,
     canEditForm,
     canLoadMyContributionReview,
+    draftPayloadSignature,
+    editContextKey,
     formSource,
-    matrixSummary,
     objectiveId,
     peerReviewMode,
     submitting,

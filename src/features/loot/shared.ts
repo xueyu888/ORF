@@ -98,6 +98,66 @@ export function contributionTargetKey(target: ContributionAllocationTarget) {
   return contributionReviewTargetKey(target);
 }
 
+export function contributionTargetsIdentityKey(
+  targets: readonly ContributionAllocationTarget[],
+) {
+  return Array.from(
+    new Set(
+      targets
+        .map((target) => contributionTargetKey(target) || target.member.trim())
+        .filter(Boolean),
+    ),
+  )
+    .sort()
+    .join("\u001f");
+}
+
+export function contributionTargetsDisplaySignature(
+  targets: readonly ContributionAllocationTarget[],
+) {
+  return targets
+    .map((target) => `${contributionTargetKey(target)}\u001e${target.member}`)
+    .join("\u001f");
+}
+
+export function peerEvaluationEditContextKey(input: {
+  canLoad: boolean;
+  objectiveId: string;
+  participantsKey: string;
+  settlementEventKind?: ObjectiveSettlementEvent["kind"] | null;
+}) {
+  return [
+    input.canLoad ? "1" : "0",
+    input.objectiveId,
+    input.settlementEventKind ?? "",
+    input.participantsKey,
+  ].join("\u001d");
+}
+
+export function settlementEditContextKey(input: {
+  latestLootId: string;
+  objectiveId: string;
+  participantsKey: string;
+  settlementEventKind?: ObjectiveSettlementEvent["kind"] | null;
+}) {
+  return [
+    input.objectiveId,
+    input.settlementEventKind ?? "",
+    input.participantsKey,
+    input.latestLootId,
+  ].join("\u001d");
+}
+
+export function stringRecordShallowEqual(
+  left: Record<string, string>,
+  right: Record<string, string>,
+) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => left[key] === right[key]);
+}
+
 export function contributionAllocationKey(allocation: {
   member: string;
   memberUserId: string;

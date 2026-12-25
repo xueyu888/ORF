@@ -335,6 +335,7 @@ export function LootSubmitPage() {
             onCancel={handleReturnToTasks}
             onSubmitted={handleReturnToTasks}
             results={results}
+            settlementEventKind={settlementEventKind}
             submitContributionReview={submitContributionReview}
             targets={challengerAllocationTargets}
           />

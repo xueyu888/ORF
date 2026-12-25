@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../../components/ConfirmDialog";
 import { Button, Card, Field } from "../../components/ui";
 import {
@@ -18,6 +18,8 @@ import {
 import { LocalSettlementSummaryView } from "./SettlementPeerReviewSummary";
 import {
   contributionResolutionForSettlement,
+  contributionTargetsDisplaySignature,
+  contributionTargetsIdentityKey,
   defaultContributionResolutionReason,
   formatInputPercent,
   formatMultiplier,
@@ -30,6 +32,8 @@ import {
   percentInputDefaultsFromRatios,
   percentInputsToAllocations,
   percentInputTotal,
+  settlementEditContextKey,
+  stringRecordShallowEqual,
 } from "./shared";
 import type { ContributionAllocationTarget, SettlementStageProps } from "./types";
 
@@ -79,20 +83,23 @@ export function SettlementStage({
     [objectiveSettlementEvents],
   );
 
+  const latestLootId = latestLoot?.id ?? "";
+  const latestLootSubmittedAt = latestLoot?.submittedAt ?? null;
+
   const settlementMultiplierInput = useMemo(
     () =>
-      latestLoot && settlementEventKind && objective.acceptedResult
+      latestLootSubmittedAt && settlementEventKind && objective.acceptedResult
         ? {
             acceptedResult: objective.acceptedResult,
             finalDueAt: objective.finalDueAt,
             hasDeadlinePenaltyEvent: hasDeadlinePenaltySettlementEvent,
             kind: settlementEventKind,
-            lootSubmittedAt: latestLoot.submittedAt,
+            lootSubmittedAt: latestLootSubmittedAt,
           }
         : null,
     [
       hasDeadlinePenaltySettlementEvent,
-      latestLoot,
+      latestLootSubmittedAt,
       objective.acceptedResult,
       objective.finalDueAt,
       settlementEventKind,
@@ -145,36 +152,62 @@ export function SettlementStage({
     ],
   );
 
+  const participantsKey = contributionTargetsIdentityKey(targets);
+  const targetsDisplaySignature = contributionTargetsDisplaySignature(targets);
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+
+  const stableTargets = useMemo(
+    () => targetsRef.current,
+    // Keep stable reference unless participant IDs or display names actually change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [targetsDisplaySignature],
+  );
+
   const settlementParticipantUserIds = useMemo(
     () =>
-      targets
+      stableTargets
         .map((target) => target.memberUserId)
         .filter((userId): userId is string => Boolean(userId)),
-    [targets],
+    [stableTargets],
   );
 
   const settlementParticipantNames = useMemo(
-    () => targets.map((target) => target.member),
-    [targets],
+    () => stableTargets.map((target) => target.member),
+    [stableTargets],
   );
 
-  const usesLocalContributionSettlement = targets.length > 1;
+  const settlementParticipantUserIdsRef = useRef(settlementParticipantUserIds);
+  settlementParticipantUserIdsRef.current = settlementParticipantUserIds;
+
+  const usesLocalContributionSettlement = stableTargets.length > 1;
   const needsContributionResolution = usesLocalContributionSettlement;
   const canLoadSettlementSummary = Boolean(
     canSettle &&
       settlementWindowOpen &&
-      latestLoot &&
+      latestLootId &&
       usesLocalContributionSettlement,
   );
+  const settlementContextKey = settlementEditContextKey({
+    latestLootId,
+    objectiveId: objective.id,
+    participantsKey,
+    settlementEventKind,
+  });
 
+  const previousSettlementContextKeyRef = useRef(settlementContextKey);
   useEffect(() => {
+    if (previousSettlementContextKeyRef.current === settlementContextKey) return;
+    previousSettlementContextKeyRef.current = settlementContextKey;
     setResolutionEdited(false);
-  }, [settlementParticipantNames]);
+    setResolutionInputs({});
+  }, [settlementContextKey]);
 
   useEffect(() => {
     if (!canLoadSettlementSummary) {
       setSettlementSummary(null);
       setSettlementSummaryError("");
+      setSettlementSummaryLoading(false);
       return;
     }
 
@@ -184,7 +217,7 @@ export function SettlementStage({
     setSettlementSummaryError("");
     void fetchLocalSettlementSummary({
       objectiveId: objective.id,
-      participantUserIds: settlementParticipantUserIds,
+      participantUserIds: settlementParticipantUserIdsRef.current,
     })
       .then((summary) => {
         if (cancelled) return;
@@ -206,27 +239,41 @@ export function SettlementStage({
     return () => {
       cancelled = true;
     };
-  }, [canLoadSettlementSummary, objective.id, settlementParticipantUserIds]);
+  }, [
+    canLoadSettlementSummary,
+    objective.id,
+    settlementContextKey,
+  ]);
 
   useEffect(() => {
     if (resolutionEdited) return;
-    setResolutionInputs((current) =>
-      settlementSummary
+    setResolutionInputs((current) => {
+      const next = settlementSummary
         ? percentInputDefaultsFromRatios(
-            targets,
+            stableTargets,
             settlementSummary.ratios,
             current,
           )
-        : percentInputDefaults(settlementParticipantNames, current),
-    );
-  }, [resolutionEdited, targets, settlementParticipantNames, settlementSummary]);
+        : percentInputDefaults(settlementParticipantNames, current);
+      return stringRecordShallowEqual(current, next) ? current : next;
+    });
+  }, [
+    resolutionEdited,
+    stableTargets,
+    settlementParticipantNames,
+    settlementSummary,
+  ]);
 
   const settlementDefaultInputs = useMemo(
     () =>
       settlementSummary
-        ? percentInputDefaultsFromRatios(targets, settlementSummary.ratios, {})
+        ? percentInputDefaultsFromRatios(
+            stableTargets,
+            settlementSummary.ratios,
+            {},
+          )
         : percentInputDefaults(settlementParticipantNames, {}),
-    [targets, settlementParticipantNames, settlementSummary],
+    [stableTargets, settlementParticipantNames, settlementSummary],
   );
 
   const settlementTitle =

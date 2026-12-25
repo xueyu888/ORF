@@ -89,6 +89,7 @@ export interface PeerEvaluationStageProps {
   objectiveId: string;
   objectiveTitle: string;
   results: Result[];
+  settlementEventKind?: ObjectiveSettlementEventKind | null;
   targets: ContributionAllocationTarget[];
   onCancel: () => void;
   onSubmitted: () => void;
