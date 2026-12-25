@@ -3,6 +3,7 @@ import {
   Children,
   cloneElement,
   createContext,
+  createElement,
   Fragment,
   forwardRef,
   isValidElement,
@@ -32,6 +33,7 @@ type FieldControlProps = {
   "aria-invalid"?: boolean | "true" | "false" | "grammar" | "spelling";
   children?: ReactNode;
   id?: string;
+  type?: string;
 };
 
 const nonControlIntrinsicTags = new Set([
@@ -64,21 +66,36 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+function isHiddenInputType(type: unknown): boolean {
+  return typeof type === "string" && type.trim().toLowerCase() === "hidden";
+}
+
+function isHiddenInputElement(element: ReactElement<FieldControlProps>): boolean {
+  return (element.type === "input" || element.type === Input) && isHiddenInputType(element.props.type);
+}
+
 function isDirectControlElement(node: ReactNode): node is ReactElement<FieldControlProps> {
   if (!isValidElement<FieldControlProps>(node)) return false;
   if (node.type === Fragment) return false;
-  if (typeof node.type === "string" && nonControlIntrinsicTags.has(node.type)) {
-    return false;
+  if (isHiddenInputElement(node)) return false;
+  if (typeof node.type === "string") {
+    return isNativeControlElement(node);
   }
   return true;
 }
 
 function isNativeControlElement(element: ReactElement<FieldControlProps>): boolean {
-  return typeof element.type === "string" && nativeControlTags.has(element.type);
+  return (
+    typeof element.type === "string" &&
+    nativeControlTags.has(element.type) &&
+    !isHiddenInputElement(element)
+  );
 }
 
 function isPrimitiveControlElement(element: ReactElement<FieldControlProps>): boolean {
-  return element.type === Input || element.type === Textarea;
+  if (element.type === Textarea) return true;
+  if (element.type === Input) return !isHiddenInputElement(element);
+  return false;
 }
 
 function isKnownControlElement(element: ReactElement<FieldControlProps>): boolean {
@@ -169,7 +186,7 @@ function enhanceNativeControlInTree(
         if (nextItem !== item) changed = true;
         return nextItem;
       });
-      return changed ? mapped : node;
+      return changed ? createElement(Fragment, null, ...mapped) : node;
     }
 
     if (!isValidElement<FieldControlProps>(node)) {
@@ -283,7 +300,7 @@ export function FormField({
       "aria-invalid": directControl.props["aria-invalid"] ?? (isInvalid ? true : undefined),
       id: explicitDirectControlId ?? fieldId,
     });
-    primaryIdPreAssigned = true;
+    primaryIdPreAssigned = isKnownControlElement(directControl);
   } else if (treeInfo) {
     if (treeInfo.explicitIds.has(fieldId)) {
       primaryIdPreAssigned = true;
@@ -357,11 +374,15 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   ref,
 ) {
   const fieldContext = useContext(FormFieldContext);
+  const activeFieldContext = isHiddenInputType(props.type) ? null : fieldContext;
   const claimantId = useId();
-  const resolvedId = id ?? fieldContext?.claimPrimaryId(claimantId);
-  const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(fieldContext?.invalid));
+  if (id && activeFieldContext && id === activeFieldContext.id) {
+    activeFieldContext.claimPrimaryId(claimantId);
+  }
+  const resolvedId = id ?? activeFieldContext?.claimPrimaryId(claimantId);
+  const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(activeFieldContext?.invalid));
   const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
-  const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, fieldContext?.describedBy);
+  const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, activeFieldContext?.describedBy);
 
   return (
     <input
@@ -397,6 +418,9 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
 ) {
   const fieldContext = useContext(FormFieldContext);
   const claimantId = useId();
+  if (id && fieldContext && id === fieldContext.id) {
+    fieldContext.claimPrimaryId(claimantId);
+  }
   const resolvedId = id ?? fieldContext?.claimPrimaryId(claimantId);
   const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(fieldContext?.invalid));
   const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
