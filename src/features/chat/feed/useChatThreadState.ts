@@ -118,13 +118,13 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
       const isOpenReply = message.rootMessageId === item.rootMessage.id;
       if (!isOpenRoot && !isOpenReply) return item;
       const rootMessage = isOpenRoot
-        ? mergeConfirmedChatMessage(item.rootMessage, message, options.mutationFields)
+        ? mergeConfirmedChatMessage(item.rootMessage, message, options.mutationFields, options.actorUserId)
         : item.rootMessage;
       let replies = item.replies;
       if (isOpenReply) {
         const existingReply = item.replies.find((reply) => reply.id === message.id);
         if (existingReply) {
-          const mergedReply = mergeConfirmedChatMessage(existingReply, message, options.mutationFields);
+          const mergedReply = mergeConfirmedChatMessage(existingReply, message, options.mutationFields, options.actorUserId);
           if (mergedReply !== existingReply) {
             replies = item.replies
               .map((reply) => (reply.id === message.id ? mergedReply : reply))

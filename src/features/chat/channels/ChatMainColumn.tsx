@@ -29,7 +29,7 @@ type ChatMainColumnProps = {
   draftClearSignal: number;
   editingMessageId: string | null;
   focusMessageId: string | null;
-  hasNewerMessages: boolean;
+  canLoadLatest: boolean;
   hasOlderMessages: boolean;
   loadingMessages: boolean;
   loadingOlderMessages: boolean;
@@ -123,7 +123,7 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             editingMessageId={props.editingMessageId}
             textReferences={props.textReferences}
             focusMessageId={props.focusMessageId}
-            hasNewerMessages={props.hasNewerMessages}
+            canLoadLatest={props.canLoadLatest}
             hasOlderMessages={props.hasOlderMessages}
             loadingMessages={props.loadingMessages}
             loadingOlderMessages={props.loadingOlderMessages}

@@ -361,7 +361,7 @@ export function useChatMessageActions({
         const response = await updateChatMessageRequest({ channelId: message.channelId, messageId: message.id, body });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         if (response.channel) applyChannel(response.channel);
-        applyMessage(response.message, { updateOnly: true });
+        applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
         setEditingMessage(null);
       } catch (error) {
         if (isAuthSessionSnapshotCurrent(authSession)) {
@@ -379,7 +379,7 @@ export function useChatMessageActions({
       const response = await deleteChatMessageRequest({ channelId: message.channelId, messageId: message.id });
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       if (response.channel) applyChannel(response.channel);
-      applyMessage(response.message, { updateOnly: true });
+      applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
     },
     [applyChannel, applyMessage],
   );
@@ -435,15 +435,21 @@ export function useChatMessageActions({
   const handleReaction = useCallback(
     async (message: ChatMessage, emojiName: string, options: { mode?: "add" | "toggle" } = {}) => {
       const authSession = getActiveAuthSessionSnapshot();
+      const actorUserId = currentUser?.id;
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
       const reacting = options.mode === "add" ? true : !currentReaction?.reactedByCurrentUser;
       const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
         ? message
-        : optimisticToggleChatReaction(message, emojiName, currentUser?.id);
-      const optimisticChangedAcknowledgement = optimisticMessage.acknowledgement !== message.acknowledgement;
+        : optimisticToggleChatReaction(message, emojiName, actorUserId);
+      const optimisticChangedSelfAck = Boolean(
+        actorUserId &&
+        optimisticMessage.acknowledgement !== message.acknowledgement &&
+        message.acknowledgement?.recipientUserIds.includes(actorUserId),
+      );
       if (optimisticMessage !== message) {
         applyMessage(optimisticMessage, {
-          mutationFields: optimisticChangedAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          actorUserId,
+          mutationFields: optimisticChangedSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
           updateOnly: true,
         });
       }
@@ -455,15 +461,22 @@ export function useChatMessageActions({
           reacting,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const responseAffectsAcknowledgement = Boolean(message.acknowledgement || response.message.acknowledgement);
+        const responseAffectsSelfAck = Boolean(
+          actorUserId && (
+            message.acknowledgement?.recipientUserIds.includes(actorUserId) ||
+            response.message.acknowledgement?.recipientUserIds.includes(actorUserId)
+          ),
+        );
         applyMessage(response.message, {
-          mutationFields: responseAffectsAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          actorUserId,
+          mutationFields: responseAffectsSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
           updateOnly: true,
         });
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         applyMessage(message, {
-          mutationFields: optimisticChangedAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          actorUserId,
+          mutationFields: optimisticChangedSelfAck ? ["reaction", "selfAcknowledgement"] : ["reaction"],
           updateOnly: true,
         });
         notify(error instanceof Error ? error.message : "更新表情失败");

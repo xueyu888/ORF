@@ -377,6 +377,7 @@ export function ChatPage() {
     applyMessageToFeed,
     applyPendingMessageToFeed,
     beginMainMessageSendRead,
+    canLoadLatest,
     captureFeedViewportOwnership,
     clearActiveChannelUnread,
     completeMainMessageSendRead,
@@ -765,7 +766,7 @@ export function ChatPage() {
         draftClearSignal={activeChannel ? (draftClearSignalsByChannelId[activeChannel.id] ?? 0) : 0}
         editingMessageId={editingMessage?.id ?? null}
         focusMessageId={focusMessageId ?? locatedMessageId}
-        hasNewerMessages={hasNewerMessages}
+        canLoadLatest={canLoadLatest}
         hasOlderMessages={hasOlderMessages}
         loadingMessages={messagesLoading}
         loadingOlderMessages={olderMessagesLoading}

@@ -33,11 +33,13 @@ import {
   acknowledgeConfirmedMessagesInSnapshot,
   allChatMessageMutationFields,
   buildUnreadAnchor,
+  canLoadLatestFeedWindow,
   chatMessagePageSize,
   chatMessagePendingSend,
   createFeedSnapshot,
   hasUnverifiedConfirmedTail,
   isFreshFeedSnapshot,
+  mergeConfirmedChatMessage,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
   reconcileFeedLatestWindow,
@@ -281,9 +283,32 @@ export function useChatFeedState({
       }
     }
     return {
+      actorUserId: currentUserIdRef.current,
       isStaleRequest,
       protectedFieldsByMessageId,
     };
+  }, []);
+
+  const takeoverTrackedMutations = useCallback((
+    channelId: string,
+    authoritativeMessages: ChatMessage[],
+    requestSeq?: number,
+  ) => {
+    if (requestSeq === undefined) return;
+    const mutationMap = messageMutationSeqRef.current.get(channelId);
+    if (!mutationMap || mutationMap.size === 0) return;
+    const actorUserId = currentUserIdRef.current;
+    for (const message of authoritativeMessages) {
+      if (message.rootMessageId || chatMessagePendingSend(message)) continue;
+      const fieldMap = mutationMap.get(message.id);
+      if (!fieldMap) continue;
+      for (const [field, entry] of fieldMap) {
+        if (entry.seq < requestSeq) {
+          const takenOver = mergeConfirmedChatMessage(entry.message, message, [field], actorUserId);
+          fieldMap.set(field, { message: takenOver, seq: requestSeq });
+        }
+      }
+    }
   }, []);
 
   const commitLatestPageSyncSeq = useCallback((channelId: string, requestSeq?: number) => {
@@ -474,6 +499,7 @@ export function useChatFeedState({
         response.messages,
         collectProtectedFieldsForMessages(channelId, response.messages, requestSeq, currentSnapshot),
       );
+      takeoverTrackedMutations(channelId, response.messages, requestSeq);
       commitLatestPageSyncSeq(channelId, requestSeq);
       const snapshot = replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
         latestPageSyncedMessageAt: selection.syncedPageThroughAt,
@@ -504,6 +530,7 @@ export function useChatFeedState({
     grantWindowReadEligibility,
     requestScrollToLatest,
     setFollowingLatest,
+    takeoverTrackedMutations,
   ]);
 
   const applyLatestMessagesToViewport = useCallback((
@@ -530,6 +557,7 @@ export function useChatFeedState({
       latestMessages,
       collectProtectedFieldsForMessages(channelId, latestMessages, options.requestSeq, currentSnapshot),
     );
+    takeoverTrackedMutations(channelId, latestMessages, options.requestSeq);
     commitLatestPageSyncSeq(channelId, options.requestSeq);
     const reconciliation = commitLatest
       ? {
@@ -577,6 +605,7 @@ export function useChatFeedState({
     readViewportSnapshot,
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
+    takeoverTrackedMutations,
   ]);
 
   const captureFeedViewportOwnership = useCallback((channelId: string): ChatFeedViewportOwnership => ({
@@ -693,6 +722,7 @@ export function useChatFeedState({
     readViewportSnapshot,
     requestScrollToLatest,
     setFollowingLatest,
+    takeoverTrackedMutations,
   ]);
 
   const reconcileLatestMessagesPreservingPosition = useCallback(async () => {
@@ -803,13 +833,14 @@ export function useChatFeedState({
         const response = await getChatMessageContext({ channelId, messageId: position.messageId, limit: chatMessagePageSize });
         acknowledgeChannelServerMessages(channelId, authSession, response.messages);
         if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
-        const { protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
+        const { actorUserId, protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
           channelId,
           response.messages,
           requestSeq,
           feedCacheRef.current.get(channelId),
         );
-        applyContextWindowToFeed(channelId, response, "context", { protectedFieldsByMessageId });
+        takeoverTrackedMutations(channelId, response.messages, requestSeq);
+        applyContextWindowToFeed(channelId, response, "context", { actorUserId, protectedFieldsByMessageId });
         if (grantReadEligibility) {
           grantWindowReadEligibility(channelId);
         }
@@ -857,13 +888,14 @@ export function useChatFeedState({
             });
             return;
           }
-          const { protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
+          const { actorUserId, protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
             channelId,
             response.target.context.messages,
             requestSeq,
             feedCacheRef.current.get(channelId),
           );
-          applyContextWindowToFeed(channelId, response.target.context, "unread", { protectedFieldsByMessageId });
+          takeoverTrackedMutations(channelId, response.target.context.messages, requestSeq);
+          applyContextWindowToFeed(channelId, response.target.context, "unread", { actorUserId, protectedFieldsByMessageId });
           grantWindowReadEligibility(channelId);
           pendingUnreadScrollRef.current = {
             channelId,
@@ -935,6 +967,7 @@ export function useChatFeedState({
     requestScrollToLatest,
     resetForChannelOpen,
     setFollowingLatest,
+    takeoverTrackedMutations,
   ]);
 
   const startStandardChannelOpenRef = useRef(startStandardChannelOpen);
@@ -1043,17 +1076,19 @@ export function useChatFeedState({
         acknowledgeChannelServerMessages(activeChannelId, authSession, response.messages);
         if (!isAuthSessionSnapshotCurrent(authSession) || cancelled || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== activeChannelId) return;
         const currentSnapshot = feedCacheRef.current.get(activeChannelId);
-        const { protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
+        const { actorUserId, protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
           activeChannelId,
           response.messages,
           requestSeq,
           currentSnapshot,
         );
+        takeoverTrackedMutations(activeChannelId, response.messages, requestSeq);
         const snapshot = replaceFeedMessages(
           currentSnapshot,
           response.messages,
           chatMessagePageSize,
           {
+            actorUserId,
             hasNewerMessages: response.hasNewerMessages,
             hasOlderMessages: response.hasOlderMessages,
             protectedFieldsByMessageId,
@@ -1115,6 +1150,7 @@ export function useChatFeedState({
     finishFeedSyncRequest,
     grantWindowReadEligibility,
     requestedMessageId,
+    takeoverTrackedMutations,
     windowOwnerKey,
   ]);
 
@@ -1267,17 +1303,19 @@ export function useChatFeedState({
       }
       const context = response.target.context;
       const currentSnapshot = feedCacheRef.current.get(channelId);
-      const { protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
+      const { actorUserId, protectedFieldsByMessageId } = collectProtectedFieldsForMessages(
         channelId,
         context.messages,
         requestSeq,
         currentSnapshot,
       );
+      takeoverTrackedMutations(channelId, context.messages, requestSeq);
       const snapshot = replaceFeedMessages(
         currentSnapshot,
         context.messages,
         chatMessagePageSize,
         {
+          actorUserId,
           hasNewerMessages: context.hasNewerMessages,
           hasOlderMessages: context.hasOlderMessages,
           protectedFieldsByMessageId,
@@ -1331,6 +1369,7 @@ export function useChatFeedState({
     rememberActiveFeedScroll,
     runProgrammaticScroll,
     setFollowingLatest,
+    takeoverTrackedMutations,
     unreadAnchor,
   ]);
 
@@ -1356,9 +1395,9 @@ export function useChatFeedState({
 
   const loadLatestOrScroll = useCallback(() => {
     const channelId = activeChannelIdRef.current;
+    const snapshot = channelId ? feedCacheRef.current.get(channelId) : undefined;
     const windowNotReady = Boolean(channelId && loadedChannelWindowIdRef.current !== windowOwnerKey(channelId));
-    const unverifiedTail = Boolean(channelId && hasUnverifiedConfirmedTail(feedCacheRef.current.get(channelId)));
-    if (hasNewerMessages || windowNotReady || unverifiedTail) {
+    if (hasNewerMessages || windowNotReady || canLoadLatestFeedWindow(snapshot)) {
       void loadLatestMessages("smooth", { explicitUserLatest: true });
     } else {
       clearPendingPositioningForUserLatest({ consumeRequestedMessage: true });
@@ -1377,6 +1416,9 @@ export function useChatFeedState({
     : activeFeedIsState
       ? hasNewerMessages
       : activeFeedSnapshot?.hasNewerMessages ?? false;
+  const displayedCanLoadLatest = Boolean(
+    activeChannelId && (displayedHasNewerMessages || hasUnverifiedConfirmedTail(activeFeedSnapshot)),
+  );
   const displayedHasOlderMessages = !activeChannelId
     ? false
     : activeFeedIsState
@@ -1395,6 +1437,7 @@ export function useChatFeedState({
     applyMessageToFeed,
     applyPendingMessageToFeed,
     beginMainMessageSendRead,
+    canLoadLatest: displayedCanLoadLatest,
     captureFeedViewportOwnership,
     clearActiveChannelUnread,
     completeMainMessageSendRead,

@@ -23,7 +23,7 @@ type ChatMessageFeedProps = {
   feedbackItems?: readonly ChatFeedbackReference[];
   textReferences?: readonly ChatFeedbackReference[];
   focusMessageId: string | null;
-  hasNewerMessages: boolean;
+  canLoadLatest: boolean;
   hasOlderMessages: boolean;
   loadingMessages: boolean;
   loadingOlderMessages: boolean;
@@ -64,7 +64,7 @@ type ChatMessageFeedProps = {
 
 type MessageListProps = Omit<
   ChatMessageFeedProps,
-  "hasNewerMessages" | "loadingMessages" | "onLoadLatest" | "onScroll" | "scrollRef"
+  "canLoadLatest" | "loadingMessages" | "onLoadLatest" | "onScroll" | "scrollRef"
 >;
 
 export function ChatMessageFeed({
@@ -75,7 +75,7 @@ export function ChatMessageFeed({
   feedbackItems,
   textReferences,
   focusMessageId,
-  hasNewerMessages,
+  canLoadLatest,
   hasOlderMessages,
   loadingMessages,
   loadingOlderMessages,
@@ -165,7 +165,7 @@ export function ChatMessageFeed({
           usersById={usersById}
         />
       )}
-      {hasNewerMessages && (
+      {canLoadLatest && (
         <button className="orf-chat-scroll-latest" type="button" onClick={onLoadLatest}>
           <ChevronDown className="h-4 w-4" />
           回到最新

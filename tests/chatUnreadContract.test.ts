@@ -11,6 +11,7 @@ import {
   applyMessageMutationField,
   applyThreadSummaryMessage,
   buildUnreadAnchor,
+  canLoadLatestFeedWindow,
   chatMessagePendingSend,
   chatUnreadControlKind,
   createPendingChatMessage,
@@ -19,6 +20,7 @@ import {
   mergeConfirmedChatMessage,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
+  reconcileChatThread,
   reconcileFeedLatestWindow,
   replaceFeedMessages,
   resolveUnreadJumpTarget,
@@ -4055,7 +4057,10 @@ test("single incremental message never bridges disjoint historical window or cre
     versionIndex: afterStaleGetA.versionIndex,
   });
   assert.equal(hasUnverifiedConfirmedTail(committedWithUnverifiedM301), true);
-  assert.equal(hasUnverifiedConfirmedTail(replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(222 + i)), 80)), false);
+  assert.equal(canLoadLatestFeedWindow(committedWithUnverifiedM301), true);
+  const verifiedTail222To301 = replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(222 + i)), 80);
+  assert.equal(hasUnverifiedConfirmedTail(verifiedTail222To301), false);
+  assert.equal(canLoadLatestFeedWindow(verifiedTail222To301), false);
 
   // R13-P2-02 & R14-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile,
   // strips already-confirmed pending placeholders, and preserves still-unconfirmed pending messages
@@ -4401,6 +4406,135 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(mergedSummaries[0]?.rootMessage.savedByCurrentUser, true);
   assert.equal(mergedSummaries[0]?.rootMessage.pinnedBy, "user-b");
 
+  // R24-P1-02: out-of-window PATCH edit & deletion stored in protectedFieldsByMessageId survive delayed full GET.
+  const outOfWindowDeleted181 = {
+    ...mkMsg(181),
+    acknowledgement: null,
+    attachments: [],
+    body: "",
+    deletedAt: "2026-07-11T00:11:00.000Z",
+    deletedBy: otherUserId,
+    poll: null,
+    reactions: [],
+    savedByCurrentUser: false,
+    updatedAt: "2026-07-11T00:11:00.000Z",
+  };
+  const outOfWindowEdited181 = {
+    ...mkMsg(181),
+    body: "edited-181-out-of-window",
+    editedAt: "2026-07-11T00:10:30.000Z",
+    savedByCurrentUser: false,
+    updatedAt: "2026-07-11T00:10:30.000Z",
+  };
+  const delayedTail102To181 = Array.from({ length: 80 }, (_, i) => mkMsg(102 + i));
+  const afterOutOfWindowEdit = selectFresherLatestMessages(tail101To180, delayedTail102To181, {
+    protectedFieldsByMessageId: new Map([["m181", { save: outOfWindowEdited181 }]]),
+  }).messages;
+  assert.equal(afterOutOfWindowEdit.find((m) => m.id === "m181")?.body, "edited-181-out-of-window");
+  const afterOutOfWindowDelete = selectFresherLatestMessages(tail101To180, delayedTail102To181, {
+    protectedFieldsByMessageId: new Map([["m181", { save: outOfWindowDeleted181 }]]),
+  }).messages;
+  assert.equal(afterOutOfWindowDelete.find((m) => m.id === "m181")?.deletedAt, "2026-07-11T00:11:00.000Z");
+  assert.equal(afterOutOfWindowDelete.find((m) => m.id === "m181")?.body, "");
+
+  // R24-P1-03: reconcileChatThread preserves newer deleted/edited rootMessage and replies over stale thread GET.
+  const reply1Deleted = {
+    ...mkMsg(182),
+    body: "",
+    deletedAt: "2026-07-11T00:12:00.000Z",
+    deletedBy: otherUserId,
+    id: "r1",
+    rootMessageId: "m179",
+    updatedAt: "2026-07-11T00:12:00.000Z",
+  };
+  const reply1Stale = { ...mkMsg(182), body: "old-reply", id: "r1", rootMessageId: "m179" };
+  const reconciledThread = reconcileChatThread(
+    { following: true, replies: [reply1Deleted], rootMessage: deletedFromSavePatch },
+    { following: true, replies: [reply1Stale], rootMessage: mkMsg(179) },
+  );
+  assert.equal(reconciledThread.rootMessage.deletedAt, "2026-07-11T00:10:00.000Z");
+  assert.equal(reconciledThread.rootMessage.body, "");
+  assert.equal(reconciledThread.replies[0]?.deletedAt, "2026-07-11T00:12:00.000Z");
+  assert.equal(reconciledThread.replies[0]?.body, "");
+
+  // R24-P2-02: selfAcknowledgement ignores non-recipient author reactions and updates only currentUserId for multi-recipient ack.
+  const ackWithMemberBDone = {
+    ...mkMsg(180),
+    acknowledgement: {
+      acknowledgedUserIds: [otherUserId],
+      currentUserAcknowledged: false,
+      currentUserPending: true,
+      pendingUserIds: [currentUserId],
+      recipientUserIds: [currentUserId, otherUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: "author-1",
+    },
+  };
+  const delayedSelfReactionAck = {
+    ...mkMsg(180),
+    acknowledgement: {
+      acknowledgedUserIds: [currentUserId],
+      currentUserAcknowledged: true,
+      currentUserPending: false,
+      pendingUserIds: [otherUserId],
+      recipientUserIds: [currentUserId, otherUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: "author-1",
+    },
+  };
+  const mergedMultiRecipientAck = mergeConfirmedChatMessage(
+    ackWithMemberBDone,
+    delayedSelfReactionAck,
+    ["reaction", "selfAcknowledgement"],
+    currentUserId,
+  );
+  assert.deepEqual(mergedMultiRecipientAck.acknowledgement?.acknowledgedUserIds, [otherUserId, currentUserId]);
+  assert.deepEqual(mergedMultiRecipientAck.acknowledgement?.pendingUserIds, []);
+  assert.equal(mergedMultiRecipientAck.acknowledgement?.currentUserAcknowledged, true);
+  // Non-recipient author reaction cannot modify recipient ack list.
+  const authorIgnoredAck = mergeConfirmedChatMessage(
+    ackWithMemberBDone,
+    {
+      ...mkMsg(180),
+      acknowledgement: {
+        acknowledgedUserIds: [],
+        currentUserAcknowledged: false,
+        currentUserPending: false,
+        pendingUserIds: [currentUserId, otherUserId],
+        recipientUserIds: [currentUserId, otherUserId],
+        requestedAt: "2026-07-11T00:05:00.000Z",
+        requestedByUserId: "author-1",
+      },
+    },
+    ["reaction", "selfAcknowledgement"],
+    "author-1",
+  );
+  assert.deepEqual(authorIgnoredAck.acknowledgement?.acknowledgedUserIds, [otherUserId]);
+
+  // R24-P2-03: delayed edit response ("content" mutation field) preserves concurrent pinnedBy/saved/reactions.
+  const editedWithPinB = {
+    ...mkMsg(180),
+    body: "edited-v1",
+    editedAt: "2026-07-11T00:09:00.000Z",
+    pinnedAt: "2026-07-11T00:09:30.000Z",
+    pinnedBy: "user-b",
+    savedByCurrentUser: true,
+    updatedAt: "2026-07-11T00:09:00.000Z",
+  };
+  const delayedEditWithoutPin = {
+    ...mkMsg(180),
+    body: "edited-v1",
+    editedAt: "2026-07-11T00:09:00.000Z",
+    pinnedAt: null,
+    pinnedBy: null,
+    savedByCurrentUser: false,
+    updatedAt: "2026-07-11T00:09:00.000Z",
+  };
+  const afterDelayedEdit = mergeConfirmedChatMessage(editedWithPinB, delayedEditWithoutPin, ["content"]);
+  assert.equal(afterDelayedEdit.body, "edited-v1");
+  assert.equal(afterDelayedEdit.pinnedBy, "user-b");
+  assert.equal(afterDelayedEdit.savedByCurrentUser, true);
+
   // R22-P1-01: composer focus does not advance past visiblePageSyncedThroughAt onto unverified appended m182
   const planWithUnverifiedM182 = resolveComposerInteractionReadPlan({
     hasNewerMessages: false,
@@ -4734,5 +4868,13 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(actionsSource, /isAuthSessionSnapshotCurrent\(authSession\)/);
   assert.match(mutationsSource, /const stillPending = current\.pendingMessages\.some/);
   assert.match(mutationsSource, /if \(activeChannelIdRef\.current === channelId \|\| feedCacheRef\.current\.has\(channelId\)\)/);
+  const feedComponentSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
+  const mainColumnSource = readFileSync(new URL("../src/features/chat/channels/ChatMainColumn.tsx", import.meta.url), "utf8");
+  assert.match(feedStateSource, /canLoadLatest: displayedCanLoadLatest/);
+  assert.match(feedStateSource, /takeoverTrackedMutations/);
+  assert.match(chatPageSource, /canLoadLatest=\{canLoadLatest\}/);
+  assert.match(mainColumnSource, /canLoadLatest=\{props\.canLoadLatest\}/);
+  assert.match(feedComponentSource, /\{canLoadLatest && \(/);
+  assert.match(actionsSource, /mutationFields: \["content"\], updateOnly: true/);
   assert.match(controllerSource, /error\.status !== 408/);
 });

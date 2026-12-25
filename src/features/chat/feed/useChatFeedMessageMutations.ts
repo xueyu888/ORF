@@ -97,6 +97,7 @@ export function useChatFeedMessageMutations({
     context: ChatFeedContextWindow,
     windowKind: ChatFeedWindowKind,
     options: {
+      actorUserId?: string;
       protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
     } = {},
   ) => {
@@ -105,6 +106,7 @@ export function useChatFeedMessageMutations({
       context.messages,
       chatMessagePageSize,
       {
+        actorUserId: options.actorUserId,
         hasNewerMessages: context.hasNewerMessages,
         hasOlderMessages: context.hasOlderMessages,
         protectedFieldsByMessageId: options.protectedFieldsByMessageId,

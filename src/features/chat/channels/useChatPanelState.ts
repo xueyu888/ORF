@@ -190,21 +190,22 @@ export function useChatPanelState({
     threadRootMessageId?: string | null,
     options: ChatFeedMessageApplyOptions = {},
   ) => {
+    const actorUserId = options.actorUserId ?? currentUserId;
     setThreadSummaries((items) => applyThreadSummaryMessage(
       items,
       message,
-      currentUserId,
+      actorUserId,
       activePanel === "thread" ? threadRootMessageId ?? null : null,
       options.mutationFields,
     ));
     setSearchResults((items) => items.map((result) => {
       if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields);
+      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields, actorUserId);
       return merged === result.message ? result : { ...result, message: merged };
     }));
     setCollectionResults((items) => items.map((result) => {
       if (result.message.id !== message.id) return result;
-      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields);
+      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields, actorUserId);
       return merged === result.message ? result : { ...result, message: merged };
     }));
   }, [activePanel, currentUserId]);
