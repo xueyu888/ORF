@@ -85,6 +85,7 @@ export type ChatFeedSnapshot = {
   hasScrollPosition: boolean;
   latestWindowMessages: ChatMessage[];
   messages: ChatMessage[];
+  pendingMessages: ChatMessage[];
   scrollAnchor: ChatFeedScrollAnchor | null;
   scrollTop: number;
   syncedAt?: string;
@@ -447,6 +448,7 @@ export function createFeedSnapshot(input?: Partial<ChatFeedSnapshot>): ChatFeedS
     hasScrollPosition: input?.hasScrollPosition ?? false,
     latestWindowMessages: input?.latestWindowMessages ?? [],
     messages: input?.messages ?? [],
+    pendingMessages: input?.pendingMessages ?? [],
     scrollAnchor: input?.scrollAnchor ?? null,
     scrollTop: input?.scrollTop ?? 0,
     syncedAt: input?.syncedAt,
@@ -454,26 +456,68 @@ export function createFeedSnapshot(input?: Partial<ChatFeedSnapshot>): ChatFeedS
   };
 }
 
-function mergeUnconfirmedPendingMessages(
-  snapshot: ChatFeedSnapshot | undefined,
-  serverMessages: ChatMessage[],
-) {
-  if (!snapshot) return serverMessages;
-  const confirmedIds = new Set(
-    serverMessages
-      .filter((message) => !chatMessagePendingSend(message))
+function latestConfirmedMessage(messages: ChatMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message.rootMessageId && !chatMessagePendingSend(message)) return message;
+  }
+  return null;
+}
+
+function hasNewerConfirmedMessageThan(candidateMessages: ChatMessage[], referenceMessages: ChatMessage[]) {
+  const candidateLatest = latestConfirmedMessage(candidateMessages);
+  if (!candidateLatest) return false;
+  const referenceIds = new Set(
+    referenceMessages
+      .filter((message) => !message.rootMessageId && !chatMessagePendingSend(message))
       .map((message) => message.id),
   );
+  if (referenceIds.has(candidateLatest.id)) return false;
+  const referenceLatest = latestConfirmedMessage(referenceMessages);
+  return !referenceLatest || candidateLatest.createdAt >= referenceLatest.createdAt;
+}
+
+function syncedLatestTailFromSnapshot(snapshot: ChatFeedSnapshot | undefined) {
+  if (!snapshot) return [];
+  if (snapshot.latestWindowMessages.length > 0) return snapshot.latestWindowMessages;
+  if (snapshot.syncedAt && !snapshot.hasNewerMessages && snapshot.windowKind === "latest") {
+    return snapshot.messages.filter((message) => !chatMessagePendingSend(message));
+  }
+  return [];
+}
+
+export function selectFresherLatestMessages(
+  snapshot: ChatFeedSnapshot | undefined,
+  incomingMessages: ChatMessage[],
+  requiredMessageId?: string,
+) {
+  const existingTail = syncedLatestTailFromSnapshot(snapshot);
+  if (existingTail.length === 0) return incomingMessages;
+  if (requiredMessageId && !existingTail.some((message) => message.id === requiredMessageId && !chatMessagePendingSend(message))) {
+    return incomingMessages;
+  }
+  return hasNewerConfirmedMessageThan(existingTail, incomingMessages) ? existingTail : incomingMessages;
+}
+
+function collectUnconfirmedPendingMessages(
+  snapshot: ChatFeedSnapshot | undefined,
+  confirmedIds: Set<string>,
+) {
+  if (!snapshot) return [];
   const pendingById = new Map<string, ChatMessage>();
-  for (const message of [...snapshot.messages, ...snapshot.latestWindowMessages]) {
+  for (const message of [...snapshot.pendingMessages, ...snapshot.messages, ...snapshot.latestWindowMessages]) {
     if (chatMessagePendingSend(message) && !confirmedIds.has(message.id)) {
       pendingById.set(message.id, message);
     }
   }
-  if (pendingById.size === 0) return serverMessages;
-  return [...serverMessages, ...pendingById.values()].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt),
-  );
+  return Array.from(pendingById.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+}
+
+function stripPendingMessagesByIds(messages: ChatMessage[], confirmedIds: Set<string>) {
+  if (!messages.some((message) => Boolean(chatMessagePendingSend(message)) && confirmedIds.has(message.id))) {
+    return messages;
+  }
+  return messages.filter((message) => !(chatMessagePendingSend(message) && confirmedIds.has(message.id)));
 }
 
 export function replaceFeedMessages(
@@ -482,17 +526,29 @@ export function replaceFeedMessages(
   pageSize = chatMessagePageSize,
   flags?: Partial<Pick<ChatFeedSnapshot, "hasNewerMessages" | "hasOlderMessages" | "windowKind">>,
 ) {
-  const hasNewerMessages = flags?.hasNewerMessages ?? false;
   const windowKind = flags?.windowKind ?? "latest";
-  const nextMessages = !hasNewerMessages && windowKind === "latest"
-    ? mergeUnconfirmedPendingMessages(snapshot, messages)
+  const existingLatestTail = windowKind !== "latest" ? (snapshot?.latestWindowMessages ?? []) : [];
+  const preservedLatestTail =
+    existingLatestTail.length > 0 && hasNewerConfirmedMessageThan(existingLatestTail, messages)
+      ? existingLatestTail
+      : [];
+  const hasNewerMessages = Boolean(flags?.hasNewerMessages) || preservedLatestTail.length > 0;
+  const confirmedIds = new Set(
+    [...messages, ...preservedLatestTail]
+      .filter((message) => !chatMessagePendingSend(message))
+      .map((message) => message.id),
+  );
+  const pendingMessages = collectUnconfirmedPendingMessages(snapshot, confirmedIds);
+  const nextMessages = !hasNewerMessages && pendingMessages.length > 0
+    ? [...messages, ...pendingMessages].sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     : messages;
   return createFeedSnapshot({
     hasNewerMessages,
     hasOlderMessages: flags?.hasOlderMessages ?? messages.length >= pageSize,
     hasScrollPosition: snapshot?.hasScrollPosition ?? false,
-    latestWindowMessages: [],
+    latestWindowMessages: preservedLatestTail,
     messages: nextMessages,
+    pendingMessages,
     scrollAnchor: snapshot?.scrollAnchor ?? null,
     scrollTop: snapshot?.scrollTop ?? 0,
     syncedAt: new Date().toISOString(),
@@ -520,28 +576,34 @@ export function applyFeedMessage(snapshot: ChatFeedSnapshot | undefined, message
   const confirmedMessageExists = current.messages.some(
     (item) => item.id === message.id && !chatMessagePendingSend(item),
   );
+  const confirmedIdSet = !chatMessagePendingSend(message) ? new Set([message.id]) : null;
+  const pendingMessages = confirmedIdSet
+    ? stripPendingMessagesByIds(current.pendingMessages, confirmedIdSet)
+    : current.pendingMessages;
   if (!confirmedMessageExists && current.hasNewerMessages) {
-    const cleanedMessages = current.messages.filter(
-      (item) => !(item.id === message.id && Boolean(chatMessagePendingSend(item))),
-    );
+    const cleanedMessages = confirmedIdSet
+      ? stripPendingMessagesByIds(current.messages, confirmedIdSet)
+      : current.messages;
     if (current.latestWindowMessages.length === 0) {
-      return cleanedMessages.length === current.messages.length
+      return cleanedMessages === current.messages && pendingMessages === current.pendingMessages
         ? current
-        : { ...current, messages: cleanedMessages };
+        : { ...current, messages: cleanedMessages, pendingMessages };
     }
     return {
       ...current,
       latestWindowMessages: upsertChannelMessage(current.latestWindowMessages, message),
       messages: cleanedMessages,
+      pendingMessages,
     };
   }
   const messages = upsertChannelMessage(current.messages, message);
-  if (messages === current.messages) return current;
+  if (messages === current.messages && pendingMessages === current.pendingMessages) return current;
   const trimmed = trimFeedWindow(messages, "newer");
   return {
     ...current,
     hasOlderMessages: current.hasOlderMessages || trimmed.droppedOlder,
     messages: trimmed.messages,
+    pendingMessages,
   };
 }
 
@@ -572,21 +634,25 @@ export function reconcileFeedLatestWindow(
       windowsOverlap
     );
 
+  const confirmedLatestIds = new Set(
+    latestRootMessages
+      .filter((message) => !chatMessagePendingSend(message))
+      .map((message) => message.id),
+  );
+  const pendingMessages = stripPendingMessagesByIds(current.pendingMessages, confirmedLatestIds);
+
   if (!canMergeVisibleWindow) {
-    const confirmedLatestIds = new Set(
-      latestRootMessages
-        .filter((message) => !chatMessagePendingSend(message))
-        .map((message) => message.id),
-    );
-    const remainingMessages = current.messages.filter(
-      (message) => !(chatMessagePendingSend(message) && confirmedLatestIds.has(message.id)),
-    );
+    const remainingMessages = stripPendingMessagesByIds(current.messages, confirmedLatestIds);
+    const tailHasNewer = hasNewerConfirmedMessageThan(latestRootMessages, remainingMessages);
     return {
       snapshot: createFeedSnapshot({
         ...current,
-        hasNewerMessages: options.preserveVisibleWindow ? current.hasNewerMessages : true,
+        hasNewerMessages: options.preserveVisibleWindow
+          ? current.hasNewerMessages || tailHasNewer
+          : true,
         latestWindowMessages: latestMessages,
         messages: remainingMessages,
+        pendingMessages,
         syncedAt: new Date().toISOString(),
       }),
       visibleMessagesChanged: false,
@@ -594,7 +660,7 @@ export function reconcileFeedLatestWindow(
   }
 
   const byId = new Map<string, ChatMessage>();
-  for (const message of [...current.messages, ...latestMessages]) byId.set(message.id, message);
+  for (const message of [...current.messages, ...pendingMessages, ...latestMessages]) byId.set(message.id, message);
   const merged = Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   const trimmed = trimFeedWindow(merged, "newer");
   return {
@@ -604,6 +670,7 @@ export function reconcileFeedLatestWindow(
       hasOlderMessages: current.hasOlderMessages || latestMessages.length >= pageSize || trimmed.droppedOlder,
       latestWindowMessages: [],
       messages: trimmed.messages,
+      pendingMessages,
       syncedAt: new Date().toISOString(),
       windowKind: "latest",
     }),

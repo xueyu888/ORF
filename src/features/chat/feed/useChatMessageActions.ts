@@ -45,7 +45,7 @@ type UseChatMessageActionsInput = {
     behavior?: ScrollBehavior,
     options?: { explicitUserLatest?: boolean; requiredMessageId?: string; viewportOwnership?: ChatFeedViewportOwnership },
   ) => Promise<void>;
-  markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => void;
+  markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => "confirmed" | "hidden" | "visible";
   markPendingMessageSendingInFeed: (channelId: string, pendingMessageId: string) => void;
   markThreadPendingMessageSendError: (pendingMessageId: string, error: ChatMessageSendError) => void;
   markThreadPendingMessageSending: (pendingMessageId: string) => void;
@@ -148,8 +148,11 @@ export function useChatMessageActions({
               ? "failed"
               : "unconfirmed",
           };
-          markPendingMessageSendErrorInFeed(originChannelId, pendingMessage.id, failure);
+          const deliveryOutcome = markPendingMessageSendErrorInFeed(originChannelId, pendingMessage.id, failure);
           markThreadPendingMessageSendError(pendingMessage.id, failure);
+          if (!pendingSend.rootMessageId && deliveryOutcome === "hidden") {
+            notify(failure.message);
+          }
         });
     },
     [
@@ -160,6 +163,7 @@ export function useChatMessageActions({
       markPendingMessageSendingInFeed,
       markThreadPendingMessageSendError,
       markThreadPendingMessageSending,
+      notify,
       onMainMessageSendFailed,
       onMainMessageSendStart,
       onMainMessageSent,

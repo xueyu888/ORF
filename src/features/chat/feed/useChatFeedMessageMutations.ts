@@ -49,6 +49,9 @@ type UseChatFeedMessageMutationsInput = {
 };
 
 function removePendingMessageById(messages: ChatMessage[], pendingMessageId: string) {
+  if (!messages.some((item) => item.id === pendingMessageId && Boolean(chatMessagePendingSend(item)))) {
+    return messages;
+  }
   return messages.filter(
     (item) => !(item.id === pendingMessageId && Boolean(chatMessagePendingSend(item))),
   );
@@ -104,20 +107,21 @@ export function useChatFeedMessageMutations({
 
   const commitFeedSnapshotUpdate = useCallback((
     channelId: string,
-    updater: (current: ChatFeedSnapshot | undefined, isActive: boolean) => ChatFeedSnapshot | undefined,
+    updater: (current: ChatFeedSnapshot | undefined) => ChatFeedSnapshot | undefined,
     options: { syncChannelId?: boolean } = {},
   ) => {
     const isActive = activeChannelIdRef.current === channelId;
     const cached = feedCacheRef.current.get(channelId);
     const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
-    const snapshot = updater(current, isActive);
-    if (!snapshot) return;
+    const snapshot = updater(current);
+    if (!snapshot) return undefined;
     feedCacheRef.current.set(channelId, snapshot);
     if (isActive) {
       messagesRef.current = snapshot.messages;
       if (options.syncChannelId) setFeedChannelId(channelId);
       setMessages(snapshot.messages);
     }
+    return { isActive, snapshot };
   }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage) => {
@@ -131,7 +135,11 @@ export function useChatFeedMessageMutations({
       message.channelId,
       (current) => {
         const base = current ?? createFeedSnapshot();
-        return { ...base, messages: upsertChannelMessage(base.messages, message) };
+        return {
+          ...base,
+          messages: upsertChannelMessage(base.messages, message),
+          pendingMessages: upsertChannelMessage(base.pendingMessages, message),
+        };
       },
       { syncChannelId: true },
     );
@@ -146,6 +154,10 @@ export function useChatFeedMessageMutations({
           ...base,
           latestWindowMessages: removePendingMessageById(base.latestWindowMessages, pendingMessageId),
           messages: removePendingMessageById(base.messages, pendingMessageId),
+          pendingMessages: removePendingMessageById(
+            removePendingMessageById(base.pendingMessages, pendingMessageId),
+            message.id,
+          ),
         };
         const alreadyConfirmed =
           hasConfirmedMessageById(cleaned.messages, message.id) ||
@@ -160,33 +172,42 @@ export function useChatFeedMessageMutations({
     channelId: string,
     pendingMessageId: string,
     updater: (message: ChatMessage) => ChatMessage,
-  ) => {
-    commitFeedSnapshotUpdate(channelId, (current) => {
+  ): "confirmed" | "hidden" | "visible" => {
+    let alreadyConfirmed = false;
+    const result = commitFeedSnapshotUpdate(channelId, (current) => {
       if (!current) return undefined;
       if (
         hasConfirmedMessageById(current.messages, pendingMessageId) ||
         hasConfirmedMessageById(current.latestWindowMessages, pendingMessageId)
       ) {
+        alreadyConfirmed = true;
         return {
           ...current,
           latestWindowMessages: removePendingMessageById(current.latestWindowMessages, pendingMessageId),
           messages: removePendingMessageById(current.messages, pendingMessageId),
+          pendingMessages: removePendingMessageById(current.pendingMessages, pendingMessageId),
         };
       }
       return {
         ...current,
         messages: updatePendingMessageDelivery(current.messages, pendingMessageId, updater),
+        pendingMessages: updatePendingMessageDelivery(current.pendingMessages, pendingMessageId, updater),
       };
     });
+    if (alreadyConfirmed) return "confirmed";
+    return result?.isActive &&
+      result.snapshot.messages.some((item) => item.id === pendingMessageId && Boolean(chatMessagePendingSend(item)))
+      ? "visible"
+      : "hidden";
   }, [commitFeedSnapshotUpdate]);
 
   const markPendingMessageSendingInFeed = useCallback((channelId: string, pendingMessageId: string) => {
     updateUnconfirmedPendingInFeed(channelId, pendingMessageId, markPendingChatMessageSending);
   }, [updateUnconfirmedPendingInFeed]);
 
-  const markPendingMessageSendErrorInFeed = useCallback((channelId: string, pendingMessageId: string, error: ChatMessageSendError) => {
-    updateUnconfirmedPendingInFeed(channelId, pendingMessageId, (message) => markPendingChatMessageSendError(message, error));
-  }, [updateUnconfirmedPendingInFeed]);
+  const markPendingMessageSendErrorInFeed = useCallback((channelId: string, pendingMessageId: string, error: ChatMessageSendError) => (
+    updateUnconfirmedPendingInFeed(channelId, pendingMessageId, (message) => markPendingChatMessageSendError(message, error))
+  ), [updateUnconfirmedPendingInFeed]);
 
   const removePendingMessageFromFeed = useCallback((channelId: string, pendingMessageId: string) => {
     commitFeedSnapshotUpdate(channelId, (current) => (
@@ -195,6 +216,7 @@ export function useChatFeedMessageMutations({
             ...current,
             latestWindowMessages: removePendingMessageById(current.latestWindowMessages, pendingMessageId),
             messages: removePendingMessageById(current.messages, pendingMessageId),
+            pendingMessages: removePendingMessageById(current.pendingMessages, pendingMessageId),
           }
         : undefined
     ));

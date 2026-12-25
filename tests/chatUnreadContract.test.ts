@@ -17,6 +17,7 @@ import {
   replaceFeedMessages,
   resolveUnreadJumpTarget,
   selectChatFeedPrefetchChannelIds,
+  selectFresherLatestMessages,
   upsertChannel,
 } from "../src/features/chat/chatModels";
 import { buildChatSidebarNavigation } from "../src/features/chat/chatSidebarModel";
@@ -4049,17 +4050,51 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(latestWithPending.messages.filter((m) => m.id === "m181").length, 1);
   assert.equal(Boolean(chatMessagePendingSend(latestWithPending.messages.find((m) => m.id === "m181")!)), false);
 
-  // preserveVisibleWindow keeps active window untouched during pending deep-link positioning while refreshing latestWindowMessages
+  // preserveVisibleWindow keeps active window array reference stable (R15-P2-01), flags hasNewerMessages when newer tail arrives (R15-P1-02), and refreshes latestWindowMessages
+  const tail101To180 = replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), 80);
   const preservedDuringPositioning = reconcileFeedLatestWindow(
-    replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), 80),
+    tail101To180,
     fullTail,
     80,
     { preserveVisibleWindow: true },
   );
   assert.equal(preservedDuringPositioning.visibleMessagesChanged, false);
-  assert.equal(preservedDuringPositioning.snapshot.messages[0]?.id, "m101");
-  assert.equal(preservedDuringPositioning.snapshot.messages[79]?.id, "m180");
+  assert.equal(preservedDuringPositioning.snapshot.messages, tail101To180.messages);
+  assert.equal(preservedDuringPositioning.snapshot.hasNewerMessages, true);
   assert.equal(preservedDuringPositioning.snapshot.latestWindowMessages[79]?.id, "m181");
+
+  // R15-P1-02 Exp B: stale context response returning m1..m12 with hasNewerMessages=false preserves observed newer latestWindowMessages & marks hasNewerMessages=true
+  const staleContextAfterReconcile = replaceFeedMessages(
+    preservedDuringPositioning.snapshot,
+    Array.from({ length: 12 }, (_, i) => mkMsg(1 + i)),
+    80,
+    { hasNewerMessages: false, hasOlderMessages: false, windowKind: "context" },
+  );
+  assert.equal(staleContextAfterReconcile.hasNewerMessages, true);
+  assert.equal(staleContextAfterReconcile.latestWindowMessages[79]?.id, "m181");
+
+  // R15-P2-02: unconfirmed pending messages survive switching to a historical context window (without splicing into history) and re-appear on return to latest
+  const latestWithUnconfirmed = {
+    ...tail101To180,
+    messages: [...tail101To180.messages, pendingUnconfirmed],
+    pendingMessages: [pendingUnconfirmed],
+  };
+  const switchedToContext = replaceFeedMessages(
+    latestWithUnconfirmed,
+    Array.from({ length: 79 }, (_, i) => mkMsg(1 + i)),
+    80,
+    { hasNewerMessages: true, hasOlderMessages: false, windowKind: "context" },
+  );
+  assert.equal(switchedToContext.messages.some((m) => m.id === pendingUnconfirmed.id), false);
+  assert.equal(switchedToContext.pendingMessages.some((m) => m.id === pendingUnconfirmed.id), true);
+  const returnedToLatest = replaceFeedMessages(switchedToContext, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), 80);
+  assert.equal(returnedToLatest.messages.some((m) => m.id === pendingUnconfirmed.id), true);
+
+  // R15-P2-03: selectFresherLatestMessages keeps newer reconciled tail m103..m182 over older poll GET m102..m181
+  const tailWith182 = Array.from({ length: 80 }, (_, i) => mkMsg(103 + i));
+  const snapshotWith182 = reconcileFeedLatestWindow(switchedToContext, tailWith182, 80).snapshot;
+  const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail, "m181");
+  assert.equal(chosenLatest[79]?.id, "m182");
 
   // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
   const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
@@ -4198,7 +4233,9 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /hasPendingMainPositioning/);
   assert.match(feedStateSource, /clearPendingPositioningForUserLatest/);
   assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
-  assert.match(feedStateSource, /commitLatestViewport: keepCommitLatestIntent/);
+  assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
+  assert.match(feedStateSource, /selectFresherLatestMessages/);
+  assert.match(feedStateSource, /hasUnreadyDeepLink/);
   assert.match(mutationsSource, /if \(activeChannelIdRef\.current === channelId \|\| feedCacheRef\.current\.has\(channelId\)\)/);
   assert.match(controllerSource, /error\.status !== 408/);
 });
