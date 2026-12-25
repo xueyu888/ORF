@@ -228,13 +228,16 @@ export function bountyHallViewPreferenceFromRecord(
   }
 
   const legacyTab = filterPreferenceStringValue(record, "tab");
-  if (legacyTab) {
+  if (!rawView && !rawStatus && legacyTab) {
     return migrateLegacyHallTabPreference(legacyTab, sortKey);
   }
 
   return {
     sortKey,
-    statusFilter: null,
+    statusFilter: normalizeStatusFilterForView(
+      defaultBountyPrimaryView,
+      rawStatus,
+    ),
     view: defaultBountyPrimaryView,
   };
 }
