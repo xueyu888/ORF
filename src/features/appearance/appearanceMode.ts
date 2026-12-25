@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { applyDesignTokens } from "../../config/designTokens";
 import type { AppearanceMode } from "../../domain/settings/personalPreferences";
+import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+  type AuthSessionSnapshot,
+} from "../../state/authSessionGuard";
 import { readStorage, writeStorage } from "../../utils/clientStorage";
 
 export type { AppearanceMode } from "../../domain/settings/personalPreferences";
@@ -15,9 +20,36 @@ let activeAppearanceMode: AppearanceMode = defaultAppearanceMode;
 let confirmedAppearanceMode: AppearanceMode = defaultAppearanceMode;
 let sessionGeneration = 0;
 let mutationGeneration = 0;
-let pendingMutationCount = 0;
+const pendingMutationsBySession = new Map<string, number>();
 const serializedPersistQueues = new Map<string, Promise<void>>();
 const appearanceListeners = new Set<() => void>();
+
+function normalizeUserId(userId: string | null | undefined): string | null {
+  const normalized = typeof userId === "string" ? userId.trim() : "";
+  return normalized.length > 0 ? normalized : null;
+}
+
+function authSessionKey(session: AuthSessionSnapshot): string {
+  return `${session.generation}:${session.userId ?? ""}`;
+}
+
+function adjustPendingMutationCount(session: AuthSessionSnapshot, delta: 1 | -1) {
+  const key = authSessionKey(session);
+  const next = (pendingMutationsBySession.get(key) ?? 0) + delta;
+  if (next <= 0) {
+    pendingMutationsBySession.delete(key);
+  } else {
+    pendingMutationsBySession.set(key, next);
+  }
+}
+
+function extractPersistResponseUserId(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const candidate = (value as { userId?: unknown }).userId;
+  return typeof candidate === "string" && candidate.trim().length > 0
+    ? candidate.trim()
+    : null;
+}
 
 function parseAppearanceMode(stored: string | null): AppearanceMode | null {
   return stored === "dark" || stored === "light" ? stored : null;
@@ -76,8 +108,10 @@ export function getAppearanceMutationGeneration(): number {
   return mutationGeneration;
 }
 
-export function hasPendingAppearanceMutation(): boolean {
-  return pendingMutationCount > 0;
+export function hasPendingAppearanceMutation(
+  session: AuthSessionSnapshot = getActiveAuthSessionSnapshot(),
+): boolean {
+  return (pendingMutationsBySession.get(authSessionKey(session)) ?? 0) > 0;
 }
 
 export function subscribeAppearanceMode(listener: () => void): () => void {
@@ -103,11 +137,19 @@ export function syncConfirmedAppearanceMode(appearanceMode: AppearanceMode) {
   commitActiveAppearanceMode(appearanceMode);
 }
 
-export function cacheConfirmedAppearanceMode(userId: string, appearanceMode: AppearanceMode) {
+export function cacheConfirmedAppearanceMode(
+  userId: string,
+  appearanceMode: AppearanceMode,
+  options?: { authSession?: AuthSessionSnapshot },
+): boolean {
+  if (options?.authSession && !isAuthSessionSnapshotCurrent(options.authSession)) {
+    return false;
+  }
   if (userId) {
     writeConfirmedAppearanceCache(userId, appearanceMode);
   }
   syncConfirmedAppearanceMode(appearanceMode);
+  return true;
 }
 
 export function applyAppearanceModeToDocument(appearanceMode: AppearanceMode) {
@@ -121,8 +163,12 @@ export function initializeAppearanceMode() {
   return appearanceMode;
 }
 
-function appearancePersistQueueKey(userId: string | null | undefined): string {
-  return userId ? `user:${userId}` : "anonymous";
+function appearancePersistQueueKey(
+  session: AuthSessionSnapshot,
+  userId: string | null | undefined,
+): string {
+  const effectiveUserId = session.userId ?? normalizeUserId(userId) ?? "anonymous";
+  return `${session.generation}:${effectiveUserId}`;
 }
 
 function enqueueSerializedAppearanceWork<T>(
@@ -145,20 +191,37 @@ function enqueueSerializedAppearanceWork<T>(
 }
 
 export async function toggleAppearanceMode(options: {
+  authSession?: AuthSessionSnapshot;
   onCommitted?: (appearanceMode: AppearanceMode) => void;
   persist: (nextMode: AppearanceMode) => Promise<unknown>;
   serialize?: boolean;
   userId?: string | null;
 }): Promise<AppearanceModeToggleResult> {
   ensureStoreInitialized();
+  const capturedSession = options.authSession ?? getActiveAuthSessionSnapshot();
+  const requestedUserId = normalizeUserId(options.userId);
+  const isSessionStillCurrent = () =>
+    isAuthSessionSnapshotCurrent(capturedSession) &&
+    (requestedUserId === null ||
+      capturedSession.userId === null ||
+      capturedSession.userId === requestedUserId);
+
+  if (!isSessionStillCurrent()) {
+    return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+  }
+
   const nextMode: AppearanceMode = activeAppearanceMode === "dark" ? "light" : "dark";
   const requestSession = sessionGeneration;
   const requestMutation = ++mutationGeneration;
 
   commitActiveAppearanceMode(nextMode);
-  pendingMutationCount += 1;
+  adjustPendingMutationCount(capturedSession, 1);
 
   const executePersist = async (): Promise<AppearanceModeToggleResult> => {
+    if (!isSessionStillCurrent()) {
+      return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+    }
+
     if (options.serialize) {
       if (
         requestSession !== sessionGeneration ||
@@ -169,7 +232,19 @@ export async function toggleAppearanceMode(options: {
     }
 
     try {
-      await options.persist(nextMode);
+      const persistResult = await options.persist(nextMode);
+      if (!isSessionStillCurrent()) {
+        return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+      }
+      const responseUserId = extractPersistResponseUserId(persistResult);
+      const expectedCacheUserId = requestedUserId ?? capturedSession.userId;
+      if (
+        responseUserId !== null &&
+        expectedCacheUserId !== null &&
+        responseUserId !== expectedCacheUserId
+      ) {
+        return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
+      }
       if (requestSession !== sessionGeneration) {
         return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
       }
@@ -180,24 +255,26 @@ export async function toggleAppearanceMode(options: {
         return { appearanceMode: activeAppearanceMode, applied: false, ok: true };
       }
       confirmedAppearanceMode = nextMode;
-      if (options.userId) {
-        writeConfirmedAppearanceCache(options.userId, nextMode);
+      if (expectedCacheUserId) {
+        writeConfirmedAppearanceCache(expectedCacheUserId, nextMode);
       }
       commitActiveAppearanceMode(nextMode);
       options.onCommitted?.(nextMode);
       return { appearanceMode: nextMode, applied: true, ok: true };
     } catch (error) {
       const shouldRollback =
+        isSessionStillCurrent() &&
         requestSession === sessionGeneration &&
         requestMutation === mutationGeneration;
       if (shouldRollback) {
         commitActiveAppearanceMode(confirmedAppearanceMode);
-        if (options.serialize && options.userId) {
-          writeConfirmedAppearanceCache(options.userId, confirmedAppearanceMode);
+        const expectedCacheUserId = requestedUserId ?? capturedSession.userId;
+        if (options.serialize && expectedCacheUserId) {
+          writeConfirmedAppearanceCache(expectedCacheUserId, confirmedAppearanceMode);
         }
       }
       return {
-        appearanceMode: confirmedAppearanceMode,
+        appearanceMode: shouldRollback ? confirmedAppearanceMode : activeAppearanceMode,
         error,
         ok: false,
         rolledBack: shouldRollback,
@@ -208,11 +285,11 @@ export async function toggleAppearanceMode(options: {
   try {
     return options.serialize
       ? await enqueueSerializedAppearanceWork(
-          appearancePersistQueueKey(options.userId),
+          appearancePersistQueueKey(capturedSession, requestedUserId),
           executePersist,
         )
       : await executePersist();
   } finally {
-    pendingMutationCount = Math.max(0, pendingMutationCount - 1);
+    adjustPendingMutationCount(capturedSession, -1);
   }
 }

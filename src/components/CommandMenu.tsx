@@ -46,6 +46,10 @@ import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { saveUserPreferences } from "../state/apiClient";
 import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from "../state/authSessionGuard";
+import {
   useAttentionRealtime,
   useAuthSession,
   useOrfDomainData,
@@ -339,16 +343,25 @@ export function CommandMenu({
       onToggleAppearanceMode();
       return;
     }
+    const authSession = getActiveAuthSessionSnapshot();
     void toggleAppearanceMode({
+      authSession,
       persist: (nextMode) => saveUserPreferences({ appearanceMode: nextMode }),
+      serialize: true,
       userId: currentUser?.id,
     }).then((result) => {
+      if (!isAuthSessionSnapshotCurrent(authSession)) {
+        return;
+      }
       if (result.ok) {
+        if (!result.applied) return;
         dispatchPersonalPreferencesChanged();
         notify(result.appearanceMode === "dark" ? "已切换为暗色外观" : "已切换为亮色外观");
         return;
       }
-      notify("外观切换同步失败，已恢复原外观。");
+      if (result.rolledBack) {
+        notify("外观切换同步失败，已恢复原外观。");
+      }
     });
   }, [currentUser?.id, notify, onClose, onToggleAppearanceMode]);
 

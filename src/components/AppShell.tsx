@@ -52,6 +52,10 @@ import {
   defaultVisualMaterialPreferences,
 } from "../domain/settings/visualBackgrounds";
 import { getUserPreferences, saveUserPreferences } from "../state/apiClient";
+import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from "../state/authSessionGuard";
 import { useAttentionRealtime, useAuthSession, useUiFeedbackActions } from "../state/contexts";
 import {
   dispatchPersonalPreferencesChanged,
@@ -122,23 +126,36 @@ function AppShellFrame() {
 
     const refreshPreferences = () => {
       const generation = ++refreshGeneration;
+      const sessionAtStart = getActiveAuthSessionSnapshot();
       const appearanceGenerationAtStart = getAppearanceMutationGeneration();
       void getUserPreferences({ userId: currentUserId })
         .then((preferences) => {
-          if (!cancelled && generation === refreshGeneration) {
+          if (
+            !cancelled &&
+            generation === refreshGeneration &&
+            isAuthSessionSnapshotCurrent(sessionAtStart)
+          ) {
             setSidebarCollapsed(preferences.sidebarCollapsed ?? false);
             setSidebarWidth(normalizeSidebarWidth(preferences.sidebarWidth));
             if (
-              !hasPendingAppearanceMutation() &&
+              !hasPendingAppearanceMutation(sessionAtStart) &&
               getAppearanceMutationGeneration() === appearanceGenerationAtStart
             ) {
-              cacheConfirmedAppearanceMode(currentUserId, preferences.appearanceMode ?? defaultAppearanceMode);
+              cacheConfirmedAppearanceMode(
+                currentUserId,
+                preferences.appearanceMode ?? defaultAppearanceMode,
+                { authSession: sessionAtStart },
+              );
             }
             setDisplayPreferences(preferences.display ?? defaultUserDisplayPreferences);
           }
         })
         .catch(() => {
-          if (!cancelled && generation === refreshGeneration) {
+          if (
+            !cancelled &&
+            generation === refreshGeneration &&
+            isAuthSessionSnapshotCurrent(sessionAtStart)
+          ) {
             notify("个人外观同步失败，已继续使用本机上次确认的设置。");
           }
         });
@@ -223,11 +240,16 @@ function AppShellFrame() {
   }, []);
 
   const handleToggleAppearanceMode = useCallback(() => {
+    const authSession = getActiveAuthSessionSnapshot();
     void toggleAppearanceMode({
+      authSession,
       persist: (nextMode) => saveUserPreferences({ appearanceMode: nextMode }),
       serialize: true,
       userId: currentUserId,
     }).then((result) => {
+      if (!isAuthSessionSnapshotCurrent(authSession)) {
+        return;
+      }
       if (result.ok) {
         if (!result.applied) return;
         dispatchPersonalPreferencesChanged();

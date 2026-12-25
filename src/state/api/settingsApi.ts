@@ -7,6 +7,10 @@ import {
 } from "../../domain/settings/visualBackgrounds";
 import { readPersonalPreferencesWithRetry } from "../../utils/personalPreferences";
 import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from "../authSessionGuard";
+import {
   dedupeInFlightReadModel,
   loadReadModel,
   removeReadModel,
@@ -187,6 +191,7 @@ export function invalidateUserPreferencesCache(userId?: string | null) {
 
 export async function getUserPreferences(options: UserPreferencesRequestOptions = {}) {
   const expectedUserId = options.userId ?? null;
+  const capturedSession = getActiveAuthSessionSnapshot();
   if (expectedUserId) {
     return loadReadModel(
       userPreferencesReadModelKey(expectedUserId),
@@ -196,6 +201,9 @@ export async function getUserPreferences(options: UserPreferencesRequestOptions 
           invalidateUserPreferencesCache(preferences.userId);
           throw new ApiError(409, "/api/settings/personal/preferences", "个人设置用户不一致，请刷新后重试");
         }
+        if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+          throw new ApiError(409, "/api/settings/personal/preferences", "登录会话已变更，请刷新后重试");
+        }
         return preferences;
       },
       { force: options.force, maxAgeMs: Number.POSITIVE_INFINITY },
@@ -203,18 +211,29 @@ export async function getUserPreferences(options: UserPreferencesRequestOptions 
   }
 
   const preferences = await dedupeInFlightReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY, fetchUserPreferencesFromApi);
-  setReadModelSnapshot(userPreferencesReadModelKey(preferences.userId), preferences);
+  if (
+    isAuthSessionSnapshotCurrent(capturedSession) &&
+    (capturedSession.userId === null || preferences.userId === capturedSession.userId)
+  ) {
+    setReadModelSnapshot(userPreferencesReadModelKey(preferences.userId), preferences);
+  }
   return preferences;
 }
 
 export async function saveUserPreferences(input: UserPreferencesPatch) {
+  const capturedSession = getActiveAuthSessionSnapshot();
   const response = await apiJson<ApiEnvelope<UserPreferences>>("/api/settings/personal/preferences", {
     method: "PUT",
     body: JSON.stringify(input),
   });
   const normalized = normalizeUserPreferencesPayload(response.data);
-  removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
-  setReadModelSnapshot(userPreferencesReadModelKey(normalized.userId), normalized);
+  if (
+    isAuthSessionSnapshotCurrent(capturedSession) &&
+    (capturedSession.userId === null || normalized.userId === capturedSession.userId)
+  ) {
+    removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
+    setReadModelSnapshot(userPreferencesReadModelKey(normalized.userId), normalized);
+  }
   return normalized;
 }
 
