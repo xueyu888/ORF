@@ -9,6 +9,7 @@ import {
   applyFeedMessage,
   buildUnreadAnchor,
   chatUnreadControlKind,
+  createPendingChatMessage,
   hasMainFeedUnread,
   promoteReconciledLatestWindow,
   reconcileFeedLatestWindow,
@@ -4014,6 +4015,57 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(promoted?.messages[80]?.id, "m182");
   assert.equal(promoted?.hasNewerMessages, false);
   assert.equal(promoted?.hasOlderMessages, true);
+
+  // R13-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile or turns into confirmed in historical window
+  const pending181 = createPendingChatMessage({
+    attachments: [],
+    author: { avatarUrl: null, email: "me@example.com", id: currentUserId, name: "我", presence: { active: true, connected: true, lastActiveAt: "2026-07-11T00:03:01.000Z", online: true, source: "browser", state: "active" }, role: "member" },
+    body: "pending181",
+    channelId: "channel-1",
+    pendingSend: { attachmentIds: [], body: "pending181", channelId: "channel-1", requireAcknowledgement: false },
+  });
+  const pendingWithClientId = { ...pending181, id: "m181" };
+  const historicalWithPending = { ...historical, messages: [...historical.messages, pendingWithClientId] };
+  const reconciledWithPending = reconcileFeedLatestWindow(historicalWithPending, fullTail, 80);
+  assert.equal(reconciledWithPending.visibleMessagesChanged, false);
+  assert.equal(reconciledWithPending.snapshot.hasNewerMessages, true);
+  assert.equal(reconciledWithPending.snapshot.latestWindowMessages.length, 80);
+
+  // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
+  const afterRealtimeConfirm = applyFeedMessage(historicalWithPending, m181);
+  assert.equal(afterRealtimeConfirm?.messages.length, 79);
+  assert.equal(afterRealtimeConfirm?.messages[78]?.id, "m79");
+  assert.equal(afterRealtimeConfirm?.latestWindowMessages.length, 0);
+});
+
+test("stale same-read-version send snapshot preserves newer observed message activity and unread/mention counts while allowing deletions and authoritative updates", () => {
+  const newerRealtime = channel({
+    lastMessageAt: "2026-07-11T00:14:00.000Z",
+    lastMessagePreview: "newer m14 @me",
+    mainMentionCount: 1,
+    mentionCount: 1,
+    unreadCount: 1,
+  });
+  const staleSendSnapshot = channel({
+    lastMessageAt: "2026-07-11T00:13:00.000Z",
+    lastMessagePreview: "older m13",
+    mainMentionCount: 0,
+    mentionCount: 0,
+    unreadCount: 0,
+  });
+
+  // R13-P2-03: late send response with same lastViewedAt and older lastMessageAt must NOT clobber newer [1, 1] unread/mention facts
+  const mergedSend = upsertChannel([newerRealtime], staleSendSnapshot, currentUserId, { preserveNewerMessageActivity: true });
+  assert.equal(mergedSend[0]?.unreadCount, 1);
+  assert.equal(mergedSend[0]?.mainMentionCount, 1);
+  assert.equal(mergedSend[0]?.mentionCount, 1);
+  assert.equal(mergedSend[0]?.lastMessageAt, "2026-07-11T00:14:00.000Z");
+
+  // Authoritative update / deletion (without preserveNewerMessageActivity) still takes over cleanly
+  const mergedDeletion = upsertChannel([newerRealtime], staleSendSnapshot, currentUserId);
+  assert.equal(mergedDeletion[0]?.unreadCount, 0);
+  assert.equal(mergedDeletion[0]?.mainMentionCount, 0);
+  assert.equal(mergedDeletion[0]?.lastMessageAt, "2026-07-11T00:13:00.000Z");
 });
 
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {

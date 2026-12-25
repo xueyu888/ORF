@@ -177,7 +177,31 @@ export function sortChannels(channels: ChatChannel[], currentUserId?: string) {
   });
 }
 
-export function upsertChannel(channels: ChatChannel[], next: ChatChannel, currentUserId?: string) {
+export function isStaleSameVersionMessageActivity(
+  current: ChatChannel | null | undefined,
+  next: ChatChannel,
+  currentUserId?: string,
+) {
+  if (!current?.lastMessageAt) return false;
+  const currentMember = currentMembership(current, currentUserId);
+  const nextMember = currentMembership(next, currentUserId);
+  const sameMainReadVersion =
+    (currentMember?.lastViewedAt ?? null) === (nextMember?.lastViewedAt ?? null) &&
+    Boolean(currentMember?.manuallyUnread) === Boolean(nextMember?.manuallyUnread);
+  if (!sameMainReadVersion) return false;
+  if (!next.lastMessageAt || next.lastMessageAt < current.lastMessageAt) return true;
+  return (
+    next.lastMessageAt === current.lastMessageAt &&
+    (next.unreadCount < current.unreadCount || next.mainMentionCount < current.mainMentionCount)
+  );
+}
+
+export function upsertChannel(
+  channels: ChatChannel[],
+  next: ChatChannel,
+  currentUserId?: string,
+  options: { preserveNewerMessageActivity?: boolean } = {},
+) {
   const current = channels.find((channel) => channel.id === next.id);
   if (!current) return sortChannels([next, ...channels], currentUserId);
 
@@ -186,6 +210,11 @@ export function upsertChannel(channels: ChatChannel[], next: ChatChannel, curren
   const mainReadRegressed = Boolean(
     currentMember?.lastViewedAt && (!nextMember?.lastViewedAt || nextMember.lastViewedAt < currentMember.lastViewedAt),
   );
+  const staleMessageActivity = Boolean(
+    options.preserveNewerMessageActivity &&
+    isStaleSameVersionMessageActivity(current, next, currentUserId),
+  );
+  const preserveMainUnreadFacts = mainReadRegressed || staleMessageActivity;
   const threadReadRegressed = Boolean(
     current.threadReadAt && (!next.threadReadAt || next.threadReadAt < current.threadReadAt),
   );
@@ -194,12 +223,14 @@ export function upsertChannel(channels: ChatChannel[], next: ChatChannel, curren
     : next.members;
   const merged = {
     ...next,
+    lastMessageAt: staleMessageActivity ? current.lastMessageAt : next.lastMessageAt,
+    lastMessagePreview: staleMessageActivity ? current.lastMessagePreview : next.lastMessagePreview,
     members,
-    mainMentionCount: mainReadRegressed ? current.mainMentionCount : next.mainMentionCount,
+    mainMentionCount: preserveMainUnreadFacts ? current.mainMentionCount : next.mainMentionCount,
     threadMentionCount: threadReadRegressed ? current.threadMentionCount : next.threadMentionCount,
     threadReadAt: threadReadRegressed ? current.threadReadAt : next.threadReadAt,
     threadUnreadCount: threadReadRegressed ? current.threadUnreadCount : next.threadUnreadCount,
-    unreadCount: mainReadRegressed ? current.unreadCount : next.unreadCount,
+    unreadCount: preserveMainUnreadFacts ? current.unreadCount : next.unreadCount,
   };
   merged.mentionCount = merged.mainMentionCount + merged.threadMentionCount;
   return sortChannels(channels.map((channel) => channel.id === next.id ? merged : channel), currentUserId);
@@ -430,12 +461,22 @@ export function applyFeedMessage(snapshot: ChatFeedSnapshot | undefined, message
     const messages = applyThreadReplyToRootMessage(current.messages, message);
     return messages === current.messages ? current : { ...current, messages };
   }
-  const messageExists = current.messages.some((item) => item.id === message.id);
-  if (!messageExists && current.hasNewerMessages) {
-    if (current.latestWindowMessages.length === 0) return current;
+  const confirmedMessageExists = current.messages.some(
+    (item) => item.id === message.id && !chatMessagePendingSend(item),
+  );
+  if (!confirmedMessageExists && current.hasNewerMessages) {
+    const cleanedMessages = current.messages.filter(
+      (item) => !(item.id === message.id && Boolean(chatMessagePendingSend(item))),
+    );
+    if (current.latestWindowMessages.length === 0) {
+      return cleanedMessages.length === current.messages.length
+        ? current
+        : { ...current, messages: cleanedMessages };
+    }
     return {
       ...current,
       latestWindowMessages: upsertChannelMessage(current.latestWindowMessages, message),
+      messages: cleanedMessages,
     };
   }
   const messages = upsertChannelMessage(current.messages, message);
@@ -459,7 +500,11 @@ export function reconcileFeedLatestWindow(
   pageSize = chatMessagePageSize,
 ): ChatFeedLatestReconciliation {
   const current = snapshot ?? createFeedSnapshot();
-  const currentIds = new Set(current.messages.map((message) => message.id));
+  const currentIds = new Set(
+    current.messages
+      .filter((message) => !chatMessagePendingSend(message))
+      .map((message) => message.id),
+  );
   const latestRootMessages = latestMessages.filter((message) => !message.rootMessageId);
   const windowsOverlap = latestRootMessages.some((message) => currentIds.has(message.id));
   const canMergeVisibleWindow =

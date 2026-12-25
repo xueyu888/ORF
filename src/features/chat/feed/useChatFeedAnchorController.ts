@@ -125,8 +125,20 @@ export function useChatFeedAnchorController({
   });
 
   const requestScrollToLatest = useCallback((behavior: ScrollBehavior = "smooth") => {
+    if (pendingMessageScrollRef.current) {
+      pendingMessageScrollRef.current = null;
+      onRequestedMessageConsumed();
+    }
+    pendingReadingPositionScrollRef.current = null;
+    pendingUnreadScrollRef.current = null;
     requestLatestStickinessScroll(behavior);
-  }, [requestLatestStickinessScroll]);
+  }, [
+    onRequestedMessageConsumed,
+    pendingMessageScrollRef,
+    pendingReadingPositionScrollRef,
+    pendingUnreadScrollRef,
+    requestLatestStickinessScroll,
+  ]);
 
   const cancelPendingAnchorLayoutRestore = useCallback(() => {
     pendingAnchorLayoutRestoreCancelRef.current?.();

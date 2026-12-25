@@ -34,7 +34,7 @@ import type { ChatOpenThreadOptions } from "./useChatThreadState";
 type UseChatMessageActionsInput = {
   activeChannel: ChatChannel | null;
   appendThreadReply: (message: ChatMessage) => void;
-  applyChannel: (channel: ChatChannel) => void;
+  applyChannel: (channel: ChatChannel, options?: { preserveNewerMessageActivity?: boolean }) => void;
   applyMessage: (message: ChatMessage) => void;
   applyPendingMessageToFeed: (message: ChatMessage) => void;
   captureFeedViewportOwnership: (channelId: string) => ChatFeedViewportOwnership;
@@ -43,7 +43,7 @@ type UseChatMessageActionsInput = {
   hasNewerMessages: boolean;
   loadLatestMessages: (
     behavior?: ScrollBehavior,
-    options?: { explicitUserLatest?: boolean; viewportOwnership?: ChatFeedViewportOwnership },
+    options?: { explicitUserLatest?: boolean; requiredMessageId?: string; viewportOwnership?: ChatFeedViewportOwnership },
   ) => Promise<void>;
   markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => void;
   markPendingMessageSendingInFeed: (channelId: string, pendingMessageId: string) => void;
@@ -126,14 +126,14 @@ export function useChatMessageActions({
       markThreadPendingMessageSending(pendingMessage.id);
       void sendChatMessageRequest(pendingSend)
         .then((response) => {
-          applyChannel(response.channel);
+          applyChannel(response.channel, { preserveNewerMessageActivity: true });
           resolvePendingMessageInFeed(pendingMessage.id, response.message);
           resolveThreadPendingMessage(pendingMessage.id, response.message);
           if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSent?.(originChannelId, response.message, sendToken, response.channel);
           }
           if (options.loadLatestAfterSuccess) {
-            void loadLatestMessages("auto", { viewportOwnership });
+            void loadLatestMessages("auto", { requiredMessageId: response.message.id, viewportOwnership });
           } else if (!pendingSend.rootMessageId) {
             requestScrollToLatest("auto", { viewportOwnership });
           }
@@ -246,19 +246,23 @@ export function useChatMessageActions({
     const sendToken = onMainMessageSendStart?.(channelId, { showsOverlay: false });
     try {
       const response = await createChatPollRequest({ channelId, ...input });
-      applyChannel(response.channel);
+      applyChannel(response.channel, { preserveNewerMessageActivity: true });
       applyMessage(response.message);
       if (sendToken) {
         onMainMessageSent?.(channelId, response.message, sendToken, response.channel);
       }
-      requestScrollToLatest("auto", { viewportOwnership });
+      if (hasNewerMessages) {
+        void loadLatestMessages("auto", { requiredMessageId: response.message.id, viewportOwnership });
+      } else {
+        requestScrollToLatest("auto", { viewportOwnership });
+      }
     } catch (error) {
       if (sendToken) {
         onMainMessageSendFailed?.(channelId, sendToken);
       }
       throw error;
     }
-  }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
+  }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, hasNewerMessages, loadLatestMessages, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
 
   const handlePollVote = useCallback(async (message: ChatMessage, optionIds: string[]) => {
     const response = await setChatPollVoteRequest({
@@ -278,9 +282,11 @@ export function useChatMessageActions({
 
   const handleRetryPendingMessage = useCallback(
     (message: ChatMessage) => {
-      submitPendingChatMessage(message);
+      submitPendingChatMessage(message, {
+        loadLatestAfterSuccess: !message.rootMessageId && activeChannel?.id === message.channelId && hasNewerMessages,
+      });
     },
-    [submitPendingChatMessage],
+    [activeChannel?.id, hasNewerMessages, submitPendingChatMessage],
   );
 
   const handleRemovePendingMessage = useCallback(

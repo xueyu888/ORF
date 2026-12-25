@@ -46,8 +46,11 @@ export function useChatBootstrapState({
   );
   const bootstrapInvalidationKey = `${usersInvalidationKey}|${settingsInvalidationKey}`;
 
-  const applyChannel = useCallback((channel: ChatChannel) => {
-    setChannels((items) => upsertChannel(items, channel, currentUserId));
+  const applyChannel = useCallback((
+    channel: ChatChannel,
+    options?: { preserveNewerMessageActivity?: boolean },
+  ) => {
+    setChannels((items) => upsertChannel(items, channel, currentUserId, options));
   }, [currentUserId]);
 
   const canManageChannel = useCallback((channel: ChatChannel | null) => {

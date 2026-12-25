@@ -162,6 +162,7 @@ export function useChatFeedState({
   } = useChatFeedMessageMutations({
     activeChannelIdRef,
     feedCacheRef,
+    messagesRef,
     prefetchRequestsRef,
     setFeedChannelId,
     setHasNewerMessages,
@@ -295,6 +296,7 @@ export function useChatFeedState({
     if (grantReadEligibility) {
       grantWindowReadEligibility(channelId);
     }
+    messagesRef.current = snapshot.messages;
     setFeedChannelId(channelId);
     setMessages(snapshot.messages);
     setHasNewerMessages(snapshot.hasNewerMessages);
@@ -374,7 +376,7 @@ export function useChatFeedState({
 
   const loadLatestMessages = useCallback(async (
     behavior: ScrollBehavior = "smooth",
-    options: { explicitUserLatest?: boolean; viewportOwnership?: ChatFeedViewportOwnership } = {},
+    options: { explicitUserLatest?: boolean; requiredMessageId?: string; viewportOwnership?: ChatFeedViewportOwnership } = {},
   ) => {
     const channelId = activeChannelIdRef.current;
     if (!channelId) return;
@@ -392,9 +394,14 @@ export function useChatFeedState({
     const startViewport = readViewportSnapshot();
     const hasExpiredLatestIntent = () => readViewportSnapshot().revision !== startViewport.revision;
 
-    const reconciledSnapshot = promoteReconciledLatestWindow(feedCacheRef.current.get(channelId));
+    const previousSnapshot = feedCacheRef.current.get(channelId);
+    const cachedLatestHasRequired =
+      !options.requiredMessageId ||
+      Boolean(previousSnapshot?.latestWindowMessages.some((item) => item.id === options.requiredMessageId));
+    const reconciledSnapshot = cachedLatestHasRequired
+      ? promoteReconciledLatestWindow(previousSnapshot)
+      : undefined;
     if (reconciledSnapshot) {
-      const previousSnapshot = feedCacheRef.current.get(channelId);
       if (previousSnapshot?.latestWindowMessages.length) {
         feedCacheRef.current.set(channelId, reconciledSnapshot);
         if (
@@ -505,8 +512,10 @@ export function useChatFeedState({
       channelId,
       userId: currentUserId,
     });
+    const initialMessages = cachedFeed?.messages ?? [];
+    messagesRef.current = initialMessages;
     setFeedChannelId(channelId);
-    setMessages(cachedFeed?.messages ?? []);
+    setMessages(initialMessages);
     setHasNewerMessages(cachedFeed?.hasNewerMessages ?? false);
     setHasOlderMessages(cachedFeed?.hasOlderMessages ?? false);
     const loadingInitially =
@@ -659,6 +668,7 @@ export function useChatFeedState({
       pendingMessageScrollRef.current = null;
       pendingReadingPositionScrollRef.current = null;
       pendingUnreadScrollRef.current = null;
+      messagesRef.current = [];
       setFeedChannelId(null);
       return undefined;
     }
@@ -756,6 +766,7 @@ export function useChatFeedState({
         feedCacheRef.current.set(activeChannelId, snapshot);
         grantWindowReadEligibility(activeChannelId, { clearStandardOpenIntent: true });
         validatedRequestedMessageKeyRef.current = requestKey;
+        messagesRef.current = snapshot.messages;
         setFeedChannelId(activeChannelId);
         setMessages(snapshot.messages);
         setHasNewerMessages(snapshot.hasNewerMessages);
@@ -829,6 +840,7 @@ export function useChatFeedState({
         response.messages,
       );
       feedCacheRef.current.set(channelId, snapshot);
+      messagesRef.current = snapshot.messages;
       setFeedChannelId(channelId);
       setMessages(snapshot.messages);
       setHasNewerMessages(snapshot.hasNewerMessages);

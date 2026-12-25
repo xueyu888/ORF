@@ -6,7 +6,7 @@ import {
 import { ApiError, getChatBootstrap, markChatChannelReadRequest, setChatChannelUnreadRequest } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
 import { registerChatSessionResetHandler } from "./chatFeedSessionCache";
-import { currentMembership, type UnreadAnchor } from "./chatModels";
+import { currentMembership, isStaleSameVersionMessageActivity, type UnreadAnchor } from "./chatModels";
 import {
   type OptimisticChannelReadEntry,
   chatReadReceiptCoalesceMs,
@@ -594,8 +594,16 @@ export class ChatReadReceiptController {
     const slot = this.slots.get(input.channelId);
     if (!slot) return false;
 
-    // Ingest responseChannel before checking token validity so any external manual unread invalidates stale sends first.
-    if (input.responseChannel) {
+    // Ingest responseChannel before checking token validity so any external manual unread invalidates stale sends first,
+    // while preserving newer observed message activity when the read-state version is identical.
+    if (
+      input.responseChannel &&
+      !isStaleSameVersionMessageActivity(
+        slot.latestServerChannel,
+        input.responseChannel,
+        input.token.sessionSnapshot.userId ?? undefined,
+      )
+    ) {
       this.reconcileServerChannel(input.responseChannel);
     }
 

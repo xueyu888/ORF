@@ -8,10 +8,10 @@ import {
   type ChatMessageSendError,
   applyFeedMessage,
   chatMessagePageSize,
+  chatMessagePendingSend,
   createFeedSnapshot,
   markPendingChatMessageSendError,
   markPendingChatMessageSending,
-  removeMessageById,
   replaceFeedMessages,
   updatePendingMessageDelivery,
   upsertChannelMessage,
@@ -40,6 +40,7 @@ export function readingPositionFromFeedSnapshot(
 type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
+  messagesRef: MutableRefObject<ChatMessage[]>;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
@@ -47,9 +48,20 @@ type UseChatFeedMessageMutationsInput = {
   setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
 };
 
+function removePendingMessageById(messages: ChatMessage[], pendingMessageId: string) {
+  return messages.filter(
+    (item) => !(item.id === pendingMessageId && Boolean(chatMessagePendingSend(item))),
+  );
+}
+
+function hasConfirmedMessageById(messages: ChatMessage[], messageId: string) {
+  return messages.some((item) => item.id === messageId && !chatMessagePendingSend(item));
+}
+
 export function useChatFeedMessageMutations({
   activeChannelIdRef,
   feedCacheRef,
+  messagesRef,
   prefetchRequestsRef,
   setFeedChannelId,
   setHasNewerMessages,
@@ -58,12 +70,13 @@ export function useChatFeedMessageMutations({
 }: UseChatFeedMessageMutationsInput) {
   const applySnapshotToActiveFeed = useCallback((channelId: string, snapshot: ChatFeedSnapshot) => {
     if (activeChannelIdRef.current !== channelId) return false;
+    messagesRef.current = snapshot.messages;
     setFeedChannelId(channelId);
     setMessages(snapshot.messages);
     setHasNewerMessages(snapshot.hasNewerMessages);
     setHasOlderMessages(snapshot.hasOlderMessages);
     return true;
-  }, [activeChannelIdRef, setFeedChannelId, setHasNewerMessages, setHasOlderMessages, setMessages]);
+  }, [activeChannelIdRef, messagesRef, setFeedChannelId, setHasNewerMessages, setHasOlderMessages, setMessages]);
 
   const applyContextWindowToFeed = useCallback((
     channelId: string,
@@ -81,144 +94,113 @@ export function useChatFeedMessageMutations({
       },
     );
     feedCacheRef.current.set(channelId, snapshot);
+    messagesRef.current = snapshot.messages;
     setFeedChannelId(channelId);
     setMessages(snapshot.messages);
     setHasNewerMessages(snapshot.hasNewerMessages);
     setHasOlderMessages(snapshot.hasOlderMessages);
     return snapshot;
-  }, [feedCacheRef, setFeedChannelId, setHasNewerMessages, setHasOlderMessages, setMessages]);
+  }, [feedCacheRef, messagesRef, setFeedChannelId, setHasNewerMessages, setHasOlderMessages, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage) => {
-    if (activeChannelIdRef.current === message.channelId) {
+    const isActive = activeChannelIdRef.current === message.channelId;
+    const cached = feedCacheRef.current.get(message.channelId);
+    const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
+    const snapshot = applyFeedMessage(current, message);
+    if (!snapshot) return;
+    feedCacheRef.current.set(message.channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
       setFeedChannelId(message.channelId);
-      setMessages((items) => {
-        const snapshot = applyFeedMessage(
-          feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot({ messages: items }),
-          message,
-        );
-        if (!snapshot) return items;
-        feedCacheRef.current.set(message.channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
+      setMessages(snapshot.messages);
     }
-    const snapshot = applyFeedMessage(feedCacheRef.current.get(message.channelId), message);
-    if (snapshot) feedCacheRef.current.set(message.channelId, snapshot);
-  }, [activeChannelIdRef, feedCacheRef, setFeedChannelId, setMessages]);
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const applyPendingMessageToFeed = useCallback((message: ChatMessage) => {
-    if (activeChannelIdRef.current === message.channelId) {
-      setFeedChannelId(message.channelId);
-      setHasNewerMessages(false);
-      setMessages((items) => {
-        const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot({ messages: items });
-        const snapshot = {
-          ...current,
-          hasNewerMessages: false,
-          messages: upsertChannelMessage(items, message),
-        };
-        feedCacheRef.current.set(message.channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
-    }
-    const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot();
-    feedCacheRef.current.set(message.channelId, {
+    const isActive = activeChannelIdRef.current === message.channelId;
+    const cached = feedCacheRef.current.get(message.channelId);
+    const current = cached ?? createFeedSnapshot({ messages: isActive ? messagesRef.current : [] });
+    const snapshot: ChatFeedSnapshot = {
       ...current,
-      hasNewerMessages: false,
       messages: upsertChannelMessage(current.messages, message),
-    });
-  }, [activeChannelIdRef, feedCacheRef, setFeedChannelId, setHasNewerMessages, setMessages]);
+    };
+    feedCacheRef.current.set(message.channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
+      setFeedChannelId(message.channelId);
+      setMessages(snapshot.messages);
+    }
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const resolvePendingMessageInFeed = useCallback((pendingMessageId: string, message: ChatMessage) => {
-    if (activeChannelIdRef.current === message.channelId) {
-      setFeedChannelId(message.channelId);
-      setMessages((items) => {
-        const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot({ messages: items });
-        const cleaned: ChatFeedSnapshot = {
-          ...current,
-          latestWindowMessages: removeMessageById(current.latestWindowMessages, pendingMessageId),
-          messages: removeMessageById(items, pendingMessageId),
-        };
-        const snapshot = applyFeedMessage(cleaned, message);
-        if (!snapshot) return items;
-        feedCacheRef.current.set(message.channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
-    }
-    const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot();
+    const isActive = activeChannelIdRef.current === message.channelId;
+    const cached = feedCacheRef.current.get(message.channelId);
+    const current = cached ?? createFeedSnapshot({ messages: isActive ? messagesRef.current : [] });
     const cleaned: ChatFeedSnapshot = {
       ...current,
-      latestWindowMessages: removeMessageById(current.latestWindowMessages, pendingMessageId),
-      messages: removeMessageById(current.messages, pendingMessageId),
+      latestWindowMessages: removePendingMessageById(current.latestWindowMessages, pendingMessageId),
+      messages: removePendingMessageById(current.messages, pendingMessageId),
     };
-    const nextSnapshot = applyFeedMessage(cleaned, message);
-    if (nextSnapshot) feedCacheRef.current.set(message.channelId, nextSnapshot);
-  }, [activeChannelIdRef, feedCacheRef, setFeedChannelId, setMessages]);
+    const alreadyConfirmed =
+      hasConfirmedMessageById(cleaned.messages, message.id) ||
+      (cleaned.hasNewerMessages && hasConfirmedMessageById(cleaned.latestWindowMessages, message.id));
+    const snapshot = alreadyConfirmed ? cleaned : (applyFeedMessage(cleaned, message) ?? cleaned);
+    feedCacheRef.current.set(message.channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
+      setFeedChannelId(message.channelId);
+      setMessages(snapshot.messages);
+    }
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const markPendingMessageSendingInFeed = useCallback((channelId: string, pendingMessageId: string) => {
-    if (activeChannelIdRef.current === channelId) {
-      setMessages((items) => {
-        const snapshot = {
-          ...(feedCacheRef.current.get(channelId) ?? createFeedSnapshot({ messages: items })),
-          messages: updatePendingMessageDelivery(items, pendingMessageId, markPendingChatMessageSending),
-        };
-        feedCacheRef.current.set(channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
+    const isActive = activeChannelIdRef.current === channelId;
+    const cached = feedCacheRef.current.get(channelId);
+    const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
+    if (!current) return;
+    const snapshot: ChatFeedSnapshot = {
+      ...current,
+      messages: updatePendingMessageDelivery(current.messages, pendingMessageId, markPendingChatMessageSending),
+    };
+    feedCacheRef.current.set(channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
+      setMessages(snapshot.messages);
     }
-    const snapshot = feedCacheRef.current.get(channelId);
-    if (snapshot) {
-      feedCacheRef.current.set(channelId, {
-        ...snapshot,
-        messages: updatePendingMessageDelivery(snapshot.messages, pendingMessageId, markPendingChatMessageSending),
-      });
-    }
-  }, [activeChannelIdRef, feedCacheRef, setMessages]);
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setMessages]);
 
   const markPendingMessageSendErrorInFeed = useCallback((channelId: string, pendingMessageId: string, error: ChatMessageSendError) => {
-    if (activeChannelIdRef.current === channelId) {
-      setMessages((items) => {
-        const snapshot = {
-          ...(feedCacheRef.current.get(channelId) ?? createFeedSnapshot({ messages: items })),
-          messages: updatePendingMessageDelivery(items, pendingMessageId, (message) => markPendingChatMessageSendError(message, error)),
-        };
-        feedCacheRef.current.set(channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
+    const isActive = activeChannelIdRef.current === channelId;
+    const cached = feedCacheRef.current.get(channelId);
+    const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
+    if (!current) return;
+    const snapshot: ChatFeedSnapshot = {
+      ...current,
+      messages: updatePendingMessageDelivery(current.messages, pendingMessageId, (message) => markPendingChatMessageSendError(message, error)),
+    };
+    feedCacheRef.current.set(channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
+      setMessages(snapshot.messages);
     }
-    const snapshot = feedCacheRef.current.get(channelId);
-    if (snapshot) {
-      feedCacheRef.current.set(channelId, {
-        ...snapshot,
-        messages: updatePendingMessageDelivery(snapshot.messages, pendingMessageId, (message) => markPendingChatMessageSendError(message, error)),
-      });
-    }
-  }, [activeChannelIdRef, feedCacheRef, setMessages]);
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setMessages]);
 
   const removePendingMessageFromFeed = useCallback((channelId: string, pendingMessageId: string) => {
-    if (activeChannelIdRef.current === channelId) {
-      setMessages((items) => {
-        const snapshot = {
-          ...(feedCacheRef.current.get(channelId) ?? createFeedSnapshot({ messages: items })),
-          messages: removeMessageById(items, pendingMessageId),
-        };
-        feedCacheRef.current.set(channelId, snapshot);
-        return snapshot.messages;
-      });
-      return;
+    const isActive = activeChannelIdRef.current === channelId;
+    const cached = feedCacheRef.current.get(channelId);
+    const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
+    if (!current) return;
+    const snapshot: ChatFeedSnapshot = {
+      ...current,
+      latestWindowMessages: removePendingMessageById(current.latestWindowMessages, pendingMessageId),
+      messages: removePendingMessageById(current.messages, pendingMessageId),
+    };
+    feedCacheRef.current.set(channelId, snapshot);
+    if (isActive) {
+      messagesRef.current = snapshot.messages;
+      setMessages(snapshot.messages);
     }
-    const snapshot = feedCacheRef.current.get(channelId);
-    if (snapshot) {
-      feedCacheRef.current.set(channelId, {
-        ...snapshot,
-        messages: removeMessageById(snapshot.messages, pendingMessageId),
-      });
-    }
-  }, [activeChannelIdRef, feedCacheRef, setMessages]);
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setMessages]);
 
   const prefetchChannelMessages = useCallback((channelId: string) => {
     if (feedCacheRef.current.has(channelId)) return Promise.resolve(true);
