@@ -13,6 +13,7 @@ import {
   uploadChatDriveFileRequest,
   type ApiUploadProgress,
 } from "../../../state/apiClient";
+import { useAuthSession } from "../../../state/contexts";
 import type { ChatChannel, ChatDriveLink, ChatMessage, Drive, DriveBootstrap, DriveNode } from "../../../types/orf";
 import { canOpenDriveFilePreview, DriveDocxPreview, DriveFilePreviewDialog, openDriveFilePreviewPopoutWindow } from "../../drive/DriveFilePreview";
 import { driveNodeMetaLabel, drivePreviewUrl } from "../../drive/drivePresentation";
@@ -53,6 +54,7 @@ export function ChatDrivePanel({
   onSelectionRequestHandled,
   selectionRequest,
 }: ChatDrivePanelProps) {
+  const { authUserId } = useAuthSession();
   const [bootstrap, setBootstrap] = useState<DriveBootstrap | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [folderChildrenByLinkId, setFolderChildrenByLinkId] = useState<Map<string, DriveNode[]>>(new Map());
@@ -396,7 +398,7 @@ export function ChatDrivePanel({
 
   const openLargePreview = (file: Drive) => {
     if (!canOpenDriveFilePreview(file)) return;
-    if (!openDriveFilePreviewPopoutWindow(file)) {
+    if (!openDriveFilePreviewPopoutWindow(file, { userId: authUserId })) {
       setLargePreviewFile(file);
     }
   };

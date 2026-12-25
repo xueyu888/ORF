@@ -1,6 +1,9 @@
+import { getActiveAuthSessionSnapshot } from "../../../state/authSessionGuard";
 import type { ChatAttachment } from "../../../types/orf";
 import {
+  createUserScopedPopoutId,
   listStorageEntries,
+  parseUserScopedPopoutOwnerId,
   readJsonStorage,
   removeStorage,
   writeJsonStorage,
@@ -23,18 +26,25 @@ type ChatImagePopoutPayload = {
   createdAt: number;
   currentIndex: number;
   images: ChatAttachment[];
+  userId: string;
 };
 
 const chatImagePopoutPayloadMaxAgeMs = 12 * 60 * 60 * 1000;
 
-export function openChatImagePopoutWindow(preview: ChatAttachmentImagePreviewState) {
+export function openChatImagePopoutWindow(
+  preview: ChatAttachmentImagePreviewState,
+  userId?: string | null,
+) {
   if (typeof window === "undefined" || isChatImageWindowMobileViewport()) return false;
-  const payload = chatImagePopoutPayload(preview);
+  const ownerUserId = (userId ?? getActiveAuthSessionSnapshot().userId)?.trim() || null;
+  if (!ownerUserId) return false;
+  const payload = chatImagePopoutPayload(preview, ownerUserId);
   if (!payload) return false;
-  const popoutId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const popoutId = createUserScopedPopoutId(ownerUserId, token);
 
   try {
-    cleanupStaleChatImagePopoutPayloads();
+    cleanupStaleChatImagePopoutPayloads(ownerUserId);
     if (!writeJsonStorage("chatImagePopoutPayload", payload, { suffix: popoutId })) {
       return false;
     }
@@ -57,10 +67,19 @@ export function openChatImagePopoutWindow(preview: ChatAttachmentImagePreviewSta
 
 export function readChatImagePopoutPreview(popoutId?: string): ChatAttachmentImagePreviewState | null {
   if (!popoutId) return null;
+  const ownerUserId = parseUserScopedPopoutOwnerId(popoutId);
+  if (!ownerUserId) {
+    removeChatImagePopoutPayload(popoutId);
+    return null;
+  }
   const raw = readJsonStorage<unknown>("chatImagePopoutPayload", { suffix: popoutId });
   if (raw === null) return null;
   const payload = normalizeChatImagePopoutPayload(raw);
-  if (!payload || Date.now() - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
+  if (
+    !payload
+    || payload.userId !== ownerUserId
+    || Date.now() - payload.createdAt > chatImagePopoutPayloadMaxAgeMs
+  ) {
     removeChatImagePopoutPayload(popoutId);
     return null;
   }
@@ -86,19 +105,25 @@ export function toggleBrowserPopoutMaximize() {
   }
 }
 
-function chatImagePopoutPayload(preview: ChatAttachmentImagePreviewState): ChatImagePopoutPayload | null {
+function chatImagePopoutPayload(
+  preview: ChatAttachmentImagePreviewState,
+  userId: string,
+): ChatImagePopoutPayload | null {
   const images = preview.images.map(normalizeChatImagePopoutAttachment).filter((image): image is ChatAttachment => Boolean(image));
   if (images.length === 0) return null;
   return {
     createdAt: Date.now(),
     currentIndex: clampPreviewIndex(preview.currentIndex, images.length - 1),
     images,
+    userId,
   };
 }
 
 function normalizeChatImagePopoutPayload(value: unknown): ChatImagePopoutPayload | null {
   if (!value || typeof value !== "object") return null;
   const payload = value as Partial<ChatImagePopoutPayload>;
+  const userId = safeChatImagePopoutText(payload.userId).trim();
+  if (!userId) return null;
   const images = Array.isArray(payload.images)
     ? payload.images.map(normalizeChatImagePopoutAttachment).filter((image): image is ChatAttachment => Boolean(image))
     : [];
@@ -110,6 +135,7 @@ function normalizeChatImagePopoutPayload(value: unknown): ChatImagePopoutPayload
     createdAt,
     currentIndex: clampPreviewIndex(typeof payload.currentIndex === "number" ? payload.currentIndex : 0, images.length - 1),
     images,
+    userId,
   };
 }
 
@@ -142,16 +168,20 @@ function safeChatImagePopoutNumber(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function cleanupStaleChatImagePopoutPayloads() {
+function cleanupStaleChatImagePopoutPayloads(ownerUserId: string) {
   const now = Date.now();
   for (const entry of listStorageEntries("chatImagePopoutPayload")) {
-    if (!entry.value) {
+    const entryOwner = parseUserScopedPopoutOwnerId(entry.suffix);
+    if (entryOwner !== null && entryOwner !== ownerUserId) {
+      continue;
+    }
+    if (!entry.value || entryOwner === null) {
       removeStorage("chatImagePopoutPayload", { suffix: entry.suffix });
       continue;
     }
     try {
       const payload = normalizeChatImagePopoutPayload(JSON.parse(entry.value));
-      if (!payload || now - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
+      if (!payload || payload.userId !== ownerUserId || now - payload.createdAt > chatImagePopoutPayloadMaxAgeMs) {
         removeStorage("chatImagePopoutPayload", { suffix: entry.suffix });
       }
     } catch {

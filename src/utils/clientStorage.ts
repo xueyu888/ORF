@@ -2,30 +2,92 @@ export type ClientStorageArea = "local" | "session";
 
 export type ClientStorageScope = "device" | "user";
 
-type ExactStorageKeySpec = {
+type DeviceExactStorageKeySpec = {
   readonly area: ClientStorageArea;
   readonly key: string;
   readonly prefix?: undefined;
-  readonly scope: ClientStorageScope;
+  readonly scope: "device";
   readonly version: number;
-  readonly matchesUser?: (storageKey: string, userId: string) => boolean;
 };
 
-type PrefixStorageKeySpec = {
+type DevicePrefixStorageKeySpec = {
   readonly area: ClientStorageArea;
   readonly key?: undefined;
   readonly prefix: string;
-  readonly scope: ClientStorageScope;
+  readonly scope: "device";
   readonly version: number;
-  readonly matchesUser?: (storageKey: string, userId: string) => boolean;
 };
 
-export type ClientStorageKeySpec = ExactStorageKeySpec | PrefixStorageKeySpec;
+type UserExactStorageKeySpec = {
+  readonly area: ClientStorageArea;
+  readonly key: string;
+  readonly prefix?: undefined;
+  readonly scope: "user";
+  readonly version: number;
+  readonly matchesUser: (storageKey: string, userId: string) => boolean;
+};
+
+type UserPrefixStorageKeySpec = {
+  readonly area: ClientStorageArea;
+  readonly key?: undefined;
+  readonly prefix: string;
+  readonly scope: "user";
+  readonly version: number;
+  readonly matchesUser: (storageKey: string, userId: string) => boolean;
+};
+
+export type ClientStorageKeySpec =
+  | DeviceExactStorageKeySpec
+  | DevicePrefixStorageKeySpec
+  | UserExactStorageKeySpec
+  | UserPrefixStorageKeySpec;
 
 const CHAT_DRAFT_PREFIX = "orf.chat.draft.";
+const CHAT_IMAGE_POPOUT_PREFIX = "orf:chat-image-popout:";
+const DRIVE_FILE_PREVIEW_POPOUT_PREFIX = "orf:drive-file-preview-popout:";
 
 export function encodeClientStorageSegment(value: string): string {
   return encodeURIComponent(value).replace(/\./g, "%2E");
+}
+
+export function createUserScopedPopoutId(userId: string, token: string): string {
+  const normalizedUserId = userId.trim();
+  const normalizedToken = token.trim();
+  if (!normalizedUserId || !normalizedToken) {
+    throw new Error("Scoped popout id requires non-empty userId and token");
+  }
+  return `${encodeClientStorageSegment(normalizedUserId)}.${encodeClientStorageSegment(normalizedToken)}`;
+}
+
+export function parseUserScopedPopoutOwnerId(popoutId: string): string | null {
+  const segments = popoutId.split(".");
+  if (segments.length !== 2 || segments.some((segment) => segment.length === 0)) {
+    return null;
+  }
+  try {
+    const decoded = decodeURIComponent(segments[0]).trim();
+    return decoded.length > 0 ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isLegacyUnscopedPopoutPayloadKey(prefix: string, storageKey: string): boolean {
+  if (!storageKey.startsWith(prefix)) return false;
+  const suffix = storageKey.slice(prefix.length);
+  const segments = suffix.split(".");
+  return segments.length !== 2 || segments.some((segment) => segment.length === 0);
+}
+
+export function matchesScopedPopoutPayloadKey(prefix: string, storageKey: string, userId: string): boolean {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId || !storageKey.startsWith(prefix)) return false;
+  const suffix = storageKey.slice(prefix.length);
+  const segments = suffix.split(".");
+  if (segments.length !== 2 || segments.some((segment) => segment.length === 0)) {
+    return false;
+  }
+  return segments[0] === encodeClientStorageSegment(normalizedUserId);
 }
 
 export function isLegacyUnscopedChatDraftKey(storageKey: string): boolean {
@@ -139,7 +201,9 @@ export const clientStorageRegistry = {
   },
   chatImagePopoutPayload: {
     area: "local",
-    prefix: "orf:chat-image-popout:",
+    matchesUser: (storageKey, userId) =>
+      matchesScopedPopoutPayloadKey(CHAT_IMAGE_POPOUT_PREFIX, storageKey, userId),
+    prefix: CHAT_IMAGE_POPOUT_PREFIX,
     scope: "user",
     version: 1,
   },
@@ -152,7 +216,9 @@ export const clientStorageRegistry = {
   },
   driveFilePreviewPopoutPayload: {
     area: "local",
-    prefix: "orf:drive-file-preview-popout:",
+    matchesUser: (storageKey, userId) =>
+      matchesScopedPopoutPayloadKey(DRIVE_FILE_PREVIEW_POPOUT_PREFIX, storageKey, userId),
+    prefix: DRIVE_FILE_PREVIEW_POPOUT_PREFIX,
     scope: "user",
     version: 1,
   },
@@ -333,6 +399,18 @@ export function clearLegacyUnscopedChatDrafts(): number {
   return removeCollectedKeys(storage, legacyKeys);
 }
 
+export function clearLegacyUnscopedPopoutPayloads(): number {
+  const storage = resolveBrowserStorage("local");
+  if (!storage) return 0;
+  const legacyKeys = collectMatchingKeys(
+    storage,
+    (storageKey) =>
+      isLegacyUnscopedPopoutPayloadKey(CHAT_IMAGE_POPOUT_PREFIX, storageKey)
+      || isLegacyUnscopedPopoutPayloadKey(DRIVE_FILE_PREVIEW_POPOUT_PREFIX, storageKey),
+  );
+  return removeCollectedKeys(storage, legacyKeys);
+}
+
 export function clearUserScopedStorage(options: { userId?: string | null } = {}): number {
   const targetUserId = typeof options.userId === "string" && options.userId.trim() ? options.userId.trim() : null;
   let removedCount = 0;
@@ -358,8 +436,10 @@ function matchesUserScopedSpec(spec: ClientStorageKeySpec, storageKey: string, t
     : storageKey.startsWith(spec.prefix);
   if (!belongsToSpec) return false;
   if (!targetUserId) return true;
-  if (spec.matchesUser) return spec.matchesUser(storageKey, targetUserId);
-  return true;
+  if (spec.scope !== "user" || typeof spec.matchesUser !== "function") {
+    return false;
+  }
+  return spec.matchesUser(storageKey, targetUserId);
 }
 
 function collectMatchingKeys(storage: Storage, predicate: (storageKey: string) => boolean): string[] {

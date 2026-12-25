@@ -5,9 +5,12 @@ import { useParams } from "react-router-dom";
 import { ImageCopyButton } from "../../components/ImageCopyButton";
 import { IconButton } from "../../components/ui";
 import { readCachedAppearanceMode } from "../appearance/appearanceMode";
+import { getActiveAuthSessionSnapshot } from "../../state/authSessionGuard";
 import type { Drive, DrivePreviewKind } from "../../types/orf";
 import {
+  createUserScopedPopoutId,
   listStorageEntries,
+  parseUserScopedPopoutOwnerId,
   readJsonStorage,
   readStorage,
   removeStorage,
@@ -33,6 +36,7 @@ type DriveFilePreviewPayload = {
   createdAt: number;
   file: Drive;
   theme: "dark" | "light";
+  userId: string;
 };
 
 const driveFilePreviewWindowName = "orf-drive-file-preview-popout";
@@ -259,19 +263,26 @@ export function canOpenDriveFilePreview(file?: Drive | null) {
   return Boolean(file?.previewUrl && file.previewKind !== "download" && file.previewStatus !== "failed");
 }
 
-export function openDriveFilePreviewPopoutWindow(file: Drive) {
+export function openDriveFilePreviewPopoutWindow(
+  file: Drive,
+  options: { userId?: string | null } = {},
+) {
   if (typeof window === "undefined" || window.matchMedia(driveMobileViewportQuery).matches) return false;
+  const ownerUserId = (options.userId ?? getActiveAuthSessionSnapshot().userId)?.trim() || null;
+  if (!ownerUserId) return false;
   const normalizedFile = normalizeDriveFilePreviewFile(file);
   if (!normalizedFile || !canOpenDriveFilePreview(normalizedFile)) return false;
-  const popoutId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  const popoutId = createUserScopedPopoutId(ownerUserId, token);
   const payload: DriveFilePreviewPayload = {
     createdAt: Date.now(),
     file: normalizedFile,
     theme: currentDrivePreviewTheme(),
+    userId: ownerUserId,
   };
 
   try {
-    cleanupStaleDriveFilePreviewPayloads();
+    cleanupStaleDriveFilePreviewPayloads(ownerUserId);
     if (!writeJsonStorage("driveFilePreviewPopoutPayload", payload, { suffix: popoutId })) {
       return false;
     }
@@ -644,13 +655,19 @@ function normalizeDriveFilePreviewFile(value: unknown): Drive | null {
   };
 }
 
-function readDriveFilePreviewPayload(popoutId?: string) {
+export function readDriveFilePreviewPayload(popoutId?: string): DriveFilePreviewPayload | null {
   if (!popoutId) return null;
+  const ownerUserId = parseUserScopedPopoutOwnerId(popoutId);
+  if (!ownerUserId) {
+    removeDriveFilePreviewPayload(popoutId);
+    return null;
+  }
   const parsed = readJsonStorage<Partial<DriveFilePreviewPayload>>("driveFilePreviewPopoutPayload", { suffix: popoutId });
   if (!parsed) return null;
   const file = normalizeDriveFilePreviewFile(parsed.file);
+  const payloadUserId = safeDrivePreviewText(parsed.userId).trim();
   const createdAt = typeof parsed.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
-  if (!file || Date.now() - createdAt > driveFilePreviewPayloadMaxAgeMs) {
+  if (!file || payloadUserId !== ownerUserId || Date.now() - createdAt > driveFilePreviewPayloadMaxAgeMs) {
     removeDriveFilePreviewPayload(popoutId);
     return null;
   }
@@ -659,6 +676,7 @@ function readDriveFilePreviewPayload(popoutId?: string) {
     createdAt,
     file,
     theme,
+    userId: ownerUserId,
   };
 }
 
@@ -671,10 +689,14 @@ function removeDriveFilePreviewPayload(popoutId: string) {
   removeStorage("driveFilePreviewPopoutPayload", { suffix: popoutId });
 }
 
-function cleanupStaleDriveFilePreviewPayloads() {
+function cleanupStaleDriveFilePreviewPayloads(ownerUserId: string) {
   const now = Date.now();
   for (const entry of listStorageEntries("driveFilePreviewPopoutPayload")) {
-    if (!entry.value) {
+    const entryOwner = parseUserScopedPopoutOwnerId(entry.suffix);
+    if (entryOwner !== null && entryOwner !== ownerUserId) {
+      continue;
+    }
+    if (!entry.value || entryOwner === null) {
       removeStorage("driveFilePreviewPopoutPayload", { suffix: entry.suffix });
       continue;
     }
@@ -684,8 +706,13 @@ function cleanupStaleDriveFilePreviewPayloads() {
     } catch {
       parsed = null;
     }
+    const payloadUserId = safeDrivePreviewText(parsed?.userId).trim();
     const createdAt = typeof parsed?.createdAt === "number" && Number.isFinite(parsed.createdAt) ? parsed.createdAt : 0;
-    if (!normalizeDriveFilePreviewFile(parsed?.file) || now - createdAt > driveFilePreviewPayloadMaxAgeMs) {
+    if (
+      !normalizeDriveFilePreviewFile(parsed?.file)
+      || payloadUserId !== ownerUserId
+      || now - createdAt > driveFilePreviewPayloadMaxAgeMs
+    ) {
       removeStorage("driveFilePreviewPopoutPayload", { suffix: entry.suffix });
     }
   }

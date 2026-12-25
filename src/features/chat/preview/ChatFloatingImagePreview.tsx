@@ -10,6 +10,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useParams } from "react-router-dom";
+import { useAuthSession } from "../../../state/contexts";
 import { toggleMaximizeDesktopWindow } from "../../desktop/desktopShellRuntime";
 import {
   currentChatAttachmentPreviewImage,
@@ -43,17 +44,18 @@ type ChatFloatingImagePreviewSession = {
 const ChatFloatingImagePreviewContext = createContext<ChatFloatingImagePreviewContextValue | null>(null);
 
 export function ChatFloatingImagePreviewProvider({ children }: { children: ReactNode }) {
+  const { authUserId } = useAuthSession();
   const sessionIdRef = useRef(0);
   const [session, setSession] = useState<ChatFloatingImagePreviewSession | null>(null);
   const openImagePreview = useCallback((nextPreview: ChatAttachmentImagePreviewState) => {
-    if (openChatImagePopoutWindow(nextPreview)) {
+    if (openChatImagePopoutWindow(nextPreview, authUserId)) {
       setSession(null);
       return;
     }
 
     sessionIdRef.current += 1;
     setSession({ preview: nextPreview, sessionId: sessionIdRef.current });
-  }, []);
+  }, [authUserId]);
   const closeImagePreview = useCallback(() => {
     setSession(null);
   }, []);
