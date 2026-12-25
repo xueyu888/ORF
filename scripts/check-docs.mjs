@@ -41,7 +41,7 @@ const repoCodePathPrefixes = [
 ];
 
 const repoCodePathTokenPattern = new RegExp(
-  `(?:^|[\\s(\`"'=])((?:${repoCodePathPrefixes.map((p) => p.slice(0, -1)).join("|")})\\/[^\\s\`"'(),;]+)`,
+  `(?:^|[\\s(\`"'=,;、，；：（【《])((?:\\.\\/)?(?:${repoCodePathPrefixes.map((p) => p.slice(0, -1)).join("|")})\\/[^\\s\`"'(),;、，；。（）【】《》]+)`,
   "g",
 );
 
@@ -129,8 +129,13 @@ async function checkAllMarkdownFiles(files) {
       if (!rel.startsWith("docs/archive/")) {
         const inlineCodePaths = extractInlineCodeRepoPaths(line, { sourceRel: rel });
         for (const candidate of inlineCodePaths) {
-          const resolvedPath = path.resolve(rootDir, candidate.normalizedPath);
-          if (!(await pathExists(resolvedPath))) {
+          const resolvedFromRoot = path.resolve(rootDir, candidate.normalizedPath);
+          const existsFromRoot = await pathExists(resolvedFromRoot);
+          const existsRelativeToDoc =
+            !existsFromRoot &&
+            candidate.rawToken.startsWith("./") &&
+            (await pathExists(path.resolve(path.dirname(filePath), candidate.normalizedPath)));
+          if (!existsFromRoot && !existsRelativeToDoc) {
             errors.push(
               `[broken-code-path] ${rel}:${lineNumber} inline code path does not exist: ${candidate.rawToken} -> ${candidate.normalizedPath}`,
             );
@@ -287,15 +292,36 @@ export function extractInlineCodeRepoPaths(line, options = {}) {
       continue;
     }
 
-    for (const tokenMatch of spanText.matchAll(repoCodePathTokenPattern)) {
-      const rawToken = tokenMatch[1] ?? "";
-      const normalizedPath = normalizeInlineCodeRepoPath(rawToken);
-      if (!normalizedPath) continue;
-      results.push({ normalizedPath, rawToken });
+    for (const segment of spanText.split(/[、，]+/)) {
+      const trimmedSegment = segment.trim();
+      if (!trimmedSegment) continue;
+
+      for (const tokenMatch of trimmedSegment.matchAll(repoCodePathTokenPattern)) {
+        const rawToken = tokenMatch[1] ?? "";
+        const matchIndex = tokenMatch.index ?? 0;
+        const tokenStart = matchIndex + tokenMatch[0].length - rawToken.length;
+        if (isInsideUrlToken(trimmedSegment, tokenStart)) continue;
+
+        const normalizedPath = normalizeInlineCodeRepoPath(rawToken);
+        if (!normalizedPath) continue;
+        results.push({ normalizedPath, rawToken });
+      }
     }
   }
 
   return results;
+}
+
+function isInsideUrlToken(text, tokenStart) {
+  let start = tokenStart;
+  while (start > 0 && !/[\s"'(),;、，；（）【】《》]/.test(text[start - 1])) {
+    start -= 1;
+  }
+  let end = tokenStart;
+  while (end < text.length && !/[\s"'(),;、，；（）【】《》]/.test(text[end])) {
+    end += 1;
+  }
+  return text.slice(start, end).includes("://");
 }
 
 function isHistoricalDeletedPathContext(line, spanStart, spanEnd) {
@@ -311,6 +337,7 @@ function normalizeInlineCodeRepoPath(rawToken) {
   if (rawToken.includes("...") || /\b(?:YYYY|XXXX)\b/.test(rawToken)) return null;
 
   let cleaned = rawToken
+    .replace(/^\.\//, "")
     .replace(/#.*$/, "")
     .replace(/:(\d+(?:-\d+)?)(?::\d+)?$/, "")
     .replace(/[。，、：；）】》]+$/, "");
