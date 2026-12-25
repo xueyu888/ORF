@@ -436,8 +436,6 @@ export function useChatFeedReadObserver({
 
   useEffect(() => {
     if (!hasMainFeedUnread(serverUnreadAnchor)) return undefined;
-    const element = messageScrollRef.current;
-    if (!element) return undefined;
 
     let frame: number | null = null;
     const scheduleAfterLayout = () => {
@@ -454,7 +452,7 @@ export function useChatFeedReadObserver({
       if (frame !== null) window.cancelAnimationFrame(frame);
       unsubscribeLayoutChanges();
     };
-  }, [messageScrollRef, scheduleVisibleReadReceipt, serverUnreadAnchor, subscribeLayoutChanges]);
+  }, [scheduleVisibleReadReceipt, serverUnreadAnchor, subscribeLayoutChanges]);
 
   const markActiveChannelUnread = useCallback(async () => {
     const channelId = activeChannelId;

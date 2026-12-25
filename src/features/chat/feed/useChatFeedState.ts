@@ -394,15 +394,17 @@ export function useChatFeedState({
       applyLatestMessagesToViewport(channelId, response.messages, behavior, {
         explicitUserLatest: keepExplicitLatestIntent,
       });
-      if (keepExplicitLatestIntent && requestedMessageIdRef.current) {
-        onRequestedMessageConsumed();
-      }
     } catch (error) {
       if (!isStale()) {
         notify(error instanceof Error ? error.message : "加载最新消息失败");
       }
     } finally {
-      if (!isStale()) setMessagesLoading(false);
+      if (!isStale()) {
+        setMessagesLoading(false);
+        if (explicitUserLatest && requestedMessageIdRef.current) {
+          onRequestedMessageConsumed();
+        }
+      }
     }
   }, [
     applyLatestMessagesToViewport,
@@ -913,9 +915,6 @@ export function useChatFeedState({
       );
       feedCacheRef.current.set(channelId, snapshot);
       grantWindowReadEligibility(channelId, { clearStandardOpenIntent: true });
-      if (requestedMessageIdRef.current) {
-        onRequestedMessageConsumed();
-      }
       if (applySnapshotToActiveFeed(channelId, snapshot)) {
         pendingUnreadScrollRef.current = {
           channelId,
@@ -938,6 +937,9 @@ export function useChatFeedState({
         feedWindowLoadIdRef.current === mainWindowLoadId
       ) {
         setMessagesLoading(false);
+        if (requestedMessageIdRef.current) {
+          onRequestedMessageConsumed();
+        }
       }
     }
   }, [

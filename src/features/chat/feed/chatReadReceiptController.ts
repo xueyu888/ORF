@@ -256,7 +256,7 @@ function isChannelReadStateNewer(existing: ChatChannel | null, incoming: ChatCha
 }
 
 function isDefiniteUnreadRejection(error: unknown) {
-  return error instanceof ApiError && error.status >= 400 && error.status < 500;
+  return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 
 function rebaseTargetOnForwardChannel(
@@ -1244,6 +1244,7 @@ export class ChatReadReceiptController {
     // so an overlapping 1st mark-unread's confirmed server write still protects against a 2nd 404.
     const supersededBeforeStart = () => op.cancelled || activeUnread.supersededByLocalAction || op.epoch !== slot.epoch;
     const supersededByReadOrClear = () => op.cancelled || activeUnread.supersededByLocalAction;
+    const hasPendingLocalReadIntent = () => supersededByReadOrClear() || slot.pendingSends.size > 0;
     const isConfirmedManualUnreadOnServer = () => {
       const latestMember = currentMembership(slot.latestServerChannel, userId);
       return Boolean(
@@ -1252,19 +1253,13 @@ export class ChatReadReceiptController {
         isViewedAtNewer(activeUnread.baselineViewedAt, latestMember.lastViewedAt ?? null),
       );
     };
-    const handleConfirmedServerManualUnreadOnFailure = () => {
+    const adjudicateConfirmedServerManualUnread = (allowOwnClaim: boolean) => {
       const latestChannel = slot.latestServerChannel!;
       const latestViewedAt = currentMembership(latestChannel, userId)?.lastViewedAt ?? null;
-      if (supersededByReadOrClear()) {
-        this.revokeLocalIntentsOlderThanManualUnread(channelId, slot, latestChannel, op.sessionSnapshot);
-        return;
-      }
-      if (latestViewedAt && activeUnread.claimedViewedAt === latestViewedAt) {
+      if (allowOwnClaim && latestViewedAt && activeUnread.claimedViewedAt === latestViewedAt) {
         slot.lastConfirmedOwnUnreadViewedAt = latestViewedAt;
       }
-      slot.manualUnreadSuppressed = true;
-      this.syncOptimisticEntryForSlot(channelId, slot);
-      this.notifyConfirmedManualUnread(latestChannel, op.sessionSnapshot);
+      this.revokeLocalIntentsOlderThanManualUnread(channelId, slot, latestChannel, op.sessionSnapshot);
     };
     let shouldNotifySettled = false;
 
@@ -1336,49 +1331,52 @@ export class ChatReadReceiptController {
     } catch (error) {
       if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) return;
 
-      // 1. Unsuperseded mark-unread already confirmed via realtime: keep suppression immediately.
-      if (!supersededByReadOrClear() && isConfirmedManualUnreadOnServer()) {
-        handleConfirmedServerManualUnreadOnFailure();
-        return;
-      }
-
-      // 2. Definite 4xx rejection: confirmed write did not take effect.
-      //    If superseded by read/clear, let the newer action run without redundant reconcile;
-      //    otherwise preserve any prior confirmed manual-unread protection.
+      // 1. Definite 4xx (excluding 408 timeout): confirmed our write did not take effect.
+      //    Skip network reconcile, but still causally adjudicate any newer external manual unread already observed.
       if (isDefiniteUnreadRejection(error)) {
+        if (isConfirmedManualUnreadOnServer()) {
+          adjudicateConfirmedServerManualUnread(false);
+          return;
+        }
         if (supersededByReadOrClear()) return;
         this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
         shouldNotifySettled = !slot.manualUnreadSuppressed;
         return;
       }
 
-      // 3. Ambiguous transport / 5xx failure: ALWAYS reconcile fresh server truth (even when
-      //    superseded or after an earlier realtime snapshot) before letting any read/clear run.
+      // 2. Unsuperseded ambiguous failure with no pending sends and realtime already confirmed:
+      //    keep suppression without redundant bootstrap fetch.
+      if (!hasPendingLocalReadIntent() && isConfirmedManualUnreadOnServer()) {
+        adjudicateConfirmedServerManualUnread(true);
+        return;
+      }
+
+      // 3. Ambiguous transport / 408 / 5xx failure: ALWAYS reconcile fresh server truth before
+      //    allowing any queued clear/read or in-flight send token to proceed.
       const reconciledChannel = await this.resolveReconciledChannel(channelId);
       if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
         return;
       }
 
       // 3a. Reconciliation failed / unavailable: cannot prove server has no newer manual unread.
-      //     Conservatively revoke queued read/clear intents & clear optimistic overlay.
+      //     Conservatively revoke queued read/clear/send intents & clear optimistic overlay.
       if (!reconciledChannel) {
-        if (supersededByReadOrClear()) {
-          if (!slot.explicitOps.some((pending) => pending.kind === "mark-unread" && !pending.cancelled)) {
-            this.applyExternalManualUnreadBoundary(channelId, slot);
-          }
-          this.triggerUnreadSummaryRefresh();
-          return;
+        if (!slot.explicitOps.some((pending) => pending.kind === "mark-unread" && !pending.cancelled)) {
+          this.applyExternalManualUnreadBoundary(channelId, slot);
+        } else {
+          slot.manualUnreadSuppressed = true;
         }
-        slot.manualUnreadSuppressed = true;
         this.triggerUnreadSummaryRefresh();
-        this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
+        if (!supersededByReadOrClear()) {
+          this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
+        }
         return;
       }
 
       // 3b. Authoritative server snapshot obtained: ingest and adjudicate causally.
       this.reconcileServerChannel(reconciledChannel);
       if (isConfirmedManualUnreadOnServer()) {
-        handleConfirmedServerManualUnreadOnFailure();
+        adjudicateConfirmedServerManualUnread(!hasPendingLocalReadIntent());
         return;
       }
       if (supersededByReadOrClear()) return;
