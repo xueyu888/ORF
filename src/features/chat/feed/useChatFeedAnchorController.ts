@@ -28,6 +28,7 @@ export type RememberActiveFeedScrollOptions = {
 export type PendingUnreadScroll = {
   channelId: string;
   messageId?: string | null;
+  positioned?: boolean;
   source: "channel-open" | "jump";
 };
 
@@ -318,24 +319,41 @@ export function useChatFeedAnchorController({
     pendingReadingPositionScrollRef.current = null;
     setFollowingLatest(false);
     const viewport = readViewportSnapshot();
+    const isUnreadTargetPositioned = () => (
+      isChatFeedUnreadPositioned(messageScrollRef.current) ||
+      Boolean(
+        pendingUnreadScroll.messageId &&
+        isChatFeedMessagePositioned(messageScrollRef.current, pendingUnreadScroll.messageId, {
+          block: "start",
+          offset: 48,
+        }),
+      )
+    );
     return runChatViewportLayoutIntent({
       element: messageScrollRef.current,
-      restore: () => runProgrammaticScroll(
-        "unread",
-        () => (
-          scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto" }) ||
-          Boolean(
-            pendingUnreadScroll.messageId &&
-            scrollChatFeedToMessage(messageScrollRef.current, pendingUnreadScroll.messageId, {
-              behavior: "auto",
-              block: "start",
-              offset: 48,
-            })
-          )
-        ),
-        "auto",
-      ),
-      settled: () => isChatFeedUnreadPositioned(messageScrollRef.current),
+      restore: () => {
+        const restored = runProgrammaticScroll(
+          "unread",
+          () => (
+            scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto" }) ||
+            Boolean(
+              pendingUnreadScroll.messageId &&
+              scrollChatFeedToMessage(messageScrollRef.current, pendingUnreadScroll.messageId, {
+                behavior: "auto",
+                block: "start",
+                offset: 48,
+              })
+            )
+          ),
+          "auto",
+        );
+        if (restored && !pendingUnreadScroll.positioned && isUnreadTargetPositioned()) {
+          pendingUnreadScroll.positioned = true;
+          window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
+        }
+        return restored;
+      },
+      settled: isUnreadTargetPositioned,
       subscribeLayoutChanges,
       valid: () => {
         const current = readViewportSnapshot();

@@ -1,22 +1,71 @@
-import type { ChatMessage } from "../../../types/orf";
-import { chatMessageSendStatus, type UnreadAnchor } from "./chatModels";
+import type { ChatChannel, ChatMessage } from "../../../types/orf";
+import { isChatFeedAtLatest } from "./chatFeedScroll";
+import { chatMessageSendStatus, currentMembership, type UnreadAnchor } from "./chatModels";
 
-export const chatReadReceiptStableMs = 1000;
+export const chatReadReceiptCoalesceMs = 200;
 export const chatReadReceiptRetryMs = 3000;
-export const chatReadReceiptVisibleRatio = 0.5;
+export const chatReadReceiptVisibleRatio = 0.25;
+
+export type ChatReadThroughSelection = {
+  candidate: ChatMessage;
+  coveredLoadedCount: number;
+  coversAllMainUnread: boolean;
+  remainingMainMentionCount: number;
+  remainingMainUnreadCount: number;
+};
+
+export type ChatReadTargetWatermark = {
+  targetCreatedAt: string | null;
+  targetMessageId: string | null;
+};
+
+export type OptimisticChannelReadEntry = ChatReadTargetWatermark & {
+  baselineLastViewedAt: string | null;
+  baselineMainMentionCount: number;
+  baselineUnreadCount: number;
+  channelId: string;
+  clearsAllMainUnread: boolean;
+  clearsThreads: boolean;
+  epoch: number;
+  phase: "coalescing" | "inFlight";
+  remainingMainMentionCount: number;
+  remainingMainUnreadCount: number;
+};
+
+export type ChatComposerInteractionKind = "composer-focus" | "message-send";
+
+export type ChatComposerInteractionReadPlan =
+  | { kind: "flush-visible" }
+  | {
+      kind: "mark-channel-main-read";
+      targetCreatedAt: string | null;
+      targetMessageId: string | null;
+    };
 
 type ChatReadThroughCandidateInput = {
   container: HTMLElement | null;
   currentUserId?: string;
+  hasNewerMessages?: boolean;
   messages: ChatMessage[];
   minVisibleRatio?: number;
   unreadAnchor: UnreadAnchor | null;
 };
 
-export function isChatMessageUnreadForAnchor(message: ChatMessage, unreadAnchor: UnreadAnchor | null, currentUserId?: string) {
+export function isChatMessageUnreadForAnchor(
+  message: ChatMessage,
+  unreadAnchor: UnreadAnchor | null,
+  currentUserId?: string,
+) {
   if (!unreadAnchor || message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) return false;
   if (unreadAnchor.lastReadAt && message.createdAt <= unreadAnchor.lastReadAt) return false;
   return unreadAnchor.manuallyUnread || message.authorUserId !== currentUserId;
+}
+
+export function chatMessageVisibleHeight(container: HTMLElement, messageElement: HTMLElement) {
+  const containerRect = container.getBoundingClientRect();
+  const messageRect = messageElement.getBoundingClientRect();
+  if (containerRect.height <= 0 || messageRect.height <= 0) return 0;
+  return Math.max(0, Math.min(containerRect.bottom, messageRect.bottom) - Math.max(containerRect.top, messageRect.top));
 }
 
 export function chatMessageVisibleRatio(container: HTMLElement, messageElement: HTMLElement) {
@@ -24,20 +73,35 @@ export function chatMessageVisibleRatio(container: HTMLElement, messageElement: 
   const messageRect = messageElement.getBoundingClientRect();
   if (containerRect.height <= 0 || messageRect.height <= 0) return 0;
 
-  const visibleHeight = Math.min(containerRect.bottom, messageRect.bottom) - Math.max(containerRect.top, messageRect.top);
+  const visibleHeight = chatMessageVisibleHeight(container, messageElement);
   if (visibleHeight <= 0) return 0;
 
   return visibleHeight / Math.min(containerRect.height, messageRect.height);
 }
 
+export function isChatMessageVisibleForReadReceipt(
+  container: HTMLElement,
+  messageElement: HTMLElement,
+  options: { atLatest?: boolean; minVisibleRatio?: number } = {},
+) {
+  const minVisibleRatio = options.minVisibleRatio ?? chatReadReceiptVisibleRatio;
+  if (chatMessageVisibleRatio(container, messageElement) >= minVisibleRatio) return true;
+  if (options.atLatest && chatMessageVisibleHeight(container, messageElement) > 0) return true;
+  return false;
+}
+
 export function selectChatReadThroughCandidate({
   container,
   currentUserId,
+  hasNewerMessages = false,
   messages,
   minVisibleRatio = chatReadReceiptVisibleRatio,
   unreadAnchor,
-}: ChatReadThroughCandidateInput) {
+}: ChatReadThroughCandidateInput): ChatReadThroughSelection | null {
   if (!container || !unreadAnchor) return null;
+
+  const unreadMessages = messages.filter((message) => isChatMessageUnreadForAnchor(message, unreadAnchor, currentUserId));
+  if (unreadMessages.length === 0) return null;
 
   const elementsByMessageId = new Map<string, HTMLElement>();
   for (const element of Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id]"))) {
@@ -45,15 +109,221 @@ export function selectChatReadThroughCandidate({
     if (messageId) elementsByMessageId.set(messageId, element);
   }
 
+  const atLatest = isChatFeedAtLatest(container);
   let candidate: ChatMessage | null = null;
-  for (const message of messages) {
-    if (!isChatMessageUnreadForAnchor(message, unreadAnchor, currentUserId)) continue;
+  for (const message of unreadMessages) {
     const element = elementsByMessageId.get(message.id);
     if (!element) continue;
-    if (chatMessageVisibleRatio(container, element) >= minVisibleRatio) {
+    if (isChatMessageVisibleForReadReceipt(container, element, { atLatest, minVisibleRatio })) {
       candidate = message;
     }
   }
 
-  return candidate;
+  if (!candidate) return null;
+
+  let coveredLoadedCount = 0;
+  let uncoveredLoadedCount = 0;
+  for (const message of unreadMessages) {
+    if (message.createdAt <= candidate.createdAt) {
+      coveredLoadedCount += 1;
+    } else {
+      uncoveredLoadedCount += 1;
+    }
+  }
+
+  const coversAllMainUnread = !hasNewerMessages && uncoveredLoadedCount === 0;
+  const remainingMainUnreadCount = coversAllMainUnread
+    ? 0
+    : !hasNewerMessages
+      ? uncoveredLoadedCount
+      : Math.max(1, Math.max(uncoveredLoadedCount, unreadAnchor.unreadCount - coveredLoadedCount));
+  const remainingMainMentionCount = coversAllMainUnread ? 0 : unreadAnchor.mainMentionCount;
+
+  return {
+    candidate,
+    coveredLoadedCount,
+    coversAllMainUnread,
+    remainingMainMentionCount,
+    remainingMainUnreadCount,
+  };
+}
+
+export function isReadTargetNewer(
+  previous: ChatReadTargetWatermark | null | undefined,
+  next: ChatReadTargetWatermark,
+) {
+  if (!previous) return true;
+  if (next.targetMessageId === null) {
+    return previous.targetMessageId !== null;
+  }
+  if (previous.targetMessageId === null) {
+    return false;
+  }
+  if (previous.targetMessageId === next.targetMessageId) {
+    return false;
+  }
+  if (!previous.targetCreatedAt || !next.targetCreatedAt) {
+    return true;
+  }
+  return next.targetCreatedAt > previous.targetCreatedAt;
+}
+
+export function isOptimisticReadSupersededByServer(
+  channel: ChatChannel,
+  entry: OptimisticChannelReadEntry,
+  currentUserId?: string,
+) {
+  const member = currentMembership(channel, currentUserId);
+  if (!member) return true;
+  const memberLastViewedAt = member.lastViewedAt ?? null;
+  if (entry.baselineLastViewedAt === null) {
+    return memberLastViewedAt !== null;
+  }
+  return memberLastViewedAt !== null && memberLastViewedAt > entry.baselineLastViewedAt;
+}
+
+function advanceCursorTimestamp(current: string | null | undefined, next: string | null) {
+  const normalizedCurrent = current ?? null;
+  if (!next) return normalizedCurrent;
+  if (!normalizedCurrent || next > normalizedCurrent) return next;
+  return normalizedCurrent;
+}
+
+export function projectChannelWithOptimisticRead(
+  channel: ChatChannel,
+  entry: OptimisticChannelReadEntry | undefined,
+  currentUserId?: string,
+): ChatChannel {
+  if (!entry || entry.channelId !== channel.id || !currentUserId) return channel;
+  if (isOptimisticReadSupersededByServer(channel, entry, currentUserId)) return channel;
+
+  const extraUnreadDelta = entry.targetMessageId !== null
+    ? Math.max(0, channel.unreadCount - entry.baselineUnreadCount)
+    : 0;
+  const extraMentionDelta = entry.targetMessageId !== null
+    ? Math.max(0, channel.mainMentionCount - entry.baselineMainMentionCount)
+    : 0;
+  const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
+  const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
+  const threadUnreadCount = entry.clearsThreads ? 0 : channel.threadUnreadCount;
+  const threadMentionCount = entry.clearsThreads ? 0 : channel.threadMentionCount;
+  const mentionCount = mainMentionCount + threadMentionCount;
+
+  const members = channel.members.map((member) => {
+    if (member.userId !== currentUserId) return member;
+    const nextLastReadAt = advanceCursorTimestamp(member.lastReadAt, entry.targetCreatedAt);
+    const shouldUpdateMessageId = Boolean(
+      entry.targetMessageId &&
+      (!member.lastReadAt || (entry.targetCreatedAt !== null && entry.targetCreatedAt >= member.lastReadAt)),
+    );
+    return {
+      ...member,
+      lastReadAt: nextLastReadAt,
+      lastReadMessageId: shouldUpdateMessageId ? entry.targetMessageId : member.lastReadMessageId,
+      manuallyUnread: false,
+    };
+  });
+
+  return {
+    ...channel,
+    mainMentionCount,
+    members,
+    mentionCount,
+    threadMentionCount,
+    threadUnreadCount,
+    unreadCount,
+  };
+}
+
+export function projectChannelsWithOptimisticRead(
+  channels: ChatChannel[],
+  optimisticByChannelId: ReadonlyMap<string, OptimisticChannelReadEntry>,
+  currentUserId?: string,
+): ChatChannel[] {
+  if (optimisticByChannelId.size === 0 || !currentUserId) return channels;
+  let changed = false;
+  const next = channels.map((channel) => {
+    const projected = projectChannelWithOptimisticRead(channel, optimisticByChannelId.get(channel.id), currentUserId);
+    if (projected !== channel) changed = true;
+    return projected;
+  });
+  return changed ? next : channels;
+}
+
+export function projectUnreadAnchorWithOptimisticRead(
+  unreadAnchor: UnreadAnchor | null,
+  entry: OptimisticChannelReadEntry | undefined,
+): UnreadAnchor | null {
+  if (!unreadAnchor || !entry || entry.channelId !== unreadAnchor.channelId) return unreadAnchor;
+
+  const extraUnreadDelta = entry.targetMessageId !== null
+    ? Math.max(0, unreadAnchor.unreadCount - entry.baselineUnreadCount)
+    : 0;
+  const extraMentionDelta = entry.targetMessageId !== null
+    ? Math.max(0, unreadAnchor.mainMentionCount - entry.baselineMainMentionCount)
+    : 0;
+  const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
+  const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
+  const threadUnreadCount = entry.clearsThreads ? 0 : unreadAnchor.threadUnreadCount;
+  const threadMentionCount = entry.clearsThreads ? 0 : unreadAnchor.threadMentionCount;
+  const mentionCount = mainMentionCount + threadMentionCount;
+
+  if (
+    unreadCount === 0 &&
+    mainMentionCount === 0 &&
+    threadUnreadCount === 0 &&
+    threadMentionCount === 0
+  ) {
+    return null;
+  }
+
+  const nextLastReadAt = advanceCursorTimestamp(unreadAnchor.lastReadAt, entry.targetCreatedAt);
+  const shouldUpdateMessageId = Boolean(
+    entry.targetMessageId &&
+    (!unreadAnchor.lastReadAt || (entry.targetCreatedAt !== null && entry.targetCreatedAt >= unreadAnchor.lastReadAt)),
+  );
+
+  return {
+    ...unreadAnchor,
+    lastReadAt: nextLastReadAt,
+    lastReadMessageId: shouldUpdateMessageId ? entry.targetMessageId : unreadAnchor.lastReadMessageId,
+    mainMentionCount,
+    manuallyUnread: false,
+    mentionCount,
+    threadMentionCount,
+    threadUnreadCount,
+    unreadCount,
+  };
+}
+
+export function resolveComposerInteractionReadPlan(input: {
+  hasNewerMessages: boolean;
+  interaction: ChatComposerInteractionKind;
+  messages: ChatMessage[];
+}): ChatComposerInteractionReadPlan {
+  if (input.interaction === "composer-focus" && input.hasNewerMessages) {
+    return { kind: "flush-visible" };
+  }
+
+  if (input.hasNewerMessages) {
+    return {
+      kind: "mark-channel-main-read",
+      targetCreatedAt: null,
+      targetMessageId: null,
+    };
+  }
+
+  let latestMain: ChatMessage | null = null;
+  for (let index = input.messages.length - 1; index >= 0; index -= 1) {
+    const message = input.messages[index];
+    if (message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) continue;
+    latestMain = message;
+    break;
+  }
+
+  return {
+    kind: "mark-channel-main-read",
+    targetCreatedAt: latestMain?.createdAt ?? null,
+    targetMessageId: latestMain?.id ?? null,
+  };
 }

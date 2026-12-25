@@ -45,6 +45,7 @@ type UseChatMessageActionsInput = {
   markThreadPendingMessageSending: (pendingMessageId: string) => void;
   messages: ChatMessage[];
   notify: (message: string) => void;
+  onMainMessageSend?: (channelId: string) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
   reconcilePinnedCollection: (message: ChatMessage, wasPinned: boolean) => void;
   reconcileSavedCollection: (message: ChatMessage, wasSaved: boolean) => void;
@@ -72,6 +73,7 @@ export function useChatMessageActions({
   markThreadPendingMessageSending,
   messages,
   notify,
+  onMainMessageSend,
   openThread,
   reconcilePinnedCollection,
   reconcileSavedCollection,
@@ -175,6 +177,7 @@ export function useChatMessageActions({
       if (rootMessageId) {
         appendThreadReply(pendingMessage);
       } else if (activeChannel?.id === channelId) {
+        onMainMessageSend?.(channelId);
         applyPendingMessageToFeed(pendingMessage);
         requestScrollToLatest("auto");
       } else {
@@ -192,6 +195,7 @@ export function useChatMessageActions({
       currentUser,
       hasNewerMessages,
       notify,
+      onMainMessageSend,
       requestScrollToLatest,
       submitPendingChatMessage,
     ],

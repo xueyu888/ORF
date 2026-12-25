@@ -60,6 +60,7 @@ type ChatComposerProps = {
   onDraftStateChange?: (channelId: string, hasComposerDraft: boolean) => void;
   onCreatePoll?: (input: ChatPollCreateInput) => Promise<void>;
   onEditLatest?: () => void;
+  onInteract?: () => void;
   onReactToLatest?: () => void;
   onReplyToLatest?: () => void;
   onSend: ChatSendHandler;
@@ -81,6 +82,7 @@ export function ChatComposer({
   onDraftStateChange,
   onCreatePoll,
   onEditLatest,
+  onInteract,
   onReactToLatest,
   onReplyToLatest,
   onSend,
@@ -366,6 +368,12 @@ export function ChatComposer({
     }
   };
 
+  const handleComposerInteract = useCallback(() => {
+    if (!disabled && !rootMessageId) {
+      onInteract?.();
+    }
+  }, [disabled, onInteract, rootMessageId]);
+
   if (disabled) {
     return (
       <div className="orf-chat-composer orf-chat-composer-readonly">
@@ -385,6 +393,8 @@ export function ChatComposer({
       onDragLeave={() => setDraggingFiles(false)}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
+      onFocusCapture={handleComposerInteract}
+      onPointerDownCapture={handleComposerInteract}
     >
       {attachmentItems.length > 0 && (
         <div className="orf-chat-pending-attachments">

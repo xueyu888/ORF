@@ -15,6 +15,20 @@ import {
 } from "../src/features/chat/chatModels";
 import { buildChatSidebarNavigation } from "../src/features/chat/chatSidebarModel";
 import { resolveChatFeedOpenIntent } from "../src/features/chat/chatFeedOpenIntent";
+import {
+  chatReadReceiptCoalesceMs,
+  chatReadReceiptRetryMs,
+  chatReadReceiptVisibleRatio,
+  isChatMessageVisibleForReadReceipt,
+  isOptimisticReadSupersededByServer,
+  isReadTargetNewer,
+  projectChannelsWithOptimisticRead,
+  projectChannelWithOptimisticRead,
+  projectUnreadAnchorWithOptimisticRead,
+  resolveComposerInteractionReadPlan,
+  selectChatReadThroughCandidate,
+  type OptimisticChannelReadEntry,
+} from "../src/features/chat/feed/chatReadObserver";
 import { getChatUnreadTarget } from "../src/state/apiClient";
 import { chatMessageTargetPath } from "../src/domain/chatNavigation";
 import type { ChatChannel, ChatMessage, ChatUser } from "../src/types/orf";
@@ -672,4 +686,294 @@ test("loading older chat messages restores the reading anchor through the shared
   assert.match(loadOlderSource, /restoreActiveFeedAnchorUntilStable/);
   assert.match(loadOlderSource, /restoreChatFeedPrependedWindowPosition/);
   assert.doesNotMatch(loadOlderSource, /window\.requestAnimationFrame/);
+});
+
+function mockScrollContainer(input: {
+  clientHeight: number;
+  elements: Array<{ bottom: number; messageId: string; top: number }>;
+  scrollHeight: number;
+  scrollTop: number;
+  top?: number;
+}) {
+  const containerTop = input.top ?? 0;
+  const containerBottom = containerTop + input.clientHeight;
+  const domElements = input.elements.map((item) => ({
+    dataset: { chatMessageId: item.messageId },
+    getBoundingClientRect: () => ({
+      bottom: item.bottom,
+      height: Math.max(0, item.bottom - item.top),
+      left: 0,
+      right: 400,
+      top: item.top,
+      width: 400,
+    }),
+  }));
+  return {
+    clientHeight: input.clientHeight,
+    getBoundingClientRect: () => ({
+      bottom: containerBottom,
+      height: input.clientHeight,
+      left: 0,
+      right: 400,
+      top: containerTop,
+      width: 400,
+    }),
+    querySelectorAll: () => domElements,
+    scrollHeight: input.scrollHeight,
+    scrollTop: input.scrollTop,
+  } as unknown as HTMLElement;
+}
+
+test("read observer marks messages visible at 25% threshold or when at latest bottom edge", () => {
+  assert.equal(chatReadReceiptCoalesceMs, 200);
+  assert.equal(chatReadReceiptRetryMs, 3000);
+  assert.equal(chatReadReceiptVisibleRatio, 0.25);
+
+  const container = mockScrollContainer({
+    clientHeight: 400,
+    elements: [
+      { bottom: 380, messageId: "m-25", top: 350 },
+      { bottom: 480, messageId: "m-10", top: 390 },
+    ],
+    scrollHeight: 800,
+    scrollTop: 0,
+  });
+  const [el25, el10] = Array.from(container.querySelectorAll<HTMLElement>("[data-chat-message-id]"));
+  assert.equal(isChatMessageVisibleForReadReceipt(container, el25, { atLatest: false }), true);
+  assert.equal(isChatMessageVisibleForReadReceipt(container, el10, { atLatest: false }), false);
+  assert.equal(isChatMessageVisibleForReadReceipt(container, el10, { atLatest: true }), true);
+});
+
+test("selectChatReadThroughCandidate distinguishes single-screen clear from multi-screen progress", () => {
+  const anchor = buildUnreadAnchor(channel({ mainMentionCount: 1, mentionCount: 1, unreadCount: 3 }), currentUserId);
+  const messages = [
+    message({ createdAt: "2026-07-11T00:01:00.000Z", id: "m-1" }),
+    message({ createdAt: "2026-07-11T00:02:00.000Z", id: "m-2" }),
+    message({ createdAt: "2026-07-11T00:03:00.000Z", id: "m-3" }),
+  ];
+
+  const allVisibleContainer = mockScrollContainer({
+    clientHeight: 500,
+    elements: [
+      { bottom: 100, messageId: "m-1", top: 20 },
+      { bottom: 200, messageId: "m-2", top: 120 },
+      { bottom: 300, messageId: "m-3", top: 220 },
+    ],
+    scrollHeight: 500,
+    scrollTop: 0,
+  });
+  const singleScreen = selectChatReadThroughCandidate({
+    container: allVisibleContainer,
+    currentUserId,
+    hasNewerMessages: false,
+    messages,
+    unreadAnchor: anchor,
+  });
+  assert.equal(singleScreen?.candidate.id, "m-3");
+  assert.equal(singleScreen?.coversAllMainUnread, true);
+  assert.equal(singleScreen?.remainingMainUnreadCount, 0);
+  assert.equal(singleScreen?.remainingMainMentionCount, 0);
+
+  const partialContainer = mockScrollContainer({
+    clientHeight: 240,
+    elements: [
+      { bottom: 100, messageId: "m-1", top: 20 },
+      { bottom: 200, messageId: "m-2", top: 120 },
+      { bottom: 360, messageId: "m-3", top: 260 },
+    ],
+    scrollHeight: 600,
+    scrollTop: 0,
+  });
+  const partial = selectChatReadThroughCandidate({
+    container: partialContainer,
+    currentUserId,
+    hasNewerMessages: false,
+    messages,
+    unreadAnchor: anchor,
+  });
+  assert.equal(partial?.candidate.id, "m-2");
+  assert.equal(partial?.coversAllMainUnread, false);
+  assert.equal(partial?.remainingMainUnreadCount, 1);
+  assert.equal(partial?.remainingMainMentionCount, 1);
+
+  const withUnloadedNewer = selectChatReadThroughCandidate({
+    container: allVisibleContainer,
+    currentUserId,
+    hasNewerMessages: true,
+    messages,
+    unreadAnchor: buildUnreadAnchor(channel({ unreadCount: 10 }), currentUserId),
+  });
+  assert.equal(withUnloadedNewer?.coversAllMainUnread, false);
+  assert.equal(withUnloadedNewer?.remainingMainUnreadCount, 7);
+});
+
+test("read target watermark comparison is strictly monotonic and treats channel-wide clear as highest", () => {
+  assert.equal(isReadTargetNewer(null, { targetCreatedAt: "2026-07-11T00:01:00.000Z", targetMessageId: "m-1" }), true);
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:01:00.000Z", targetMessageId: "m-1" },
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+    ),
+    true,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2b" },
+    ),
+    false,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+      { targetCreatedAt: "2026-07-11T00:01:00.000Z", targetMessageId: "m-1" },
+    ),
+    false,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+      { targetCreatedAt: null, targetMessageId: null },
+    ),
+    true,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: null, targetMessageId: null },
+      { targetCreatedAt: "2026-07-11T00:05:00.000Z", targetMessageId: "m-5" },
+    ),
+    false,
+  );
+});
+
+test("optimistic read projection preserves server lastViewedAt, thread unreads, concurrent deltas, and supersession", () => {
+  const baseChannel = channel({
+    mainMentionCount: 1,
+    mentionCount: 3,
+    threadMentionCount: 2,
+    threadUnreadCount: 4,
+    unreadCount: 3,
+  });
+  const optimisticEntry: OptimisticChannelReadEntry = {
+    baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+    baselineMainMentionCount: 1,
+    baselineUnreadCount: 3,
+    channelId: baseChannel.id,
+    clearsAllMainUnread: true,
+    clearsThreads: false,
+    epoch: 1,
+    phase: "inFlight",
+    remainingMainMentionCount: 0,
+    remainingMainUnreadCount: 0,
+    targetCreatedAt: "2026-07-11T00:03:00.000Z",
+    targetMessageId: "m-3",
+  };
+
+  const projected = projectChannelWithOptimisticRead(baseChannel, optimisticEntry, currentUserId);
+  const projectedMember = projected.members.find((member) => member.userId === currentUserId);
+  assert.equal(projected.unreadCount, 0);
+  assert.equal(projected.mainMentionCount, 0);
+  assert.equal(projected.threadUnreadCount, 4);
+  assert.equal(projected.threadMentionCount, 2);
+  assert.equal(projected.mentionCount, 2);
+  assert.equal(projectedMember?.lastViewedAt, "2026-07-11T00:00:00.000Z");
+  assert.equal(projectedMember?.lastReadMessageId, "m-3");
+
+  // Concurrent incoming message + mention before PATCH /read responds must stay visible as delta.
+  const withConcurrentMessage = projectChannelWithOptimisticRead(
+    { ...baseChannel, mainMentionCount: 2, mentionCount: 4, unreadCount: 4 },
+    optimisticEntry,
+    currentUserId,
+  );
+  assert.equal(withConcurrentMessage.unreadCount, 1);
+  assert.equal(withConcurrentMessage.mainMentionCount, 1);
+  assert.equal(withConcurrentMessage.mentionCount, 3);
+
+  // Newer server lastViewedAt (e.g. another device marked unread) supersedes optimistic overlay.
+  const newerServerUnread = channel({
+    members: baseChannel.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastViewedAt: "2026-07-11T00:05:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 2,
+  });
+  assert.equal(isOptimisticReadSupersededByServer(newerServerUnread, optimisticEntry, currentUserId), true);
+  assert.equal(projectChannelWithOptimisticRead(newerServerUnread, optimisticEntry, currentUserId), newerServerUnread);
+
+  // Explicit clear-all-including-threads clears thread counts optimistically as well.
+  const clearAllProjected = projectChannelWithOptimisticRead(
+    baseChannel,
+    { ...optimisticEntry, clearsThreads: true, targetCreatedAt: null, targetMessageId: null },
+    currentUserId,
+  );
+  assert.equal(clearAllProjected.unreadCount, 0);
+  assert.equal(clearAllProjected.threadUnreadCount, 0);
+  assert.equal(clearAllProjected.threadMentionCount, 0);
+  assert.equal(clearAllProjected.mentionCount, 0);
+
+  // Projecting channel list returns projected array without mutating server array.
+  const projectedList = projectChannelsWithOptimisticRead(
+    [baseChannel],
+    new Map([[baseChannel.id, optimisticEntry]]),
+    currentUserId,
+  );
+  assert.equal(projectedList[0]?.unreadCount, 0);
+  assert.equal(baseChannel.unreadCount, 3);
+
+  // Projecting unread anchor preserves thread unread when clearsThreads is false and clears when true.
+  const anchor = buildUnreadAnchor(baseChannel, currentUserId);
+  const projectedAnchor = projectUnreadAnchorWithOptimisticRead(anchor, optimisticEntry);
+  assert.equal(projectedAnchor?.unreadCount, 0);
+  assert.equal(projectedAnchor?.threadUnreadCount, 4);
+  assert.equal(projectedAnchor?.threadMentionCount, 2);
+  const clearedAnchor = projectUnreadAnchorWithOptimisticRead(anchor, {
+    ...optimisticEntry,
+    clearsThreads: true,
+    targetCreatedAt: null,
+    targetMessageId: null,
+  });
+  assert.equal(clearedAnchor, null);
+});
+
+test("composer interaction read plan respects unloaded newer pages on focus and clears on main send", () => {
+  const messages = [
+    message({ createdAt: "2026-07-11T00:01:00.000Z", id: "m-1" }),
+    message({ createdAt: "2026-07-11T00:02:00.000Z", id: "m-2" }),
+    message({ createdAt: "2026-07-11T00:03:00.000Z", id: "m-3", deletedAt: "2026-07-11T00:03:05.000Z" }),
+  ];
+
+  assert.deepEqual(
+    resolveComposerInteractionReadPlan({ hasNewerMessages: true, interaction: "composer-focus", messages }),
+    { kind: "flush-visible" },
+  );
+  assert.deepEqual(
+    resolveComposerInteractionReadPlan({ hasNewerMessages: false, interaction: "composer-focus", messages }),
+    { kind: "mark-channel-main-read", targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+  );
+  assert.deepEqual(
+    resolveComposerInteractionReadPlan({ hasNewerMessages: true, interaction: "message-send", messages }),
+    { kind: "mark-channel-main-read", targetCreatedAt: null, targetMessageId: null },
+  );
+  assert.deepEqual(
+    resolveComposerInteractionReadPlan({ hasNewerMessages: false, interaction: "message-send", messages: [] }),
+    { kind: "mark-channel-main-read", targetCreatedAt: null, targetMessageId: null },
+  );
+});
+
+test("unread anchor controller settles on positioned message fallback and feed flushes observed progress on leave", () => {
+  const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const readObserverSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedReadObserver.ts", import.meta.url), "utf8");
+  const chatPageSource = readFileSync(new URL("../src/pages/ChatPage.tsx", import.meta.url), "utf8");
+
+  assert.match(anchorControllerSource, /isChatFeedMessagePositioned\(messageScrollRef\.current, pendingUnreadScroll\.messageId/);
+  assert.match(anchorControllerSource, /pendingUnreadScroll\.positioned = true/);
+  assert.match(feedStateSource, /flushPendingReadReceipt\(channelId\)/);
+  assert.doesNotMatch(readObserverSource, /chatReadReceiptStableMs/);
+  assert.match(readObserverSource, /getActiveAuthSessionSnapshot/);
+  assert.match(readObserverSource, /enqueueChannelMutation/);
+  assert.match(chatPageSource, /projectChannelsWithOptimisticRead/);
+  assert.match(chatPageSource, /markChannelReadOnInteraction\("composer-focus"\)/);
+  assert.match(chatPageSource, /markChannelReadOnInteraction\("message-send", channelId\)/);
 });

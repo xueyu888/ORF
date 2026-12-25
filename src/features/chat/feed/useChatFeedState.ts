@@ -86,6 +86,7 @@ export function useChatFeedState({
   const currentUserIdRef = useRef<string | undefined>(undefined);
   const contextRequestKeyRef = useRef<string | null>(null);
   const feedCacheRef = useRef(chatFeedSessionSnapshots());
+  const hasNewerMessagesRef = useRef(false);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesLoadingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
@@ -151,10 +152,12 @@ export function useChatFeedState({
   });
 
   const {
-    cancelPendingReadReceipt,
     clearActiveChannelUnread,
+    flushPendingReadReceipt,
     markActiveChannelUnread,
+    markChannelReadOnInteraction,
     markMessageUnread,
+    optimisticReadByChannelId,
     resetForChannelOpen,
     scheduleVisibleReadReceipt,
     unreadAnchor,
@@ -166,6 +169,7 @@ export function useChatFeedState({
     appAttentionStateRef,
     currentUserId,
     currentUserIdRef,
+    hasNewerMessagesRef,
     messageScrollRef,
     messages,
     messagesLoading,
@@ -400,15 +404,16 @@ export function useChatFeedState({
         });
     }
     return () => {
-      // The shared scroll element can already contain the next channel's messages.
+      // The shared scroll element can already contain the next channel's messages;
+      // flush only already-observed progress for the leaving channel without re-reading DOM.
       cancelled = true;
-      cancelPendingReadReceipt();
+      flushPendingReadReceipt(channelId);
     };
   }, [
     activeChannelId,
     applyContextWindowToFeed,
-    cancelPendingReadReceipt,
     currentUserId,
+    flushPendingReadReceipt,
     loadLatestMessages,
     loadLatestWindowForOpen,
     notify,
@@ -679,6 +684,7 @@ export function useChatFeedState({
     : activeFeedIsState
       ? messagesLoading
       : !activeFeedSnapshot;
+  hasNewerMessagesRef.current = displayedHasNewerMessages;
   messagesLoadingRef.current = displayedMessagesLoading;
   messagesRef.current = displayedMessages;
 
@@ -694,6 +700,7 @@ export function useChatFeedState({
     loadLatestOrScroll,
     loadOlderMessages,
     markActiveChannelUnread,
+    markChannelReadOnInteraction,
     markMessageUnread,
     messageScrollRef,
     messages: displayedMessages,
@@ -701,6 +708,7 @@ export function useChatFeedState({
     markPendingMessageSendErrorInFeed,
     markPendingMessageSendingInFeed,
     olderMessagesLoading,
+    optimisticReadByChannelId,
     prefetchChannelMessages,
     reconcileLatestMessagesPreservingPosition,
     removePendingMessageFromFeed,

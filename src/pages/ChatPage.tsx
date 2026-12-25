@@ -26,6 +26,10 @@ import {
   hasMainFeedUnread,
   selectChatFeedPrefetchChannelIds,
 } from "../features/chat/feed/chatModels";
+import {
+  projectChannelWithOptimisticRead,
+  projectChannelsWithOptimisticRead,
+} from "../features/chat/feed/chatReadObserver";
 import { useChatFeedState } from "../features/chat/feed/useChatFeedState";
 import { useChatMessageActions } from "../features/chat/feed/useChatMessageActions";
 import { useChatThreadState } from "../features/chat/feed/useChatThreadState";
@@ -372,6 +376,7 @@ export function ChatPage() {
     loadLatestOrScroll,
     loadOlderMessages,
     markActiveChannelUnread,
+    markChannelReadOnInteraction,
     markMessageUnread,
     messageScrollRef,
     messages,
@@ -379,6 +384,7 @@ export function ChatPage() {
     markPendingMessageSendErrorInFeed,
     markPendingMessageSendingInFeed,
     olderMessagesLoading,
+    optimisticReadByChannelId,
     prefetchChannelMessages,
     reconcileLatestMessagesPreservingPosition,
     removePendingMessageFromFeed,
@@ -399,6 +405,25 @@ export function ChatPage() {
     onUnreadSummaryRefresh: refreshChatAttentionReadState,
     requestedMessageId: requestedThreadRootMessageId ? null : focusMessageId,
   });
+
+  const displayedChannels = useMemo(
+    () => projectChannelsWithOptimisticRead(channels, optimisticReadByChannelId, currentUser?.id),
+    [channels, currentUser?.id, optimisticReadByChannelId],
+  );
+  const displayedActiveChannel = useMemo(
+    () => (
+      activeChannel
+        ? projectChannelWithOptimisticRead(activeChannel, optimisticReadByChannelId.get(activeChannel.id), currentUser?.id)
+        : null
+    ),
+    [activeChannel, currentUser?.id, optimisticReadByChannelId],
+  );
+  const handleMainComposerInteract = useCallback(() => {
+    markChannelReadOnInteraction("composer-focus");
+  }, [markChannelReadOnInteraction]);
+  const handleMainMessageSendRead = useCallback((channelId: string) => {
+    markChannelReadOnInteraction("message-send", channelId);
+  }, [markChannelReadOnInteraction]);
 
   const feedPrefetchChannelIds = useMemo(
     () => selectChatFeedPrefetchChannelIds({
@@ -474,6 +499,7 @@ export function ChatPage() {
     markThreadPendingMessageSending,
     messages,
     notify,
+    onMainMessageSend: handleMainMessageSendRead,
     openThread,
     reconcilePinnedCollection,
     reconcileSavedCollection,
@@ -693,7 +719,7 @@ export function ChatPage() {
     >
       <ChatSidebar
         activeChannelId={activeChannel?.id ?? null}
-        channels={channels}
+        channels={displayedChannels}
         createCommands={sidebarCreateCommands}
         currentUserId={currentUser?.id}
         draftChannelIds={draftChannelIds}
@@ -713,7 +739,7 @@ export function ChatPage() {
         {...sidebarResize.handleProps}
       />
       <ChatMainColumn
-        activeChannel={activeChannel}
+        activeChannel={displayedActiveChannel}
         activeChannelHasDraft={activeChannelHasDraft}
         activeMentionableUsers={activeMentionableUsers}
         activePanel={activePanel}
@@ -737,6 +763,7 @@ export function ChatPage() {
           if (activeChannel) handleClearChannelDrafts(activeChannel.id);
         }}
         onClearUnread={() => void clearActiveChannelUnread()}
+        onComposerInteract={handleMainComposerInteract}
         onCopyLink={handleCopyMessageLink}
         onCopyMessage={handleCopyMessage}
         onCreatePoll={handleCreatePoll}

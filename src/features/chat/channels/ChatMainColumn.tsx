@@ -40,6 +40,7 @@ type ChatMainColumnProps = {
   onCancelEdit: () => void;
   onClearDraft: () => void;
   onClearUnread: () => void;
+  onComposerInteract?: () => void;
   onCopyLink: (message: ChatMessage) => void;
   onCopyMessage: (message: ChatMessage) => void;
   onCreatePoll: (input: ChatPollCreateInput) => Promise<void>;
@@ -172,6 +173,7 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             onDraftStateChange={props.onDraftStateChange}
             onCreatePoll={props.onCreatePoll}
             onEditLatest={props.onEditLatest}
+            onInteract={props.onComposerInteract}
             onReactToLatest={props.onReactToLatest}
             onReplyToLatest={props.onReplyToLatest}
             onSend={props.onSend}
