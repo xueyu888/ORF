@@ -85,6 +85,28 @@ export type PersonalBackgroundsData = VisualBackgroundsData & {
 
 const USER_PREFERENCES_KEY_PREFIX = "settings.userPreferences:";
 const USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY = "api:settings.userPreferences";
+export const USER_PREFERENCES_SESSION_MISMATCH_MESSAGE =
+  "当前账号会话与服务端返回不一致，请刷新页面后重试";
+
+export class UserPreferencesSessionMismatchError extends ApiError {
+  readonly actualUserId: string;
+  readonly expectedUserId: string;
+
+  constructor(expectedUserId: string, actualUserId: string) {
+    super(
+      409,
+      "/api/settings/personal/preferences",
+      USER_PREFERENCES_SESSION_MISMATCH_MESSAGE,
+    );
+    this.name = "UserPreferencesSessionMismatchError";
+    this.expectedUserId = expectedUserId;
+    this.actualUserId = actualUserId;
+  }
+}
+
+export function isUserPreferencesSessionMismatchError(error: unknown): boolean {
+  return error instanceof UserPreferencesSessionMismatchError;
+}
 
 function userPreferencesReadModelKey(userId: string) {
   return `${USER_PREFERENCES_KEY_PREFIX}${userId}`;
@@ -197,12 +219,11 @@ export async function getUserPreferences(options: UserPreferencesRequestOptions 
       userPreferencesReadModelKey(expectedUserId),
       async () => {
         const preferences = await fetchUserPreferencesFromApi();
-        if (preferences.userId !== expectedUserId) {
-          invalidateUserPreferencesCache(preferences.userId);
-          throw new ApiError(409, "/api/settings/personal/preferences", "个人设置用户不一致，请刷新后重试");
-        }
         if (!isAuthSessionSnapshotCurrent(capturedSession)) {
           throw new ApiError(409, "/api/settings/personal/preferences", "登录会话已变更，请刷新后重试");
+        }
+        if (preferences.userId !== expectedUserId) {
+          throw new UserPreferencesSessionMismatchError(expectedUserId, preferences.userId);
         }
         return preferences;
       },
@@ -227,13 +248,14 @@ export async function saveUserPreferences(input: UserPreferencesPatch) {
     body: JSON.stringify(input),
   });
   const normalized = normalizeUserPreferencesPayload(response.data);
-  if (
-    isAuthSessionSnapshotCurrent(capturedSession) &&
-    (capturedSession.userId === null || normalized.userId === capturedSession.userId)
-  ) {
-    removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
-    setReadModelSnapshot(userPreferencesReadModelKey(normalized.userId), normalized);
+  if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+    return normalized;
   }
+  if (capturedSession.userId !== null && normalized.userId !== capturedSession.userId) {
+    throw new UserPreferencesSessionMismatchError(capturedSession.userId, normalized.userId);
+  }
+  removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
+  setReadModelSnapshot(userPreferencesReadModelKey(normalized.userId), normalized);
   return normalized;
 }
 

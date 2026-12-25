@@ -23,7 +23,9 @@ import {
 } from "../features/desktop/desktopShellRuntime";
 import {
   getUserPreferences,
+  isUserPreferencesSessionMismatchError,
   saveUserPreferences,
+  USER_PREFERENCES_SESSION_MISMATCH_MESSAGE,
   type UserPreferences,
 } from "../state/apiClient";
 import {
@@ -31,7 +33,7 @@ import {
   isAuthSessionSnapshotCurrent,
 } from "../state/authSessionGuard";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession, useOrf } from "../state/OrfProvider";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
 import { VisualSkinWorkbench } from "../features/settings/VisualSkinWorkbench";
 
@@ -65,8 +67,11 @@ const displayDensityOptions: Array<{ label: string; value: UserDisplayPreference
 
 export function PersonalSettingsPage() {
   const { currentUser, deleteCurrentUserAvatar, notify, readModelInvalidations, uploadCurrentUserAvatar } = useOrf();
+  const { refreshSession } = useAuthSession();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const refreshSessionRef = useRef(refreshSession);
+  refreshSessionRef.current = refreshSession;
   const [preferences, setPreferences] = useState<UserPreferences | null>(null);
   const [preferencesStatus, setPreferencesStatus] = useState<RequestStatus>("idle");
   const [preferencesLoadRevision, setPreferencesLoadRevision] = useState(0);
@@ -107,9 +112,16 @@ export function PersonalSettingsPage() {
           controller.signal.aborted
           || !mountedRef.current
           || !isAuthSessionSnapshotCurrent(capturedSession)
-          || (capturedSession.userId !== null && data.userId !== capturedSession.userId)
+        ) {
+          return;
+        }
+        if (
+          (capturedSession.userId !== null && data.userId !== capturedSession.userId)
           || (expectedUserId !== null && data.userId !== expectedUserId)
         ) {
+          setPreferencesStatus("error");
+          setErrorMessage(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+          void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
           return;
         }
         setPreferences(data);
@@ -129,6 +141,9 @@ export function PersonalSettingsPage() {
         }
         setPreferencesStatus("error");
         setErrorMessage(error instanceof Error ? error.message : "个人设置加载失败");
+        if (isUserPreferencesSessionMismatchError(error)) {
+          void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
+        }
       });
     return () => {
       controller.abort();
@@ -163,37 +178,41 @@ export function PersonalSettingsPage() {
 
   const savePreferencePatch = async (patch: Parameters<typeof saveUserPreferences>[0], message = "个人设置已保存") => {
     const capturedSession = getActiveAuthSessionSnapshot();
+    const expectedUserId = capturedSession.userId ?? currentUser?.id ?? null;
     setSaveStatus("loading");
     setErrorMessage(null);
     try {
       const saved = await saveUserPreferences(patch);
-      if (
-        !isAuthSessionSnapshotCurrent(capturedSession)
-        || saved.userId !== capturedSession.userId
-      ) {
+      if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+        return null;
+      }
+      if (expectedUserId !== null && saved.userId !== expectedUserId) {
+        setSaveStatus("error");
+        setErrorMessage(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+        notify(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+        void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
         return null;
       }
       cacheConfirmedAppearanceMode(saved.userId, saved.appearanceMode, {
         authSession: capturedSession,
       });
       dispatchPersonalPreferencesChanged();
-      if (mountedRef.current) {
-        setPreferences(saved);
-        setPreferencesStatus("success");
-        setCachedAppearanceMode(saved.appearanceMode);
-        setSaveStatus("success");
-        notify(message);
-      }
+      setPreferences(saved);
+      setPreferencesStatus("success");
+      setCachedAppearanceMode(saved.appearanceMode);
+      setSaveStatus("success");
+      notify(message);
       return saved;
     } catch (error) {
-      if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+      if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
         return null;
       }
       const errorText = error instanceof Error ? error.message : "个人设置保存失败";
-      if (mountedRef.current) {
-        setSaveStatus("error");
-        setErrorMessage(errorText);
-        notify(errorText);
+      setSaveStatus("error");
+      setErrorMessage(errorText);
+      notify(errorText);
+      if (isUserPreferencesSessionMismatchError(error)) {
+        void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
       }
       return null;
     }
