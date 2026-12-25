@@ -598,11 +598,6 @@
     flex-direction: column;
   }
 
-.orf-skin-slot-rail {
-    padding-right: 0;
-    padding-bottom: 12px;
-  }
-
 .orf-skin-slot-group {
     min-width: 170px;
   }
@@ -611,8 +606,7 @@
 .orf-settings-background-controls,
 .orf-settings-background-body,
 .orf-settings-gitlab-create,
-.orf-settings-gitlab-row,
-.orf-skin-stage-row {
+.orf-settings-gitlab-row {
     grid-template-columns: 1fr;
   }
 
@@ -632,17 +626,11 @@
 .orf-settings-section-header .orf-action-button,
 .orf-settings-background-actions .orf-action-button,
 .orf-settings-control-field,
-.orf-skin-editor-actions,
 .orf-skin-mini-actions {
     width: 100%;
   }
 
-.orf-skin-workbench {
-    padding: 10px;
-  }
-
-.orf-skin-editor-header,
-.orf-skin-gallery-heading {
+.orf-skin-editor-header {
     align-items: stretch;
     flex-direction: column;
   }
@@ -1341,10 +1329,6 @@
 }
 
 @media (max-width: 640px) {
-
-.orf-settings-detail {
-    padding: 14px;
-  }
   .orf-system-settings-workspace-tabs {
     display: grid;
     width: 100%;
@@ -1676,21 +1660,8 @@
     padding-top: 14px;
   }
 
-.orf-personal-settings-profile,
-.orf-personal-settings-preferences {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 16px;
-  }
-
-.orf-personal-settings-profile > .orf-personal-settings-card-heading,
-.orf-personal-settings-preferences > .orf-personal-settings-card-heading,
-.orf-personal-settings-preferences > .orf-settings-inline-error,
-.orf-personal-settings-section {
+.orf-personal-settings-profile > .orf-personal-settings-card-heading {
     grid-column: 1;
-    grid-row: auto;
-  }
-
-.orf-personal-settings-preferences:has(> .orf-settings-inline-error) > :is( .orf-personal-settings-navigation-section, .orf-personal-settings-appearance-section, .orf-personal-settings-notification-section ) {
     grid-row: auto;
   }
 
@@ -1703,21 +1674,6 @@
     padding-left: 0;
   }
 
-.orf-personal-settings-navigation-section {
-    padding-right: 0;
-    padding-left: 0;
-  }
-
-.orf-personal-settings-appearance-section,
-.orf-personal-settings-notification-section {
-    padding-right: 0;
-    padding-left: 0;
-    border-top: 1px solid var(--orf-workbench-hairline);
-    border-left: 0;
-    padding-top: 16px;
-  }
-
-.orf-appearance-mode-picker,
 .orf-skin-workbench,
 .orf-personal-settings-field-grid,
 .orf-personal-settings-notification-grid {
@@ -1737,13 +1693,7 @@
 
 @media (min-width: 961px) {
 
-.orf-personal-settings-appearance-section {
-    grid-row: 2 / span 2;
-  }
-
 .orf-personal-settings-notification-section {
-    grid-column: 1 / span 4;
-    grid-row: 3;
     padding-right: 18px;
   }
 
@@ -2379,5 +2329,20 @@ body:has(.orf-settings-page-single) .orf-system-settings-appearance-panel .orf-s
 
   .orf-personal-settings-profile > .orf-personal-settings-facts {
     border-color: var(--orf-material-content-hairline);
+  }
+
+  .orf-appearance-mode-picker {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .orf-settings-detail {
+    padding: 14px;
+  }
+
+  .orf-skin-gallery-heading {
+    align-items: stretch;
+    flex-direction: column;
   }
 }

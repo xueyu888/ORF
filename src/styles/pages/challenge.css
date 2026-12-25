@@ -1001,6 +1001,23 @@
   transform: translateX(1px);
 }
 
+.orf-team-dashboard {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-card);
+  max-width: 100%;
+  border-color: var(--orf-material-content-hairline);
+  background:
+    linear-gradient(112deg, color-mix(in srgb, var(--orf-material-content-shine) 18%, transparent), transparent 38%),
+    var(--orf-material-content-primary);
+  box-shadow: var(--orf-material-content-shadow);
+}
+
 @media (max-width: 1279px) {
 
 .orf-task-toolbar {
@@ -1177,10 +1194,6 @@
 }
 
 @media (max-width: 960px) {
-
-.orf-team-dashboard {
-    grid-template-columns: minmax(0, 1fr);
-  }
 
 .orf-block-actions {
     margin-left: 2px;
@@ -1726,31 +1739,6 @@
 
 .orf-challenge-workbench :is(.orf-row-loot-action, .orf-comment-count-badge, .orf-objective-base-points-chip, .orf-objective-base-points-editor) {
   border-radius: var(--orf-radius-control);
-}
-
-@media (max-width: 640px) {
-
-.orf-challenge-workbench .orf-dashboard-metric {
-    min-height: 86px;
-    padding: 12px;
-  }
-}
-
-.orf-team-dashboard {
-  width: 100%;
-  min-width: 0;
-  display: grid;
-  gap: 0;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  overflow: hidden;
-  border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-card);
-  max-width: 100%;
-  border-color: var(--orf-material-content-hairline);
-  background:
-    linear-gradient(112deg, color-mix(in srgb, var(--orf-material-content-shine) 18%, transparent), transparent 38%),
-    var(--orf-material-content-primary);
-  box-shadow: var(--orf-material-content-shadow);
 }
 
 .orf-objective-base-points-chip {
