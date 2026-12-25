@@ -22,6 +22,30 @@ type PrefixStorageKeySpec = {
 
 export type ClientStorageKeySpec = ExactStorageKeySpec | PrefixStorageKeySpec;
 
+const CHAT_DRAFT_PREFIX = "orf.chat.draft.";
+
+export function encodeClientStorageSegment(value: string): string {
+  return encodeURIComponent(value).replace(/\./g, "%2E");
+}
+
+export function isLegacyUnscopedChatDraftKey(storageKey: string): boolean {
+  if (!storageKey.startsWith(CHAT_DRAFT_PREFIX)) return false;
+  const suffix = storageKey.slice(CHAT_DRAFT_PREFIX.length);
+  const segments = suffix.split(".");
+  return segments.length !== 3 || segments.some((segment) => segment.length === 0);
+}
+
+export function matchesScopedChatDraftKey(storageKey: string, userId: string): boolean {
+  const normalizedUserId = userId.trim();
+  if (!normalizedUserId || !storageKey.startsWith(CHAT_DRAFT_PREFIX)) return false;
+  const suffix = storageKey.slice(CHAT_DRAFT_PREFIX.length);
+  const segments = suffix.split(".");
+  if (segments.length !== 3 || segments.some((segment) => segment.length === 0)) {
+    return false;
+  }
+  return segments[0] === encodeClientStorageSegment(normalizedUserId);
+}
+
 export const clientStorageRegistry = {
   // Device-scoped keys (persist across sign-out and account switching)
   androidFcmPushToken: {
@@ -100,7 +124,9 @@ export const clientStorageRegistry = {
   // User-scoped keys (eligible for sign-out / user-switch cleanup via clearUserScopedStorage)
   chatDraft: {
     area: "local",
-    prefix: "orf.chat.draft.",
+    matchesUser: (storageKey, userId) =>
+      matchesScopedChatDraftKey(storageKey, userId) || isLegacyUnscopedChatDraftKey(storageKey),
+    prefix: CHAT_DRAFT_PREFIX,
     scope: "user",
     version: 1,
   },
@@ -298,6 +324,13 @@ export function removeStorageByPrefix(
       : storageKey.startsWith(fullPrefix)
   ));
   return removeCollectedKeys(storage, matchedKeys);
+}
+
+export function clearLegacyUnscopedChatDrafts(): number {
+  const storage = resolveBrowserStorage("local");
+  if (!storage) return 0;
+  const legacyKeys = collectMatchingKeys(storage, isLegacyUnscopedChatDraftKey);
+  return removeCollectedKeys(storage, legacyKeys);
 }
 
 export function clearUserScopedStorage(options: { userId?: string | null } = {}): number {

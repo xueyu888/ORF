@@ -1,7 +1,13 @@
 import type { ChatAttachment, ChatChannel, ChatMessage, ChatThread, ChatThreadSummary, ChatUser } from "../../../types/orf";
 import { isChatConversation } from "../../../domain/chatConversation";
 import { createClientChatMessageId, type ChatMessageSendRequest } from "../../../domain/chatMessageSend";
-import { listStorageEntries, removeStorageByPrefix, resolveClientStorageKey } from "../../../utils/clientStorage";
+import {
+  encodeClientStorageSegment,
+  listStorageEntries,
+  matchesScopedChatDraftKey,
+  removeStorageByPrefix,
+  resolveClientStorageKey,
+} from "../../../utils/clientStorage";
 import type { ChatFeedScrollAnchor } from "./chatFeedScroll";
 import {
   matchOrfMentionMarkdownTokens,
@@ -91,29 +97,49 @@ export const chatFeedFreshSnapshotMs = 5_000;
 export const chatFeedPrefetchChannelLimit = 4;
 export const emptyDraft: ChatDraft = { mentions: [], text: "" };
 
-export function chatDraftStorageSuffix(channelId: string, rootMessageId?: string | null) {
-  return `${channelId}.${rootMessageId ?? "root"}`;
+export function chatDraftStorageSuffix(userId: string, channelId: string, rootMessageId?: string | null) {
+  return `${encodeClientStorageSegment(userId)}.${encodeClientStorageSegment(channelId)}.${encodeClientStorageSegment(rootMessageId ?? "root")}`;
 }
 
-export function chatDraftStorageKeyPrefix(channelId: string) {
-  return resolveClientStorageKey("chatDraft", `${channelId}.`);
+export function chatDraftStorageChannelSuffixPrefix(userId: string, channelId: string) {
+  return `${encodeClientStorageSegment(userId)}.${encodeClientStorageSegment(channelId)}.`;
 }
 
-export function chatDraftStorageKey(channelId: string, rootMessageId?: string | null) {
-  return resolveClientStorageKey("chatDraft", chatDraftStorageSuffix(channelId, rootMessageId));
+export function chatDraftStorageKeyPrefix(userId: string, channelId: string) {
+  return resolveClientStorageKey("chatDraft", chatDraftStorageChannelSuffixPrefix(userId, channelId));
 }
 
-export function hasStoredDraftForChannel(channelId: string) {
-  return listStorageEntries("chatDraft", { suffixPrefix: `${channelId}.` })
-    .some((entry) => Boolean(parseStoredDraft(entry.value).text.trim()));
+export function chatDraftStorageKey(userId: string, channelId: string, rootMessageId?: string | null) {
+  return resolveClientStorageKey("chatDraft", chatDraftStorageSuffix(userId, channelId, rootMessageId));
 }
 
-export function storedDraftChannelIds(channels: ChatChannel[]) {
-  return new Set(channels.filter((channel) => hasStoredDraftForChannel(channel.id)).map((channel) => channel.id));
+export function hasStoredDraftForChannel(userId: string | null | undefined, channelId: string) {
+  const normalizedUserId = userId?.trim();
+  if (!normalizedUserId) return false;
+  return listStorageEntries("chatDraft", {
+    suffixPrefix: chatDraftStorageChannelSuffixPrefix(normalizedUserId, channelId),
+  }).some((entry) => (
+    matchesScopedChatDraftKey(entry.key, normalizedUserId)
+    && Boolean(parseStoredDraft(entry.value).text.trim())
+  ));
 }
 
-export function clearStoredDraftsForChannel(channelId: string) {
-  return removeStorageByPrefix("chatDraft", { suffixPrefix: `${channelId}.` });
+export function storedDraftChannelIds(userId: string | null | undefined, channels: ChatChannel[]) {
+  const normalizedUserId = userId?.trim();
+  if (!normalizedUserId) return new Set<string>();
+  return new Set(
+    channels
+      .filter((channel) => hasStoredDraftForChannel(normalizedUserId, channel.id))
+      .map((channel) => channel.id),
+  );
+}
+
+export function clearStoredDraftsForChannel(userId: string | null | undefined, channelId: string) {
+  const normalizedUserId = userId?.trim();
+  if (!normalizedUserId) return 0;
+  return removeStorageByPrefix("chatDraft", {
+    suffixPrefix: chatDraftStorageChannelSuffixPrefix(normalizedUserId, channelId),
+  });
 }
 
 export function parseStoredDraft(raw: string | null): ChatDraft {

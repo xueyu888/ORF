@@ -3,7 +3,7 @@ import { clearChatFeedSessionCache } from "../../features/chat/chatFeedSessionCa
 import { revokeOrfPushNotifications } from "../../features/push/orfPushRegistration";
 import { clearWorkbenchNavigationMemory } from "../../features/workbench-navigation";
 import type { OrfState, OrfUser } from "../../types/orf";
-import { clearUserScopedStorage } from "../../utils/clientStorage";
+import { clearLegacyUnscopedChatDrafts, clearUserScopedStorage } from "../../utils/clientStorage";
 import { subscribePersonalPreferencesChanged } from "../../utils/personalPreferences";
 import { clearPreparedVisualBackgrounds } from "../../utils/visualBackgrounds";
 import {
@@ -181,6 +181,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    const loggingOutUserId = currentUserRef.current?.id ?? null;
     authSessionVersionRef.current += 1;
     currentUserRef.current = null;
     setCurrentUser(null);
@@ -188,8 +189,11 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     clearReadModelCache();
     clearChatFeedSessionCache();
     clearPreparedVisualBackgrounds();
-    clearUserScopedStorage();
-    clearWorkbenchNavigationMemory();
+    clearLegacyUnscopedChatDrafts();
+    if (loggingOutUserId) {
+      clearUserScopedStorage({ userId: loggingOutUserId });
+      clearWorkbenchNavigationMemory(loggingOutUserId);
+    }
     void Promise.resolve(revokeOrfPushNotifications())
       .catch(() => undefined)
       .finally(() => apiRequest("/api/auth/logout", { method: "POST" }))

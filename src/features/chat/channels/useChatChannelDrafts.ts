@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useAuthSession } from "../../../state/contexts";
 import type { ChatChannel } from "../../../types/orf";
 import {
   clearStoredDraftsForChannel,
@@ -9,17 +10,25 @@ import {
 export function useChatChannelDrafts({
   channels,
   notify,
+  userId,
 }: {
   channels: ChatChannel[];
   notify: (message: string) => void;
+  userId?: string | null;
 }) {
+  const { authUserId } = useAuthSession();
+  const activeUserId = (userId ?? authUserId)?.trim() || null;
   const [storedDraftChannelIdSet, setStoredDraftChannelIdSet] = useState<Set<string>>(new Set());
   const [composerDraftChannelIdSet, setComposerDraftChannelIdSet] = useState<Set<string>>(new Set());
   const [draftClearSignalsByChannelId, setDraftClearSignalsByChannelId] = useState<Record<string, number>>({});
 
   useEffect(() => {
-    setStoredDraftChannelIdSet(storedDraftChannelIds(channels));
-  }, [channels]);
+    setComposerDraftChannelIdSet(new Set());
+  }, [activeUserId]);
+
+  useEffect(() => {
+    setStoredDraftChannelIdSet(storedDraftChannelIds(activeUserId, channels));
+  }, [activeUserId, channels]);
 
   const draftChannelIds = useMemo(() => new Set([
     ...storedDraftChannelIdSet,
@@ -38,17 +47,17 @@ export function useChatChannelDrafts({
     });
     setStoredDraftChannelIdSet((items) => {
       const next = new Set(items);
-      if (hasStoredDraftForChannel(channelId)) {
+      if (hasStoredDraftForChannel(activeUserId, channelId)) {
         next.add(channelId);
       } else {
         next.delete(channelId);
       }
       return next;
     });
-  }, []);
+  }, [activeUserId]);
 
   const handleClearChannelDrafts = useCallback((channelId: string) => {
-    clearStoredDraftsForChannel(channelId);
+    clearStoredDraftsForChannel(activeUserId, channelId);
     setStoredDraftChannelIdSet((items) => {
       const next = new Set(items);
       next.delete(channelId);
@@ -64,7 +73,7 @@ export function useChatChannelDrafts({
       [channelId]: (signals[channelId] ?? 0) + 1,
     }));
     notify("草稿已清空");
-  }, [notify]);
+  }, [activeUserId, notify]);
 
   return {
     draftChannelIds,

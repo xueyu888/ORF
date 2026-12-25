@@ -164,6 +164,7 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
           <ChatComposer
             attachmentMaxBytes={props.attachmentMaxBytes}
             channelId={activeChannel.id}
+            currentUserId={props.currentUserId}
             draftClearSignal={props.draftClearSignal}
             disabled={!props.canWrite || Boolean(activeChannel.systemKind)}
             textReferences={props.textReferences}

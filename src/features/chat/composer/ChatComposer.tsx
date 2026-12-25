@@ -17,6 +17,7 @@ import { formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
 import { IconButton } from "../../../components/ui";
 import { attachmentPreviewKind } from "../../../domain/attachmentPreviewKind";
 import { uploadChatAttachment } from "../../../state/apiClient";
+import { useAuthSession } from "../../../state/contexts";
 import type { ChatAttachment, ChatUser } from "../../../types/orf";
 import { readStorage, removeStorage, writeJsonStorage } from "../../../utils/clientStorage";
 import { formatFileSize } from "../feed/chatFormat";
@@ -49,6 +50,7 @@ import type { ChatPollCreateInput } from "../polls/chatPollModel";
 type ChatComposerProps = {
   attachmentMaxBytes: number;
   channelId: string;
+  currentUserId?: string | null;
   draftClearSignal?: number;
   disabled?: boolean;
   feedbackItems?: readonly ChatFeedbackReference[];
@@ -69,6 +71,7 @@ type ChatComposerProps = {
 export function ChatComposer({
   attachmentMaxBytes,
   channelId,
+  currentUserId,
   draftClearSignal,
   disabled,
   feedbackItems = [],
@@ -85,7 +88,28 @@ export function ChatComposer({
   rootMessageId,
   parentMessageId,
 }: ChatComposerProps) {
-  const [draft, setDraft] = useState<ChatDraft>(emptyDraft);
+  const { authUserId } = useAuthSession();
+  const activeUserId = (currentUserId ?? authUserId)?.trim() || null;
+  const draftStorageSuffix = useMemo(
+    () => (activeUserId ? chatDraftStorageSuffix(activeUserId, channelId, rootMessageId) : null),
+    [activeUserId, channelId, rootMessageId],
+  );
+  const draftStorageKey = useMemo(
+    () => (
+      activeUserId
+        ? chatDraftStorageKey(activeUserId, channelId, rootMessageId)
+        : `anonymous:${channelId}.${rootMessageId ?? "root"}`
+    ),
+    [activeUserId, channelId, rootMessageId],
+  );
+  const [draftState, setDraftState] = useState<{ key: string; value: ChatDraft }>(() => ({
+    key: draftStorageKey,
+    value: draftStorageSuffix ? parseStoredDraft(readStorage("chatDraft", { suffix: draftStorageSuffix })) : emptyDraft,
+  }));
+  const draft = draftState.key === draftStorageKey ? draftState.value : emptyDraft;
+  const setDraft = useCallback((nextDraft: ChatDraft) => {
+    setDraftState({ key: draftStorageKey, value: nextDraft });
+  }, [draftStorageKey]);
   const [attachmentItems, setAttachmentItems] = useState<ChatAttachmentDraftItem[]>([]);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [error, setError] = useState("");
@@ -95,8 +119,6 @@ export function ChatComposer({
   const failedUploads = failedDraftAttachmentCount(attachmentItems);
   const uploadedAttachments = uploadedDraftAttachments(attachmentItems);
   const hasSendableDraft = draft.text.trim().length > 0 || uploadedAttachments.length > 0;
-  const draftStorageKey = useMemo(() => chatDraftStorageKey(channelId, rootMessageId), [channelId, rootMessageId]);
-  const draftStorageSuffix = useMemo(() => chatDraftStorageSuffix(channelId, rootMessageId), [channelId, rootMessageId]);
   const attachmentDraftCacheRef = useRef(new Map<string, ChatAttachmentDraftItem[]>());
   const activeUploadsRef = useRef(new Map<string, AbortController>());
   const attachmentItemsRef = useRef<ChatAttachmentDraftItem[]>([]);
@@ -182,7 +204,10 @@ export function ChatComposer({
   useEffect(() => {
     attachmentDraftCacheRef.current.set(activeDraftStorageKeyRef.current, attachmentItemsRef.current);
     activeDraftStorageKeyRef.current = draftStorageKey;
-    setDraft(parseStoredDraft(readStorage("chatDraft", { suffix: draftStorageSuffix })));
+    setDraftState({
+      key: draftStorageKey,
+      value: draftStorageSuffix ? parseStoredDraft(readStorage("chatDraft", { suffix: draftStorageSuffix })) : emptyDraft,
+    });
     setAttachmentItems(attachmentDraftCacheRef.current.get(draftStorageKey) ?? []);
     setError("");
     setDraggingFiles(false);
@@ -195,30 +220,34 @@ export function ChatComposer({
     }
     if (draftClearSignal === handledDraftClearSignalRef.current.signal) return;
     handledDraftClearSignalRef.current = { channelId, signal: draftClearSignal };
-    const prefix = chatDraftStorageKeyPrefix(channelId);
+    const prefix = activeUserId ? chatDraftStorageKeyPrefix(activeUserId, channelId) : `anonymous:${channelId}.`;
     for (const [key, items] of attachmentDraftCacheRef.current) {
       if (!key.startsWith(prefix)) continue;
       for (const item of items) activeUploadsRef.current.get(item.clientId)?.abort();
       attachmentDraftCacheRef.current.delete(key);
     }
     attachmentItemsRef.current = [];
-    setDraft(emptyDraft);
+    setDraftState({ key: draftStorageKey, value: emptyDraft });
     setAttachmentItems([]);
     setError("");
     setDraggingFiles(false);
-    removeStorage("chatDraft", { suffix: draftStorageSuffix });
-    onDraftStateChange?.(channelId, false);
-  }, [channelId, draftClearSignal, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
-
-  useEffect(() => {
-    if (activeDraftStorageKeyRef.current !== draftStorageKey) return;
-    if (draft.text.trim()) {
-      writeJsonStorage("chatDraft", draft, { suffix: draftStorageSuffix });
-    } else {
+    if (draftStorageSuffix) {
       removeStorage("chatDraft", { suffix: draftStorageSuffix });
     }
-    onDraftStateChange?.(channelId, Boolean(draft.text.trim() || attachmentItems.length > 0));
-  }, [attachmentItems.length, channelId, draft, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
+    onDraftStateChange?.(channelId, false);
+  }, [activeUserId, channelId, draftClearSignal, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
+
+  useEffect(() => {
+    if (activeDraftStorageKeyRef.current !== draftStorageKey || draftState.key !== draftStorageKey) return;
+    if (draftStorageSuffix) {
+      if (draftState.value.text.trim()) {
+        writeJsonStorage("chatDraft", draftState.value, { suffix: draftStorageSuffix });
+      } else {
+        removeStorage("chatDraft", { suffix: draftStorageSuffix });
+      }
+    }
+    onDraftStateChange?.(channelId, Boolean(draftState.value.text.trim() || attachmentItems.length > 0));
+  }, [attachmentItems.length, channelId, draftState, draftStorageKey, draftStorageSuffix, onDraftStateChange]);
 
   const removeAttachment = (clientId: string) => {
     activeUploadsRef.current.get(clientId)?.abort();

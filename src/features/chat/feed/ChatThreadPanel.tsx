@@ -303,6 +303,7 @@ export function ChatThreadPanel({
       <ChatComposer
         attachmentMaxBytes={attachmentMaxBytes}
         channelId={thread.rootMessage.channelId}
+        currentUserId={currentUserId}
         draftClearSignal={draftClearSignal}
         feedbackItems={feedbackItems}
         focusSignal={composerFocusSignal}
