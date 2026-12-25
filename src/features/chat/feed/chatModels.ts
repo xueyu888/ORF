@@ -438,6 +438,7 @@ export function reconcileChatThread(
   confirmed: ChatThread,
   options: {
     actorUserId?: string;
+    pendingReplies?: readonly ChatMessage[];
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
   } = {},
 ): ChatThread {
@@ -445,20 +446,14 @@ export function reconcileChatThread(
     const entries = options.protectedFieldsByMessageId?.get(message.id);
     return entries?.length ? applyProtectedFieldEntries(message, entries, options.actorUserId) : message;
   };
-  if (current?.rootMessage.id !== confirmed.rootMessage.id) {
-    const replies = confirmed.replies.map(applyProtected);
-    const rootMessage = deriveThreadRootReplySummary(applyProtected(confirmed.rootMessage), replies);
-    return {
-      ...confirmed,
-      rootMessage,
-      replies,
-    };
-  }
   const rootId = confirmed.rootMessage.id;
+  const sameRoot = current?.rootMessage.id === rootId;
   const confirmedById = new Map<string, ChatMessage>();
-  for (const reply of current.replies) {
-    if (!chatMessagePendingSend(reply) && reply.rootMessageId === rootId) {
-      confirmedById.set(reply.id, reply);
+  if (sameRoot && current) {
+    for (const reply of current.replies) {
+      if (!chatMessagePendingSend(reply) && reply.rootMessageId === rootId) {
+        confirmedById.set(reply.id, reply);
+      }
     }
   }
   for (const reply of confirmed.replies) {
@@ -467,13 +462,28 @@ export function reconcileChatThread(
     const merged = existing ? mergeConfirmedChatMessage(existing, reply) : reply;
     confirmedById.set(reply.id, applyProtected(merged));
   }
-  const pendingReplies = current.replies.filter(
-    (message) => chatMessagePendingSend(message) && !confirmedById.has(message.id),
-  );
-  const replies = [...confirmedById.values(), ...pendingReplies].sort((left, right) =>
+  const pendingById = new Map<string, ChatMessage>();
+  const pendingSources = [
+    ...(options.pendingReplies ?? []),
+    ...(sameRoot && current ? current.replies : []),
+  ];
+  for (const message of pendingSources) {
+    if (
+      chatMessagePendingSend(message) &&
+      message.rootMessageId === rootId &&
+      !confirmedById.has(message.id)
+    ) {
+      pendingById.set(message.id, message);
+    }
+  }
+  const replies = [...confirmedById.values(), ...pendingById.values()].sort((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   );
-  const mergedRoot = applyProtected(mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage));
+  const mergedRoot = applyProtected(
+    sameRoot && current
+      ? mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage)
+      : confirmed.rootMessage,
+  );
   return {
     ...confirmed,
     rootMessage: deriveThreadRootReplySummary(mergedRoot, replies),
@@ -1336,6 +1346,41 @@ export function applyFeedMessage(
     hasOlderMessages: current.hasOlderMessages || trimmed.droppedOlder,
     latestWindowMessages,
     messages: trimmed.messages,
+  };
+}
+
+export function applyFeedSyncMessages(
+  snapshot: ChatFeedSnapshot | undefined,
+  messagesById: ReadonlyMap<string, ChatMessage>,
+  actorUserId?: string,
+): ChatFeedSnapshot | undefined {
+  if (!snapshot || messagesById.size === 0) return snapshot;
+  const acknowledged = acknowledgeConfirmedMessagesInSnapshot(snapshot, Array.from(messagesById.values())) ?? snapshot;
+  const updateList = (list: ChatMessage[]) => {
+    let changed = false;
+    const next = list.map((item) => {
+      if (chatMessagePendingSend(item)) return item;
+      const incoming = messagesById.get(item.id);
+      if (!incoming) return item;
+      const merged = mergeConfirmedChatMessage(item, incoming, allChatMessageMutationFields, actorUserId);
+      if (merged !== item) changed = true;
+      return merged;
+    });
+    return changed ? next : list;
+  };
+  const messages = updateList(acknowledged.messages);
+  const latestWindowMessages = updateList(acknowledged.latestWindowMessages);
+  if (
+    acknowledged === snapshot &&
+    messages === acknowledged.messages &&
+    latestWindowMessages === acknowledged.latestWindowMessages
+  ) {
+    return snapshot;
+  }
+  return {
+    ...acknowledged,
+    latestWindowMessages,
+    messages,
   };
 }
 

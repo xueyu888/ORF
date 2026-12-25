@@ -63,7 +63,7 @@ type UseChatMessageActionsInput = {
   ) => Promise<void>;
   markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => "inactive" | "hidden" | "visible";
   markPendingMessageSendingInFeed: (channelId: string, pendingMessageId: string) => void;
-  markThreadPendingMessageSendError: (pendingMessageId: string, error: ChatMessageSendError) => void;
+  markThreadPendingMessageSendError: (pendingMessageId: string, error: ChatMessageSendError) => "inactive" | "hidden" | "visible" | void;
   markThreadPendingMessageSending: (pendingMessageId: string) => void;
   messages: ChatMessage[];
   notify: (message: string) => void;
@@ -76,8 +76,8 @@ type UseChatMessageActionsInput = {
     responseChannel?: ChatChannel | null,
   ) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
-  reconcilePinnedCollection: (message: ChatMessage, wasPinned: boolean) => void;
-  reconcileSavedCollection: (message: ChatMessage, wasSaved: boolean) => void;
+  reconcilePinnedCollection: (message: ChatMessage) => void;
+  reconcileSavedCollection: (message: ChatMessage) => void;
   refreshChatUnreadSummary: () => Promise<unknown>;
   removePendingMessageFromFeed: (channelId: string, pendingMessageId: string) => void;
   removeThreadPendingMessage: (pendingMessageId: string) => void;
@@ -182,8 +182,11 @@ export function useChatMessageActions({
               : "unconfirmed",
           };
           const deliveryOutcome = markPendingMessageSendErrorInFeed(originChannelId, pendingMessage.id, failure);
-          markThreadPendingMessageSendError(pendingMessage.id, failure);
-          if (!pendingSend.rootMessageId && deliveryOutcome === "hidden") {
+          const threadDeliveryOutcome = markThreadPendingMessageSendError(pendingMessage.id, failure);
+          if (
+            (!pendingSend.rootMessageId && deliveryOutcome === "hidden") ||
+            (pendingSend.rootMessageId && threadDeliveryOutcome === "hidden")
+          ) {
             notify(failure.message);
           }
         });
@@ -585,6 +588,7 @@ export function useChatMessageActions({
               updateOnly: true,
             });
           }
+          needsServerConfirm = decision.needsServerConfirm;
         } else if (decision.kind === "authoritativeTakeover") {
           if (decision.authoritativeFields.length > 0) {
             applyMessage(decision.authoritativeMessage, {
@@ -669,7 +673,11 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const pinned = !message.pinnedAt;
-      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { mutationFields: ["pin"], updateOnly: true });
+      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), {
+        mutationFields: ["pin"],
+        source: "sync",
+        updateOnly: true,
+      });
       try {
         const response = await setChatMessagePinRequest({
           channelId: message.channelId,
@@ -678,10 +686,10 @@ export function useChatMessageActions({
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         applyMessage(response.message, { mutationFields: ["pin"], updateOnly: true });
-        reconcilePinnedCollection(response.message, Boolean(message.pinnedAt));
+        reconcilePinnedCollection(response.message);
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationFields: ["pin"], updateOnly: true });
+        applyMessage(message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
         notify(error instanceof Error ? error.message : "更新固定消息失败");
       }
     },
@@ -692,7 +700,11 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const saved = !message.savedByCurrentUser;
-      applyMessage(optimisticSetChatMessageSaved(message, saved), { mutationFields: ["save"], updateOnly: true });
+      applyMessage(optimisticSetChatMessageSaved(message, saved), {
+        mutationFields: ["save"],
+        source: "sync",
+        updateOnly: true,
+      });
       try {
         const response = await setChatMessageSavedRequest({
           channelId: message.channelId,
@@ -701,10 +713,10 @@ export function useChatMessageActions({
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         applyMessage(response.message, { mutationFields: ["save"], updateOnly: true });
-        reconcileSavedCollection(response.message, message.savedByCurrentUser);
+        reconcileSavedCollection(response.message);
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationFields: ["save"], updateOnly: true });
+        applyMessage(message, { mutationFields: ["save"], source: "sync", updateOnly: true });
         notify(error instanceof Error ? error.message : "更新保存消息失败");
       }
     },

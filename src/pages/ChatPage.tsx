@@ -220,7 +220,7 @@ export function ChatPage() {
     notify,
   });
 
-  const chatMobileView = activePanel ? "panel" : activeChannel ? "channel" : "list";
+  const chatMobileView = !activeChannel ? "list" : activePanel ? "panel" : "channel";
   const { chatPageStyle, rightPanelResize, sidebarResize } = useChatLayoutResize({
     activePanel,
     mobileViewport,
@@ -291,7 +291,7 @@ export function ChatPage() {
     }, { replace: true });
   }, [setSearchParams]);
 
-  const isThreadPanelActive = activePanel === "thread";
+  const isThreadPanelActive = Boolean(activeChannel) && activePanel === "thread";
 
   const {
     appendThreadReply,
@@ -629,10 +629,10 @@ export function ChatPage() {
   });
 
   useEffect(() => {
-    if (routeSystemConversationId && activePanel) {
+    if ((!activeChannel || routeSystemConversationId) && activePanel) {
       closePanel();
     }
-  }, [activePanel, closePanel, routeSystemConversationId]);
+  }, [activeChannel, activePanel, closePanel, routeSystemConversationId]);
 
   useEffect(() => {
     if (loading) return;

@@ -4955,7 +4955,8 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(r32FireFailRevert?.message.acknowledgement?.currentUserAcknowledged, true);
   assert.equal(r32FireFailRevert?.message.acknowledgement?.currentUserPending, false);
 
-  // Reverse double-delete (DB ran B(DELETE heart) then A(DELETE thumbsup)) + C(POST fire) fails/unmounts => pending=true!
+  // Reverse double-delete (DB ran B(DELETE heart) then A(DELETE thumbsup)) + C(POST fire) fails/unmounts => pending=true,
+  // and A requests one bounded server confirm (R33-P2-03) so cross-device re-add of the same emoji recovers via getChatMessage!
   resetChatMessageSyncTracker();
   const bothHeartThumbsupAckMsg180 = {
     ...heartAckMsg180,
@@ -4967,7 +4968,7 @@ test("single incremental message never bridges disjoint historical window or cre
   const revDelA = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "👍", false, currentUserId);
   const revDelB = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "❤️", false, currentUserId);
   const revAddC = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "🔥", true, currentUserId);
-  resolveChatReactionSettlement({
+  const revDelBDecision = resolveChatReactionSettlement({
     actorUserId: currentUserId,
     affectsSelfAck: true,
     emojiName: "❤️",
@@ -4975,8 +4976,12 @@ test("single incremental message never bridges disjoint historical window or cre
     mutationSeq: revDelB.mutationSeq,
     responseMessage: device2ThumbsupAckMsg180,
   });
+  assert.equal(revDelBDecision.kind, "applyResponse");
+  if (revDelBDecision.kind === "applyResponse") {
+    assert.equal(revDelBDecision.needsServerConfirm, false);
+  }
   revDelB.release();
-  resolveChatReactionSettlement({
+  const revDelADecision = resolveChatReactionSettlement({
     actorUserId: currentUserId,
     affectsSelfAck: true,
     emojiName: "👍",
@@ -4984,6 +4989,10 @@ test("single incremental message never bridges disjoint historical window or cre
     mutationSeq: revDelA.mutationSeq,
     responseMessage: pendingMsg180,
   });
+  assert.equal(revDelADecision.kind, "applyResponse");
+  if (revDelADecision.kind === "applyResponse") {
+    assert.equal(revDelADecision.needsServerConfirm, true);
+  }
   revDelA.release();
   const revCRevert = resolveChatReactionRevert({
     actorUserId: currentUserId,
@@ -4996,6 +5005,40 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.deepEqual(revCRevert?.message.reactions, []);
   assert.equal(revCRevert?.message.acknowledgement?.currentUserAcknowledged, false);
   assert.equal(revCRevert?.message.acknowledgement?.currentUserPending, true);
+
+  // R33-P1-01: reconcileChatThread merges session pendingReplies on cold reopen and strips confirmed same-ID replies.
+  const pendingThreadReply = createPendingChatMessage({
+    attachments: [],
+    author: { email: "me@test", id: currentUserId, name: "Me", role: "member" },
+    body: "my pending reply",
+    channelId: "channel-1",
+    pendingSend: {
+      attachmentIds: [],
+      body: "my pending reply",
+      channelId: "channel-1",
+      requireAcknowledgement: false,
+      rootMessageId: "m180",
+    },
+    rootMessageId: "m180",
+  });
+  const reopenedWithPending = reconcileChatThread(
+    null,
+    { following: true, replies: [], rootMessage: { ...mkMsg(180), lastReplyAt: null, replyCount: 0 } },
+    { pendingReplies: [pendingThreadReply] },
+  );
+  assert.deepEqual(reopenedWithPending.replies.map((r) => r.id), [pendingThreadReply.id]);
+  assert.equal(reopenedWithPending.rootMessage.replyCount, 1);
+  const reopenedConfirmedSameId = reconcileChatThread(
+    null,
+    {
+      following: true,
+      replies: [{ ...mkMsg(181), body: "my pending reply", id: pendingThreadReply.id, rootMessageId: "m180" }],
+      rootMessage: { ...mkMsg(180), lastReplyAt: mkMsg(181).createdAt, replyCount: 1 },
+    },
+    { pendingReplies: [pendingThreadReply] },
+  );
+  assert.equal(reopenedConfirmedSameId.replies.length, 1);
+  assert.equal(Boolean(chatMessagePendingSend(reopenedConfirmedSameId.replies[0]!)), false);
 
   // Older DELETE heart (ack=false) arriving AFTER newer DELETE wave that saw Device 2 thumbsup (ack=true, no heart) MUST keep ack=true!
   resetChatMessageSyncTracker();
@@ -5557,11 +5600,17 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(serverChatRoutesSource, /app\.get\("\/api\/chat\/channels\/:channelId\/messages\/:messageId"/);
   assert.match(controllerSource, /error\.status !== 408/);
   const threadStateSource = readFileSync(new URL("../src/features/chat/feed/useChatThreadState.ts", import.meta.url), "utf8");
+  const panelStateSource = readFileSync(new URL("../src/features/chat/channels/useChatPanelState.ts", import.meta.url), "utf8");
   const trackerSource = readFileSync(new URL("../src/features/chat/feed/chatMessageSyncTracker.ts", import.meta.url), "utf8");
-  assert.match(chatPageSource, /const isThreadPanelActive = activePanel === "thread";/);
+  assert.match(chatPageSource, /const isThreadPanelActive = Boolean\(activeChannel\) && activePanel === "thread";/);
+  assert.match(chatPageSource, /const chatMobileView = !activeChannel \? "list" : activePanel \? "panel" : "channel";/);
+  assert.match(chatPageSource, /if \(\(!activeChannel \|\| routeSystemConversationId\) && activePanel\)/);
   assert.match(chatPageSource, /const visibleThread = isThreadPanelActive \? thread : null;/);
   assert.match(chatPageSource, /if \(scope\.thread && visibleThread && payload\.channelId === visibleThread\.rootMessage\.channelId\)/);
   assert.match(threadStateSource, /if \(!isThreadPanelActiveRef\.current\) return;/);
+  assert.match(threadStateSource, /chatThreadSessionPendingReplies/);
   assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
+  assert.match(panelStateSource, /reconcileCollectionMessage/);
+  assert.doesNotMatch(panelStateSource, /activePanel === "pins" && wasPinned|activePanel === "saved" && wasSaved/);
   assert.doesNotMatch(trackerSource, /confirmedSelfAckWasReactionOnly/);
 });

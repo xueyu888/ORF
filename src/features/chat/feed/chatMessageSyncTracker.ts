@@ -414,6 +414,7 @@ export type ChatReactionSettlementDecision =
       fields: ChatMessageMutationField[];
       hasPendingOverlay: boolean;
       kind: "applyResponse";
+      needsServerConfirm: boolean;
     }
   | {
       authoritativeFields: ChatMessageMutationField[];
@@ -488,6 +489,7 @@ export function resolveChatReactionSettlement({
     };
   }
   let fields: ChatMessageMutationField[] = ["selfReaction"];
+  let needsServerConfirm = false;
   if (affectsSelfAck && actorUserId && responseMessage.acknowledgement) {
     const responseSelfReacted = Boolean(
       responseMessage.reactions.find((reaction) => reaction.emojiName === emojiName)?.reactedByCurrentUser,
@@ -515,6 +517,7 @@ export function resolveChatReactionSettlement({
       state.confirmedSelfAck = false;
       state.confirmedSelfAckSeenSelfEmojis = null;
       fields = ["selfReaction", "selfAcknowledgement"];
+      needsServerConfirm = true;
     }
   }
   const activePending = activePendingOptimisticReactions(state);
@@ -536,6 +539,7 @@ export function resolveChatReactionSettlement({
     fields,
     hasPendingOverlay: hasPendingOverlay || displayFields.length !== fields.length,
     kind: "applyResponse",
+    needsServerConfirm,
   };
 }
 

@@ -21,7 +21,6 @@ import {
   applySearchResultsMessages,
   applyThreadSummariesSyncMessages,
   applyThreadSummaryMessage,
-  mergeConfirmedChatMessage,
   reconcileChatSearchResults,
   reconcileChatThreadSummaries,
   type ChatFeedMessageApplyOptions,
@@ -377,27 +376,22 @@ export function useChatPanelState({
     }));
   }), [currentUserId]);
 
-  const reconcilePinnedCollection = useCallback((message: ChatMessage, wasPinned: boolean) => {
-    setCollectionResults((items) => {
-      const updated = items.map((result) => {
-        if (result.message.id !== message.id) return result;
-        const merged = mergeConfirmedChatMessage(result.message, message, ["pin"]);
-        return merged === result.message ? result : { ...result, message: merged };
-      });
-      return activePanel === "pins" && wasPinned ? updated.filter((result) => result.message.id !== message.id) : updated;
-    });
-  }, [activePanel]);
+  const reconcileCollectionMessage = useCallback((message: ChatMessage, field: "pin" | "save") => {
+    setCollectionResults((items) => applySearchResultsMessages(items, new Map([[message.id, message]]), {
+      excludeDeleted: true,
+      mutationFields: [field],
+      requirePinned: collectionKindRef.current === "pins",
+      requireSaved: collectionKindRef.current === "saved",
+    }));
+  }, []);
 
-  const reconcileSavedCollection = useCallback((message: ChatMessage, wasSaved: boolean) => {
-    setCollectionResults((items) => {
-      const updated = items.map((result) => {
-        if (result.message.id !== message.id) return result;
-        const merged = mergeConfirmedChatMessage(result.message, message, ["save"]);
-        return merged === result.message ? result : { ...result, message: merged };
-      });
-      return activePanel === "saved" && wasSaved ? updated.filter((result) => result.message.id !== message.id) : updated;
-    });
-  }, [activePanel]);
+  const reconcilePinnedCollection = useCallback((message: ChatMessage) => {
+    reconcileCollectionMessage(message, "pin");
+  }, [reconcileCollectionMessage]);
+
+  const reconcileSavedCollection = useCallback((message: ChatMessage) => {
+    reconcileCollectionMessage(message, "save");
+  }, [reconcileCollectionMessage]);
 
   const reconcileThreadFollow = useCallback((rootMessageId: string, following: boolean) => {
     if (following) return;

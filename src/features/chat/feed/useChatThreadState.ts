@@ -15,6 +15,7 @@ import {
   type ChatFeedMessageApplyOptions,
   type ChatMessageSendError,
   allChatMessageMutationFields,
+  chatMessagePendingSend,
   deriveThreadRootReplySummary,
   mergeConfirmedChatMessage,
   reconcileChatThread,
@@ -25,6 +26,7 @@ import {
   updatePendingMessageDelivery,
   upsertMessage,
 } from "./chatModels";
+import { chatThreadSessionPendingReplies } from "./chatFeedSessionCache";
 import type { ChatFeedThreadTarget } from "./useChatFeedState";
 
 type UseChatThreadStateInput = {
@@ -45,6 +47,59 @@ export type ChatOpenThreadOptions = {
 function chatThreadContainsMessage(thread: ChatThread, messageId: string | null | undefined) {
   if (!messageId) return true;
   return thread.rootMessage.id === messageId || thread.replies.some((reply) => reply.id === messageId);
+}
+
+function stripConfirmedSessionPendingReplies(rootMessageId: string, confirmedReplies: readonly ChatMessage[]) {
+  const store = chatThreadSessionPendingReplies();
+  const existing = store.get(rootMessageId);
+  if (!existing?.length) return;
+  const confirmedIds = new Set(
+    confirmedReplies
+      .filter((reply) => !chatMessagePendingSend(reply))
+      .map((reply) => reply.id),
+  );
+  if (confirmedIds.size === 0) return;
+  const remaining = existing.filter((reply) => !confirmedIds.has(reply.id));
+  if (remaining.length === existing.length) return;
+  if (remaining.length === 0) store.delete(rootMessageId);
+  else store.set(rootMessageId, remaining);
+}
+
+function upsertSessionPendingReply(message: ChatMessage) {
+  if (!message.rootMessageId || !chatMessagePendingSend(message)) return;
+  const store = chatThreadSessionPendingReplies();
+  const existing = store.get(message.rootMessageId) ?? [];
+  store.set(message.rootMessageId, upsertMessage(existing, message));
+}
+
+function removeSessionPendingReplyByIds(messageIds: readonly string[], rootMessageId?: string | null) {
+  const store = chatThreadSessionPendingReplies();
+  const idSet = new Set(messageIds);
+  const targets = rootMessageId ? [rootMessageId] : Array.from(store.keys());
+  for (const key of targets) {
+    const existing = store.get(key);
+    if (!existing?.length) continue;
+    const remaining = existing.filter((reply) => !idSet.has(reply.id));
+    if (remaining.length === existing.length) continue;
+    if (remaining.length === 0) store.delete(key);
+    else store.set(key, remaining);
+  }
+}
+
+function updateSessionPendingReply(
+  pendingMessageId: string,
+  updater: (message: ChatMessage) => ChatMessage,
+): string | null {
+  const store = chatThreadSessionPendingReplies();
+  for (const [rootMessageId, existing] of store) {
+    if (!existing.some((reply) => reply.id === pendingMessageId && Boolean(chatMessagePendingSend(reply)))) {
+      continue;
+    }
+    const next = updatePendingMessageDelivery(existing, pendingMessageId, updater);
+    if (next !== existing) store.set(rootMessageId, next);
+    return rootMessageId;
+  }
+  return null;
 }
 
 export function useChatThreadState({
@@ -147,11 +202,14 @@ export function useChatThreadState({
           onChannelUpdate(response.channel);
           void onUnreadSummaryRefresh().catch(() => undefined);
         }
+        stripConfirmedSessionPendingReplies(rootMessageId, response.thread.replies);
+        const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId);
         const confirmedThread = resolvedFollowing === response.thread.following
           ? response.thread
           : { ...response.thread, following: resolvedFollowing };
         setThread((current) => reconcileChatThread(current, confirmedThread, {
           actorUserId: authSession.userId ?? undefined,
+          pendingReplies,
           protectedFieldsByMessageId,
         }));
         broadcastChatAuthoritativeMessages(threadMessages, "thread", {
@@ -259,6 +317,8 @@ export function useChatThreadState({
       observeChatAuthoritativeMessages(threadMessages, requestSeq);
       observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
       if (response.channel) onChannelUpdate(response.channel);
+      stripConfirmedSessionPendingReplies(rootMessageId, response.thread.replies);
+      const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId);
       const confirmedThread = resolvedFollowing === response.thread.following
         ? response.thread
         : { ...response.thread, following: resolvedFollowing };
@@ -266,6 +326,7 @@ export function useChatThreadState({
         current?.rootMessage.id === rootMessageId
           ? reconcileChatThread(current, confirmedThread, {
               actorUserId: authSession.userId ?? undefined,
+              pendingReplies,
               protectedFieldsByMessageId,
             })
           : current
@@ -334,8 +395,9 @@ export function useChatThreadState({
   }), []);
 
   const appendThreadReply = useCallback((message: ChatMessage) => {
+    upsertSessionPendingReply(message);
     setThread((item) => {
-      if (!item) return item;
+      if (!item || (message.rootMessageId && item.rootMessage.id !== message.rootMessageId)) return item;
       const nextReplies = upsertMessage(item.replies, message).filter((reply) => reply.rootMessageId === item.rootMessage.id);
       return {
         ...item,
@@ -346,6 +408,7 @@ export function useChatThreadState({
   }, []);
 
   const resolveThreadPendingMessage = useCallback((pendingMessageId: string, message: ChatMessage) => {
+    removeSessionPendingReplyByIds([pendingMessageId, message.id], message.rootMessageId);
     setThread((item) => {
       if (!item) return item;
       const isOpenRoot = item.rootMessage.id === message.id || item.rootMessage.id === pendingMessageId;
@@ -364,28 +427,62 @@ export function useChatThreadState({
   }, []);
 
   const markThreadPendingMessageSending = useCallback((pendingMessageId: string) => {
+    updateSessionPendingReply(pendingMessageId, markPendingChatMessageSending);
     setThread((item) => {
       if (!item) return item;
+      const rootMessage = item.rootMessage.id === pendingMessageId
+        ? markPendingChatMessageSending(item.rootMessage)
+        : item.rootMessage;
+      const replies = updatePendingMessageDelivery(item.replies, pendingMessageId, markPendingChatMessageSending);
+      if (rootMessage === item.rootMessage && replies === item.replies) return item;
       return {
         ...item,
-        rootMessage: item.rootMessage.id === pendingMessageId ? markPendingChatMessageSending(item.rootMessage) : item.rootMessage,
-        replies: updatePendingMessageDelivery(item.replies, pendingMessageId, markPendingChatMessageSending),
+        rootMessage,
+        replies,
       };
     });
   }, []);
 
-  const markThreadPendingMessageSendError = useCallback((pendingMessageId: string, error: ChatMessageSendError) => {
+  const markThreadPendingMessageSendError = useCallback((
+    pendingMessageId: string,
+    error: ChatMessageSendError,
+  ): "inactive" | "hidden" | "visible" => {
+    const pendingRootId = updateSessionPendingReply(
+      pendingMessageId,
+      (message) => markPendingChatMessageSendError(message, error),
+    );
+    const currentOpenThread = threadRef.current;
+    const isVisibleInOpenThread = Boolean(
+      isThreadPanelActiveRef.current &&
+      currentOpenThread && (
+        (pendingRootId !== null && currentOpenThread.rootMessage.id === pendingRootId) ||
+        currentOpenThread.rootMessage.id === pendingMessageId ||
+        currentOpenThread.replies.some((reply) => reply.id === pendingMessageId && Boolean(chatMessagePendingSend(reply)))
+      ),
+    );
     setThread((item) => {
       if (!item) return item;
+      const rootMessage = item.rootMessage.id === pendingMessageId
+        ? markPendingChatMessageSendError(item.rootMessage, error)
+        : item.rootMessage;
+      const replies = updatePendingMessageDelivery(
+        item.replies,
+        pendingMessageId,
+        (message) => markPendingChatMessageSendError(message, error),
+      );
+      if (rootMessage === item.rootMessage && replies === item.replies) return item;
       return {
         ...item,
-        rootMessage: item.rootMessage.id === pendingMessageId ? markPendingChatMessageSendError(item.rootMessage, error) : item.rootMessage,
-        replies: updatePendingMessageDelivery(item.replies, pendingMessageId, (message) => markPendingChatMessageSendError(message, error)),
+        rootMessage,
+        replies,
       };
     });
+    if (isVisibleInOpenThread) return "visible";
+    return pendingRootId ? "hidden" : "inactive";
   }, []);
 
   const removeThreadPendingMessage = useCallback((pendingMessageId: string) => {
+    removeSessionPendingReplyByIds([pendingMessageId]);
     setThread((item) => {
       if (!item) return item;
       const nextReplies = removeMessageById(item.replies, pendingMessageId);
