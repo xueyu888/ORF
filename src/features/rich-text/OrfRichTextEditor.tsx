@@ -104,6 +104,7 @@ export type OrfRichTextEditorProps = {
   mentionableUsers: OrfRichTextMentionUser[];
   onBusyChange?: (busy: boolean) => void;
   onChange: (markdown: string) => void;
+  onEditorInteract?: () => void;
   onErrorChange?: (message: string) => void;
   onAttachmentInsert?: (insert: OrfRichTextAttachmentInsert) => void;
   onFilesInsert?: (files: File[]) => boolean | void;
@@ -192,6 +193,7 @@ export function OrfRichTextEditor({
   mentionableUsers,
   onBusyChange,
   onChange,
+  onEditorInteract,
   onErrorChange,
   onAttachmentInsert,
   onFilesInsert,
@@ -808,8 +810,12 @@ export function OrfRichTextEditor({
           placeholder={placeholder}
           value={markdown}
           onChange={handleMarkdownChange}
-          onClick={() => refreshEditorContext()}
+          onClick={() => {
+            refreshEditorContext();
+            onEditorInteract?.();
+          }}
           onDrop={handleDrop}
+          onFocus={() => onEditorInteract?.()}
           onKeyDown={handleKeyDown}
           onKeyUp={() => refreshEditorContext()}
           onPaste={handlePaste}

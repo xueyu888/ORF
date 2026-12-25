@@ -37,7 +37,11 @@ import {
   type ChatUnreadJumpTarget,
 } from "./chatModels";
 import { shouldRecordChatFeedReadingPosition } from "./chatScrollController";
-import { useChatFeedAnchorController, type PendingUnreadScroll } from "./useChatFeedAnchorController";
+import {
+  useChatFeedAnchorController,
+  type PendingMessageScroll,
+  type PendingUnreadScroll,
+} from "./useChatFeedAnchorController";
 import { useChatFeedMessageMutations } from "./useChatFeedMessageMutations";
 import { useChatFeedReadObserver } from "./useChatFeedReadObserver";
 
@@ -49,6 +53,7 @@ export type ChatFeedThreadTarget = {
 type UseChatFeedStateInput = {
   activeChannel: ChatChannel | null;
   appAttentionState: AppAttentionState;
+  channels: ChatChannel[];
   currentUserId?: string;
   notify: (message: string) => void;
   onChannelUpdate: (channel: ChatChannel) => void;
@@ -64,6 +69,7 @@ type UseChatFeedStateInput = {
 export function useChatFeedState({
   activeChannel,
   appAttentionState,
+  channels,
   currentUserId,
   notify,
   onChannelUpdate,
@@ -91,15 +97,18 @@ export function useChatFeedState({
   const messagesLoadingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const olderLoadInFlightRef = useRef(false);
+  const pendingMessageScrollRef = useRef<PendingMessageScroll | null>(null);
   const pendingReadingPositionScrollRef = useRef<ChatFeedReadingPosition | null>(null);
   const pendingUnreadScrollRef = useRef<PendingUnreadScroll | null>(null);
   const prefetchRequestsRef = useRef(chatFeedSessionPrefetchRequests());
+  const requestedMessageIdRef = useRef<string | null>(requestedMessageId);
   const scheduleVisibleReadReceiptRef = useRef<() => void>(() => undefined);
   const validatedRequestedMessageKeyRef = useRef<string | null>(null);
   const activeChannelId = activeChannel?.id ?? null;
   activeChannelIdRef.current = activeChannelId;
   appAttentionStateRef.current = appAttentionState;
   currentUserIdRef.current = currentUserId;
+  requestedMessageIdRef.current = requestedMessageId;
 
   const {
     applyContextWindowToFeed,
@@ -146,16 +155,20 @@ export function useChatFeedState({
     onAfterAnchorSettleRef: scheduleVisibleReadReceiptRef,
     onRequestedMessageConsumed,
     onRequestedMessageLocated,
+    pendingMessageScrollRef,
     pendingReadingPositionScrollRef,
     pendingUnreadScrollRef,
     requestedMessageId,
   });
 
   const {
+    beginMainMessageSendRead,
     clearActiveChannelUnread,
+    completeMainMessageSendRead,
+    failMainMessageSendRead,
     flushPendingReadReceipt,
     markActiveChannelUnread,
-    markChannelReadOnInteraction,
+    markChannelReadOnComposerFocus,
     markMessageUnread,
     optimisticReadByChannelId,
     resetForChannelOpen,
@@ -167,6 +180,7 @@ export function useChatFeedState({
     activeChannelIdRef,
     appAttentionState,
     appAttentionStateRef,
+    channels,
     currentUserId,
     currentUserIdRef,
     hasNewerMessagesRef,
@@ -178,8 +192,10 @@ export function useChatFeedState({
     notify,
     onChannelUpdate,
     onUnreadSummaryRefresh,
+    pendingMessageScrollRef,
     pendingReadingPositionScrollRef,
     pendingUnreadScrollRef,
+    requestedMessageIdRef,
     subscribeLayoutChanges,
   });
   scheduleVisibleReadReceiptRef.current = scheduleVisibleReadReceipt;
@@ -289,6 +305,9 @@ export function useChatFeedState({
     );
     const shouldPreserveCachedWindow = openIntent.kind === "latest" && shouldPreserveFeedWindow(cachedFeed);
     resetForChannelOpen(anchor);
+    pendingMessageScrollRef.current = openIntent.kind === "message"
+      ? { channelId, messageId: openIntent.messageId, positioned: false }
+      : null;
     pendingReadingPositionScrollRef.current = null;
     pendingUnreadScrollRef.current = openIntent.kind === "unread" ? { channelId, source: "channel-open" } : null;
     setFollowingLatest(openIntent.kind === "latest" && !shouldPreserveCachedWindow);
@@ -691,7 +710,10 @@ export function useChatFeedState({
   return {
     applyMessageToFeed,
     applyPendingMessageToFeed,
+    beginMainMessageSendRead,
     clearActiveChannelUnread,
+    completeMainMessageSendRead,
+    failMainMessageSendRead,
     handleMessageScroll,
     hasNewerMessages: displayedHasNewerMessages,
     hasOlderMessages: displayedHasOlderMessages,
@@ -700,7 +722,7 @@ export function useChatFeedState({
     loadLatestOrScroll,
     loadOlderMessages,
     markActiveChannelUnread,
-    markChannelReadOnInteraction,
+    markChannelReadOnComposerFocus,
     markMessageUnread,
     messageScrollRef,
     messages: displayedMessages,

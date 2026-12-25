@@ -36,6 +36,7 @@ type ChatDraftEditorProps = {
   onCancel?: () => void;
   onChange: (draft: ChatDraft) => void;
   onEditLatest?: () => void;
+  onEditorInteract?: () => void;
   onFilesInsert?: (files: File[]) => void;
   onReactToLatest?: () => void;
   onReplyToLatest?: () => void;
@@ -105,6 +106,7 @@ export function ChatDraftEditor({
   onCancel,
   onChange,
   onEditLatest,
+  onEditorInteract,
   onFilesInsert,
   onReactToLatest,
   onReplyToLatest,
@@ -468,6 +470,7 @@ export function ChatDraftEditor({
       mentionPlainTextUserIds={chatMentionPlainTextUserIds}
       mentionableUsers={richMentionableUsers}
       onChange={handleEditorTextChange}
+      onEditorInteract={onEditorInteract}
       onFilesInsert={handleFilesInsert}
       onKeyDown={handleRichTextKeyDown}
       onMentionInsert={handleMentionInsert}

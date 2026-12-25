@@ -6,6 +6,16 @@ export const chatReadReceiptCoalesceMs = 200;
 export const chatReadReceiptRetryMs = 3000;
 export const chatReadReceiptVisibleRatio = 0.25;
 
+const chatBroadcastMentionPattern = /(^|[^A-Za-z0-9_@.])@(all|channel|here|所有人)(?=$|[^A-Za-z0-9_])/i;
+
+export function doesChatMessageMentionUser(message: ChatMessage, currentUserId?: string) {
+  if (!currentUserId || message.authorUserId === currentUserId) return false;
+  return (
+    message.body.includes(`orf-user:${currentUserId}`) ||
+    chatBroadcastMentionPattern.test(message.body)
+  );
+}
+
 export type ChatReadThroughSelection = {
   candidate: ChatMessage;
   coveredLoadedCount: number;
@@ -37,9 +47,9 @@ export type ChatComposerInteractionKind = "composer-focus" | "message-send";
 export type ChatComposerInteractionReadPlan =
   | { kind: "flush-visible" }
   | {
-      kind: "mark-channel-main-read";
-      targetCreatedAt: string | null;
-      targetMessageId: string | null;
+      kind: "mark-message-read";
+      targetCreatedAt: string;
+      targetMessageId: string;
     };
 
 type ChatReadThroughCandidateInput = {
@@ -122,12 +132,17 @@ export function selectChatReadThroughCandidate({
   if (!candidate) return null;
 
   let coveredLoadedCount = 0;
+  let coveredLoadedMentionCount = 0;
   let uncoveredLoadedCount = 0;
+  let uncoveredLoadedMentionCount = 0;
   for (const message of unreadMessages) {
+    const mentionsUser = doesChatMessageMentionUser(message, currentUserId);
     if (message.createdAt <= candidate.createdAt) {
       coveredLoadedCount += 1;
+      if (mentionsUser) coveredLoadedMentionCount += 1;
     } else {
       uncoveredLoadedCount += 1;
+      if (mentionsUser) uncoveredLoadedMentionCount += 1;
     }
   }
 
@@ -137,7 +152,11 @@ export function selectChatReadThroughCandidate({
     : !hasNewerMessages
       ? uncoveredLoadedCount
       : Math.max(1, Math.max(uncoveredLoadedCount, unreadAnchor.unreadCount - coveredLoadedCount));
-  const remainingMainMentionCount = coversAllMainUnread ? 0 : unreadAnchor.mainMentionCount;
+  const remainingMainMentionCount = coversAllMainUnread
+    ? 0
+    : !hasNewerMessages
+      ? uncoveredLoadedMentionCount
+      : Math.max(uncoveredLoadedMentionCount, unreadAnchor.mainMentionCount - coveredLoadedMentionCount);
 
   return {
     candidate,
@@ -197,12 +216,12 @@ export function projectChannelWithOptimisticRead(
   if (!entry || entry.channelId !== channel.id || !currentUserId) return channel;
   if (isOptimisticReadSupersededByServer(channel, entry, currentUserId)) return channel;
 
-  const extraUnreadDelta = entry.targetMessageId !== null
-    ? Math.max(0, channel.unreadCount - entry.baselineUnreadCount)
-    : 0;
-  const extraMentionDelta = entry.targetMessageId !== null
-    ? Math.max(0, channel.mainMentionCount - entry.baselineMainMentionCount)
-    : 0;
+  const extraUnreadDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, channel.unreadCount - entry.baselineUnreadCount);
+  const extraMentionDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, channel.mainMentionCount - entry.baselineMainMentionCount);
   const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
   const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
   const threadUnreadCount = entry.clearsThreads ? 0 : channel.threadUnreadCount;
@@ -256,12 +275,12 @@ export function projectUnreadAnchorWithOptimisticRead(
 ): UnreadAnchor | null {
   if (!unreadAnchor || !entry || entry.channelId !== unreadAnchor.channelId) return unreadAnchor;
 
-  const extraUnreadDelta = entry.targetMessageId !== null
-    ? Math.max(0, unreadAnchor.unreadCount - entry.baselineUnreadCount)
-    : 0;
-  const extraMentionDelta = entry.targetMessageId !== null
-    ? Math.max(0, unreadAnchor.mainMentionCount - entry.baselineMainMentionCount)
-    : 0;
+  const extraUnreadDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, unreadAnchor.unreadCount - entry.baselineUnreadCount);
+  const extraMentionDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, unreadAnchor.mainMentionCount - entry.baselineMainMentionCount);
   const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
   const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
   const threadUnreadCount = entry.clearsThreads ? 0 : unreadAnchor.threadUnreadCount;
@@ -296,34 +315,32 @@ export function projectUnreadAnchorWithOptimisticRead(
   };
 }
 
+export function findLatestLoadedMainMessage(messages: readonly ChatMessage[]): ChatMessage | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) continue;
+    return message;
+  }
+  return null;
+}
+
 export function resolveComposerInteractionReadPlan(input: {
   hasNewerMessages: boolean;
   interaction: ChatComposerInteractionKind;
   messages: ChatMessage[];
 }): ChatComposerInteractionReadPlan {
-  if (input.interaction === "composer-focus" && input.hasNewerMessages) {
+  if (input.hasNewerMessages) {
     return { kind: "flush-visible" };
   }
 
-  if (input.hasNewerMessages) {
-    return {
-      kind: "mark-channel-main-read",
-      targetCreatedAt: null,
-      targetMessageId: null,
-    };
-  }
-
-  let latestMain: ChatMessage | null = null;
-  for (let index = input.messages.length - 1; index >= 0; index -= 1) {
-    const message = input.messages[index];
-    if (message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) continue;
-    latestMain = message;
-    break;
+  const latestMain = findLatestLoadedMainMessage(input.messages);
+  if (!latestMain) {
+    return { kind: "flush-visible" };
   }
 
   return {
-    kind: "mark-channel-main-read",
-    targetCreatedAt: latestMain?.createdAt ?? null,
-    targetMessageId: latestMain?.id ?? null,
+    kind: "mark-message-read",
+    targetCreatedAt: latestMain.createdAt,
+    targetMessageId: latestMain.id,
   };
 }

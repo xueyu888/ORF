@@ -43,6 +43,7 @@ export * from "./feed/chatMessagePresentation";
 export * from "./feed/chatModels";
 export * from "./feed/chatReactions";
 export * from "./feed/chatReadObserver";
+export * from "./feed/chatReadReceiptController";
 export * from "./feed/chatScrollController";
 export * from "./feed/chatViewportLayout";
 export * from "./feed/useChatFeedState";

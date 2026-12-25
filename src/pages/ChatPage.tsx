@@ -367,7 +367,10 @@ export function ChatPage() {
   const {
     applyMessageToFeed,
     applyPendingMessageToFeed,
+    beginMainMessageSendRead,
     clearActiveChannelUnread,
+    completeMainMessageSendRead,
+    failMainMessageSendRead,
     handleMessageScroll,
     hasNewerMessages,
     hasOlderMessages,
@@ -376,7 +379,7 @@ export function ChatPage() {
     loadLatestOrScroll,
     loadOlderMessages,
     markActiveChannelUnread,
-    markChannelReadOnInteraction,
+    markChannelReadOnComposerFocus,
     markMessageUnread,
     messageScrollRef,
     messages,
@@ -394,6 +397,7 @@ export function ChatPage() {
   } = useChatFeedState({
     activeChannel,
     appAttentionState,
+    channels,
     currentUserId: currentUser?.id,
     notify,
     onChannelUpdate: applyChannel,
@@ -419,11 +423,8 @@ export function ChatPage() {
     [activeChannel, currentUser?.id, optimisticReadByChannelId],
   );
   const handleMainComposerInteract = useCallback(() => {
-    markChannelReadOnInteraction("composer-focus");
-  }, [markChannelReadOnInteraction]);
-  const handleMainMessageSendRead = useCallback((channelId: string) => {
-    markChannelReadOnInteraction("message-send", channelId);
-  }, [markChannelReadOnInteraction]);
+    markChannelReadOnComposerFocus();
+  }, [markChannelReadOnComposerFocus]);
 
   const feedPrefetchChannelIds = useMemo(
     () => selectChatFeedPrefetchChannelIds({
@@ -499,7 +500,9 @@ export function ChatPage() {
     markThreadPendingMessageSending,
     messages,
     notify,
-    onMainMessageSend: handleMainMessageSendRead,
+    onMainMessageSendFailed: failMainMessageSendRead,
+    onMainMessageSendStart: beginMainMessageSendRead,
+    onMainMessageSent: completeMainMessageSendRead,
     openThread,
     reconcilePinnedCollection,
     reconcileSavedCollection,

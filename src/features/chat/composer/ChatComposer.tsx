@@ -368,12 +368,6 @@ export function ChatComposer({
     }
   };
 
-  const handleComposerInteract = useCallback(() => {
-    if (!disabled && !rootMessageId) {
-      onInteract?.();
-    }
-  }, [disabled, onInteract, rootMessageId]);
-
   if (disabled) {
     return (
       <div className="orf-chat-composer orf-chat-composer-readonly">
@@ -393,8 +387,6 @@ export function ChatComposer({
       onDragLeave={() => setDraggingFiles(false)}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
-      onFocusCapture={handleComposerInteract}
-      onPointerDownCapture={handleComposerInteract}
     >
       {attachmentItems.length > 0 && (
         <div className="orf-chat-pending-attachments">
@@ -455,6 +447,7 @@ export function ChatComposer({
         mentionableUsers={mentionableUsers}
         onChange={setDraft}
         onEditLatest={attachmentItems.length === 0 ? onEditLatest : undefined}
+        onEditorInteract={!disabled && !rootMessageId ? onInteract : undefined}
         onFilesInsert={handlePastedFiles}
         onReactToLatest={onReactToLatest}
         onReplyToLatest={!rootMessageId && attachmentItems.length === 0 ? onReplyToLatest : undefined}
