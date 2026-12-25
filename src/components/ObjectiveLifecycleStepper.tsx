@@ -149,7 +149,33 @@ export function deriveObjectiveLifecycleStepperModel({
     };
   }
 
+  const settledPeerReviewStep = (): {
+    state: ObjectiveLifecycleStepState;
+    subLabel: string;
+  } => {
+    if (singleChallenger) {
+      return { state: "skipped", subLabel: "单人免互评" };
+    }
+    if (!hasPeerReviewFacts) {
+      return { state: "skipped", subLabel: "结算已结束" };
+    }
+    if (peerReviewCompleted) {
+      return {
+        state: "completed",
+        subLabel: `${normalizedSubmittedCount}/${peerReviewProgress!.totalCount} 已完成`,
+      };
+    }
+    if (normalizedSubmittedCount === 0) {
+      return { state: "skipped", subLabel: "已缺评结算" };
+    }
+    return {
+      state: "skipped",
+      subLabel: `${normalizedSubmittedCount}/${peerReviewProgress!.totalCount} 部分互评`,
+    };
+  };
+
   if (flowStatus === "settled") {
+    const settledPeerReview = settledPeerReviewStep();
     return {
       currentStepIndex: 5,
       currentStepLabel: STEP_DEFINITIONS[5].label,
@@ -161,10 +187,10 @@ export function deriveObjectiveLifecycleStepperModel({
         index,
         key: step.key,
         label: step.label,
-        state: index === 4 && singleChallenger ? "skipped" : "completed",
+        state: index === 4 ? settledPeerReview.state : "completed",
         subLabel:
-          index === 4 && singleChallenger
-            ? "单人免互评"
+          index === 4
+            ? settledPeerReview.subLabel
             : index === 5
               ? statusLabel
               : undefined,
@@ -280,9 +306,11 @@ export function deriveObjectiveLifecycleStepperModel({
     }
   } else if (policy?.settledOrClosed) {
     currentStepIndex = 5;
+    const settledPeerReview = settledPeerReviewStep();
     for (let idx = 0; idx < states.length; idx += 1) {
-      states[idx] = "completed";
+      states[idx] = idx === 4 ? settledPeerReview.state : "completed";
     }
+    subLabels[4] = settledPeerReview.subLabel;
   }
 
   return {

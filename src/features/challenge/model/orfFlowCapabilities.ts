@@ -26,7 +26,10 @@ import {
   type ObjectiveWorkItemMutationAccess,
 } from "../../../domain/orfWorkItems";
 import { canEditObjectiveContentForUser } from "../../../domain/orfObjectiveContent";
-import { isObjectiveChallenger } from "../../../domain/orfObjectiveParticipants";
+import {
+  isObjectiveChallenger,
+  objectiveChallengerCount,
+} from "../../../domain/orfObjectiveParticipants";
 import type {
   Objective,
   ObjectiveSettlementEvent,
@@ -279,6 +282,7 @@ export function canSubmitObjectivePeerReview(
     objective &&
       currentUser &&
       currentUser.role === "member" &&
+      objectiveChallengerCount(objective) > 1 &&
       canSubmitObjectiveContributionReviewByFlow(objective) &&
       objectiveSettlementReviewWindow({
         objective,
