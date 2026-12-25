@@ -20,6 +20,7 @@ import type {
 } from "./types";
 
 export function LocalSettlementSummaryView({
+  disabled = false,
   error,
   loading,
   onRefresh,
@@ -27,6 +28,7 @@ export function LocalSettlementSummaryView({
   summary,
   targets,
 }: {
+  disabled?: boolean;
   error: string;
   loading: boolean;
   onRefresh?: () => void;
@@ -49,7 +51,7 @@ export function LocalSettlementSummaryView({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={loading || refreshing}
+              disabled={disabled || loading || refreshing}
               onClick={onRefresh}
             >
               {loading || refreshing ? "刷新中..." : "刷新互评"}

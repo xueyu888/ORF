@@ -1,10 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../../components/ConfirmDialog";
 import { Button, Card, Field } from "../../components/ui";
-import {
-  isAchievementPeriod,
-  suggestedAchievementPeriod,
-} from "../../domain/achievementPeriod";
+import { suggestedAchievementPeriod } from "../../domain/achievementPeriod";
 import {
   canUseFullCompletionSettlementMultiplier,
   planObjectiveSettlementEvent,
@@ -15,15 +12,24 @@ import {
   fetchLocalSettlementSummary,
   type LocalSettlementSummary,
 } from "../../services/localSettlementClient";
+import {
+  getActiveAuthSessionSnapshot,
+  isAuthSessionSnapshotCurrent,
+} from "../../state/authSessionGuard";
 import { LocalSettlementSummaryView } from "./SettlementPeerReviewSummary";
+import {
+  buildSettlementSubmissionSnapshot,
+  createSettlementSummaryRequestCoordinator,
+  runSettlementSubmissionFlow,
+  settlementPayloadFromSnapshot,
+  type SettlementFreshnessUnavailableState,
+} from "./settlementSubmissionFlow";
 import {
   adoptSettlementSummaryDefaults,
   applyManualSettlementInput,
-  contributionResolutionForSettlement,
   contributionTargetKey,
   contributionTargetsDisplaySignature,
   contributionTargetsIdentityKey,
-  defaultContributionResolutionReason,
   formatInputPercent,
   formatMultiplier,
   formatPercentInputText,
@@ -34,11 +40,9 @@ import {
   isContributionPercentTotalValid,
   percentInputDefaults,
   percentInputDefaultsFromRatios,
-  percentInputsToAllocations,
   percentInputTotal,
   reconcileSettlementSummaryUpdate,
   settlementEditContextKey,
-  settlementSummarySignature,
   type SettlementResolutionSyncState,
 } from "./shared";
 import type { ContributionAllocationTarget, SettlementStageProps } from "./types";
@@ -73,9 +77,17 @@ export function SettlementStage({
   const [settlementSummaryError, setSettlementSummaryError] = useState("");
   const [settlementSummaryLoading, setSettlementSummaryLoading] =
     useState(false);
-  const [manualSummaryRefreshCount, setManualSummaryRefreshCount] = useState(0);
+  const [freshnessUnavailable, setFreshnessUnavailable] =
+    useState<SettlementFreshnessUnavailableState | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  const submittingRef = useRef(false);
+  const draftRevisionRef = useRef(0);
+  const markDraftEdited = useCallback(() => {
+    draftRevisionRef.current += 1;
+    setFreshnessUnavailable(null);
+  }, []);
 
   const {
     resolutionEdited,
@@ -133,9 +145,10 @@ export function SettlementStage({
       !canUseFullCompletionMultiplier &&
       settlementMultiplierMode !== "default"
     ) {
+      markDraftEdited();
       setSettlementMultiplierMode("default");
     }
-  }, [canUseFullCompletionMultiplier, settlementMultiplierMode]);
+  }, [canUseFullCompletionMultiplier, markDraftEdited, settlementMultiplierMode]);
 
   const defaultSettlementEventPlan = useMemo(
     () =>
@@ -232,94 +245,132 @@ export function SettlementStage({
   const resolutionSyncStateRef = useRef(resolutionSyncState);
   resolutionSyncStateRef.current = resolutionSyncState;
 
-  const summaryRequestSeqRef = useRef(0);
+  const summaryCoordinatorRef = useRef<
+    ReturnType<typeof createSettlementSummaryRequestCoordinator> | null
+  >(null);
+  if (!summaryCoordinatorRef.current) {
+    summaryCoordinatorRef.current = createSettlementSummaryRequestCoordinator({
+      onLoadingChange: (loading) => {
+        if (mountedRef.current) {
+          setSettlementSummaryLoading(loading);
+        }
+      },
+    });
+  }
+
+  const refreshSettlementSummary = useCallback(
+    async (options?: {
+      clearErrorOnSuccess?: boolean;
+      isNotCancelled?: () => boolean;
+      preserveUnavailableGateOnError?: boolean;
+    }) => {
+      if (!canLoadSettlementSummary) {
+        summaryCoordinatorRef.current?.invalidate();
+        setSettlementSummary(null);
+        setSettlementSummaryError("");
+        setFreshnessUnavailable(null);
+        return false;
+      }
+
+      const requestAuthSession = getActiveAuthSessionSnapshot();
+      const requestUserId = currentUserId;
+      const requestObjectiveId = objective.id;
+      const requestContextKey = settlementContextKey;
+      setSettlementSummaryError("");
+
+      const isStillActive = () =>
+        mountedRef.current &&
+        options?.isNotCancelled?.() !== false &&
+        isAuthSessionSnapshotCurrent(requestAuthSession) &&
+        activeIdentityRef.current.currentUserId === requestUserId &&
+        activeIdentityRef.current.objectiveId === requestObjectiveId &&
+        activeIdentityRef.current.settlementContextKey === requestContextKey;
+
+      const result = await summaryCoordinatorRef.current!.run(
+        () =>
+          fetchLocalSettlementSummary({
+            objectiveId: requestObjectiveId,
+            participantUserIds: settlementParticipantUserIdsRef.current,
+          }),
+        { isStillActive },
+      );
+
+      if (result.status === "superseded" || !isStillActive()) {
+        return false;
+      }
+
+      if (result.status === "error") {
+        const message =
+          result.error instanceof Error
+            ? result.error.message
+            : "匿名互评数据读取失败";
+        setSettlementSummaryError(message);
+        if (options?.preserveUnavailableGateOnError) {
+          setFreshnessUnavailable({
+            draftRevision: draftRevisionRef.current,
+            errorMessage: message,
+          });
+        }
+        return false;
+      }
+
+      setSettlementSummary(result.value);
+      setSettlementSummaryError("");
+      setFreshnessUnavailable(null);
+      setResolutionSyncState((current) =>
+        reconcileSettlementSummaryUpdate({
+          current,
+          summary: result.value,
+          targets: stableTargetsRef.current,
+        }),
+      );
+      if (options?.clearErrorOnSuccess) {
+        setError("");
+      }
+      return true;
+    },
+    [
+      canLoadSettlementSummary,
+      currentUserId,
+      objective.id,
+      settlementContextKey,
+    ],
+  );
+
   const previousSettlementContextKeyRef = useRef(settlementContextKey);
   useEffect(() => {
     if (previousSettlementContextKeyRef.current === settlementContextKey) return;
     previousSettlementContextKeyRef.current = settlementContextKey;
-    summaryRequestSeqRef.current += 1;
+    summaryCoordinatorRef.current?.invalidate();
+    draftRevisionRef.current += 1;
     setResolutionSyncState(initialSettlementResolutionSyncState());
     setSettlementSummary(null);
     setSettlementSummaryError("");
+    setFreshnessUnavailable(null);
     setError("");
   }, [settlementContextKey]);
 
   useEffect(() => {
     if (!canLoadSettlementSummary) {
-      summaryRequestSeqRef.current += 1;
+      summaryCoordinatorRef.current?.invalidate();
       setSettlementSummary(null);
       setSettlementSummaryError("");
-      setSettlementSummaryLoading(false);
+      setFreshnessUnavailable(null);
       return;
     }
 
     let cancelled = false;
-    const requestSeq = ++summaryRequestSeqRef.current;
-    const requestUserId = currentUserId;
-    const requestObjectiveId = objective.id;
-    const requestContextKey = settlementContextKey;
-    setSettlementSummaryLoading(true);
-    setSettlementSummaryError("");
-    void fetchLocalSettlementSummary({
-      objectiveId: requestObjectiveId,
-      participantUserIds: settlementParticipantUserIdsRef.current,
-    })
-      .then((summary) => {
-        if (
-          cancelled ||
-          !mountedRef.current ||
-          requestSeq !== summaryRequestSeqRef.current ||
-          activeIdentityRef.current.currentUserId !== requestUserId ||
-          activeIdentityRef.current.objectiveId !== requestObjectiveId ||
-          activeIdentityRef.current.settlementContextKey !== requestContextKey
-        ) {
-          return;
-        }
-        setSettlementSummary(summary);
-        setResolutionSyncState((current) =>
-          reconcileSettlementSummaryUpdate({
-            current,
-            summary,
-            targets: stableTargetsRef.current,
-          }),
-        );
-      })
-      .catch((summaryError) => {
-        if (
-          cancelled ||
-          !mountedRef.current ||
-          requestSeq !== summaryRequestSeqRef.current ||
-          activeIdentityRef.current.currentUserId !== requestUserId ||
-          activeIdentityRef.current.objectiveId !== requestObjectiveId ||
-          activeIdentityRef.current.settlementContextKey !== requestContextKey
-        ) {
-          return;
-        }
-        setSettlementSummaryError(
-          summaryError instanceof Error
-            ? summaryError.message
-            : "匿名互评数据读取失败",
-        );
-      })
-      .finally(() => {
-        if (
-          !cancelled &&
-          mountedRef.current &&
-          requestSeq === summaryRequestSeqRef.current
-        ) {
-          setSettlementSummaryLoading(false);
-        }
-      });
+    void refreshSettlementSummary({
+      isNotCancelled: () => !cancelled,
+    });
 
     return () => {
       cancelled = true;
+      summaryCoordinatorRef.current?.invalidate();
     };
   }, [
     canLoadSettlementSummary,
-    currentUserId,
-    manualSummaryRefreshCount,
-    objective,
-    settlementContextKey,
+    refreshSettlementSummary,
     summaryRefreshToken,
   ]);
 
@@ -379,6 +430,8 @@ export function SettlementStage({
   );
 
   const adoptLatestSummaryDefaults = () => {
+    if (submittingRef.current) return;
+    markDraftEdited();
     setResolutionSyncState(
       adoptSettlementSummaryDefaults({
         summary: settlementSummaryRef.current,
@@ -388,171 +441,136 @@ export function SettlementStage({
     if (error) setError("");
   };
 
-  const settle = async () => {
-    if (submitting) return;
+  const settle = async (options?: { allowUnverifiedManual?: boolean }) => {
+    if (submittingRef.current) return;
     if (!canSettle || !latestLoot) {
       setError("只有指挥官能结算已验收的战利品");
       return;
     }
-    if (stableTargets.length === 0) {
-      setError("缺少可结算的参与人");
-      return;
-    }
 
-    const initialResolutionResult = needsContributionResolution
-      ? percentInputsToAllocations(resolutionInputs, stableTargets)
-      : null;
-    if (initialResolutionResult?.status === "invalid") {
-      setError(initialResolutionResult.error);
-      return;
-    }
-    if (!isAchievementPeriod(achievementPeriod)) {
-      setError("请选择有效的成果归属区间，开始日期不能晚于结束日期");
-      return;
-    }
-
+    const allowUnverifiedManual = options?.allowUnverifiedManual === true;
     const submitUserId = currentUserId;
-    const submitObjectiveId = objective.id;
-    const submitContextKey = settlementContextKey;
-    const isStillActiveSubmitTarget = () =>
-      mountedRef.current &&
-      activeIdentityRef.current.currentUserId === submitUserId &&
-      activeIdentityRef.current.objectiveId === submitObjectiveId &&
-      activeIdentityRef.current.settlementContextKey === submitContextKey;
+    const snapshotResult = buildSettlementSubmissionSnapshot({
+      attributionPeriod: achievementPeriod,
+      authSession: getActiveAuthSessionSnapshot(),
+      draftRevision: draftRevisionRef.current,
+      eventKind: settlementEventKind,
+      lootId: latestLoot.id,
+      multiplierMode: settlementMultiplierMode,
+      multiplierValue: selectedSettlementEventPlan?.multiplier ?? null,
+      needsContributionResolution,
+      objectiveId: objective.id,
+      participantIds: settlementParticipantUserIdsRef.current,
+      resolutionInputs,
+      resolutionReason,
+      settlementContextKey,
+      summary: settlementSummaryRef.current,
+      targets: stableTargets,
+    });
+    if (snapshotResult.status === "invalid") {
+      setError(snapshotResult.error);
+      return;
+    }
 
-    const verifyLatestSummaryFreshness = async (
-      expectedSignature: string,
-      currentSummaryFallback: LocalSettlementSummary | null,
-    ) => {
-      try {
-        const latestSummary = await fetchLocalSettlementSummary({
-          objectiveId: submitObjectiveId,
-          participantUserIds: settlementParticipantUserIdsRef.current,
-        });
-        if (!isStillActiveSubmitTarget()) {
-          return { status: "aborted" as const };
-        }
-        summaryRequestSeqRef.current += 1;
-        const latestSignature = settlementSummarySignature(latestSummary);
-        setSettlementSummary(latestSummary);
-        setSettlementSummaryError("");
-        setResolutionSyncState((current) =>
-          reconcileSettlementSummaryUpdate({
-            current,
-            summary: latestSummary,
-            targets: stableTargetsRef.current,
+    const snapshot = snapshotResult.snapshot;
+    const confirmDialogPlan =
+      canUseFullCompletionMultiplier &&
+      defaultSettlementEventPlan &&
+      selectedSettlementEventPlan
+        ? {
+            defaultPlan: defaultSettlementEventPlan,
+            finalDueAt: objective.finalDueAt,
+            lootSubmittedAt: latestLoot.submittedAt,
+            selectedMode: snapshot.multiplier.mode,
+            selectedPlan: selectedSettlementEventPlan,
+          }
+        : null;
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const outcome = await runSettlementSubmissionFlow({
+        allowUnverifiedManual,
+        canLoadSettlementSummary,
+        confirmMultiplier: confirmDialogPlan
+          ? () =>
+              confirm({
+                title: "确认结算倍率",
+                description:
+                  fullCompletionMultiplierConfirmMessage(confirmDialogPlan),
+                confirmLabel: "继续结算",
+              })
+          : undefined,
+        fetchSummary: (currentSnapshot) =>
+          fetchLocalSettlementSummary({
+            objectiveId: currentSnapshot.objectiveId,
+            participantUserIds: [...currentSnapshot.participantIds],
           }),
-        );
-        if (latestSignature !== expectedSignature) {
+        freshnessUnavailable,
+        getCurrentDraftRevision: () => draftRevisionRef.current,
+        isTargetContextCurrent: (currentSnapshot) =>
+          mountedRef.current &&
+          activeIdentityRef.current.currentUserId === submitUserId &&
+          activeIdentityRef.current.objectiveId === currentSnapshot.objectiveId &&
+          activeIdentityRef.current.settlementContextKey ===
+            currentSnapshot.settlementContextKey,
+        onFreshnessStale: () => {
+          setFreshnessUnavailable(null);
           setError(
             resolutionSyncStateRef.current.resolutionEdited
               ? "匿名互评汇总刚有更新，已保留你的手动修改比例；请核对上方最新互评结果（或采用最新默认值）后再次确认结算。"
               : "匿名互评汇总刚有更新，已同步最新默认比例；请核对后再次确认结算。",
           );
-          return { status: "stale" as const };
-        }
-        return {
-          signature: latestSignature,
-          status: "fresh" as const,
-          summary: latestSummary,
-        };
-      } catch (summaryError) {
-        if (!isStillActiveSubmitTarget()) {
-          return { status: "aborted" as const };
-        }
-        setSettlementSummaryError(
-          summaryError instanceof Error
-            ? summaryError.message
-            : "匿名互评数据读取失败",
-        );
-        return {
-          signature: expectedSignature,
-          status: "unavailable" as const,
-          summary: currentSummaryFallback,
-        };
-      }
-    };
-
-    setSubmitting(true);
-    try {
-      let verifiedSummary = settlementSummaryRef.current;
-      let verifiedSignature = settlementSummarySignature(verifiedSummary);
-
-      if (canLoadSettlementSummary) {
-        const preCheck = await verifyLatestSummaryFreshness(
-          verifiedSignature,
-          verifiedSummary,
-        );
-        if (preCheck.status === "aborted" || preCheck.status === "stale") {
-          return;
-        }
-        verifiedSummary = preCheck.summary;
-        verifiedSignature = preCheck.signature;
-      }
-
-      if (
-        canUseFullCompletionMultiplier &&
-        defaultSettlementEventPlan &&
-        selectedSettlementEventPlan
-      ) {
-        const confirmed = await confirm({
-          title: "确认结算倍率",
-          description: fullCompletionMultiplierConfirmMessage({
-            defaultPlan: defaultSettlementEventPlan,
-            finalDueAt: objective.finalDueAt,
-            lootSubmittedAt: latestLoot.submittedAt,
-            selectedMode: settlementMultiplierMode,
-            selectedPlan: selectedSettlementEventPlan,
-          }),
-          confirmLabel: "继续结算",
-        });
-        if (!confirmed || !isStillActiveSubmitTarget()) return;
-
-        if (canLoadSettlementSummary) {
-          const postCheck = await verifyLatestSummaryFreshness(
-            verifiedSignature,
-            verifiedSummary,
+        },
+        onFreshnessUnavailable: (unavailableState) => {
+          setSettlementSummaryError(unavailableState.errorMessage);
+          setFreshnessUnavailable(unavailableState);
+          setError(
+            "匿名互评最新汇总复核失败，本次已中止自动结算。你可以重试复核，或在核对当前结算比例后明确选择按当前比例手动结算。",
           );
-          if (postCheck.status === "aborted" || postCheck.status === "stale") {
-            return;
-          }
-          verifiedSummary = postCheck.summary;
-        }
-      }
-
-      if (!isStillActiveSubmitTarget()) return;
-
-      const latestTargets = stableTargetsRef.current;
-      const latestResolutionInputs =
-        resolutionSyncStateRef.current.resolutionInputs;
-      const finalResolutionResult = needsContributionResolution
-        ? percentInputsToAllocations(latestResolutionInputs, latestTargets)
-        : null;
-      if (finalResolutionResult?.status === "invalid") {
-        setError(finalResolutionResult.error);
-        return;
-      }
-      const finalResolutionReason =
-        resolutionReason.trim() ||
-        defaultContributionResolutionReason(verifiedSummary);
-      const contributionResolution = contributionResolutionForSettlement({
-        reason: finalResolutionReason,
-        resolutionResult: finalResolutionResult,
-        settlementTargets: latestTargets,
+        },
+        onSummaryRefreshed: (latestSummary) => {
+          setSettlementSummary(latestSummary);
+          setSettlementSummaryError("");
+          setFreshnessUnavailable(null);
+          setResolutionSyncState((current) =>
+            reconcileSettlementSummaryUpdate({
+              current,
+              summary: latestSummary,
+              targets: stableTargetsRef.current,
+            }),
+          );
+        },
+        snapshot,
+        submitSettlement: (immutableSnapshot) =>
+          settleObjectiveLoot(
+            immutableSnapshot.objectiveId,
+            settlementPayloadFromSnapshot(immutableSnapshot),
+          ),
+        summaryCoordinator: summaryCoordinatorRef.current!,
       });
 
-      const ok = await settleObjectiveLoot(submitObjectiveId, {
-        achievementPeriod,
-        contributionResolution,
-        lootId: latestLoot.id,
-        reason: finalResolutionReason,
-        settlementMultiplierMode,
-        settlementParticipantUserIds: settlementParticipantUserIdsRef.current,
-      });
-      if (ok && isStillActiveSubmitTarget()) {
-        onSettled(achievementPeriod);
+      if (outcome.status === "settled") {
+        setFreshnessUnavailable(null);
+        onSettled({
+          end: outcome.snapshot.attributionPeriod.end,
+          start: outcome.snapshot.attributionPeriod.start,
+        });
+      } else if (
+        outcome.status === "aborted" &&
+        outcome.reason === "draftMutated"
+      ) {
+        setError(
+          "结算表单内容在复核期间发生变化，已中止本次提交，请核对后重新确认。",
+        );
+      } else if (
+        outcome.status === "aborted" &&
+        outcome.reason === "manualOverrideNotConfirmed"
+      ) {
+        setError("当前结算比例已变化，请先重新复核匿名互评汇总后再结算。");
       }
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) {
         setSubmitting(false);
       }
@@ -565,7 +583,7 @@ export function SettlementStage({
         className="orf-loot-review-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void settle();
+          void settle({ allowUnverifiedManual: false });
         }}
       >
         <div className="orf-loot-settlement-stack">
@@ -583,13 +601,17 @@ export function SettlementStage({
                   aria-label="成果归属开始日期"
                   type="date"
                   required
+                  disabled={submitting}
                   value={achievementPeriod.start}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (submittingRef.current) return;
+                    markDraftEdited();
                     setAchievementPeriod((p) => ({
                       ...p,
                       start: e.target.value,
-                    }))
-                  }
+                    }));
+                    if (error) setError("");
+                  }}
                 />
               </label>
               <label>
@@ -599,25 +621,35 @@ export function SettlementStage({
                   aria-label="成果归属结束日期"
                   type="date"
                   required
+                  disabled={submitting}
                   min={achievementPeriod.start}
                   value={achievementPeriod.end}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (submittingRef.current) return;
+                    markDraftEdited();
                     setAchievementPeriod((p) => ({
                       ...p,
                       end: e.target.value,
-                    }))
-                  }
+                    }));
+                    if (error) setError("");
+                  }}
                 />
               </label>
             </div>
           </div>
           {usesLocalContributionSettlement ? (
             <LocalSettlementSummaryView
+              disabled={submitting}
               error={settlementSummaryError}
               loading={settlementSummaryLoading}
               onRefresh={
                 canLoadSettlementSummary
-                  ? () => setManualSummaryRefreshCount((count) => count + 1)
+                  ? () => {
+                      if (submittingRef.current) return;
+                      void refreshSettlementSummary({
+                        clearErrorOnSuccess: true,
+                      });
+                    }
                   : undefined
               }
               refreshing={settlementSummaryLoading}
@@ -633,11 +665,14 @@ export function SettlementStage({
             <SettlementMultiplierPanel
               canUseFullCompletionMultiplier={canUseFullCompletionMultiplier}
               defaultPlan={defaultSettlementEventPlan}
+              disabled={submitting}
               finalDueAt={objective.finalDueAt}
               lootSubmittedAt={latestLoot?.submittedAt ?? null}
               mode={settlementMultiplierMode}
               selectedPlan={selectedSettlementEventPlan}
               onModeChange={(mode) => {
+                if (submittingRef.current) return;
+                markDraftEdited();
                 setSettlementMultiplierMode(mode);
                 if (error) setError("");
               }}
@@ -667,6 +702,7 @@ export function SettlementStage({
                   <Button
                     type="button"
                     variant="ghost"
+                    disabled={submitting}
                     onClick={adoptLatestSummaryDefaults}
                   >
                     恢复默认
@@ -685,6 +721,7 @@ export function SettlementStage({
                     type="button"
                     size="sm"
                     variant="secondary"
+                    disabled={submitting}
                     onClick={adoptLatestSummaryDefaults}
                   >
                     采用最新互评默认值
@@ -693,9 +730,12 @@ export function SettlementStage({
               )}
               <SettlementResolutionTable
                 defaultInputs={settlementDefaultInputs}
+                disabled={submitting}
                 targets={stableTargets}
                 values={resolutionInputs}
                 onChange={(targetKey, value) => {
+                  if (submittingRef.current) return;
+                  markDraftEdited();
                   setResolutionSyncState((current) =>
                     applyManualSettlementInput(current, targetKey, value),
                   );
@@ -705,8 +745,11 @@ export function SettlementStage({
               <Field label="结算比例说明（可选）">
                 <textarea
                   className="orf-input orf-loot-textarea orf-loot-textarea-sm"
+                  disabled={submitting}
                   value={resolutionReason}
                   onChange={(event) => {
+                    if (submittingRef.current) return;
+                    markDraftEdited();
                     setResolutionReason(event.target.value);
                     if (error) setError("");
                   }}
@@ -715,6 +758,41 @@ export function SettlementStage({
             </div>
           )}
         </div>
+        {freshnessUnavailable && (
+          <div
+            className="orf-loot-peer-review-notice orf-loot-peer-review-notice-warning"
+            role="alert"
+          >
+            <span className="orf-loot-peer-review-notice-inline">
+              无法复核最新匿名互评汇总（{freshnessUnavailable.errorMessage}
+              ），本次已中止自动结算。请重试复核，或核对当前比例后选择继续手动结算。
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={submitting || settlementSummaryLoading}
+              onClick={() => {
+                if (submittingRef.current) return;
+                void refreshSettlementSummary({
+                  clearErrorOnSuccess: true,
+                  preserveUnavailableGateOnError: true,
+                });
+              }}
+            >
+              {settlementSummaryLoading ? "复核中..." : "重试复核互评"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={submitting}
+              onClick={() => void settle({ allowUnverifiedManual: true })}
+            >
+              确认按当前比例手动结算
+            </Button>
+          </div>
+        )}
         {error && <div className="orf-loot-error orf-danger-text">{error}</div>}
         <div className="orf-loot-form-actions">
           <Button type="button" variant="secondary" onClick={onCancel}>
@@ -731,11 +809,13 @@ export function SettlementStage({
 
 function SettlementResolutionTable({
   defaultInputs,
+  disabled = false,
   targets,
   values,
   onChange,
 }: {
   defaultInputs: Record<string, string>;
+  disabled?: boolean;
   targets: ContributionAllocationTarget[];
   values: Record<string, string>;
   onChange: (targetKey: string, value: string) => void;
@@ -771,6 +851,7 @@ function SettlementResolutionTable({
                     max="100"
                     step="0.01"
                     inputMode="decimal"
+                    disabled={disabled}
                     value={value}
                     onChange={(event) => onChange(targetKey, event.target.value)}
                   />
@@ -798,6 +879,7 @@ function SingleContributionSummaryView({ member }: { member: string }) {
 function SettlementMultiplierPanel({
   canUseFullCompletionMultiplier,
   defaultPlan,
+  disabled = false,
   finalDueAt,
   lootSubmittedAt,
   mode,
@@ -806,6 +888,7 @@ function SettlementMultiplierPanel({
 }: {
   canUseFullCompletionMultiplier: boolean;
   defaultPlan: ObjectiveSettlementEventPlan;
+  disabled?: boolean;
   finalDueAt: string;
   lootSubmittedAt: string | null;
   mode: SettlementMultiplierMode;
@@ -857,6 +940,7 @@ function SettlementMultiplierPanel({
         <label className="orf-loot-multiplier-option">
           <input
             type="checkbox"
+            disabled={disabled}
             checked={isUsingFullCompletion}
             onChange={(event) =>
               onModeChange(event.target.checked ? "fullCompletion" : "default")
