@@ -28,6 +28,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   let activeTryFrames = [];
   let controlFrames = [];
   let pendingLabels = [];
+  let activeFunctionBoundaryScopes = [];
+  let activeEvalStack = [];
+  const suspendedBoundaryScopes = new Set();
   const currentlyEvaluatingEntries = new Set();
   let globalLoaderVersion = 0;
   let deferredPoolChangeVersion = 0;
@@ -45,14 +48,21 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   }
 
   function setBinding(scope, name, mask) {
-    const prev = scope.bindings.get(name);
-    const prevMask = prev ?? CAP_NONE;
-    if (prevMask !== CAP_NONE && (mask & prevMask) !== prevMask) {
-      for (const frame of activeTryFrames) {
-        const scopeIndex = frame.scopes.indexOf(scope);
-        if (scopeIndex !== -1) {
-          const existing = frame.everLoaders[scopeIndex].get(name) ?? CAP_NONE;
-          frame.everLoaders[scopeIndex].set(name, existing | prevMask);
+    if (activeTryFrames.length > 0) {
+      const prev = scope.bindings.get(name);
+      const prevMask =
+        prev !== undefined
+          ? prev
+          : !scope.declaredNames.has(name)
+            ? resolveIdentifierExpressionMask(name, scope.parent)
+            : CAP_NONE;
+      if (prevMask !== CAP_NONE && (mask & prevMask) !== prevMask) {
+        for (const frame of activeTryFrames) {
+          const scopeIndex = frame.scopes.indexOf(scope);
+          if (scopeIndex !== -1) {
+            const existing = frame.everLoaders[scopeIndex].get(name) ?? CAP_NONE;
+            frame.everLoaders[scopeIndex].set(name, existing | prevMask);
+          }
         }
       }
     }
@@ -93,10 +103,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     const savedTryFrames = activeTryFrames;
     const savedControlFrames = controlFrames;
     const savedLabels = pendingLabels;
+    const savedFunctionBoundaryScopes = activeFunctionBoundaryScopes;
+    const savedEvalStack = activeEvalStack;
     activeDeferredPools = [isolatedPool];
     activeTryFrames = [];
     controlFrames = [];
     pendingLabels = [];
+    activeFunctionBoundaryScopes = [];
+    activeEvalStack = [];
     try {
       const result = evaluate(clonedScope, clonedVarScope);
       flushDeferredPool(isolatedPool, { accessorsOnly: false, includeUnescaped: true });
@@ -106,6 +120,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       activeTryFrames = savedTryFrames;
       controlFrames = savedControlFrames;
       pendingLabels = savedLabels;
+      activeFunctionBoundaryScopes = savedFunctionBoundaryScopes;
+      activeEvalStack = savedEvalStack;
     }
   }
 
@@ -153,6 +169,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (!entry) {
       entry = {
         escaped,
+        evaluatedOuterWrites: new Map(),
         evaluatedSignatures: new Set(),
         isAccessor,
         kind,
@@ -233,15 +250,128 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
   }
 
+  function recordOuterWrite(outerWrites, targetOuter, name, mask) {
+    let nameMap = outerWrites.get(targetOuter);
+    if (!nameMap) {
+      nameMap = new Map();
+      outerWrites.set(targetOuter, nameMap);
+    }
+    const prev = nameMap.get(name) ?? CAP_NONE;
+    if ((prev & mask) !== mask) {
+      nameMap.set(name, prev | mask);
+    }
+  }
+
+  function widenScopeIfOverlay(scope, name, assignedMask) {
+    if (!scope.declaredNames.has(name) && scope.bindings.has(name)) {
+      setBinding(scope, name, scope.bindings.get(name) | assignedMask);
+    }
+    const live = scope.liveScope;
+    if (
+      live &&
+      live !== scope &&
+      !suspendedBoundaryScopes.has(live) &&
+      !live.declaredNames.has(name) &&
+      live.bindings.has(name)
+    ) {
+      setBinding(live, name, live.bindings.get(name) | assignedMask);
+    }
+  }
+
+  function runUncalledFinalization(evaluate) {
+    const savedBoundaryScopes = activeFunctionBoundaryScopes;
+    const savedEvalStack = activeEvalStack;
+    const newlySuspended = [];
+    for (const boundaryScope of savedBoundaryScopes) {
+      if (!suspendedBoundaryScopes.has(boundaryScope)) {
+        suspendedBoundaryScopes.add(boundaryScope);
+        newlySuspended.push(boundaryScope);
+      }
+    }
+    activeFunctionBoundaryScopes = [];
+    activeEvalStack = [];
+    try {
+      return evaluate();
+    } finally {
+      for (const boundaryScope of newlySuspended) {
+        suspendedBoundaryScopes.delete(boundaryScope);
+      }
+      activeFunctionBoundaryScopes = savedBoundaryScopes;
+      activeEvalStack = savedEvalStack;
+    }
+  }
+
+  function propagateOuterBindingWidening(
+    targetOuter,
+    name,
+    assignedMask,
+    overlayScope = null,
+    ownerScope = null,
+  ) {
+    if (assignedMask === CAP_NONE) {
+      return;
+    }
+    const prevOuterMask = targetOuter.bindings.get(name) ?? CAP_NONE;
+    setBinding(targetOuter, name, prevOuterMask | assignedMask);
+    if (ownerScope && ownerScope !== targetOuter) {
+      const prevOwnerMask = ownerScope.bindings.get(name) ?? CAP_NONE;
+      setBinding(ownerScope, name, prevOwnerMask | assignedMask);
+    }
+    for (let anc = overlayScope?.parent ?? null; anc && anc !== ownerScope; anc = anc.parent) {
+      widenScopeIfOverlay(anc, name, assignedMask);
+    }
+    for (const boundaryScope of activeFunctionBoundaryScopes) {
+      if (boundaryScope === overlayScope) {
+        continue;
+      }
+      const activeOwner = findBindingScope(boundaryScope, name);
+      if (!activeOwner) {
+        continue;
+      }
+      const activeLiveOwner = activeOwner.liveScope ?? activeOwner;
+      if (activeLiveOwner !== targetOuter) {
+        continue;
+      }
+      for (let cur = boundaryScope; cur && cur !== activeOwner; cur = cur.parent) {
+        widenScopeIfOverlay(cur, name, assignedMask);
+      }
+      if (activeOwner !== targetOuter && activeOwner !== ownerScope) {
+        const prevActiveOwnerMask = activeOwner.bindings.get(name) ?? CAP_NONE;
+        setBinding(activeOwner, name, prevActiveOwnerMask | assignedMask);
+      }
+    }
+    for (const evalFrame of activeEvalStack) {
+      if (isLiveAncestorOrSelf(evalFrame.outerScope, targetOuter)) {
+        recordOuterWrite(evalFrame.outerWrites, targetOuter, name, assignedMask);
+      }
+    }
+  }
+
+  function replayOuterWrites(outerWrites) {
+    const versionBefore = globalLoaderVersion;
+    for (const [targetOuter, nameMap] of outerWrites) {
+      for (const [name, mask] of nameMap) {
+        propagateOuterBindingWidening(targetOuter, name, mask, null, null);
+      }
+    }
+    return globalLoaderVersion !== versionBefore;
+  }
+
   function evaluateDeferredEntry(entry) {
     if (currentlyEvaluatingEntries.has(entry)) {
       return false;
     }
     const signature = computeDeferredSignature(entry);
     if (entry.evaluatedSignatures.has(signature)) {
+      const cachedOuterWrites = entry.evaluatedOuterWrites.get(signature);
+      if (cachedOuterWrites && cachedOuterWrites.size > 0) {
+        return replayOuterWrites(cachedOuterWrites);
+      }
       return false;
     }
     entry.evaluatedSignatures.add(signature);
+    const recordedOuterWrites = new Map();
+    entry.evaluatedOuterWrites.set(signature, recordedOuterWrites);
     currentlyEvaluatingEntries.add(entry);
 
     const { clonedScope, clonedVarScope } = cloneScopeChain(
@@ -249,6 +379,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       entry.outerVarScope,
       true,
     );
+    activeEvalStack.push({ outerScope: clonedScope, outerWrites: recordedOuterWrites });
     const localPool = new Map();
     const savedTryFrames = activeTryFrames;
     const savedControlFrames = controlFrames;
@@ -262,13 +393,21 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         visitFunctionLikeBody(entry.node, clonedScope, clonedVarScope);
       } else if (entry.kind === "propertyInitializer" && entry.node.initializer) {
         const initScope = createScope(clonedScope, true);
-        visit(entry.node.initializer, initScope, initScope);
+        activeFunctionBoundaryScopes.push(initScope);
+        try {
+          visit(entry.node.initializer, initScope, initScope);
+        } finally {
+          activeFunctionBoundaryScopes.pop();
+        }
       }
       promoteEscapedDeferredEntries(localPool, clonedScope);
-      flushDeferredPool(localPool, { accessorsOnly: false, includeUnescaped: true });
+      runUncalledFinalization(() => {
+        flushDeferredPool(localPool, { accessorsOnly: false, includeUnescaped: true });
+      });
       promoteEscapedDeferredEntries(localPool, clonedScope);
       return true;
     } finally {
+      activeEvalStack.pop();
       activeDeferredPools.pop();
       activeTryFrames = savedTryFrames;
       controlFrames = savedControlFrames;
@@ -355,19 +494,21 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (blockLocalEntries.length === 0) {
       return;
     }
-    const maxPasses = 16;
-    for (let pass = 0; pass < maxPasses; pass += 1) {
-      const versionBefore = globalLoaderVersion;
-      let ranAny = false;
-      for (const entry of blockLocalEntries) {
-        if (!entry.escaped && evaluateDeferredEntry(entry)) {
-          ranAny = true;
+    runUncalledFinalization(() => {
+      const maxPasses = 16;
+      for (let pass = 0; pass < maxPasses; pass += 1) {
+        const versionBefore = globalLoaderVersion;
+        let ranAny = false;
+        for (const entry of blockLocalEntries) {
+          if (!entry.escaped && evaluateDeferredEntry(entry)) {
+            ranAny = true;
+          }
+        }
+        if (!ranAny || globalLoaderVersion === versionBefore) {
+          break;
         }
       }
-      if (!ranAny || globalLoaderVersion === versionBefore) {
-        break;
-      }
-    }
+    });
     for (const entry of blockLocalEntries) {
       if (!entry.escaped && pool.get(entry.node) === entry) {
         pool.delete(entry.node);
@@ -768,8 +909,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     setBinding(overlayScope, name, assignedMask);
     if (assignedMask !== CAP_NONE) {
       const targetOuter = ownerScope.liveScope ?? ownerScope;
-      const prevOuterMask = targetOuter.bindings.get(name) ?? CAP_NONE;
-      setBinding(targetOuter, name, prevOuterMask | assignedMask);
+      propagateOuterBindingWidening(targetOuter, name, assignedMask, overlayScope, ownerScope);
     }
   }
 
@@ -1041,49 +1181,54 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
   function visitFunctionLikeBody(node, outerScope, outerVarScope) {
     const paramScope = createScope(outerScope, true);
-    if (ts.isFunctionExpression(node) && node.name) {
-      shadowBinding(paramScope, node.name.text);
-    }
+    activeFunctionBoundaryScopes.push(paramScope);
+    try {
+      if (ts.isFunctionExpression(node) && node.name) {
+        shadowBinding(paramScope, node.name.text);
+      }
 
-    const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
-    for (const parameter of parameters) {
-      addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
-    }
-
-    for (const parameter of parameters) {
-      if (parameter.dotDotDotToken) {
+      const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
+      for (const parameter of parameters) {
         addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
-        continue;
       }
-      if (parameter.initializer) {
-        if (ts.isIdentifier(parameter.name)) {
-          const initMask = visitConditionally(paramScope, () =>
-            visit(parameter.initializer, paramScope, paramScope),
-          );
-          setBinding(paramScope, parameter.name.text, initMask);
-        } else {
-          const initValue = visitConditionally(paramScope, () =>
-            evaluateStructuredRhs(parameter.initializer, paramScope, paramScope),
-          );
-          bindPatternFromValue(parameter.name, initValue, paramScope, paramScope, paramScope);
-        }
-      } else {
-        bindPatternFromValue(parameter.name, EMPTY_VALUE, paramScope, paramScope, paramScope);
-      }
-    }
 
-    if ("body" in node && node.body) {
-      const bodyScope = createScope(paramScope);
-      if (ts.isBlock(node.body)) {
-        shadowDirectNonVariableDeclarations(node.body.statements, bodyScope);
-        shadowHoistedVarBindings(node.body, bodyScope, paramScope);
-        shadowStatementLexicalBindings(node.body.statements, bodyScope);
-        registerHoistedFunctionDeclarations(node.body.statements, bodyScope, bodyScope);
-        visitStatementList(node.body.statements, bodyScope, bodyScope);
-        finalizeBlockDeferredEntries(bodyScope);
-      } else {
-        visit(node.body, bodyScope, bodyScope);
+      for (const parameter of parameters) {
+        if (parameter.dotDotDotToken) {
+          addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
+          continue;
+        }
+        if (parameter.initializer) {
+          if (ts.isIdentifier(parameter.name)) {
+            const initMask = visitConditionally(paramScope, () =>
+              visit(parameter.initializer, paramScope, paramScope),
+            );
+            setBinding(paramScope, parameter.name.text, initMask);
+          } else {
+            const initValue = visitConditionally(paramScope, () =>
+              evaluateStructuredRhs(parameter.initializer, paramScope, paramScope),
+            );
+            bindPatternFromValue(parameter.name, initValue, paramScope, paramScope, paramScope);
+          }
+        } else {
+          bindPatternFromValue(parameter.name, EMPTY_VALUE, paramScope, paramScope, paramScope);
+        }
       }
+
+      if ("body" in node && node.body) {
+        const bodyScope = createScope(paramScope);
+        if (ts.isBlock(node.body)) {
+          shadowDirectNonVariableDeclarations(node.body.statements, bodyScope);
+          shadowHoistedVarBindings(node.body, bodyScope, paramScope);
+          shadowStatementLexicalBindings(node.body.statements, bodyScope);
+          registerHoistedFunctionDeclarations(node.body.statements, bodyScope, bodyScope);
+          visitStatementList(node.body.statements, bodyScope, bodyScope);
+          finalizeBlockDeferredEntries(bodyScope);
+        } else {
+          visit(node.body, bodyScope, bodyScope);
+        }
+      }
+    } finally {
+      activeFunctionBoundaryScopes.pop();
     }
   }
 
@@ -1654,7 +1799,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       const afterTry = snapshotScopes(trackedScopes);
       for (let index = 0; index < trackedScopes.length; index += 1) {
         for (const [name, everMask] of tryFrame.everLoaders[index]) {
-          const existing = afterTry[index].get(name) ?? CAP_NONE;
+          const existing = afterTry[index].has(name)
+            ? afterTry[index].get(name)
+            : trackedScopes[index].declaredNames.has(name)
+              ? CAP_NONE
+              : resolveSnapshotMask(trackedScopes, afterTry, index + 1, name);
           afterTry[index].set(name, existing | everMask);
         }
       }
@@ -1925,6 +2074,15 @@ function shadowBinding(scope, name) {
   scope.bindings.set(name, CAP_NONE);
 }
 
+function isLiveAncestorOrSelf(scope, targetLiveScope) {
+  for (let current = scope; current; current = current.parent) {
+    if (current === targetLiveScope || current.liveScope === targetLiveScope) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isStrictDescendantScope(scope, ancestor) {
   for (let current = scope?.parent; current; current = current.parent) {
     if (current === ancestor) {
@@ -1961,7 +2119,12 @@ function computeDeferredSignature(entry) {
     if (scope.bindings.size === 0) continue;
     const parts = [];
     for (const [name, mask] of scope.bindings) {
-      if (mask !== CAP_NONE || name === "require" || name === "module") {
+      if (
+        mask !== CAP_NONE ||
+        !scope.declaredNames.has(name) ||
+        name === "require" ||
+        name === "module"
+      ) {
         parts.push(`${name}=${mask}`);
       }
     }
@@ -2029,6 +2192,20 @@ function restoreScopes(scopes, snapshot) {
   }
 }
 
+function resolveSnapshotMask(scopes, snapshots, startIndex, name) {
+  for (let index = startIndex; index < scopes.length; index += 1) {
+    const map = snapshots[index];
+    if (map.has(name)) {
+      return map.get(name);
+    }
+    if (scopes[index].declaredNames.has(name)) {
+      return CAP_NONE;
+    }
+  }
+  const outermost = scopes[scopes.length - 1];
+  return resolveIdentifierExpressionMask(name, outermost?.parent ?? null);
+}
+
 function mergeScopes(scopes, before, branchA, branchB) {
   let changedLoaderVersion = false;
   for (let index = 0; index < scopes.length; index += 1) {
@@ -2041,12 +2218,25 @@ function mergeScopes(scopes, before, branchA, branchB) {
     for (const key of keys) {
       const hasA = mapA.has(key);
       const hasB = mapB.has(key);
-      const maskA = hasA ? mapA.get(key) : CAP_NONE;
-      const maskB = hasB ? mapB.get(key) : CAP_NONE;
+      const isDeclaredHere = scope.declaredNames.has(key);
+      const maskA = hasA
+        ? mapA.get(key)
+        : isDeclaredHere
+          ? CAP_NONE
+          : resolveSnapshotMask(scopes, branchA, index + 1, key);
+      const maskB = hasB
+        ? mapB.get(key)
+        : isDeclaredHere
+          ? CAP_NONE
+          : resolveSnapshotMask(scopes, branchB, index + 1, key);
       const mergedMask = maskA | maskB;
       if (mergedMask !== CAP_NONE) {
         merged.set(key, mergedMask);
-        const beforeMask = beforeMap.get(key) ?? CAP_NONE;
+        const beforeMask = beforeMap.has(key)
+          ? beforeMap.get(key)
+          : isDeclaredHere
+            ? CAP_NONE
+            : resolveSnapshotMask(scopes, before, index + 1, key);
         if ((beforeMask & mergedMask) !== mergedMask) {
           scope.loaderVersion += 1;
           changedLoaderVersion = true;
@@ -2319,7 +2509,7 @@ function hoistVarBinding(functionScope, paramScope, name) {
   if (functionScope.declaredNames.has(name)) {
     return;
   }
-  if (paramScope && paramScope.bindings.has(name)) {
+  if (paramScope && paramScope.declaredNames.has(name) && paramScope.bindings.has(name)) {
     const paramMask = paramScope.bindings.get(name);
     functionScope.declaredNames.add(name);
     functionScope.bindings.set(name, paramMask);
