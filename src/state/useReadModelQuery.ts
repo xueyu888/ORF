@@ -18,11 +18,18 @@ export type UseReadModelQueryResult<T> = {
 };
 
 type QueryStatus = {
-  error: string;
   pending: boolean;
   queryKey: string;
   settled: boolean;
 };
+
+function formatReadModelError(error: unknown, fallbackMessage: string): string {
+  if (error === undefined || error === null) return "";
+  if (error instanceof Error) {
+    return error.message || fallbackMessage;
+  }
+  return fallbackMessage;
+}
 
 export function useReadModelQuery<T>(
   query: ReadModelQuery<T>,
@@ -36,10 +43,11 @@ export function useReadModelQuery<T>(
 
   const subscribe = useCallback((listener: () => void) => query.subscribe(listener), [query]);
   const getSnapshot = useCallback(() => query.snapshot(), [query]);
+  const getErrorSnapshot = useCallback(() => query.error(), [query]);
   const data = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const cacheError = useSyncExternalStore(subscribe, getErrorSnapshot, getErrorSnapshot);
 
   const [status, setStatus] = useState<QueryStatus>(() => ({
-    error: "",
     pending: enabled && query.snapshot() === undefined,
     queryKey: query.key,
     settled: false,
@@ -62,7 +70,6 @@ export function useReadModelQuery<T>(
       const requestId = ++requestIdRef.current;
       const targetKey = query.key;
       setStatus((current) => ({
-        error: current.queryKey === targetKey ? current.error : "",
         pending: true,
         queryKey: targetKey,
         settled: current.queryKey === targetKey ? current.settled : false,
@@ -72,17 +79,15 @@ export function useReadModelQuery<T>(
         const value = await query.load(loadOptions);
         if (mountedRef.current && requestIdRef.current === requestId) {
           setStatus({
-            error: "",
             pending: false,
             queryKey: targetKey,
             settled: true,
           });
         }
         return value;
-      } catch (error) {
+      } catch {
         if (mountedRef.current && requestIdRef.current === requestId) {
           setStatus({
-            error: error instanceof Error ? error.message : failureMessage,
             pending: false,
             queryKey: targetKey,
             settled: true,
@@ -91,7 +96,7 @@ export function useReadModelQuery<T>(
         return undefined;
       }
     },
-    [failureMessage, query],
+    [query],
   );
 
   useEffect(() => {
@@ -99,7 +104,6 @@ export function useReadModelQuery<T>(
       initializedQueryKeyRef.current = null;
       lastInvalidationKeyRef.current = invalidationKey;
       setStatus({
-        error: "",
         pending: false,
         queryKey: query.key,
         settled: false,
@@ -147,7 +151,7 @@ export function useReadModelQuery<T>(
     data,
     loading: enabled && data === undefined && (!settled || pending),
     refreshing: enabled && data !== undefined && pending,
-    error: enabled && isCurrentQuery ? status.error : "",
+    error: enabled ? formatReadModelError(cacheError, failureMessage) : "",
     reload,
     refresh,
   };

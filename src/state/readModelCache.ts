@@ -15,6 +15,7 @@ type ReadModelEntry = {
   invalidationVersion: number;
   value?: unknown;
   updatedAt?: number;
+  error?: unknown;
   inFlight?: ReadModelInFlight;
   queuedRefresh?: ReadModelQueuedRefresh;
 };
@@ -62,9 +63,14 @@ export function readModelSnapshot<T>(key: string): T | undefined {
   return entries.get(key)?.value as T | undefined;
 }
 
+export function readModelError(key: string): unknown {
+  return entries.get(key)?.error;
+}
+
 export function setReadModelSnapshot<T>(key: string, value: T) {
   const current = entries.get(key);
   entries.set(key, {
+    error: undefined,
     invalidationVersion: 0,
     slotVersion: (current?.slotVersion ?? 0) + 1,
     updatedAt: Date.now(),
@@ -190,6 +196,8 @@ export function loadReadModel<T>(
     ) {
       return;
     }
+    // Retry errors are persisted on entry.error and emitted to subscribers inside loadReadModel;
+    // attach a catch handler only so background retries do not surface unhandled rejections.
     void loadReadModel(key, loader, { ...options, force: true }).catch(() => undefined);
   };
 
@@ -199,10 +207,14 @@ export function loadReadModel<T>(
         if (entry.inFlight?.promise === request) {
           entry.inFlight = undefined;
         }
-        entry.value = value;
-        entry.updatedAt = entry.invalidationVersion === requestInvalidationVersion ? Date.now() : undefined;
-        notifyReadModelListeners(key);
-        maybeSchedulePostInvalidationRefresh();
+        if (entry.invalidationVersion === requestInvalidationVersion) {
+          entry.value = value;
+          entry.updatedAt = Date.now();
+          entry.error = undefined;
+          notifyReadModelListeners(key);
+        } else {
+          maybeSchedulePostInvalidationRefresh();
+        }
       }
       return value;
     },
@@ -211,7 +223,12 @@ export function loadReadModel<T>(
         if (entry.inFlight?.promise === request) {
           entry.inFlight = undefined;
         }
-        maybeSchedulePostInvalidationRefresh();
+        if (entry.invalidationVersion === requestInvalidationVersion) {
+          entry.error = error;
+          notifyReadModelListeners(key);
+        } else {
+          maybeSchedulePostInvalidationRefresh();
+        }
       }
       throw error;
     },

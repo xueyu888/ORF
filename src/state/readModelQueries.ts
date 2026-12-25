@@ -26,6 +26,7 @@ import {
   invalidateReadModel,
   invalidateReadModelPrefix,
   loadReadModel,
+  readModelError,
   readModelSnapshot,
   setReadModelSnapshot,
   subscribeReadModel,
@@ -35,6 +36,7 @@ import {
 export type ReadModelQuery<T> = {
   key: string;
   snapshot: () => T | undefined;
+  error: () => unknown;
   load: (options?: ReadModelLoadOptions) => Promise<T>;
   invalidate: () => void;
   subscribe: (listener: () => void) => () => void;
@@ -58,6 +60,7 @@ function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number)
   return {
     key,
     snapshot: () => readModelSnapshot<T>(key),
+    error: () => readModelError(key),
     load: (options?: ReadModelLoadOptions) => loadReadModel(key, loader, { maxAgeMs, ...options }),
     invalidate: () => invalidateReadModel(key),
     subscribe: (listener: () => void) => subscribeReadModel(key, listener),
