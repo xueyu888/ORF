@@ -432,7 +432,7 @@ export function applyFeedMessage(snapshot: ChatFeedSnapshot | undefined, message
   }
   const messageExists = current.messages.some((item) => item.id === message.id);
   if (!messageExists && current.hasNewerMessages) {
-    if (message.rootMessageId) return current;
+    if (current.latestWindowMessages.length === 0) return current;
     return {
       ...current,
       latestWindowMessages: upsertChannelMessage(current.latestWindowMessages, message),

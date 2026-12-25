@@ -13,7 +13,6 @@ import {
   markPendingChatMessageSending,
   removeMessageById,
   replaceFeedMessages,
-  replacePendingMessage,
   updatePendingMessageDelivery,
   upsertChannelMessage,
 } from "./chatModels";
@@ -135,29 +134,26 @@ export function useChatFeedMessageMutations({
     if (activeChannelIdRef.current === message.channelId) {
       setFeedChannelId(message.channelId);
       setMessages((items) => {
-        const messagesWithoutPending = removeMessageById(items, pendingMessageId);
-        const snapshot = applyFeedMessage(
-          {
-            ...(feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot({ messages: items })),
-            messages: message.rootMessageId ? messagesWithoutPending : replacePendingMessage(items, pendingMessageId, message),
-          },
-          message,
-        );
+        const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot({ messages: items });
+        const cleaned: ChatFeedSnapshot = {
+          ...current,
+          latestWindowMessages: removeMessageById(current.latestWindowMessages, pendingMessageId),
+          messages: removeMessageById(items, pendingMessageId),
+        };
+        const snapshot = applyFeedMessage(cleaned, message);
         if (!snapshot) return items;
         feedCacheRef.current.set(message.channelId, snapshot);
         return snapshot.messages;
       });
       return;
     }
-    const snapshot = feedCacheRef.current.get(message.channelId);
-    const messagesWithoutPending = removeMessageById(snapshot?.messages ?? [], pendingMessageId);
-    const nextSnapshot = applyFeedMessage(
-      {
-        ...(snapshot ?? createFeedSnapshot()),
-        messages: message.rootMessageId ? messagesWithoutPending : replacePendingMessage(snapshot?.messages ?? [], pendingMessageId, message),
-      },
-      message,
-    );
+    const current = feedCacheRef.current.get(message.channelId) ?? createFeedSnapshot();
+    const cleaned: ChatFeedSnapshot = {
+      ...current,
+      latestWindowMessages: removeMessageById(current.latestWindowMessages, pendingMessageId),
+      messages: removeMessageById(current.messages, pendingMessageId),
+    };
+    const nextSnapshot = applyFeedMessage(cleaned, message);
     if (nextSnapshot) feedCacheRef.current.set(message.channelId, nextSnapshot);
   }, [activeChannelIdRef, feedCacheRef, setFeedChannelId, setMessages]);
 

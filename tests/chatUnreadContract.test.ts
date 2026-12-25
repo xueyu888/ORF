@@ -6,9 +6,13 @@ import {
   resolveThreadMentionRecipientIds,
 } from "../server/repositories/chatRepositoryModel";
 import {
+  applyFeedMessage,
   buildUnreadAnchor,
   chatUnreadControlKind,
   hasMainFeedUnread,
+  promoteReconciledLatestWindow,
+  reconcileFeedLatestWindow,
+  replaceFeedMessages,
   resolveUnreadJumpTarget,
   selectChatFeedPrefetchChannelIds,
   upsertChannel,
@@ -3967,6 +3971,51 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
   assert.equal(c3.isManualUnreadSuppressed("channel-1"), true);
 });
 
+test("single incremental message never bridges disjoint historical window or creates promotable 1-message latest cache", () => {
+  const mkMsg = (index: number) => message({
+    createdAt: `2026-07-11T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+    id: `m${index}`,
+  });
+  const historical = replaceFeedMessages(
+    undefined,
+    Array.from({ length: 79 }, (_, i) => mkMsg(i + 1)),
+    80,
+    { hasNewerMessages: true, hasOlderMessages: false, windowKind: "context" },
+  );
+  const m181 = mkMsg(181);
+
+  // R12-P2-02: single incremental message (poll / realtime / resolved send) on empty latestWindowMessages must NOT create a promotable 1-item latest page
+  const afterSingle = applyFeedMessage(historical, m181);
+  assert.ok(afterSingle);
+  assert.equal(afterSingle.messages.length, 79);
+  assert.equal(afterSingle.messages[afterSingle.messages.length - 1]?.id, "m79");
+  assert.equal(afterSingle.hasNewerMessages, true);
+  assert.equal(afterSingle.latestWindowMessages.length, 0);
+  const notPromoted = promoteReconciledLatestWindow(afterSingle);
+  assert.equal(notPromoted?.messages.length, 79);
+  assert.equal(notPromoted?.hasNewerMessages, true);
+
+  // R12-P2-01: subsequent latest-window reconciliation must NOT falsely overlap m1..m79 with m102..m181
+  const fullTail = Array.from({ length: 80 }, (_, i) => mkMsg(102 + i));
+  const reconciled = reconcileFeedLatestWindow(afterSingle, fullTail, 80);
+  assert.equal(reconciled.visibleMessagesChanged, false);
+  assert.equal(reconciled.snapshot.messages.length, 79);
+  assert.equal(reconciled.snapshot.messages[0]?.id, "m1");
+  assert.equal(reconciled.snapshot.messages[78]?.id, "m79");
+  assert.equal(reconciled.snapshot.hasNewerMessages, true);
+  assert.equal(reconciled.snapshot.latestWindowMessages.length, 80);
+
+  // Once a complete latest window IS cached, a single realtime message m182 updates it cleanly and promotion yields the full 81-message latest page
+  const afterDeltaOnFullTail = applyFeedMessage(reconciled.snapshot, mkMsg(182));
+  assert.equal(afterDeltaOnFullTail?.latestWindowMessages.length, 81);
+  const promoted = promoteReconciledLatestWindow(afterDeltaOnFullTail);
+  assert.equal(promoted?.messages.length, 81);
+  assert.equal(promoted?.messages[0]?.id, "m102");
+  assert.equal(promoted?.messages[80]?.id, "m182");
+  assert.equal(promoted?.hasNewerMessages, false);
+  assert.equal(promoted?.hasOlderMessages, true);
+});
+
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {
   const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
@@ -4034,12 +4083,13 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(stickinessSource, /addEventListener\("touchmove"/);
   assert.match(stickinessSource, /addEventListener\("pointermove"/);
   assert.match(stickinessSource, /addEventListener\("scrollend"/);
+  assert.match(stickinessSource, /latestScrollFrameRef\.current === null &&\s+isChatFeedAtLatest\(element\)/);
   assert.match(feedStateSource, /const targetInCurrentFeed = messagesRef\.current\.some/);
-  assert.match(feedStateSource, /if \(options\.expectedChannelId && options\.expectedChannelId !== channelId\) return;/);
-  assert.match(feedStateSource, /if \(options\.expectedChannelId && options\.expectedChannelId !== activeChannelIdRef\.current\) return;/);
-  assert.match(actionsSource, /channelVisitIdRef/);
-  assert.match(actionsSource, /stillSameChannelVisit/);
-  assert.match(actionsSource, /expectedChannelId: originChannelId/);
-  assert.match(actionsSource, /expectedChannelId: channelId/);
+  assert.match(feedStateSource, /captureFeedViewportOwnership/);
+  assert.match(feedStateSource, /isFeedViewportOwnershipCurrent/);
+  assert.match(actionsSource, /captureFeedViewportOwnership\(originChannelId\)/);
+  assert.match(actionsSource, /captureFeedViewportOwnership\(channelId\)/);
+  assert.match(actionsSource, /viewportOwnership/);
+  assert.doesNotMatch(actionsSource, /channelVisitIdRef/);
   assert.match(controllerSource, /error\.status !== 408/);
 });

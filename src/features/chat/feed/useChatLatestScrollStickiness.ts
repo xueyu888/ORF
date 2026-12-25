@@ -349,7 +349,11 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
       if (event.buttons > 0) markUserScrollIntent();
     };
     const handleScrollEnd = () => {
-      if (pendingLatestScrollRef.current?.behavior === "smooth") {
+      if (
+        pendingLatestScrollRef.current?.behavior === "smooth" &&
+        latestScrollFrameRef.current === null &&
+        isChatFeedAtLatest(element)
+      ) {
         const settledToken = pendingLatestScrollRef.current.token;
         cancelLatestScrollTimers();
         settlePendingLatestScroll(settledToken);

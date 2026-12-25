@@ -50,6 +50,13 @@ export type ChatFeedThreadTarget = {
   rootMessageId: string;
 };
 
+export type ChatFeedViewportOwnership = {
+  channelId: string;
+  loadId: number;
+  valid: boolean;
+  viewportRevision: number;
+};
+
 type UseChatFeedStateInput = {
   activeChannel: ChatChannel | null;
   appAttentionState: AppAttentionState;
@@ -348,13 +355,30 @@ export function useChatFeedState({
     restoreActiveFeedAnchorUntilStable,
   ]);
 
+  const captureFeedViewportOwnership = useCallback((channelId: string): ChatFeedViewportOwnership => ({
+    channelId,
+    loadId: feedWindowLoadIdRef.current,
+    valid: activeChannelIdRef.current === channelId,
+    viewportRevision: readViewportSnapshot().revision,
+  }), [readViewportSnapshot]);
+
+  const isFeedViewportOwnershipCurrent = useCallback((ownership?: ChatFeedViewportOwnership) => {
+    if (!ownership) return true;
+    return (
+      ownership.valid &&
+      activeChannelIdRef.current === ownership.channelId &&
+      feedWindowLoadIdRef.current === ownership.loadId &&
+      readViewportSnapshot().revision === ownership.viewportRevision
+    );
+  }, [readViewportSnapshot]);
+
   const loadLatestMessages = useCallback(async (
     behavior: ScrollBehavior = "smooth",
-    options: { expectedChannelId?: string; explicitUserLatest?: boolean } = {},
+    options: { explicitUserLatest?: boolean; viewportOwnership?: ChatFeedViewportOwnership } = {},
   ) => {
     const channelId = activeChannelIdRef.current;
     if (!channelId) return;
-    if (options.expectedChannelId && options.expectedChannelId !== channelId) return;
+    if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
     const explicitUserLatest = Boolean(options.explicitUserLatest);
     const loadId = explicitUserLatest
       ? claimFeedWindowOwnership()
@@ -427,6 +451,7 @@ export function useChatFeedState({
     canGrantLatestWindowReadEligibility,
     claimFeedWindowOwnership,
     grantWindowReadEligibility,
+    isFeedViewportOwnershipCurrent,
     notify,
     onRequestedMessageConsumed,
     readViewportSnapshot,
@@ -975,11 +1000,11 @@ export function useChatFeedState({
 
   const requestScrollToLatestForFeed = useCallback((
     behavior: ScrollBehavior = "smooth",
-    options: { expectedChannelId?: string } = {},
+    options: { viewportOwnership?: ChatFeedViewportOwnership } = {},
   ) => {
-    if (options.expectedChannelId && options.expectedChannelId !== activeChannelIdRef.current) return;
+    if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
     requestScrollToLatest(behavior);
-  }, [requestScrollToLatest]);
+  }, [isFeedViewportOwnershipCurrent, requestScrollToLatest]);
 
   const loadLatestOrScroll = useCallback(() => {
     const channelId = activeChannelIdRef.current;
@@ -1020,6 +1045,7 @@ export function useChatFeedState({
     applyMessageToFeed,
     applyPendingMessageToFeed,
     beginMainMessageSendRead,
+    captureFeedViewportOwnership,
     clearActiveChannelUnread,
     completeMainMessageSendRead,
     failMainMessageSendRead,

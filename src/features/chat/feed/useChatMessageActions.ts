@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { chatMessageTargetPath } from "../../../domain/chatNavigation";
 import {
   ApiError,
@@ -15,6 +15,7 @@ import {
 } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, OrfUser } from "../../../types/orf";
 import type { BeginMainMessageSendReadOptions, MainMessageSendReadToken } from "./useChatFeedReadObserver";
+import type { ChatFeedViewportOwnership } from "./useChatFeedState";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
@@ -36,12 +37,13 @@ type UseChatMessageActionsInput = {
   applyChannel: (channel: ChatChannel) => void;
   applyMessage: (message: ChatMessage) => void;
   applyPendingMessageToFeed: (message: ChatMessage) => void;
+  captureFeedViewportOwnership: (channelId: string) => ChatFeedViewportOwnership;
   channels: ChatChannel[];
   currentUser: OrfUser | null;
   hasNewerMessages: boolean;
   loadLatestMessages: (
     behavior?: ScrollBehavior,
-    options?: { expectedChannelId?: string; explicitUserLatest?: boolean },
+    options?: { explicitUserLatest?: boolean; viewportOwnership?: ChatFeedViewportOwnership },
   ) => Promise<void>;
   markPendingMessageSendErrorInFeed: (channelId: string, pendingMessageId: string, error: ChatMessageSendError) => void;
   markPendingMessageSendingInFeed: (channelId: string, pendingMessageId: string) => void;
@@ -63,7 +65,7 @@ type UseChatMessageActionsInput = {
   refreshChatUnreadSummary: () => Promise<unknown>;
   removePendingMessageFromFeed: (channelId: string, pendingMessageId: string) => void;
   removeThreadPendingMessage: (pendingMessageId: string) => void;
-  requestScrollToLatest: (behavior?: ScrollBehavior, options?: { expectedChannelId?: string }) => void;
+  requestScrollToLatest: (behavior?: ScrollBehavior, options?: { viewportOwnership?: ChatFeedViewportOwnership }) => void;
   resolvePendingMessageInFeed: (pendingMessageId: string, message: ChatMessage) => void;
   resolveThreadPendingMessage: (pendingMessageId: string, message: ChatMessage) => void;
 };
@@ -74,6 +76,7 @@ export function useChatMessageActions({
   applyChannel,
   applyMessage,
   applyPendingMessageToFeed,
+  captureFeedViewportOwnership,
   channels,
   currentUser,
   hasNewerMessages,
@@ -104,12 +107,6 @@ export function useChatMessageActions({
     messageId: null,
     signal: 0,
   });
-  const activeChannelIdRef = useRef<string | null>(activeChannel?.id ?? null);
-  const channelVisitIdRef = useRef(0);
-  if (activeChannelIdRef.current !== (activeChannel?.id ?? null)) {
-    activeChannelIdRef.current = activeChannel?.id ?? null;
-    channelVisitIdRef.current += 1;
-  }
 
   const submitPendingChatMessage = useCallback(
     (
@@ -119,8 +116,7 @@ export function useChatMessageActions({
       const pendingSend = chatMessagePendingSend(pendingMessage);
       if (!pendingSend) return;
       const originChannelId = pendingSend.channelId;
-      const originWasActive = activeChannelIdRef.current === originChannelId;
-      const originVisitId = channelVisitIdRef.current;
+      const viewportOwnership = captureFeedViewportOwnership(originChannelId);
       const sendToken = options.sendToken ?? (
         !pendingSend.rootMessageId
           ? onMainMessageSendStart?.(originChannelId, { sendId: pendingMessage.id })
@@ -136,15 +132,10 @@ export function useChatMessageActions({
           if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSent?.(originChannelId, response.message, sendToken, response.channel);
           }
-          const stillSameChannelVisit =
-            originWasActive &&
-            activeChannelIdRef.current === originChannelId &&
-            channelVisitIdRef.current === originVisitId;
-          if (!stillSameChannelVisit) return;
           if (options.loadLatestAfterSuccess) {
-            void loadLatestMessages("auto", { expectedChannelId: originChannelId });
+            void loadLatestMessages("auto", { viewportOwnership });
           } else if (!pendingSend.rootMessageId) {
-            requestScrollToLatest("auto", { expectedChannelId: originChannelId });
+            requestScrollToLatest("auto", { viewportOwnership });
           }
         })
         .catch((error) => {
@@ -163,6 +154,7 @@ export function useChatMessageActions({
     },
     [
       applyChannel,
+      captureFeedViewportOwnership,
       loadLatestMessages,
       markPendingMessageSendErrorInFeed,
       markPendingMessageSendingInFeed,
@@ -250,7 +242,7 @@ export function useChatMessageActions({
   const handleCreatePoll = useCallback(async (input: ChatPollCreateInput) => {
     if (!activeChannel) throw new Error("当前频道不可用");
     const channelId = activeChannel.id;
-    const originVisitId = channelVisitIdRef.current;
+    const viewportOwnership = captureFeedViewportOwnership(channelId);
     const sendToken = onMainMessageSendStart?.(channelId, { showsOverlay: false });
     try {
       const response = await createChatPollRequest({ channelId, ...input });
@@ -259,16 +251,14 @@ export function useChatMessageActions({
       if (sendToken) {
         onMainMessageSent?.(channelId, response.message, sendToken, response.channel);
       }
-      if (activeChannelIdRef.current === channelId && channelVisitIdRef.current === originVisitId) {
-        requestScrollToLatest("auto", { expectedChannelId: channelId });
-      }
+      requestScrollToLatest("auto", { viewportOwnership });
     } catch (error) {
       if (sendToken) {
         onMainMessageSendFailed?.(channelId, sendToken);
       }
       throw error;
     }
-  }, [activeChannel, applyChannel, applyMessage, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
+  }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
 
   const handlePollVote = useCallback(async (message: ChatMessage, optionIds: string[]) => {
     const response = await setChatPollVoteRequest({
