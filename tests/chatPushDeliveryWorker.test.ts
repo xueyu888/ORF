@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CHAT_PUSH_DELIVERY_MAX_ATTEMPTS,
@@ -192,15 +192,23 @@ test("schema guard rejects transport and realtime outcomes from the push queue",
   assert.ok(errors.some((error) => error.includes("sent_to_connection")));
 });
 
-test("legacy realtime diagnostics and unused tables are retired via cutover drop migration", () => {
+test("legacy realtime diagnostics and unused tables are detached from runtime without pre-cutover automatic drop migration", () => {
   const archiveMigration = readFileSync(new URL("../drizzle/0089_isolate_chat_push_delivery.sql", import.meta.url), "utf8");
-  const dropMigration = readFileSync(new URL("../drizzle/0104_drop_legacy_unused_tables.sql", import.meta.url), "utf8");
+  const journal = JSON.parse(readFileSync(new URL("../drizzle/meta/_journal.json", import.meta.url), "utf8")) as {
+    entries: Array<{ tag: string }>;
+  };
+  const releaseRunbook = readFileSync(new URL("../docs/operations/生产发布执行手册.md", import.meta.url), "utf8");
   const schema = readFileSync(new URL("../server/db/schema.ts", import.meta.url), "utf8");
   const schemaGuard = readFileSync(new URL("../server/db/schemaGuard.ts", import.meta.url), "utf8");
   const app = readFileSync(new URL("../server/app.ts", import.meta.url), "utf8");
+
   assert.match(archiveMigration, /DELETE FROM "chat_message_deliveries" WHERE "transport" = 'realtime'/);
   assert.match(archiveMigration, /RENAME TO "chat_push_deliveries"/);
-  assert.match(dropMigration, /0\.1\.43/);
+  assert.equal(existsSync(new URL("../drizzle/0104_drop_legacy_unused_tables.sql", import.meta.url)), false);
+  assert.equal(journal.entries.some((entry) => entry.tag === "0104_drop_legacy_unused_tables"), false);
+
+  assert.match(releaseRunbook, /Expand \/ Contract/);
+  assert.match(releaseRunbook, /0\.1\.43/);
   for (const tableName of [
     "chat_legacy_realtime_deliveries",
     "chat_import_mappings",
@@ -208,9 +216,13 @@ test("legacy realtime diagnostics and unused tables are retired via cutover drop
     "push_vendor_registration_statuses",
     "push_vendor_devices",
   ]) {
-    assert.match(dropMigration, new RegExp(`DROP TABLE IF EXISTS "${tableName}";`));
+    assert.match(releaseRunbook, new RegExp(tableName));
   }
-  assert.doesNotMatch(`${schema}\n${schemaGuard}\n${app}`, /chat_legacy_realtime_deliveries|chatLegacyRealtimeDeliveryRetention/);
+
+  assert.doesNotMatch(
+    `${schema}\n${schemaGuard}\n${app}`,
+    /chat_legacy_realtime_deliveries|chatLegacyRealtimeDeliveryRetention|chat_import_mappings|push_vendor_registration_statuses|push_vendor_devices/,
+  );
 });
 
 test("active chat push modules contain no realtime outbox path", () => {
