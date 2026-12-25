@@ -439,6 +439,7 @@ export function reconcileChatThread(
   options: {
     actorUserId?: string;
     pendingReplies?: readonly ChatMessage[];
+    protectedConfirmedReplies?: readonly ChatMessage[];
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
   } = {},
 ): ChatThread {
@@ -462,11 +463,18 @@ export function reconcileChatThread(
     const merged = existing ? mergeConfirmedChatMessage(existing, reply) : reply;
     confirmedById.set(reply.id, applyProtected(merged));
   }
+  if (options.protectedConfirmedReplies?.length) {
+    for (const reply of options.protectedConfirmedReplies) {
+      if (chatMessagePendingSend(reply) || reply.rootMessageId !== rootId) continue;
+      const existing = confirmedById.get(reply.id);
+      const merged = existing ? mergeConfirmedChatMessage(existing, reply) : reply;
+      confirmedById.set(reply.id, applyProtected(merged));
+    }
+  }
   const pendingById = new Map<string, ChatMessage>();
-  const pendingSources = [
-    ...(options.pendingReplies ?? []),
-    ...(sameRoot && current ? current.replies : []),
-  ];
+  const pendingSources = options.pendingReplies !== undefined
+    ? options.pendingReplies
+    : (sameRoot && current ? current.replies : []);
   for (const message of pendingSources) {
     if (
       chatMessagePendingSend(message) &&

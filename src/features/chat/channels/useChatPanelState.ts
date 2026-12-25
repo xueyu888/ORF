@@ -380,8 +380,8 @@ export function useChatPanelState({
     setCollectionResults((items) => applySearchResultsMessages(items, new Map([[message.id, message]]), {
       excludeDeleted: true,
       mutationFields: [field],
-      requirePinned: collectionKindRef.current === "pins",
-      requireSaved: collectionKindRef.current === "saved",
+      requirePinned: field === "pin" && collectionKindRef.current === "pins",
+      requireSaved: field === "save" && collectionKindRef.current === "saved",
     }));
   }, []);
 

@@ -26,6 +26,7 @@ import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations"
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
+  beginChatFieldMutation,
   beginChatReactionMutation,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
@@ -548,6 +549,7 @@ export function useChatMessageActions({
         });
       }
       let needsServerConfirm = false;
+      let confirmEmojiName = emojiName;
       try {
         const response = await setChatReactionRequest({
           channelId: message.channelId,
@@ -589,6 +591,7 @@ export function useChatMessageActions({
             });
           }
           needsServerConfirm = decision.needsServerConfirm;
+          if (decision.confirmEmojiName) confirmEmojiName = decision.confirmEmojiName;
         } else if (decision.kind === "authoritativeTakeover") {
           if (decision.authoritativeFields.length > 0) {
             applyMessage(decision.authoritativeMessage, {
@@ -642,7 +645,7 @@ export function useChatMessageActions({
         reactionLease.release();
       }
       if (needsServerConfirm && isAuthSessionSnapshotCurrent(authSession)) {
-        await confirmReactionConflictFromServer(message, emojiName, authSession, actorUserId);
+        await confirmReactionConflictFromServer(message, confirmEmojiName, authSession, actorUserId);
       }
     },
     [applyMessage, confirmReactionConflictFromServer, currentUser?.id, notify],
@@ -673,6 +676,7 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const pinned = !message.pinnedAt;
+      const pinLease = beginChatFieldMutation(message.id, "pin");
       applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), {
         mutationFields: ["pin"],
         source: "sync",
@@ -689,8 +693,12 @@ export function useChatMessageActions({
         reconcilePinnedCollection(response.message);
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
+        if (pinLease.shouldRevert()) {
+          applyMessage(message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
+        }
         notify(error instanceof Error ? error.message : "更新固定消息失败");
+      } finally {
+        pinLease.release();
       }
     },
     [applyMessage, currentUser?.id, notify, reconcilePinnedCollection],
@@ -700,6 +708,7 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const saved = !message.savedByCurrentUser;
+      const saveLease = beginChatFieldMutation(message.id, "save");
       applyMessage(optimisticSetChatMessageSaved(message, saved), {
         mutationFields: ["save"],
         source: "sync",
@@ -716,8 +725,12 @@ export function useChatMessageActions({
         reconcileSavedCollection(response.message);
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationFields: ["save"], source: "sync", updateOnly: true });
+        if (saveLease.shouldRevert()) {
+          applyMessage(message, { mutationFields: ["save"], source: "sync", updateOnly: true });
+        }
         notify(error instanceof Error ? error.message : "更新保存消息失败");
+      } finally {
+        saveLease.release();
       }
     },
     [applyMessage, notify, reconcileSavedCollection],

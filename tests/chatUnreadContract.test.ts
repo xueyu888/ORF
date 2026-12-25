@@ -6,14 +6,17 @@ import {
   resolveThreadMentionRecipientIds,
 } from "../server/repositories/chatRepositoryModel";
 import {
+  beginChatFieldMutation,
   beginChatMessageSyncRequest,
   beginChatReactionMutation,
   collectChatMessageProtectedFields,
+  collectProtectedThreadReplies,
   createChatMessageSyncScope,
   finishChatMessageSyncRequest,
   observeChatAuthoritativeMessages,
   recordChatMessageMutation,
   recordChatThreadFollow,
+  recordConfirmedThreadReply,
   resetChatMessageSyncTracker,
   resolveChatReactionRevert,
   resolveChatReactionSettlement,
@@ -5040,6 +5043,85 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(reopenedConfirmedSameId.replies.length, 1);
   assert.equal(Boolean(chatMessagePendingSend(reopenedConfirmedSameId.replies[0]!)), false);
 
+  // R34-P1-01: explicit session pendingReplies is sole fact source — stale "sending" in current.replies cannot overwrite "failed"!
+  const failedPendingThreadReply = {
+    ...pendingThreadReply,
+    deliveryError: "forbidden",
+    sendStatus: "failed" as const,
+  };
+  const reconciledWithSessionFailed = reconcileChatThread(
+    {
+      following: true,
+      replies: [pendingThreadReply],
+      rootMessage: { ...mkMsg(180), lastReplyAt: pendingThreadReply.createdAt, replyCount: 1 },
+    },
+    { following: true, replies: [], rootMessage: { ...mkMsg(180), lastReplyAt: null, replyCount: 0 } },
+    { pendingReplies: [failedPendingThreadReply] },
+  );
+  assert.equal(reconciledWithSessionFailed.replies.length, 1);
+  assert.equal((reconciledWithSessionFailed.replies[0] as { sendStatus?: string }).sendStatus, "failed");
+
+  // R34-P2-01: protected confirmed reply recorded during an in-flight cold thread GET is preserved until that GET finishes.
+  resetChatMessageSyncTracker();
+  const coldOpenSeq = beginChatMessageSyncRequest();
+  const confirmedReplyS = { ...mkMsg(181), body: "confirmed during cold open", rootMessageId: "m180" };
+  recordConfirmedThreadReply(confirmedReplyS);
+  const protectedDuringCold = collectProtectedThreadReplies("m180", coldOpenSeq);
+  assert.deepEqual(protectedDuringCold.map((r) => r.id), ["m181"]);
+  const coldReconciled = reconcileChatThread(
+    null,
+    { following: true, replies: [], rootMessage: { ...mkMsg(180), lastReplyAt: null, replyCount: 0 } },
+    { pendingReplies: [], protectedConfirmedReplies: protectedDuringCold },
+  );
+  assert.deepEqual(coldReconciled.replies.map((r) => r.id), ["m181"]);
+  assert.equal(coldReconciled.rootMessage.replyCount, 1);
+  finishChatMessageSyncRequest(coldOpenSeq);
+  assert.deepEqual(collectProtectedThreadReplies("m180", coldOpenSeq), []);
+
+  // R34-P2-03 Repro B: pin/save field lease suppresses stale 403 rollback when a newer authoritative GET already updated the message.
+  resetChatMessageSyncTracker();
+  const pinLease1 = beginChatFieldMutation("m180", "pin");
+  assert.equal(pinLease1.shouldRevert(), true);
+  const newerPinGetSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([{ ...mkMsg(180), pinnedAt: null, pinnedBy: null }], newerPinGetSeq);
+  finishChatMessageSyncRequest(newerPinGetSeq);
+  assert.equal(pinLease1.shouldRevert(), false);
+  pinLease1.release();
+
+  // R34-P2-04: symmetric A->B arrival order (A returns [] ack=false, then B returns [heart] ack=true) detects conflict on "heart"!
+  resetChatMessageSyncTracker();
+  const symDelA = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "❤️", false, currentUserId);
+  const symDelB = beginChatReactionMutation(bothHeartThumbsupAckMsg180, "👍", false, currentUserId);
+  const symADecision = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "❤️",
+    messageId: "m180",
+    mutationSeq: symDelA.mutationSeq,
+    responseMessage: pendingMsg180,
+  });
+  assert.equal(symADecision.kind, "applyResponse");
+  if (symADecision.kind === "applyResponse") {
+    assert.equal(symADecision.needsServerConfirm, false);
+  }
+  symDelA.release();
+  const symBDecision = resolveChatReactionSettlement({
+    actorUserId: currentUserId,
+    affectsSelfAck: true,
+    emojiName: "👍",
+    messageId: "m180",
+    mutationSeq: symDelB.mutationSeq,
+    responseMessage: heartAckMsg180,
+  });
+  assert.equal(symBDecision.kind, "applyResponse");
+  if (symBDecision.kind === "applyResponse") {
+    assert.equal(symBDecision.needsServerConfirm, true);
+    assert.equal(symBDecision.confirmEmojiName, "❤️");
+    assert.equal(symBDecision.displayMessage.acknowledgement?.currentUserPending, true);
+  }
+  symDelB.release();
+  resetChatMessageSyncTracker();
+
   // Older DELETE heart (ack=false) arriving AFTER newer DELETE wave that saw Device 2 thumbsup (ack=true, no heart) MUST keep ack=true!
   resetChatMessageSyncTracker();
   const olderDelHeart = beginChatReactionMutation(heartAckMsg180, "❤️", false, currentUserId);
@@ -5611,6 +5693,11 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(threadStateSource, /chatThreadSessionPendingReplies/);
   assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
   assert.match(panelStateSource, /reconcileCollectionMessage/);
+  assert.match(panelStateSource, /requirePinned: field === "pin" && collectionKindRef\.current === "pins"/);
+  assert.match(panelStateSource, /requireSaved: field === "save" && collectionKindRef\.current === "saved"/);
   assert.doesNotMatch(panelStateSource, /activePanel === "pins" && wasPinned|activePanel === "saved" && wasSaved/);
+  assert.match(threadStateSource, /subscribeChatThreadPendingReplies/);
+  assert.match(trackerSource, /acknowledgeSessionPendingThreadReplies/);
+  assert.match(trackerSource, /beginChatFieldMutation/);
   assert.doesNotMatch(trackerSource, /confirmedSelfAckWasReactionOnly/);
 });
