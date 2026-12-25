@@ -183,13 +183,15 @@ export function PersonalSettingsPage() {
     setErrorMessage(null);
     try {
       const saved = await saveUserPreferences(patch);
-      if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      if (!isAuthSessionSnapshotCurrent(capturedSession)) {
         return null;
       }
       if (expectedUserId !== null && saved.userId !== expectedUserId) {
-        setSaveStatus("error");
-        setErrorMessage(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
-        notify(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+        if (mountedRef.current) {
+          setSaveStatus("error");
+          setErrorMessage(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+          notify(USER_PREFERENCES_SESSION_MISMATCH_MESSAGE);
+        }
         void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
         return null;
       }
@@ -197,23 +199,28 @@ export function PersonalSettingsPage() {
         authSession: capturedSession,
       });
       dispatchPersonalPreferencesChanged();
-      setPreferences(saved);
-      setPreferencesStatus("success");
-      setCachedAppearanceMode(saved.appearanceMode);
-      setSaveStatus("success");
-      notify(message);
+      if (mountedRef.current) {
+        setPreferences(saved);
+        setPreferencesStatus("success");
+        setCachedAppearanceMode(saved.appearanceMode);
+        setSaveStatus("success");
+        notify(message);
+      }
       return saved;
     } catch (error) {
-      if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      if (!isAuthSessionSnapshotCurrent(capturedSession)) {
+        return null;
+      }
+      if (isUserPreferencesSessionMismatchError(error)) {
+        void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
+      }
+      if (!mountedRef.current) {
         return null;
       }
       const errorText = error instanceof Error ? error.message : "个人设置保存失败";
       setSaveStatus("error");
       setErrorMessage(errorText);
       notify(errorText);
-      if (isUserPreferencesSessionMismatchError(error)) {
-        void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
-      }
       return null;
     }
   };
@@ -252,9 +259,13 @@ export function PersonalSettingsPage() {
       return;
     }
 
+    const capturedSession = getActiveAuthSessionSnapshot();
     setAvatarStatus("loading");
     setErrorMessage(null);
     const ok = await uploadCurrentUserAvatar(file);
+    if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      return;
+    }
     setAvatarStatus(ok ? "success" : "error");
     if (!ok) {
       setErrorMessage("头像上传失败");
@@ -266,9 +277,13 @@ export function PersonalSettingsPage() {
       return;
     }
 
+    const capturedSession = getActiveAuthSessionSnapshot();
     setAvatarStatus("loading");
     setErrorMessage(null);
     const ok = await deleteCurrentUserAvatar();
+    if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      return;
+    }
     setAvatarStatus(ok ? "success" : "error");
     if (ok) {
       setAvatarPreviewOpen(false);
@@ -283,6 +298,7 @@ export function PersonalSettingsPage() {
       return;
     }
 
+    const capturedSession = getActiveAuthSessionSnapshot();
     const now = new Date();
     const notificationId = `settings-notification-test-${now.getTime()}`;
     setNotificationTestStatus("loading");
@@ -296,6 +312,9 @@ export function PersonalSettingsPage() {
       targetPath: "/chat",
       title: "ORF 系统通知测试",
     });
+    if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      return;
+    }
 
     if (result.status === "success") {
       setNotificationTestStatus("success");
@@ -341,9 +360,13 @@ export function PersonalSettingsPage() {
       return;
     }
 
+    const capturedSession = getActiveAuthSessionSnapshot();
     setLaunchAtLoginStatus("loading");
     setErrorMessage(null);
     const result = await setDesktopLaunchAtLoginEnabled(enabled);
+    if (!mountedRef.current || !isAuthSessionSnapshotCurrent(capturedSession)) {
+      return;
+    }
     applyDesktopLaunchAtLoginResult(result, {
       enabled,
       onError: true,
