@@ -26,9 +26,10 @@ import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations"
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
-  acknowledgeConfirmedThreadReplies,
+  acknowledgeConfirmedSessionMessages,
   beginChatFieldMutation,
   beginChatReactionMutation,
+  broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
   observeChatAuthoritativeMessages,
@@ -78,8 +79,8 @@ type UseChatMessageActionsInput = {
     responseChannel?: ChatChannel | null,
   ) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
-  reconcilePinnedCollection: (message: ChatMessage) => void;
-  reconcileSavedCollection: (message: ChatMessage) => void;
+  reconcilePinnedCollection?: (message: ChatMessage) => void;
+  reconcileSavedCollection?: (message: ChatMessage) => void;
   refreshChatUnreadSummary: () => Promise<unknown>;
   removePendingMessageFromFeed: (channelId: string, pendingMessageId: string) => void;
   removeThreadPendingMessage: (pendingMessageId: string) => void;
@@ -109,8 +110,6 @@ export function useChatMessageActions({
   onMainMessageSendStart,
   onMainMessageSent,
   openThread,
-  reconcilePinnedCollection,
-  reconcileSavedCollection,
   refreshChatUnreadSummary,
   removePendingMessageFromFeed,
   removeThreadPendingMessage,
@@ -119,13 +118,16 @@ export function useChatMessageActions({
   resolveThreadPendingMessage,
 }: UseChatMessageActionsInput) {
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
+  const isMountedRef = useRef(true);
   const activeReactionCleanupsRef = useRef<Set<() => void>>(new Set());
   const reactionConfirmScopeRef = useRef(createChatMessageSyncScope());
 
   useEffect(() => {
+    isMountedRef.current = true;
     const cleanups = activeReactionCleanupsRef.current;
     const confirmScope = reactionConfirmScopeRef.current;
     return () => {
+      isMountedRef.current = false;
       for (const cleanup of Array.from(cleanups).reverse()) {
         cleanup();
       }
@@ -481,13 +483,15 @@ export function useChatMessageActions({
         messageId: message.id,
       });
       if (!confirmed || !isAuthSessionSnapshotCurrent(authSession)) return;
-      acknowledgeConfirmedThreadReplies([confirmed]);
+      acknowledgeConfirmedSessionMessages([confirmed]);
       if (!confirmScope.isActive(requestSeq)) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields([confirmed], requestSeq, {
         actorUserId,
         channelId: message.channelId,
       });
-      observeChatAuthoritativeMessages([confirmed], requestSeq);
+      observeChatAuthoritativeMessages([confirmed], requestSeq, {
+        fields: ["reaction", "acknowledgement"],
+      });
       const protectedEntries = protectedFieldsByMessageId?.get(confirmed.id);
       const resolvedMessage = protectedEntries?.length
         ? applyProtectedFieldEntries(confirmed, protectedEntries, actorUserId)
@@ -698,24 +702,45 @@ export function useChatMessageActions({
           pinned,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        if (pinLease.confirm(response.message)) {
-          applyMessage(response.message, { mutationFields: ["pin"], updateOnly: true });
-          reconcilePinnedCollection(response.message);
+        const decision = pinLease.resolveConfirm(response.message);
+        if (decision.kind === "applyResponse") {
+          if (decision.hasPendingOverlay) {
+            applyMessage(decision.displayMessage, {
+              mutationFields: ["pin"],
+              source: "sync",
+              updateOnly: true,
+            });
+            if (response.message.deletedAt || response.message.editedAt) {
+              applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
+            }
+          } else {
+            applyMessage(decision.confirmedMessage, { mutationFields: ["pin"], updateOnly: true });
+          }
         } else if (response.message.deletedAt || response.message.editedAt) {
           applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
         }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const revertMessage = pinLease.resolveRevertMessage();
-        if (revertMessage) {
-          applyMessage(revertMessage, { mutationFields: ["pin"], source: "sync", updateOnly: true });
+        const revert = pinLease.resolveRevert();
+        if (revert) {
+          if (revert.isConfirmedBaseline) {
+            applyMessage(revert.message, { mutationFields: ["pin"], updateOnly: true });
+          } else {
+            applyMessage(revert.message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
+            broadcastChatAuthoritativeMessages([revert.message], "rollback", {
+              actorUserId: currentUser?.id,
+              mutationFields: ["pin"],
+            });
+          }
         }
-        notify(error instanceof Error ? error.message : "更新固定消息失败");
+        if (isMountedRef.current) {
+          notify(error instanceof Error ? error.message : "更新固定消息失败");
+        }
       } finally {
         pinLease.release();
       }
     },
-    [applyMessage, currentUser?.id, notify, reconcilePinnedCollection],
+    [applyMessage, currentUser?.id, notify],
   );
 
   const handleSaveMessage = useCallback(
@@ -736,24 +761,45 @@ export function useChatMessageActions({
           saved,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        if (saveLease.confirm(response.message)) {
-          applyMessage(response.message, { mutationFields: ["save"], updateOnly: true });
-          reconcileSavedCollection(response.message);
+        const decision = saveLease.resolveConfirm(response.message);
+        if (decision.kind === "applyResponse") {
+          if (decision.hasPendingOverlay) {
+            applyMessage(decision.displayMessage, {
+              mutationFields: ["save"],
+              source: "sync",
+              updateOnly: true,
+            });
+            if (response.message.deletedAt || response.message.editedAt) {
+              applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
+            }
+          } else {
+            applyMessage(decision.confirmedMessage, { mutationFields: ["save"], updateOnly: true });
+          }
         } else if (response.message.deletedAt || response.message.editedAt) {
           applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
         }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const revertMessage = saveLease.resolveRevertMessage();
-        if (revertMessage) {
-          applyMessage(revertMessage, { mutationFields: ["save"], source: "sync", updateOnly: true });
+        const revert = saveLease.resolveRevert();
+        if (revert) {
+          if (revert.isConfirmedBaseline) {
+            applyMessage(revert.message, { mutationFields: ["save"], updateOnly: true });
+          } else {
+            applyMessage(revert.message, { mutationFields: ["save"], source: "sync", updateOnly: true });
+            broadcastChatAuthoritativeMessages([revert.message], "rollback", {
+              actorUserId: currentUser?.id,
+              mutationFields: ["save"],
+            });
+          }
         }
-        notify(error instanceof Error ? error.message : "更新保存消息失败");
+        if (isMountedRef.current) {
+          notify(error instanceof Error ? error.message : "更新保存消息失败");
+        }
       } finally {
         saveLease.release();
       }
     },
-    [applyMessage, notify, reconcileSavedCollection],
+    [applyMessage, currentUser?.id, notify],
   );
 
   return {

@@ -28,8 +28,13 @@ import {
   scrollChatFeedToMessage,
   scrollChatFeedToUnread,
 } from "./chatFeedScroll";
-import { chatFeedSessionPrefetchRequests, chatFeedSessionSnapshots } from "./chatFeedSessionCache";
 import {
+  chatFeedSessionPrefetchRequests,
+  chatFeedSessionSnapshots,
+  subscribeChatFeedSnapshotChanges,
+} from "./chatFeedSessionCache";
+import {
+  acknowledgeConfirmedSessionMessages,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   commitChatLatestPageSyncSeq,
@@ -39,7 +44,6 @@ import {
   subscribeChatAuthoritativeMessages,
 } from "./chatMessageSyncTracker";
 import {
-  acknowledgeConfirmedMessagesInSnapshot,
   buildUnreadAnchor,
   canLoadLatestFeedWindow,
   chatMessagePageSize,
@@ -203,6 +207,15 @@ export function useChatFeedState({
     setMessages,
   });
 
+  useEffect(() => subscribeChatFeedSnapshotChanges((channelId) => {
+    if (activeChannelIdRef.current !== channelId) return false;
+    const latest = feedCacheRef.current.get(channelId);
+    if (latest && messagesRef.current !== latest.messages) {
+      applySnapshotToActiveFeed(channelId, latest);
+    }
+    return true;
+  }), [applySnapshotToActiveFeed]);
+
   useEffect(() => subscribeChatAuthoritativeMessages((
     authoritativeMessages,
     sourceView,
@@ -345,20 +358,12 @@ export function useChatFeedState({
   }, [hasPendingMainPositioning, windowOwnerKey]);
 
   const acknowledgeChannelServerMessages = useCallback((
-    channelId: string,
+    _channelId: string,
     authSession: AuthSessionSnapshot,
     serverMessages: ChatMessage[],
   ) => {
     if (!isAuthSessionSnapshotCurrent(authSession)) return;
-    const existing = feedCacheRef.current.get(channelId);
-    const acknowledged = acknowledgeConfirmedMessagesInSnapshot(existing, serverMessages);
-    if (acknowledged && acknowledged !== existing) {
-      feedCacheRef.current.set(channelId, acknowledged);
-      if (activeChannelIdRef.current === channelId && acknowledged.messages !== existing?.messages) {
-        messagesRef.current = acknowledged.messages;
-        setMessages(acknowledged.messages);
-      }
-    }
+    acknowledgeConfirmedSessionMessages(serverMessages);
   }, []);
 
   const loadLatestWindowForOpen = useCallback(async (

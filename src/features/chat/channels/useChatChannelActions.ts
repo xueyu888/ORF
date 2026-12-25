@@ -12,7 +12,7 @@ import {
 } from "../../../state/apiClient";
 import type { ChatChannel, ChatThread } from "../../../types/orf";
 import {
-  acknowledgeConfirmedThreadReplies,
+  acknowledgeConfirmedSessionMessages,
   beginChatMessageSyncRequest,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
@@ -155,7 +155,7 @@ export function useChatChannelActions({
       const response = await setChatThreadFollowRequest(targetRootMessageId, following);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      acknowledgeConfirmedThreadReplies(threadMessages);
+      acknowledgeConfirmedSessionMessages(threadMessages);
       if (threadFollowRequestIdRef.current.get(targetRootMessageId) !== requestId) {
         return;
       }

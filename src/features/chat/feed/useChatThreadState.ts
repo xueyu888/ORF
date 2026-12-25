@@ -3,7 +3,7 @@ import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../.
 import { ApiError, getChatThread } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
-  acknowledgeConfirmedThreadReplies,
+  acknowledgeConfirmedSessionMessages,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   collectProtectedThreadReplies,
@@ -208,7 +208,7 @@ export function useChatThreadState({
         const response = await getChatThread(rootMessageId);
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-        acknowledgeConfirmedThreadReplies(threadMessages);
+        acknowledgeConfirmedSessionMessages(threadMessages);
         if (threadRequestIdRef.current !== requestId) return;
         const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
         const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
@@ -323,7 +323,7 @@ export function useChatThreadState({
       const response = await getChatThread(rootMessageId);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      acknowledgeConfirmedThreadReplies(threadMessages);
+      acknowledgeConfirmedSessionMessages(threadMessages);
       if (
         !isThreadPanelActiveRef.current ||
         threadRequestIdRef.current !== requestId ||
@@ -469,7 +469,7 @@ export function useChatThreadState({
   const resolveThreadPendingMessage = useCallback((pendingMessageId: string, message: ChatMessage) => {
     removeSessionPendingReplyByIds([pendingMessageId, message.id], message.rootMessageId);
     if (message.rootMessageId) {
-      recordConfirmedThreadReply(message);
+      recordConfirmedThreadReply(message, { contentOnly: true });
       notifyChatThreadPendingReplies({
         kind: "confirmed",
         message,

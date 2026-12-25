@@ -14,12 +14,14 @@ export type ChatThreadPendingReplyEvent =
     };
 
 type ChatThreadPendingReplyListener = (event: ChatThreadPendingReplyEvent) => boolean;
+type ChatFeedSnapshotChangeListener = (channelId: string) => boolean;
 
 let feedSnapshots = new Map<string, ChatFeedSnapshot>();
 let prefetchRequests = new Map<string, Promise<boolean>>();
 let threadPendingReplies = new Map<string, ChatMessage[]>();
 const sessionResetHandlers = new Set<() => void>();
 const threadPendingReplyListeners = new Set<ChatThreadPendingReplyListener>();
+const feedSnapshotChangeListeners = new Set<ChatFeedSnapshotChangeListener>();
 
 export function chatFeedSessionSnapshots() {
   return feedSnapshots;
@@ -31,6 +33,21 @@ export function chatFeedSessionPrefetchRequests() {
 
 export function chatThreadSessionPendingReplies() {
   return threadPendingReplies;
+}
+
+export function subscribeChatFeedSnapshotChanges(listener: ChatFeedSnapshotChangeListener) {
+  feedSnapshotChangeListeners.add(listener);
+  return () => {
+    feedSnapshotChangeListeners.delete(listener);
+  };
+}
+
+export function notifyChatFeedSnapshotChanged(channelId: string): boolean {
+  let active = false;
+  for (const listener of feedSnapshotChangeListeners) {
+    if (listener(channelId)) active = true;
+  }
+  return active;
 }
 
 export function subscribeChatThreadPendingReplies(listener: ChatThreadPendingReplyListener) {

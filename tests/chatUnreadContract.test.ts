@@ -5078,17 +5078,54 @@ test("single incremental message never bridges disjoint historical window or cre
   finishChatMessageSyncRequest(coldOpenSeq);
   assert.deepEqual(collectProtectedThreadReplies("m180", coldOpenSeq), []);
 
-  // R34-P2-03 Repro B & R35-P2-03 & HISTORY-P2-01: field lease tracks object identity + confirmed baseline across rapid clicks & session resets!
+  // R34-P2-03 Repro B & R35-P2-03 & HISTORY-P2-01 & R36-P2-03 & R36-P2-04:
+  // field lease tracks object identity, confirmed baseline, active optimistic overlay on confirm, and scoped observe fields!
   resetChatMessageSyncTracker();
   const pinned180 = { ...mkMsg(180), pinnedAt: "2026-07-11T00:05:00.000Z", pinnedBy: currentUserId };
   const unpinned180 = { ...mkMsg(180), pinnedAt: null, pinnedBy: null };
   const pinLease1 = beginChatFieldMutation(pinned180, "pin", unpinned180);
   const pinLease2 = beginChatFieldMutation(unpinned180, "pin", pinned180);
   // Click 1 fails while Click 2 is still in-flight -> stays on Click 2's optimistic value; Click 2 fails -> restores original confirmed pinned180!
-  assert.equal(pinLease1.resolveRevertMessage()?.pinnedAt, pinned180.pinnedAt);
+  assert.equal(pinLease1.resolveRevert()?.message.pinnedAt, pinned180.pinnedAt);
   pinLease1.release();
-  assert.equal(pinLease2.resolveRevertMessage()?.pinnedAt, pinned180.pinnedAt);
+  assert.equal(pinLease2.resolveRevert()?.message.pinnedAt, pinned180.pinnedAt);
   pinLease2.release();
+  // R36-P2-03: Click A (unpin) succeeds while Click B (re-pin) is in-flight -> hasPendingOverlay=true keeps pinned display until B settles!
+  const rapidUnpinA = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const rapidRepinB = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  const rapidADecision = rapidUnpinA.resolveConfirm(unpinned180);
+  assert.equal(rapidADecision.kind, "applyResponse");
+  if (rapidADecision.kind === "applyResponse") {
+    assert.equal(rapidADecision.hasPendingOverlay, true);
+    assert.ok(rapidADecision.displayMessage.pinnedAt);
+  }
+  rapidUnpinA.release();
+  const rapidBDecision = rapidRepinB.resolveConfirm(pinned180);
+  assert.equal(rapidBDecision.kind, "applyResponse");
+  if (rapidBDecision.kind === "applyResponse") {
+    assert.equal(rapidBDecision.hasPendingOverlay, false);
+    assert.ok(rapidBDecision.confirmedMessage.pinnedAt);
+  }
+  rapidRepinB.release();
+  // R36-P2-03 revert-to-confirmed-baseline: A (unpin) succeeds while B (re-pin) is in-flight, then B fails -> isConfirmedBaseline=true!
+  const rapidUnpinA2 = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const rapidRepinB2 = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  const rapidA2Decision = rapidUnpinA2.resolveConfirm(unpinned180);
+  assert.equal(rapidA2Decision.kind, "applyResponse");
+  rapidUnpinA2.release();
+  const rapidB2Revert = rapidRepinB2.resolveRevert();
+  assert.equal(rapidB2Revert?.isConfirmedBaseline, true);
+  assert.equal(rapidB2Revert?.message.pinnedAt, null);
+  rapidRepinB2.release();
+  // R36-P2-04: reaction-only observeChatAuthoritativeMessages does NOT advance pin/save field leases!
+  const saved180 = { ...mkMsg(180), savedByCurrentUser: true };
+  const unsaved180 = { ...mkMsg(180), savedByCurrentUser: false };
+  const scopedSaveLease = beginChatFieldMutation(saved180, "save", unsaved180);
+  const reactionOnlyGetSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([saved180], reactionOnlyGetSeq, { fields: ["reaction", "acknowledgement"] });
+  finishChatMessageSyncRequest(reactionOnlyGetSeq);
+  assert.equal(scopedSaveLease.resolveRevert()?.message.savedByCurrentUser, true);
+  scopedSaveLease.release();
   // Session reset isolates old lease's release() from a new session's lease on the same message ID (R35-P2-03).
   const oldSessionPinLease = beginChatFieldMutation(pinned180, "pin", unpinned180);
   resetChatMessageSyncTracker();
@@ -5097,8 +5134,22 @@ test("single incremental message never bridges disjoint historical window or cre
   observeChatAuthoritativeMessages([unpinned180], newerPinGetSeq);
   finishChatMessageSyncRequest(newerPinGetSeq);
   oldSessionPinLease.release();
-  assert.equal(newSessionPinLease.resolveRevertMessage(), null);
+  assert.equal(newSessionPinLease.resolveRevert(), null);
   newSessionPinLease.release();
+
+  // R36-P2-02: late POST recordConfirmedThreadReply({ contentOnly: true }) preserves reactions already confirmed by Search!
+  resetChatMessageSyncTracker();
+  const coldSeqForReaction = beginChatMessageSyncRequest();
+  const replyWithHeart = {
+    ...mkMsg(181),
+    reactions: [{ count: 1, emojiName: "❤️", reactedByCurrentUser: false, userIds: [otherUserId] }],
+    rootMessageId: "m180",
+  };
+  recordConfirmedThreadReply(replyWithHeart);
+  recordConfirmedThreadReply({ ...mkMsg(181), reactions: [], rootMessageId: "m180" }, { contentOnly: true });
+  const preservedForCold = collectProtectedThreadReplies("m180", coldSeqForReaction);
+  assert.deepEqual(preservedForCold[0]?.reactions.map((r) => r.emojiName), ["❤️"]);
+  finishChatMessageSyncRequest(coldSeqForReaction);
 
   // R34-P2-04 & R35-P2-04: symmetric A->B & parallel-TX double-delete return full conflicting emoji set for one bounded confirm!
   resetChatMessageSyncTracker();
@@ -5670,7 +5721,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
   assert.match(feedStateSource, /selectFresherLatestMessages/);
   assert.match(feedStateSource, /acknowledgeChannelServerMessages/);
-  assert.match(feedStateSource, /acknowledgeConfirmedMessagesInSnapshot/);
+  assert.match(feedStateSource, /acknowledgeConfirmedSessionMessages/);
   assert.match(feedStateSource, /clearCachedPromotableLatestTail/);
   assert.match(feedStateSource, /hasUnreadyDeepLink/);
   assert.match(actionsSource, /isAuthSessionSnapshotCurrent\(authSession\)/);
@@ -5704,12 +5755,12 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(threadStateSource, /if \(!isThreadPanelActiveRef\.current\) return;/);
   assert.match(threadStateSource, /chatThreadSessionPendingReplies/);
   assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
-  assert.match(panelStateSource, /reconcileCollectionMessage/);
-  assert.match(panelStateSource, /requirePinned: field === "pin" && collectionKindRef\.current === "pins"/);
-  assert.match(panelStateSource, /requireSaved: field === "save" && collectionKindRef\.current === "saved"/);
-  assert.doesNotMatch(panelStateSource, /activePanel === "pins" && wasPinned|activePanel === "saved" && wasSaved/);
+  assert.match(panelStateSource, /requirePinned: !isRollback && collectionKindRef\.current === "pins" && \(!isScopedMutation \|\| effectiveFields\.includes\("pin"\)\)/);
+  assert.match(panelStateSource, /requireSaved: !isRollback && collectionKindRef\.current === "saved" && \(!isScopedMutation \|\| effectiveFields\.includes\("save"\)\)/);
+  assert.doesNotMatch(panelStateSource, /reconcilePinnedCollection|reconcileSavedCollection|reconcileCollectionMessage/);
   assert.match(threadStateSource, /subscribeChatThreadPendingReplies/);
-  assert.match(trackerSource, /acknowledgeSessionPendingThreadReplies/);
+  assert.match(feedStateSource, /subscribeChatFeedSnapshotChanges/);
+  assert.match(trackerSource, /acknowledgeConfirmedSessionMessages/);
   assert.match(trackerSource, /beginChatFieldMutation/);
   assert.doesNotMatch(trackerSource, /confirmedSelfAckWasReactionOnly/);
 });

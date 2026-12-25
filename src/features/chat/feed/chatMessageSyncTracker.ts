@@ -1,9 +1,12 @@
 import type { ChatMessage } from "../../../types/orf";
 import {
   acknowledgeSessionPendingThreadReplies,
+  chatFeedSessionSnapshots,
+  notifyChatFeedSnapshotChanged,
   registerChatSessionResetHandler,
 } from "./chatFeedSessionCache";
 import {
+  acknowledgeConfirmedMessagesInSnapshot,
   allChatMessageMutationFields,
   applyProtectedFieldEntries,
   chatMessagePendingSend,
@@ -73,7 +76,7 @@ type InFlightReactionState = {
   pendingOptimistic: PendingOptimisticReaction[];
 };
 
-export type ChatMessageSyncView = "feed" | "mutation" | "panel" | "thread";
+export type ChatMessageSyncView = "feed" | "mutation" | "panel" | "rollback" | "thread";
 
 type AuthoritativeMessagesListener = (
   messages: readonly ChatMessage[],
@@ -282,6 +285,15 @@ export function recordChatMessageMutation(
   }
 }
 
+export type ChatFieldSettlementDecision =
+  | {
+      confirmedMessage: ChatMessage;
+      displayMessage: ChatMessage;
+      hasPendingOverlay: boolean;
+      kind: "applyResponse";
+    }
+  | { kind: "ignore" };
+
 export function beginChatFieldMutation(
   message: ChatMessage,
   field: "pin" | "save",
@@ -307,18 +319,17 @@ export function beginChatFieldMutation(
     const index = ownedState.pendingOptimistic.findIndex((entry) => entry.mutationSeq === mutationSeq);
     if (index >= 0) ownedState.pendingOptimistic.splice(index, 1);
   };
+  const latestActiveOptimistic = (): PendingFieldOptimistic | null => {
+    for (let index = ownedState.pendingOptimistic.length - 1; index >= 0; index -= 1) {
+      const remaining = ownedState.pendingOptimistic[index]!;
+      if (remaining.mutationSeq > ownedState.latestConfirmedSeq) {
+        return remaining;
+      }
+    }
+    return null;
+  };
   let released = false;
   return {
-    confirm(responseMessage: ChatMessage): boolean {
-      const current = inFlightFieldMutationByKey.get(key);
-      if (current !== ownedState) return true;
-      removePending();
-      if (mutationSeq < ownedState.latestConfirmedPatchSeq) return false;
-      ownedState.latestConfirmedPatchSeq = mutationSeq;
-      ownedState.latestConfirmedSeq = Math.max(ownedState.latestConfirmedSeq, mutationSeq);
-      ownedState.confirmedBaseline = mergeConfirmedChatMessage(ownedState.confirmedBaseline, responseMessage, [field]);
-      return true;
-    },
     release() {
       if (released) return;
       released = true;
@@ -330,35 +341,89 @@ export function beginChatFieldMutation(
         inFlightFieldMutationByKey.delete(key);
       }
     },
-    resolveRevertMessage(): ChatMessage | null {
+    resolveConfirm(responseMessage: ChatMessage): ChatFieldSettlementDecision {
+      const current = inFlightFieldMutationByKey.get(key);
+      if (current !== ownedState) {
+        return {
+          confirmedMessage: responseMessage,
+          displayMessage: responseMessage,
+          hasPendingOverlay: false,
+          kind: "applyResponse",
+        };
+      }
+      removePending();
+      if (mutationSeq < ownedState.latestConfirmedPatchSeq) {
+        return { kind: "ignore" };
+      }
+      ownedState.latestConfirmedPatchSeq = mutationSeq;
+      ownedState.latestConfirmedSeq = Math.max(ownedState.latestConfirmedSeq, mutationSeq);
+      ownedState.confirmedBaseline = mergeConfirmedChatMessage(ownedState.confirmedBaseline, responseMessage, [field]);
+      const activeOptimistic = latestActiveOptimistic();
+      if (activeOptimistic) {
+        return {
+          confirmedMessage: responseMessage,
+          displayMessage: mergeConfirmedChatMessage(responseMessage, activeOptimistic.valueMessage, [field]),
+          hasPendingOverlay: true,
+          kind: "applyResponse",
+        };
+      }
+      return {
+        confirmedMessage: responseMessage,
+        displayMessage: responseMessage,
+        hasPendingOverlay: false,
+        kind: "applyResponse",
+      };
+    },
+    resolveRevert(): { isConfirmedBaseline: boolean; message: ChatMessage } | null {
       const current = inFlightFieldMutationByKey.get(key);
       if (current !== ownedState) return null;
       removePending();
       if (ownedState.latestConfirmedSeq >= mutationSeq) return null;
-      for (let index = ownedState.pendingOptimistic.length - 1; index >= 0; index -= 1) {
-        const remaining = ownedState.pendingOptimistic[index]!;
-        if (remaining.mutationSeq > ownedState.latestConfirmedSeq) {
-          return remaining.valueMessage;
-        }
+      const activeOptimistic = latestActiveOptimistic();
+      if (activeOptimistic) {
+        return { isConfirmedBaseline: false, message: activeOptimistic.valueMessage };
       }
-      return ownedState.confirmedBaseline;
+      return {
+        isConfirmedBaseline: ownedState.latestConfirmedPatchSeq > 0,
+        message: ownedState.confirmedBaseline,
+      };
     },
   };
 }
 
-export function acknowledgeConfirmedThreadReplies(messages: readonly ChatMessage[]) {
+export function acknowledgeConfirmedSessionMessages(messages: readonly ChatMessage[]) {
   if (messages.length === 0) return;
   const confirmedMessages = messages.filter((message) => !chatMessagePendingSend(message));
   if (confirmedMessages.length === 0) return;
-  const acknowledged = acknowledgeSessionPendingThreadReplies(confirmedMessages);
-  for (const reply of acknowledged) {
+  const rootByChannel = new Map<string, ChatMessage[]>();
+  for (const message of confirmedMessages) {
+    if (message.rootMessageId) continue;
+    const list = rootByChannel.get(message.channelId);
+    if (list) list.push(message);
+    else rootByChannel.set(message.channelId, [message]);
+  }
+  const snapshots = chatFeedSessionSnapshots();
+  for (const [channelId, channelMessages] of rootByChannel) {
+    const current = snapshots.get(channelId);
+    if (!current) continue;
+    const next = acknowledgeConfirmedMessagesInSnapshot(current, channelMessages);
+    if (next && next !== current) {
+      snapshots.set(channelId, next);
+      notifyChatFeedSnapshotChanged(channelId);
+    }
+  }
+  const acknowledgedReplies = acknowledgeSessionPendingThreadReplies(confirmedMessages);
+  for (const reply of acknowledgedReplies) {
     recordConfirmedThreadReply(reply);
   }
 }
 
-export function recordConfirmedThreadReply(message: ChatMessage, confirmedSeq?: number) {
+export function recordConfirmedThreadReply(
+  message: ChatMessage,
+  options: { confirmedSeq?: number; contentOnly?: boolean } = {},
+) {
   if (!message.rootMessageId || chatMessagePendingSend(message)) return;
-  const seq = confirmedSeq ?? ++syncSeq;
+  const seq = options.confirmedSeq ?? ++syncSeq;
   if (inFlightSyncRequests.size === 0 || minInFlightSyncSeq() >= seq) return;
   let replyMap = trackedConfirmedThreadRepliesByRootId.get(message.rootMessageId);
   if (!replyMap) {
@@ -367,7 +432,13 @@ export function recordConfirmedThreadReply(message: ChatMessage, confirmedSeq?: 
   }
   const existing = replyMap.get(message.id);
   replyMap.set(message.id, {
-    message: existing ? mergeConfirmedChatMessage(existing.message, message) : message,
+    message: existing
+      ? mergeConfirmedChatMessage(
+          existing.message,
+          message,
+          options.contentOnly ? ["content"] : allChatMessageMutationFields,
+        )
+      : message,
     seq: existing ? Math.max(existing.seq, seq) : seq,
   });
 }
@@ -779,14 +850,17 @@ export function resolveChatReactionRevert({
 export function observeChatAuthoritativeMessages(
   authoritativeMessages: ChatMessage[],
   requestSeq?: number,
+  options: { fields?: readonly ChatMessageMutationField[] } = {},
 ) {
   if (requestSeq === undefined || authoritativeMessages.length === 0) return;
   const confirmedMessages = authoritativeMessages.filter((message) => !chatMessagePendingSend(message));
   if (confirmedMessages.length === 0) return;
   const hasOlderInFlight = minInFlightSyncSeq() < requestSeq;
-  acknowledgeConfirmedThreadReplies(confirmedMessages);
+  acknowledgeConfirmedSessionMessages(confirmedMessages);
+  const observedFields = options.fields;
   for (const message of confirmedMessages) {
     for (const field of ["pin", "save"] as const) {
+      if (observedFields && !observedFields.includes(field)) continue;
       const inFlightField = inFlightFieldMutationByKey.get(`${message.id}:${field}`);
       if (inFlightField && requestSeq > inFlightField.latestConfirmedSeq) {
         inFlightField.latestConfirmedSeq = requestSeq;

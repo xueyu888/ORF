@@ -8,7 +8,7 @@ import {
 } from "../../../state/apiClient";
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
 import {
-  acknowledgeConfirmedThreadReplies,
+  acknowledgeConfirmedSessionMessages,
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
@@ -138,7 +138,7 @@ export function useChatPanelState({
       const response = await getPinnedChatMessages(activeChannelId);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.results.map((result) => result.message);
-      acknowledgeConfirmedThreadReplies(incomingMessages);
+      acknowledgeConfirmedSessionMessages(incomingMessages);
       if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
@@ -180,7 +180,7 @@ export function useChatPanelState({
       const response = await getSavedChatMessages();
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.results.map((result) => result.message);
-      acknowledgeConfirmedThreadReplies(incomingMessages);
+      acknowledgeConfirmedSessionMessages(incomingMessages);
       if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
@@ -220,7 +220,7 @@ export function useChatPanelState({
       const response = await getChatThreads();
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const incomingMessages = response.threads.map((summary) => summary.rootMessage);
-      acknowledgeConfirmedThreadReplies(incomingMessages);
+      acknowledgeConfirmedSessionMessages(incomingMessages);
       if (threadSummariesRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
@@ -296,7 +296,7 @@ export function useChatPanelState({
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         const incomingMessages = response.results.map((result) => result.message);
-        acknowledgeConfirmedThreadReplies(incomingMessages);
+        acknowledgeConfirmedSessionMessages(incomingMessages);
         if (searchRequestIdRef.current !== requestId) return;
         const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
           actorUserId: currentUserId,
@@ -372,6 +372,7 @@ export function useChatPanelState({
     const effectiveActorUserId = actorUserId ?? currentUserId;
     const effectiveFields = mutationFields ?? allChatMessageMutationFields;
     const isScopedMutation = sourceView === "mutation" && Boolean(mutationFields?.length);
+    const isRollback = sourceView === "rollback";
     const messagesById = new Map<string, ChatMessage>();
     for (const message of authoritativeMessages) {
       messagesById.set(message.id, message);
@@ -392,27 +393,10 @@ export function useChatPanelState({
       excludeDeleted: true,
       mutationFields: effectiveFields,
       reactionEmojiName,
-      requirePinned: collectionKindRef.current === "pins" && (!isScopedMutation || effectiveFields.includes("pin")),
-      requireSaved: collectionKindRef.current === "saved" && (!isScopedMutation || effectiveFields.includes("save")),
+      requirePinned: !isRollback && collectionKindRef.current === "pins" && (!isScopedMutation || effectiveFields.includes("pin")),
+      requireSaved: !isRollback && collectionKindRef.current === "saved" && (!isScopedMutation || effectiveFields.includes("save")),
     }));
   }), [currentUserId]);
-
-  const reconcileCollectionMessage = useCallback((message: ChatMessage, field: "pin" | "save") => {
-    setCollectionResults((items) => applySearchResultsMessages(items, new Map([[message.id, message]]), {
-      excludeDeleted: true,
-      mutationFields: [field],
-      requirePinned: field === "pin" && collectionKindRef.current === "pins",
-      requireSaved: field === "save" && collectionKindRef.current === "saved",
-    }));
-  }, []);
-
-  const reconcilePinnedCollection = useCallback((message: ChatMessage) => {
-    reconcileCollectionMessage(message, "pin");
-  }, [reconcileCollectionMessage]);
-
-  const reconcileSavedCollection = useCallback((message: ChatMessage) => {
-    reconcileCollectionMessage(message, "save");
-  }, [reconcileCollectionMessage]);
 
   const reconcileThreadFollow = useCallback((rootMessageId: string, following: boolean) => {
     if (following) return;
@@ -470,8 +454,6 @@ export function useChatPanelState({
     openFilesPanel,
     openInfoPanel,
     openSearchPanel,
-    reconcilePinnedCollection,
-    reconcileSavedCollection,
     reconcileThreadFollow,
     searchLoading,
     searchFocusSignal,

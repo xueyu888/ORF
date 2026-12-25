@@ -1,8 +1,9 @@
-import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { getActiveAuthSessionSnapshot } from "../../../state/authSessionGuard";
 import { getChatMessages } from "../../../state/apiClient";
 import type { ChatMessage } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
+import { notifyChatFeedSnapshotChanged } from "./chatFeedSessionCache";
 import {
   broadcastChatAuthoritativeMessages,
   recordChatMessageMutation,
@@ -82,6 +83,15 @@ export function useChatFeedMessageMutations({
   setHasOlderMessages,
   setMessages,
 }: UseChatFeedMessageMutationsInput) {
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const applySnapshotToActiveFeed = useCallback((channelId: string, snapshot: ChatFeedSnapshot) => {
     if (activeChannelIdRef.current !== channelId) return false;
     messagesRef.current = snapshot.messages;
@@ -125,9 +135,9 @@ export function useChatFeedMessageMutations({
   const commitFeedSnapshotUpdate = useCallback((
     channelId: string,
     updater: (current: ChatFeedSnapshot | undefined) => ChatFeedSnapshot | undefined,
-    options: { syncChannelId?: boolean } = {},
+    options: { notifyMounted?: boolean; syncChannelId?: boolean } = {},
   ) => {
-    const isActive = activeChannelIdRef.current === channelId;
+    const isActive = isMountedRef.current && activeChannelIdRef.current === channelId;
     const cached = feedCacheRef.current.get(channelId);
     const current = cached ?? (isActive ? createFeedSnapshot({ messages: messagesRef.current }) : undefined);
     const snapshot = updater(current);
@@ -138,7 +148,8 @@ export function useChatFeedMessageMutations({
       if (options.syncChannelId) setFeedChannelId(channelId);
       setMessages(snapshot.messages);
     }
-    return { isActive, snapshot };
+    const notifiedActive = options.notifyMounted !== false ? notifyChatFeedSnapshotChanged(channelId) : isActive;
+    return { isActive: isActive || notifiedActive, snapshot };
   }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
@@ -187,7 +198,7 @@ export function useChatFeedMessageMutations({
         return activeChannelIdRef.current === channelId && messagesRef.current !== current.messages
           ? current
           : undefined;
-      });
+      }, { notifyMounted: false });
     }
   }, [activeChannelIdRef, commitFeedSnapshotUpdate, messagesRef]);
 
