@@ -210,16 +210,27 @@
   min-width: 0;
   align-items: center;
   gap: 8px;
+  overflow: hidden;
+}
+
+.orf-user-name-cell > span {
+  display: inline-flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
 }
 
 .orf-user-current {
   display: inline-flex;
+  flex: 0 0 auto;
   height: 20px;
   align-items: center;
-  margin-left: 6px;
   border: 1px solid var(--orf-warning-border);
   padding: 0 8px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .orf-user-actions {
@@ -916,11 +927,13 @@ body:has(.orf-user-table-shell) .orf-confirm-dialog-header > div > span,
 }
 
 .orf-user-name {
-  display: inline-block;
-  max-width: 130px;
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
-  vertical-align: middle;
+  white-space: nowrap;
   font-weight: 600;
 }
 
@@ -1141,6 +1154,10 @@ body:has(.orf-user-table-shell) .orf-confirm-dialog-header > div > span,
     grid-column: 1 / -1;
   }
 
+.orf-user-name {
+    max-width: 100%;
+  }
+
 .orf-user-table td:nth-child(2),
 .orf-user-table td:nth-child(5) {
     display: grid;
@@ -1290,6 +1307,7 @@ body:has(.orf-user-table-shell) .orf-confirm-dialog-header > div > span,
 
   .orf-user-table :is(th, td):nth-child(1) {
     width: 190px;
+    overflow: hidden;
   }
 
   .orf-user-table :is(th, td):nth-child(3) {
