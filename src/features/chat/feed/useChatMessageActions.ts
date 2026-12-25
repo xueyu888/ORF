@@ -284,7 +284,7 @@ export function useChatMessageActions({
     });
     if (!isAuthSessionSnapshotCurrent(authSession)) return;
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message, { mutationField: "poll", updateOnly: true });
+    applyMessage(response.message, { mutationFields: ["poll"], updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handlePollClose = useCallback(async (message: ChatMessage) => {
@@ -292,7 +292,7 @@ export function useChatMessageActions({
     const response = await closeChatPollRequest({ channelId: message.channelId, messageId: message.id });
     if (!isAuthSessionSnapshotCurrent(authSession)) return;
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message, { mutationField: "poll", updateOnly: true });
+    applyMessage(response.message, { mutationFields: ["poll"], updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handleRetryPendingMessage = useCallback(
@@ -440,8 +440,12 @@ export function useChatMessageActions({
       const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
         ? message
         : optimisticToggleChatReaction(message, emojiName, currentUser?.id);
+      const optimisticChangedAcknowledgement = optimisticMessage.acknowledgement !== message.acknowledgement;
       if (optimisticMessage !== message) {
-        applyMessage(optimisticMessage, { mutationField: "reaction", updateOnly: true });
+        applyMessage(optimisticMessage, {
+          mutationFields: optimisticChangedAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          updateOnly: true,
+        });
       }
       try {
         const response = await setChatReactionRequest({
@@ -451,10 +455,17 @@ export function useChatMessageActions({
           reacting,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(response.message, { mutationField: "reaction", updateOnly: true });
+        const responseAffectsAcknowledgement = Boolean(message.acknowledgement || response.message.acknowledgement);
+        applyMessage(response.message, {
+          mutationFields: responseAffectsAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          updateOnly: true,
+        });
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationField: "reaction", updateOnly: true });
+        applyMessage(message, {
+          mutationFields: optimisticChangedAcknowledgement ? ["reaction", "acknowledgement"] : ["reaction"],
+          updateOnly: true,
+        });
         notify(error instanceof Error ? error.message : "更新表情失败");
       }
     },
@@ -471,7 +482,7 @@ export function useChatMessageActions({
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         if (response.channel) applyChannel(response.channel);
-        applyMessage(response.message, { mutationField: "acknowledgement", updateOnly: true });
+        applyMessage(response.message, { mutationFields: ["acknowledgement"], updateOnly: true });
         await refreshChatUnreadSummary();
       } catch (error) {
         if (isAuthSessionSnapshotCurrent(authSession)) {
@@ -486,7 +497,7 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const pinned = !message.pinnedAt;
-      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { mutationField: "pin", updateOnly: true });
+      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { mutationFields: ["pin"], updateOnly: true });
       try {
         const response = await setChatMessagePinRequest({
           channelId: message.channelId,
@@ -494,11 +505,11 @@ export function useChatMessageActions({
           pinned,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(response.message, { mutationField: "pin", updateOnly: true });
+        applyMessage(response.message, { mutationFields: ["pin"], updateOnly: true });
         reconcilePinnedCollection(response.message, Boolean(message.pinnedAt));
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationField: "pin", updateOnly: true });
+        applyMessage(message, { mutationFields: ["pin"], updateOnly: true });
         notify(error instanceof Error ? error.message : "更新固定消息失败");
       }
     },
@@ -509,7 +520,7 @@ export function useChatMessageActions({
     async (message: ChatMessage) => {
       const authSession = getActiveAuthSessionSnapshot();
       const saved = !message.savedByCurrentUser;
-      applyMessage(optimisticSetChatMessageSaved(message, saved), { mutationField: "save", updateOnly: true });
+      applyMessage(optimisticSetChatMessageSaved(message, saved), { mutationFields: ["save"], updateOnly: true });
       try {
         const response = await setChatMessageSavedRequest({
           channelId: message.channelId,
@@ -517,11 +528,11 @@ export function useChatMessageActions({
           saved,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(response.message, { mutationField: "save", updateOnly: true });
+        applyMessage(response.message, { mutationFields: ["save"], updateOnly: true });
         reconcileSavedCollection(response.message, message.savedByCurrentUser);
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        applyMessage(message, { mutationField: "save", updateOnly: true });
+        applyMessage(message, { mutationFields: ["save"], updateOnly: true });
         notify(error instanceof Error ? error.message : "更新保存消息失败");
       }
     },

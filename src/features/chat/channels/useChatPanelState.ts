@@ -6,7 +6,11 @@ import {
   searchChat,
 } from "../../../state/apiClient";
 import type { ChatMessage, ChatSearchResult, ChatThreadSummary } from "../../../types/orf";
-import { applyThreadSummaryMessage } from "../feed/chatModels";
+import {
+  applyThreadSummaryMessage,
+  mergeConfirmedChatMessage,
+  type ChatFeedMessageApplyOptions,
+} from "../feed/chatModels";
 import type { ActivePanel, ChatSearchScope, ChatSearchTypeFilter } from "./chatPanelTypes";
 
 type UseChatPanelStateInput = {
@@ -181,31 +185,48 @@ export function useChatPanelState({
     [activeChannelId, notify, searchQuery, searchScope, searchType],
   );
 
-  const applyPanelMessage = useCallback((message: ChatMessage, threadRootMessageId?: string | null) => {
+  const applyPanelMessage = useCallback((
+    message: ChatMessage,
+    threadRootMessageId?: string | null,
+    options: ChatFeedMessageApplyOptions = {},
+  ) => {
     setThreadSummaries((items) => applyThreadSummaryMessage(
       items,
       message,
       currentUserId,
       activePanel === "thread" ? threadRootMessageId ?? null : null,
+      options.mutationFields,
     ));
-    setSearchResults((items) => items.map((result) => (result.message.id === message.id ? { ...result, message } : result)));
-    setCollectionResults((items) => items.map((result) => (result.message.id === message.id ? { ...result, message } : result)));
+    setSearchResults((items) => items.map((result) => {
+      if (result.message.id !== message.id) return result;
+      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields);
+      return merged === result.message ? result : { ...result, message: merged };
+    }));
+    setCollectionResults((items) => items.map((result) => {
+      if (result.message.id !== message.id) return result;
+      const merged = mergeConfirmedChatMessage(result.message, message, options.mutationFields);
+      return merged === result.message ? result : { ...result, message: merged };
+    }));
   }, [activePanel, currentUserId]);
 
   const reconcilePinnedCollection = useCallback((message: ChatMessage, wasPinned: boolean) => {
     setCollectionResults((items) => {
-      const updated = items.map((result) => (
-        result.message.id === message.id ? { ...result, message } : result
-      ));
+      const updated = items.map((result) => {
+        if (result.message.id !== message.id) return result;
+        const merged = mergeConfirmedChatMessage(result.message, message, ["pin"]);
+        return merged === result.message ? result : { ...result, message: merged };
+      });
       return activePanel === "pins" && wasPinned ? updated.filter((result) => result.message.id !== message.id) : updated;
     });
   }, [activePanel]);
 
   const reconcileSavedCollection = useCallback((message: ChatMessage, wasSaved: boolean) => {
     setCollectionResults((items) => {
-      const updated = items.map((result) => (
-        result.message.id === message.id ? { ...result, message } : result
-      ));
+      const updated = items.map((result) => {
+        if (result.message.id !== message.id) return result;
+        const merged = mergeConfirmedChatMessage(result.message, message, ["save"]);
+        return merged === result.message ? result : { ...result, message: merged };
+      });
       return activePanel === "saved" && wasSaved ? updated.filter((result) => result.message.id !== message.id) : updated;
     });
   }, [activePanel]);

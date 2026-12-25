@@ -467,8 +467,8 @@ export function ChatPage() {
 
   const applyMessage = useCallback((message: ChatMessage, options?: Parameters<typeof applyMessageToFeed>[1]) => {
     applyMessageToFeed(message, options);
-    applyThreadMessage(message);
-    applyPanelMessage(message, thread?.rootMessage.id);
+    applyThreadMessage(message, options);
+    applyPanelMessage(message, thread?.rootMessage.id, options);
   }, [applyMessageToFeed, applyPanelMessage, applyThreadMessage, thread?.rootMessage.id]);
 
   const {

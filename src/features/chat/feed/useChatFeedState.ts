@@ -36,6 +36,7 @@ import {
   chatMessagePageSize,
   chatMessagePendingSend,
   createFeedSnapshot,
+  hasUnverifiedConfirmedTail,
   isFreshFeedSnapshot,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
@@ -218,10 +219,14 @@ export function useChatFeedState({
     pruneCompletedMessageMutations(channelId);
   }, [pruneCompletedMessageMutations]);
 
-  const recordMessageMutation = useCallback((channelId: string, message: ChatMessage, field: ChatMessageMutationField) => {
+  const recordMessageMutation = useCallback((
+    channelId: string,
+    message: ChatMessage,
+    fields: readonly ChatMessageMutationField[],
+  ) => {
     const nextSeq = ++feedSyncSeqRef.current;
     const inFlight = inFlightSyncRequestsRef.current.get(channelId);
-    if (!inFlight || inFlight.size === 0) return;
+    if (!inFlight || inFlight.size === 0 || fields.length === 0) return;
     let perChannel = messageMutationSeqRef.current.get(channelId);
     if (!perChannel) {
       perChannel = new Map();
@@ -232,7 +237,9 @@ export function useChatFeedState({
       fieldMap = new Map();
       perChannel.set(message.id, fieldMap);
     }
-    fieldMap.set(field, { message, seq: nextSeq });
+    for (const field of fields) {
+      fieldMap.set(field, { message, seq: nextSeq });
+    }
   }, []);
 
   const collectProtectedFieldsForMessages = useCallback((
@@ -266,10 +273,11 @@ export function useChatFeedState({
           setFieldSource(message.id, field, committedLatestMessage);
         }
       }
+      const sourceSeq = committedLatestMessage ? committedSeq : requestSeq;
       const fieldSeqs = mutationMap?.get(message.id);
       if (!fieldSeqs) continue;
       for (const [field, entry] of fieldSeqs) {
-        if (entry.seq > requestSeq) setFieldSource(message.id, field, entry.message);
+        if (entry.seq > sourceSeq) setFieldSource(message.id, field, entry.message);
       }
     }
     return {
@@ -464,7 +472,7 @@ export function useChatFeedState({
       const selection = selectFresherLatestMessages(
         currentSnapshot,
         response.messages,
-        collectProtectedFieldsForMessages(channelId, response.messages, requestSeq),
+        collectProtectedFieldsForMessages(channelId, response.messages, requestSeq, currentSnapshot),
       );
       commitLatestPageSyncSeq(channelId, requestSeq);
       const snapshot = replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
@@ -520,7 +528,7 @@ export function useChatFeedState({
     const selection = selectFresherLatestMessages(
       currentSnapshot,
       latestMessages,
-      collectProtectedFieldsForMessages(channelId, latestMessages, options.requestSeq),
+      collectProtectedFieldsForMessages(channelId, latestMessages, options.requestSeq, currentSnapshot),
     );
     commitLatestPageSyncSeq(channelId, options.requestSeq);
     const reconciliation = commitLatest
@@ -1349,7 +1357,8 @@ export function useChatFeedState({
   const loadLatestOrScroll = useCallback(() => {
     const channelId = activeChannelIdRef.current;
     const windowNotReady = Boolean(channelId && loadedChannelWindowIdRef.current !== windowOwnerKey(channelId));
-    if (hasNewerMessages || windowNotReady) {
+    const unverifiedTail = Boolean(channelId && hasUnverifiedConfirmedTail(feedCacheRef.current.get(channelId)));
+    if (hasNewerMessages || windowNotReady || unverifiedTail) {
       void loadLatestMessages("smooth", { explicitUserLatest: true });
     } else {
       clearPendingPositioningForUserLatest({ consumeRequestedMessage: true });

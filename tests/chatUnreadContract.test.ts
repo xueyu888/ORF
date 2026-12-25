@@ -8,11 +8,15 @@ import {
 import {
   acknowledgeConfirmedMessagesInSnapshot,
   applyFeedMessage,
+  applyMessageMutationField,
+  applyThreadSummaryMessage,
   buildUnreadAnchor,
   chatMessagePendingSend,
   chatUnreadControlKind,
   createPendingChatMessage,
   hasMainFeedUnread,
+  hasUnverifiedConfirmedTail,
+  mergeConfirmedChatMessage,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
   reconcileFeedLatestWindow,
@@ -4011,20 +4015,47 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(reconciled.snapshot.hasNewerMessages, true);
   assert.equal(reconciled.snapshot.latestWindowMessages.length, 80);
 
-  // R18-P1-01 & R22-P1-02: a brand-new single message outside latestWindowMessages cannot prove continuity,
-  // so it revokes direct promotion (latestPageSyncedMessageAt=null) while retaining confirmed tail messages for protection;
-  // editing/deleting an existing ID inside latestWindowMessages keeps the reconciled tail promotable.
+  // R18-P1-01, R22-P1-02 & R23-P1-01: a brand-new single message outside latestWindowMessages keeps
+  // latestPageSyncedMessageAt intact as the full-page freshness proof while revoking direct promotion
+  // (because tailLatest.createdAt > latestPageSyncedMessageAt) and blocking stale older GETs from splicing a gap.
   const editedInTail = { ...mkMsg(150), body: "edited-150", editedAt: "2026-07-11T00:08:00.000Z", updatedAt: "2026-07-11T00:08:00.000Z" };
   const afterEditOnFullTail = applyFeedMessage(reconciled.snapshot, editedInTail);
   assert.equal(afterEditOnFullTail?.latestWindowMessages.length, 80);
   const promotedEdited = promoteReconciledLatestWindow(afterEditOnFullTail);
   assert.equal(promotedEdited?.messages.find((m) => m.id === "m150")?.body, "edited-150");
   const afterNewDeltaOnFullTail = applyFeedMessage(reconciled.snapshot, mkMsg(182));
-  assert.equal(afterNewDeltaOnFullTail?.latestPageSyncedMessageAt, null);
+  assert.equal(afterNewDeltaOnFullTail?.latestPageSyncedMessageAt, reconciled.snapshot.latestPageSyncedMessageAt);
   assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.some((m) => m.id === "m181"), true);
   assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.some((m) => m.id === "m182"), true);
   assert.equal(promoteReconciledLatestWindow(afterNewDeltaOnFullTail), afterNewDeltaOnFullTail);
   assert.equal(afterNewDeltaOnFullTail?.hasNewerMessages, true);
+
+  // R23-P1-01: full tail m221..m300 + single delta m301 resists stale GET m101..m180 with ZERO gap
+  // and ancient delta < m221 does not pollute the synced tail.
+  const deep101To179 = replaceFeedMessages(undefined, Array.from({ length: 79 }, (_, i) => mkMsg(101 + i)), 80, {
+    hasNewerMessages: true,
+    hasOlderMessages: true,
+    windowKind: "context",
+  });
+  const bgTail221To300 = reconcileFeedLatestWindow(deep101To179, Array.from({ length: 80 }, (_, i) => mkMsg(221 + i)), 80).snapshot;
+  const afterAncientDelta = applyFeedMessage(bgTail221To300, mkMsg(50))!;
+  assert.equal(afterAncientDelta.latestWindowMessages.some((m) => m.id === "m50"), false);
+  const bgTailWithM301 = applyFeedMessage(bgTail221To300, mkMsg(301))!;
+  assert.equal(bgTailWithM301.latestPageSyncedMessageAt, mkMsg(300).createdAt);
+  assert.equal(promoteReconciledLatestWindow(bgTailWithM301), bgTailWithM301);
+  const afterStaleGetA = selectFresherLatestMessages(bgTailWithM301, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), {
+    isStaleRequest: true,
+  });
+  assert.equal(afterStaleGetA.messages.length, 81);
+  assert.equal(afterStaleGetA.messages[0]?.id, "m221");
+  assert.equal(afterStaleGetA.messages[80]?.id, "m301");
+  assert.equal(afterStaleGetA.syncedPageThroughAt, mkMsg(300).createdAt);
+  const committedWithUnverifiedM301 = replaceFeedMessages(bgTailWithM301, afterStaleGetA.messages, 80, {
+    latestPageSyncedMessageAt: afterStaleGetA.syncedPageThroughAt,
+    versionIndex: afterStaleGetA.versionIndex,
+  });
+  assert.equal(hasUnverifiedConfirmedTail(committedWithUnverifiedM301), true);
+  assert.equal(hasUnverifiedConfirmedTail(replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(222 + i)), 80)), false);
 
   // R13-P2-02 & R14-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile,
   // strips already-confirmed pending placeholders, and preserves still-unconfirmed pending messages
@@ -4270,11 +4301,105 @@ test("single incremental message never bridges disjoint historical window or cre
   const afterLateSavePatch = applyFeedMessage(
     snapshotAfterGetPinAndReaction,
     { ...mkMsg(180), pinnedAt: null, pinnedBy: null, reactions: [], savedByCurrentUser: true },
-    { mutationField: "save", updateOnly: true },
+    { mutationFields: ["save"], updateOnly: true },
   )!;
   assert.equal(afterLateSavePatch.messages.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.equal(afterLateSavePatch.messages.find((m) => m.id === "m180")?.pinnedBy, "user-b");
   assert.deepEqual(afterLateSavePatch.messages.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-c"]);
+
+  // R23-P1-02: field-scoped PATCH merge still adopts strictly newer edit and irreversible deletion
+  // (clearing body/attachments/reactions/ack/poll per server semantics) while preserving concurrent pin/save.
+  const baseWithPinAndAck = {
+    ...mkMsg(179),
+    acknowledgement: {
+      acknowledgedUserIds: [],
+      currentUserAcknowledged: false,
+      currentUserPending: true,
+      pendingUserIds: [currentUserId],
+      recipientUserIds: [currentUserId],
+      requestedAt: "2026-07-11T00:05:00.000Z",
+      requestedByUserId: otherUserId,
+    },
+    pinnedAt: "2026-07-11T00:08:00.000Z",
+    pinnedBy: "user-b",
+    reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-c"] }],
+    savedByCurrentUser: false,
+  };
+  const editedFromSavePatch = mergeConfirmedChatMessage(
+    baseWithPinAndAck,
+    {
+      ...mkMsg(179),
+      body: "edited-from-save",
+      editedAt: "2026-07-11T00:09:00.000Z",
+      pinnedAt: null,
+      pinnedBy: null,
+      reactions: [],
+      savedByCurrentUser: true,
+      updatedAt: "2026-07-11T00:09:00.000Z",
+    },
+    ["save"],
+  );
+  assert.equal(editedFromSavePatch.body, "edited-from-save");
+  assert.equal(editedFromSavePatch.editedAt, "2026-07-11T00:09:00.000Z");
+  assert.equal(editedFromSavePatch.savedByCurrentUser, true);
+  assert.equal(editedFromSavePatch.pinnedBy, "user-b");
+  assert.deepEqual(editedFromSavePatch.reactions[0]?.userIds, ["user-c"]);
+
+  const deletedFromSavePatch = mergeConfirmedChatMessage(
+    editedFromSavePatch,
+    {
+      ...mkMsg(179),
+      acknowledgement: null,
+      attachments: [],
+      body: "",
+      deletedAt: "2026-07-11T00:10:00.000Z",
+      deletedBy: otherUserId,
+      pinnedAt: null,
+      pinnedBy: null,
+      poll: null,
+      reactions: [],
+      savedByCurrentUser: false,
+      updatedAt: "2026-07-11T00:10:00.000Z",
+    },
+    ["save"],
+  );
+  assert.equal(deletedFromSavePatch.deletedAt, "2026-07-11T00:10:00.000Z");
+  assert.equal(deletedFromSavePatch.body, "");
+  assert.deepEqual(deletedFromSavePatch.reactions, []);
+  assert.equal(deletedFromSavePatch.acknowledgement, null);
+  assert.equal(deletedFromSavePatch.savedByCurrentUser, false);
+  assert.equal(deletedFromSavePatch.pinnedBy, "user-b");
+  // Stale reaction rollback cannot resurrect reactions on an already-deleted message.
+  const staleReactionAfterDelete = mergeConfirmedChatMessage(deletedFromSavePatch, baseWithPinAndAck, ["reaction", "acknowledgement"]);
+  assert.deepEqual(staleReactionAfterDelete.reactions, []);
+  assert.equal(staleReactionAfterDelete.acknowledgement, null);
+
+  // R23-P2-02: "reaction" and "acknowledgement" mutation fields are strictly disjoint.
+  const reactionOnlyMerged = applyMessageMutationField(
+    baseWithPinAndAck,
+    { ...mkMsg(179), acknowledgement: null, reactions: [{ count: 1, emojiName: "🎉", reactedByCurrentUser: true, userIds: [currentUserId] }] },
+    "reaction",
+  );
+  assert.equal(reactionOnlyMerged.acknowledgement?.currentUserPending, true);
+  assert.equal(reactionOnlyMerged.reactions[0]?.emojiName, "🎉");
+
+  // R23-P2-03: thread summary merges use the same field-scoped rule as main feed & open thread.
+  const mergedSummaries = applyThreadSummaryMessage(
+    [{
+      channelId: "channel-1",
+      channelName: "general",
+      following: true,
+      lastViewedAt: null,
+      rootMessage: baseWithPinAndAck,
+      unreadCount: 0,
+    }],
+    { ...mkMsg(179), pinnedAt: null, pinnedBy: null, reactions: [], savedByCurrentUser: true },
+    currentUserId,
+    null,
+    ["save"],
+  );
+  assert.equal(mergedSummaries[0]?.rootMessage.savedByCurrentUser, true);
+  assert.equal(mergedSummaries[0]?.rootMessage.pinnedBy, "user-b");
 
   // R22-P1-01: composer focus does not advance past visiblePageSyncedThroughAt onto unverified appended m182
   const planWithUnverifiedM182 = resolveComposerInteractionReadPlan({
@@ -4375,7 +4500,7 @@ test("single incremental message never bridges disjoint historical window or cre
   const ackSource180 = ackSnapshot.messages.find((m) => m.id === "m180")!;
   const protectedContext = replaceFeedMessages(ackSnapshot, staleContextWithPendingAck, 80, {
     hasNewerMessages: false,
-    protectedFieldsByMessageId: new Map([["m180", { reaction: ackSource180, save: ackSource180 }]]),
+    protectedFieldsByMessageId: new Map([["m180", { acknowledgement: ackSource180, reaction: ackSource180, save: ackSource180 }]]),
     windowKind: "context",
   });
   const ctx180 = protectedContext.messages.find((m) => m.id === "m180")!;

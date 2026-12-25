@@ -3,6 +3,7 @@ import { getChatMessages } from "../../../state/apiClient";
 import type { ChatMessage } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
 import {
+  type ChatFeedMessageApplyOptions,
   type ChatFeedSnapshot,
   type ChatFeedWindowKind,
   type ChatMessageMutationField,
@@ -19,10 +20,7 @@ import {
   upsertChannelMessage,
 } from "./chatModels";
 
-export type ChatFeedMessageApplyOptions = {
-  mutationField?: ChatMessageMutationField;
-  updateOnly?: boolean;
-};
+export type { ChatFeedMessageApplyOptions };
 
 export type ChatFeedContextWindow = {
   hasNewerMessages: boolean;
@@ -48,7 +46,11 @@ type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   messagesRef: MutableRefObject<ChatMessage[]>;
-  onMessageMutated?: (channelId: string, message: ChatMessage, field: ChatMessageMutationField) => void;
+  onMessageMutated?: (
+    channelId: string,
+    message: ChatMessage,
+    fields: readonly ChatMessageMutationField[],
+  ) => void;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
@@ -138,8 +140,8 @@ export function useChatFeedMessageMutations({
   }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
-    if (!message.rootMessageId && !chatMessagePendingSend(message) && options.mutationField) {
-      onMessageMutated?.(message.channelId, message, options.mutationField);
+    if (!message.rootMessageId && !chatMessagePendingSend(message) && options.mutationFields?.length) {
+      onMessageMutated?.(message.channelId, message, options.mutationFields);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,

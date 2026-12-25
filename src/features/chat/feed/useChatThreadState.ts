@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, getChatThread } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
+  type ChatFeedMessageApplyOptions,
   type ChatMessageSendError,
+  mergeConfirmedChatMessage,
   reconcileChatThread,
   markPendingChatMessageSendError,
   markPendingChatMessageSending,
@@ -109,18 +111,34 @@ export function useChatThreadState({ notify, onActivateThreadPanel, onChannelUpd
     setPendingThreadTarget(null);
   }, [openThread, pendingThreadTarget]);
 
-  const applyThreadMessage = useCallback((message: ChatMessage) => {
+  const applyThreadMessage = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
     setThread((item) => {
       if (!item) return item;
       const isOpenRoot = item.rootMessage.id === message.id;
       const isOpenReply = message.rootMessageId === item.rootMessage.id;
       if (!isOpenRoot && !isOpenReply) return item;
+      const rootMessage = isOpenRoot
+        ? mergeConfirmedChatMessage(item.rootMessage, message, options.mutationFields)
+        : item.rootMessage;
+      let replies = item.replies;
+      if (isOpenReply) {
+        const existingReply = item.replies.find((reply) => reply.id === message.id);
+        if (existingReply) {
+          const mergedReply = mergeConfirmedChatMessage(existingReply, message, options.mutationFields);
+          if (mergedReply !== existingReply) {
+            replies = item.replies
+              .map((reply) => (reply.id === message.id ? mergedReply : reply))
+              .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+          }
+        } else if (!options.updateOnly) {
+          replies = upsertMessage(item.replies, message).filter((reply) => reply.rootMessageId === item.rootMessage.id);
+        }
+      }
+      if (rootMessage === item.rootMessage && replies === item.replies) return item;
       return {
         ...item,
-        rootMessage: isOpenRoot ? message : item.rootMessage,
-        replies: isOpenReply
-          ? upsertMessage(item.replies, message).filter((reply) => reply.rootMessageId === item.rootMessage.id)
-          : item.replies,
+        rootMessage,
+        replies,
       };
     });
   }, []);
