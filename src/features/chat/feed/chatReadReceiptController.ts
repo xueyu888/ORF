@@ -1338,16 +1338,18 @@ export class ChatReadReceiptController {
         return;
       }
 
-      if (supersededByReadOrClear()) return;
-
-      // 2. Definite 4xx rejection: preserve any prior confirmed manual-unread protection.
+      // 2. Definite 4xx rejection: confirmed write did not take effect.
+      //    If superseded by read/clear, let the newer action run without redundant reconcile;
+      //    otherwise preserve any prior confirmed manual-unread protection.
       if (isDefiniteUnreadRejection(error)) {
+        if (supersededByReadOrClear()) return;
         this.emit((sub) => sub.onManualUnreadFailed?.(channelId, error, op.sessionSnapshot));
         shouldNotifySettled = !slot.manualUnreadSuppressed;
         return;
       }
 
-      // 3. Ambiguous transport / 5xx failure: reconcile server truth BEFORE deciding intent order.
+      // 3. Ambiguous transport / 5xx failure: ALWAYS reconcile server truth BEFORE deciding
+      //    whether newer queued read/clear intents may proceed.
       const reconciledChannel = await this.resolveReconciledChannel(channelId);
       if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
         return;
