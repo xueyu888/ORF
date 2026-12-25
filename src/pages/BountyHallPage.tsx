@@ -52,7 +52,7 @@ import "../styles/pages/bounty.css";
 export function BountyHallPage() {
   const { currentUser } = useAuthSession();
   const { readModelInvalidations } = useRealtimeInvalidations();
-  const { acceptBountyChallenge, applyForBounty, dataReady, state } = useOrfDomainData();
+  const { acceptBountyChallenge, applyForBounty, state, taskManagementLoaded } = useOrfDomainData();
   const location = useLocation();
   const navigate = useNavigate();
   const filterPreferenceTouchedRef = useRef(false);
@@ -173,31 +173,31 @@ export function BountyHallPage() {
   );
   const peekSettlementEvents = useMemo(
     () =>
-      peekItem && dataReady
+      peekItem && taskManagementLoaded
         ? state.objectiveSettlementEvents.filter(
             (event) => event.objectiveId === peekItem.objective.id,
           )
         : [],
-    [dataReady, peekItem, state.objectiveSettlementEvents],
+    [peekItem, state.objectiveSettlementEvents, taskManagementLoaded],
   );
   const peekHasLatestLoot = useMemo(
     () =>
-      peekItem && dataReady
+      peekItem && taskManagementLoaded
         ? state.objectiveLoot.some(
             (loot) => loot.objectiveId === peekItem.objective.id,
           )
         : false,
-    [dataReady, peekItem, state.objectiveLoot],
+    [peekItem, state.objectiveLoot, taskManagementLoaded],
   );
   const peekLatestTrialReview = useMemo(
     () =>
-      peekItem && dataReady
+      peekItem && taskManagementLoaded
         ? latestObjectiveTrialReview(
             peekItem.objective.id,
             state.objectiveTrialReviews,
           )
         : null,
-    [dataReady, peekItem, state.objectiveTrialReviews],
+    [peekItem, state.objectiveTrialReviews, taskManagementLoaded],
   );
 
   useEffect(() => {
@@ -443,7 +443,7 @@ export function BountyHallPage() {
         onNavigate={(path) => navigate(path)}
         processing={Boolean(peekItem && processingBountyId === peekItem.objective.id)}
         settlementEvents={peekSettlementEvents}
-        settlementFactsReady={dataReady}
+        settlementFactsReady={taskManagementLoaded}
         showDeclinedApplicationState={activeView === "related"}
       />
 

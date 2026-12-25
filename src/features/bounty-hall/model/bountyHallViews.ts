@@ -335,30 +335,27 @@ export function resolveBountyPeekPrimaryAction(input: {
   }
 
   if (item.isCurrentChallenger || currentApplicationStatus === "approved") {
-    if (
-      settlementFactsReady &&
-      currentUser?.role === "member" &&
-      challengerCount > 1 &&
-      canSubmitObjectiveContributionReviewByFlow(item.objective) &&
-      settlementWindow.open
-    ) {
-      return {
-        kind: "navigateLoot",
-        label: "提交匿名互评",
-        to: lootPath,
-        tone: "primary",
-      };
-    }
-    if (
-      currentUser?.role === "member" &&
-      canSubmitObjectiveLootByFlow(item.objective)
-    ) {
-      return {
-        kind: "navigateLoot",
-        label: "提交战利品",
-        to: lootPath,
-        tone: "primary",
-      };
+    if (settlementFactsReady && currentUser?.role === "member") {
+      if (
+        challengerCount > 1 &&
+        canSubmitObjectiveContributionReviewByFlow(item.objective) &&
+        settlementWindow.open
+      ) {
+        return {
+          kind: "navigateLoot",
+          label: "提交匿名互评",
+          to: lootPath,
+          tone: "primary",
+        };
+      }
+      if (canSubmitObjectiveLootByFlow(item.objective)) {
+        return {
+          kind: "navigateLoot",
+          label: "提交战利品",
+          to: lootPath,
+          tone: "primary",
+        };
+      }
     }
     return {
       kind: "navigateChallenge",

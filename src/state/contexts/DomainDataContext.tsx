@@ -18,7 +18,7 @@ import type {
   UserRole,
 } from "../../types/orf";
 import { useOrfProviderCommentActions } from "../orfProviderCommentActions";
-import { useOrfDataState } from "../orfProviderData";
+import { useOrfDataState, type TaskManagementLoadStatus } from "../orfProviderData";
 import { businessMutationFailureMessage } from "../orfProviderMutationMessages";
 import {
   type CreateObjectiveInput,
@@ -46,6 +46,9 @@ export interface DomainDataContextValue {
   state: OrfState;
   reportsData: ReportsPageData | null;
   dataReady: boolean;
+  taskManagementStatus: TaskManagementLoadStatus;
+  taskManagementLoaded: boolean;
+  taskManagementError: string | null;
   resetState: () => void;
   createObjective: (input: CreateObjectiveInput) => Promise<Objective | null>;
   createProject: (input: { name: string }) => Promise<OrfState["projects"][number] | null>;
@@ -160,6 +163,9 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
     refreshTaskManagementData,
     refreshUsers,
     syncTaskManagementDataFromRealtime,
+    taskManagementError,
+    taskManagementLoaded,
+    taskManagementStatus,
   } = useOrfDataState({
     authReady,
     authUserId,
@@ -297,6 +303,9 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
       reportsData,
       resetState,
       state: effectiveState,
+      taskManagementError,
+      taskManagementLoaded,
+      taskManagementStatus,
       usersSyncFailed,
       ...objectiveActions,
       ...resultActions,
@@ -313,6 +322,9 @@ export function DomainDataProvider({ children }: { children: ReactNode }) {
       resetState,
       resultActions,
       taskActions,
+      taskManagementError,
+      taskManagementLoaded,
+      taskManagementStatus,
       userActions,
       usersSyncFailed,
     ],

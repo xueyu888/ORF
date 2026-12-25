@@ -14,6 +14,8 @@ const PRESENCE_HEARTBEAT_MS = 60_000;
 
 type OnlineActivityResponse = { ok: boolean; lastOnlineAt?: string | null };
 
+export type TaskManagementLoadStatus = "idle" | "loading" | "ready" | "error";
+
 async function buildPresenceActivityPayload(lastInteractionAt: string | null): Promise<UserPresenceActivityInput> {
   const browserSnapshot = readBrowserDocumentAttentionSnapshot();
   const payload: UserPresenceActivityInput = {
@@ -133,6 +135,8 @@ export function useOrfDataState({
   setState,
 }: OrfDataStateOptions) {
   const [dataReady, setDataReady] = useState(false);
+  const [taskManagementStatus, setTaskManagementStatus] = useState<TaskManagementLoadStatus>("idle");
+  const [taskManagementError, setTaskManagementError] = useState<string | null>(null);
   const lastOnlineActivitySentAt = useRef(0);
   const lastUserInteractionAt = useRef<string | null>(new Date().toISOString());
   const loadedReadModelsRef = useRef(new Set<string>());
@@ -175,6 +179,8 @@ export function useOrfDataState({
       setState(loadEmptyOrfStateSnapshot());
     }
     setDataReady(false);
+    setTaskManagementStatus("idle");
+    setTaskManagementError(null);
   }, [authUserId, setState]);
 
   const applyTaskManagementData = useCallback(
@@ -188,20 +194,35 @@ export function useOrfDataState({
     const sessionToken = sessionTokenRef.current;
     const expectedUserId = activeIdentityRef.current;
     const requestRole = currentUserRole;
+    const readModelKey = `task-management:${requestRole ?? "unknown"}`;
     const requestVersion = ++taskManagementRequestVersionRef.current;
-    const data = await apiJson<TaskManagementData>(taskManagementPathForRole(requestRole));
-    if (
-      !isCurrentSession(sessionToken, expectedUserId)
-      || requestVersion < latestAppliedTaskManagementVersionRef.current
-    ) {
-      return;
-    }
-    latestAppliedTaskManagementVersionRef.current = requestVersion;
-    applyTaskManagementData(data);
-    loadedReadModelsRef.current.add(`task-management:${requestRole ?? "unknown"}`);
-    setDataReady(true);
-    if (invalidateReports) {
-      invalidateReportsPage();
+    try {
+      const data = await apiJson<TaskManagementData>(taskManagementPathForRole(requestRole));
+      if (
+        !isCurrentSession(sessionToken, expectedUserId)
+        || requestVersion < latestAppliedTaskManagementVersionRef.current
+      ) {
+        return;
+      }
+      latestAppliedTaskManagementVersionRef.current = requestVersion;
+      applyTaskManagementData(data);
+      loadedReadModelsRef.current.add(readModelKey);
+      setDataReady(true);
+      setTaskManagementStatus("ready");
+      setTaskManagementError(null);
+      if (invalidateReports) {
+        invalidateReportsPage();
+      }
+    } catch (error) {
+      if (
+        isCurrentSession(sessionToken, expectedUserId)
+        && requestVersion >= latestAppliedTaskManagementVersionRef.current
+        && !loadedReadModelsRef.current.has(readModelKey)
+      ) {
+        setTaskManagementStatus("error");
+        setTaskManagementError(error instanceof Error ? error.message : "任务管理数据加载失败");
+      }
+      throw error;
     }
   }, [applyTaskManagementData, currentUserRole, isCurrentSession]);
 
@@ -256,12 +277,16 @@ export function useOrfDataState({
     if (!authReady || !isAuthenticated || !isApproved) {
       loadedReadModelsRef.current.clear();
       setDataReady(false);
+      setTaskManagementStatus("idle");
+      setTaskManagementError(null);
       return;
     }
 
     const readModelKey = `task-management:${currentUserRole ?? "unknown"}`;
     if (loadedReadModelsRef.current.has(readModelKey)) {
       setDataReady(true);
+      setTaskManagementStatus("ready");
+      setTaskManagementError(null);
       return;
     }
     let cancelled = false;
@@ -269,6 +294,8 @@ export function useOrfDataState({
     const expectedUserId = authUserId;
     const requestVersion = ++taskManagementRequestVersionRef.current;
     setDataReady(false);
+    setTaskManagementStatus("loading");
+    setTaskManagementError(null);
     void apiJson<TaskManagementData>(taskManagementPathForRole(currentUserRole))
       .then((data) => {
         if (
@@ -281,8 +308,21 @@ export function useOrfDataState({
         latestAppliedTaskManagementVersionRef.current = requestVersion;
         applyTaskManagementData(data);
         loadedReadModelsRef.current.add(readModelKey);
+        setTaskManagementStatus("ready");
+        setTaskManagementError(null);
       })
-      .catch(() => undefined)
+      .catch((error) => {
+        if (
+          cancelled
+          || !isCurrentSession(sessionToken, expectedUserId)
+          || requestVersion < latestAppliedTaskManagementVersionRef.current
+          || loadedReadModelsRef.current.has(readModelKey)
+        ) {
+          return;
+        }
+        setTaskManagementStatus("error");
+        setTaskManagementError(error instanceof Error ? error.message : "任务管理数据加载失败");
+      })
       .finally(() => {
         if (!cancelled && isCurrentSession(sessionToken, expectedUserId)) {
           setDataReady(true);
@@ -378,5 +418,8 @@ export function useOrfDataState({
     refreshTaskManagementData,
     refreshUsers,
     syncTaskManagementDataFromRealtime,
+    taskManagementError,
+    taskManagementLoaded: taskManagementStatus === "ready",
+    taskManagementStatus,
   };
 }
