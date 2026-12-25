@@ -565,6 +565,7 @@ export async function advanceChatChannelReadState(
 
 export type ChatChannelUnreadStateChange = {
   channelId: string;
+  readStateVersion: string | null;
   targetMessageId: string | null;
   teamId: string;
   userId: string;
@@ -609,6 +610,7 @@ export async function setChatChannelUnreadState(
     );
     return ok({
       channelId: input.channelId,
+      readStateVersion: readStateUpdatedAt,
       targetMessageId: rootMessage.id,
       teamId,
       userId: actor.id,
@@ -632,6 +634,7 @@ export async function setChatChannelUnreadState(
   if (!latestRootMessage) {
     return ok({
       channelId: input.channelId,
+      readStateVersion: null,
       targetMessageId: null,
       teamId,
       userId: actor.id,
@@ -661,6 +664,7 @@ export async function setChatChannelUnreadState(
   );
   return ok({
     channelId: input.channelId,
+    readStateVersion: readStateUpdatedAt,
     targetMessageId: latestRootMessage.id,
     teamId,
     userId: actor.id,

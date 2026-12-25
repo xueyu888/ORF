@@ -35,6 +35,7 @@ type UseChatFeedReadObserverInput = {
   controller?: ChatReadReceiptController;
   currentUserId?: string;
   currentUserIdRef: MutableRefObject<string | undefined>;
+  feedWindowReady?: boolean;
   hasNewerMessagesRef: MutableRefObject<boolean>;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
   messages: ChatMessage[];
@@ -43,6 +44,7 @@ type UseChatFeedReadObserverInput = {
   messagesRef: MutableRefObject<ChatMessage[]>;
   notify: (message: string) => void;
   onChannelUpdate: (channel: ChatChannel) => void;
+  onReconcileChannel?: (channelId: string) => Promise<ChatChannel | null>;
   onUnreadSummaryRefresh: () => Promise<void>;
   pendingMessageScrollRef: MutableRefObject<PendingMessageScroll | null>;
   pendingReadingPositionScrollRef: MutableRefObject<ChatFeedReadingPosition | null>;
@@ -61,6 +63,7 @@ export function useChatFeedReadObserver({
   controller: injectedController,
   currentUserId,
   currentUserIdRef,
+  feedWindowReady = true,
   hasNewerMessagesRef,
   messageScrollRef,
   messages,
@@ -69,6 +72,7 @@ export function useChatFeedReadObserver({
   messagesRef,
   notify,
   onChannelUpdate,
+  onReconcileChannel,
   onUnreadSummaryRefresh,
   pendingMessageScrollRef,
   pendingReadingPositionScrollRef,
@@ -112,10 +116,14 @@ export function useChatFeedReadObserver({
   channelsRef.current = channels;
   const controllerRef = useRef<ChatReadReceiptController>(controller);
   controllerRef.current = controller;
+  const feedWindowReadyRef = useRef(feedWindowReady);
+  feedWindowReadyRef.current = feedWindowReady;
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const onChannelUpdateRef = useRef(onChannelUpdate);
   onChannelUpdateRef.current = onChannelUpdate;
+  const onReconcileChannelRef = useRef(onReconcileChannel);
+  onReconcileChannelRef.current = onReconcileChannel;
   const onUnreadSummaryRefreshRef = useRef(onUnreadSummaryRefresh);
   onUnreadSummaryRefreshRef.current = onUnreadSummaryRefresh;
   const scheduleVisibleReadReceiptRef = useRef<() => void>(() => undefined);
@@ -180,6 +188,9 @@ export function useChatFeedReadObserver({
       onReadResponseConfirmed: (channel) => {
         applyServerAnchorIfCurrentRef.current(channel.id, channel);
       },
+      onReconcileChannel: (channelId) => (
+        onReconcileChannelRef.current ? onReconcileChannelRef.current(channelId) : Promise.resolve(null)
+      ),
       onRetryReady: (channelId) => {
         if (activeChannelIdRef.current === channelId) {
           scheduleVisibleReadReceiptRef.current();
@@ -224,6 +235,7 @@ export function useChatFeedReadObserver({
       !channelId ||
       !anchor ||
       !hasMainFeedUnread(anchor) ||
+      !feedWindowReadyRef.current ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
       controllerRef.current.isManualUnreadSuppressed(channelId) ||
@@ -290,6 +302,7 @@ export function useChatFeedReadObserver({
     if (
       !anchor ||
       !hasMainFeedUnread(anchor) ||
+      !feedWindowReadyRef.current ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
       controllerRef.current.isManualUnreadSuppressed(channelId)
@@ -403,7 +416,7 @@ export function useChatFeedReadObserver({
 
   useLayoutEffect(() => {
     scheduleVisibleReadReceipt();
-  }, [messages, messagesLoading, readReceiptRevision, scheduleVisibleReadReceipt, serverUnreadAnchor]);
+  }, [feedWindowReady, messages, messagesLoading, readReceiptRevision, scheduleVisibleReadReceipt, serverUnreadAnchor]);
 
   useEffect(() => {
     if (!hasMainFeedUnread(serverUnreadAnchor)) return undefined;

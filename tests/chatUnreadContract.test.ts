@@ -46,7 +46,7 @@ import {
   isAuthSessionSnapshotCurrent,
   setActiveAuthSessionUser,
 } from "../src/state/authSessionGuard";
-import { getChatUnreadTarget } from "../src/state/apiClient";
+import { ApiError, getChatUnreadTarget } from "../src/state/apiClient";
 import { chatMessageTargetPath } from "../src/domain/chatNavigation";
 import type { ChatChannel, ChatMessage, ChatUser } from "../src/types/orf";
 
@@ -2785,6 +2785,272 @@ test("queued explicit clear-all keeps sidebar and anchor optimistically at 0 whe
   await clearPromise;
 });
 
+test("direct V7 external manual unread skipping V5 and server re-read race both revoke tentative claim on send and clear-all", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({
+    members: channel().members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:03:00.000Z",
+      lastReadMessageId: "m-3",
+      lastViewedAt: "2026-07-11T00:03:00.000Z",
+      manuallyUnread: false,
+    } : member),
+    unreadCount: 0,
+  });
+  const ownV5 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:02:00.000Z",
+      lastReadMessageId: "m-2",
+      lastViewedAt: "2026-07-11T00:05:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 1,
+  });
+  const phoneV7 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:01:00.000Z",
+      lastReadMessageId: "m-1",
+      lastViewedAt: "2026-07-11T00:07:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 2,
+  });
+
+  // Case 1: UNREAD -> SEND m4 -> direct V7 realtime (skipping V5!) -> V5 HTTP (no readStateVersion) => NO READ m4!
+  const unreadDef1 = createDeferred<{ channel: ChatChannel }>();
+  const reads1: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c1 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads1.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef1.promise,
+  });
+  c1.onChannelOpen("channel-1", base);
+  const unreadP1 = c1.markUnread("channel-1");
+  await flushMicrotasks();
+  const token1 = c1.beginMainMessageSend({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1", sendId: "m4" });
+  c1.completeMainMessageSend({
+    anchor: buildUnreadAnchor(base, currentUserId),
+    channel: base,
+    channelId: "channel-1",
+    sentMessage: message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:04:00.000Z", id: "m-4" }),
+    token: token1,
+  });
+  c1.reconcileServerChannel(phoneV7);
+  unreadDef1.resolve({ channel: ownV5 });
+  await unreadP1;
+  await flushMicrotasks();
+  assert.equal(reads1.length, 0);
+  assert.equal(c1.isManualUnreadSuppressed("channel-1"), true);
+
+  // Case 2: UNREAD -> CLEAR ALL -> direct V7 realtime (skipping V5!) -> V5 HTTP => NO READ all!
+  const unreadDef2 = createDeferred<{ channel: ChatChannel }>();
+  const reads2: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads2.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef2.promise,
+  });
+  c2.onChannelOpen("channel-1", base);
+  const unreadP2 = c2.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearP2 = c2.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  c2.reconcileServerChannel(phoneV7);
+  unreadDef2.resolve({ channel: ownV5 });
+  await Promise.all([unreadP2, clearP2]);
+  await flushMicrotasks();
+  assert.equal(reads2.length, 0);
+  assert.equal(c2.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(c2.getOptimisticEntries().has("channel-1"), false);
+
+  // Case 3: Server post-tx re-read race -> HTTP returns { channel: phoneV7, readStateVersion: V5 } => NO READ all!
+  const unreadDef3 = createDeferred<{ channel: ChatChannel; readStateVersion: string }>();
+  const reads3: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c3 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads3.push(input);
+      return { channel: channel({ unreadCount: 0 }) };
+    },
+    setChannelUnread: async () => unreadDef3.promise,
+  });
+  c3.onChannelOpen("channel-1", base);
+  const unreadP3 = c3.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearP3 = c3.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  unreadDef3.resolve({ channel: phoneV7, readStateVersion: "2026-07-11T00:05:00.000Z" });
+  await Promise.all([unreadP3, clearP3]);
+  await flushMicrotasks();
+  assert.equal(reads3.length, 0);
+  assert.equal(c3.isManualUnreadSuppressed("channel-1"), true);
+});
+
+test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejection, and reconciliation truth", async () => {
+  const { clock } = createFakeClock();
+  setActiveAuthSessionUser(currentUserId);
+  const base = channel({
+    members: channel().members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:03:00.000Z",
+      lastReadMessageId: "m-3",
+      lastViewedAt: "2026-07-11T00:03:00.000Z",
+      manuallyUnread: false,
+    } : member),
+    unreadCount: 0,
+  });
+  const confirmedV5 = channel({
+    members: base.members.map((member) => member.userId === currentUserId ? {
+      ...member,
+      lastReadAt: "2026-07-11T00:02:00.000Z",
+      lastReadMessageId: "m-2",
+      lastViewedAt: "2026-07-11T00:05:00.000Z",
+      manuallyUnread: true,
+    } : member),
+    unreadCount: 1,
+  });
+
+  // Case 1 (R5-P1-03): realtime V5 confirms manuallyUnread before HTTP fails -> stay suppressed & no error toast!
+  const unreadDef1 = createDeferred<{ channel: ChatChannel }>();
+  const failures1: unknown[] = [];
+  const confirmed1: ChatChannel[] = [];
+  const c1 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadConfirmed: (ch) => confirmed1.push(ch),
+    onManualUnreadFailed: (_channelId, err) => failures1.push(err),
+    setChannelUnread: async () => unreadDef1.promise,
+  });
+  c1.onChannelOpen("channel-1", base);
+  const p1 = c1.markUnread("channel-1");
+  await flushMicrotasks();
+  c1.reconcileServerChannel(confirmedV5);
+  unreadDef1.reject(new Error("network drop"));
+  await p1;
+  assert.equal(c1.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(failures1.length, 0);
+  assert.equal(confirmed1.length, 1);
+
+  // Case 2: HTTP drops before realtime arrives -> reconciler confirms V5 -> stay suppressed & no error toast!
+  const failures2: unknown[] = [];
+  const confirmed2: ChatChannel[] = [];
+  const c2 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadConfirmed: (ch) => confirmed2.push(ch),
+    onManualUnreadFailed: (_channelId, err) => failures2.push(err),
+    onReconcileChannel: async () => confirmedV5,
+    setChannelUnread: async () => {
+      throw new Error("timeout");
+    },
+  });
+  c2.onChannelOpen("channel-1", base);
+  await c2.markUnread("channel-1");
+  assert.equal(c2.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(failures2.length, 0);
+  assert.equal(confirmed2.length, 1);
+
+  // Case 3: HTTP drops -> reconciler proves server is still non-manuallyUnread -> unlock suppression & report error!
+  const failures3: unknown[] = [];
+  const c3 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadFailed: (_channelId, err) => failures3.push(err),
+    onReconcileChannel: async () => base,
+    setChannelUnread: async () => {
+      throw new Error("timeout");
+    },
+  });
+  c3.onChannelOpen("channel-1", base);
+  await c3.markUnread("channel-1");
+  assert.equal(c3.isManualUnreadSuppressed("channel-1"), false);
+  assert.equal(failures3.length, 1);
+
+  // Case 4: Definite 4xx ApiError rejection -> unlock immediately without reconciliation!
+  let reconcileCalls4 = 0;
+  const failures4: unknown[] = [];
+  const c4 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadFailed: (_channelId, err) => failures4.push(err),
+    onReconcileChannel: async () => {
+      reconcileCalls4 += 1;
+      return base;
+    },
+    setChannelUnread: async () => {
+      throw new ApiError(404, "/api/chat/channels/channel-1/unread", "Not found");
+    },
+  });
+  c4.onChannelOpen("channel-1", base);
+  await c4.markUnread("channel-1");
+  assert.equal(c4.isManualUnreadSuppressed("channel-1"), false);
+  assert.equal(reconcileCalls4, 0);
+  assert.equal(failures4.length, 1);
+
+  // Case 5: Ambiguous failure while offline (reconciler returns null) -> stay suppressed safely!
+  const failures5: unknown[] = [];
+  const c5 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async () => ({ channel: base }),
+    onManualUnreadFailed: (_channelId, err) => failures5.push(err),
+    onReconcileChannel: async () => null,
+    setChannelUnread: async () => {
+      throw new Error("offline");
+    },
+  });
+  c5.onChannelOpen("channel-1", base);
+  await c5.markUnread("channel-1");
+  assert.equal(c5.isManualUnreadSuppressed("channel-1"), true);
+  assert.equal(failures5.length, 1);
+
+  // Case 6: UNREAD -> CLEAR ALL -> post-supersede V_rt -> UNREAD HTTP drops -> conservatively cancel CLEAR ALL!
+  const unreadDef6 = createDeferred<{ channel: ChatChannel }>();
+  const reads6: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+  const c6 = new ChatReadReceiptController({
+    clock,
+    getAuthSession: getActiveAuthSessionSnapshot,
+    isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+    markChannelRead: async (_channelId, input) => {
+      reads6.push(input);
+      return { channel: base };
+    },
+    setChannelUnread: async () => unreadDef6.promise,
+  });
+  c6.onChannelOpen("channel-1", base);
+  const unreadP6 = c6.markUnread("channel-1");
+  await flushMicrotasks();
+  const clearP6 = c6.clearChannelUnread({ anchor: buildUnreadAnchor(base, currentUserId), channel: base, channelId: "channel-1" });
+  c6.reconcileServerChannel(confirmedV5);
+  unreadDef6.reject(new Error("network drop"));
+  await Promise.all([unreadP6, clearP6]);
+  await flushMicrotasks();
+  assert.equal(reads6.length, 0);
+  assert.equal(c6.isManualUnreadSuppressed("channel-1"), true);
+});
+
 test("anchor controller, deep-link ownership/recovery, editor programmatic focus suppression, and poll/retry tokens uphold read-receipt boundaries", () => {
   const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
   const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
@@ -2794,6 +3060,8 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   const richTextSource = readFileSync(new URL("../src/features/rich-text/OrfRichTextEditor.tsx", import.meta.url), "utf8");
   const actionsSource = readFileSync(new URL("../src/features/chat/feed/useChatMessageActions.ts", import.meta.url), "utf8");
   const chatPageSource = readFileSync(new URL("../src/pages/ChatPage.tsx", import.meta.url), "utf8");
+  const readStateSource = readFileSync(new URL("../server/modules/chat/readState.ts", import.meta.url), "utf8");
+  const readCoordinatorSource = readFileSync(new URL("../server/modules/notifications/chatReadCoordinator.ts", import.meta.url), "utf8");
 
   assert.match(anchorControllerSource, /if \(pendingUnreadScroll\.positioned\)/);
   assert.match(anchorControllerSource, /pendingUnreadScroll\.lockedMessageId = lockedMessageId/);
@@ -2801,6 +3069,8 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(anchorControllerSource, /if \(pendingUnreadScrollRef\.current !== pendingUnreadScroll\) return false/);
   assert.match(anchorControllerSource, /if \(pendingMessageScrollRef\.current !== pendingMessageScroll\) return false/);
   assert.match(readObserverSource, /messageScrollBlocking/);
+  assert.match(readObserverSource, /!feedWindowReadyRef\.current/);
+  assert.match(readObserverSource, /onReconcileChannel/);
   assert.match(readObserverSource, /getSessionChatReadReceiptController/);
   assert.match(readObserverSource, /controller\.flushAllForPageLeave\(\)/);
   assert.match(readObserverSource, /useLayoutEffect\(\(\) => \{\s+controllerRef\.current\.reconcileServerChannels\(channels, activeChannel\?\.id \?\? null\);/);
@@ -2810,6 +3080,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(feedStateSource, /flushPendingReadReceipt\(channelId\)/);
   assert.match(feedStateSource, /feedWindowLoadIdRef/);
   assert.match(feedStateSource, /loadedChannelWindowIdRef/);
+  assert.match(feedStateSource, /const feedWindowReady = Boolean/);
   assert.match(feedStateSource, /standardWindowLoadChannelIdRef/);
   assert.match(feedStateSource, /const loadId = \+\+feedWindowLoadIdRef\.current;\s+standardWindowLoadChannelIdRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
   assert.match(feedStateSource, /mainWindowLoadId = \+\+feedWindowLoadIdRef\.current/);
@@ -2823,4 +3094,8 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(actionsSource, /submitPendingChatMessage[\s\S]+onMainMessageSendStart\?\.\(pendingSend\.channelId, \{ sendId: pendingMessage\.id \}\)/);
   assert.match(chatPageSource, /projectChannelsWithOptimisticRead/);
   assert.match(chatPageSource, /markChannelReadOnComposerFocus/);
+  assert.match(chatPageSource, /reconcileChannelFromBootstrap/);
+  assert.match(readStateSource, /readStateVersion: readStateUpdatedAt/);
+  assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\.readStateVersion/);
+  assert.match(readCoordinatorSource, /readStateVersion: txResult\.changed\?\.readStateVersion \?\? null/);
 });

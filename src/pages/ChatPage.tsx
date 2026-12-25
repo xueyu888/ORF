@@ -364,6 +364,15 @@ export function ChatPage() {
     }
   }, []);
 
+  const reconcileChannelFromBootstrap = useCallback(async (channelId: string) => {
+    try {
+      const data = await refreshBootstrap(true);
+      return data.channels.find((channel) => channel.id === channelId) ?? null;
+    } catch {
+      return null;
+    }
+  }, [refreshBootstrap]);
+
   const {
     applyMessageToFeed,
     applyPendingMessageToFeed,
@@ -401,6 +410,7 @@ export function ChatPage() {
     currentUserId: currentUser?.id,
     notify,
     onChannelUpdate: applyChannel,
+    onReconcileChannel: reconcileChannelFromBootstrap,
     onRequestedMessageConsumed: consumeRequestedMessage,
     onRequestedMessageLocated: holdLocatedMessageHighlight,
     onRequestedMessageUnavailable: handleRequestedMessageUnavailable,

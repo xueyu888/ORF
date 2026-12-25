@@ -20,8 +20,14 @@ import {
 
 type ReadChangeReceipt = {
   channelId: string;
+  readStateVersion: string | null;
   teamId: string;
   userId: string;
+};
+
+type ChatChannelReadStateResult = {
+  channel: ChatChannel;
+  readStateVersion: string | null;
 };
 
 function publishChatReadChanged(input: { actorUserId: string; channelId: string; teamId: string }) {
@@ -46,9 +52,9 @@ export async function markChatChannelRead(
   channelId: string,
   actor: ChatActor,
   options: { includeThreads?: boolean; messageId?: string | null } = {},
-): Promise<Outcome<{ channel: ChatChannel }>> {
+): Promise<Outcome<ChatChannelReadStateResult>> {
   const txResult = await withPgTransaction<
-    | { earlyOutcome: Outcome<{ channel: ChatChannel }> }
+    | { earlyOutcome: Outcome<ChatChannelReadStateResult> }
     | { changed: ReadChangeReceipt; earlyOutcome: null; notificationReadCount: number }
   >(async (client, controls) => {
     const chatRead = await advanceChatChannelReadState(client, channelId, actor, options);
@@ -69,7 +75,12 @@ export async function markChatChannelRead(
       userId: chatRead.userId,
     });
     return {
-      changed: { channelId: chatRead.channelId, teamId: chatRead.teamId, userId: chatRead.userId },
+      changed: {
+        channelId: chatRead.channelId,
+        readStateVersion: chatRead.readAt,
+        teamId: chatRead.teamId,
+        userId: chatRead.userId,
+      },
       earlyOutcome: null,
       notificationReadCount,
     };
@@ -89,15 +100,19 @@ export async function markChatChannelRead(
       teamId: txResult.changed.teamId,
     });
   }
-  return { status: "ok", channel: updated };
+  return {
+    status: "ok",
+    channel: updated,
+    readStateVersion: txResult.changed.readStateVersion,
+  };
 }
 
 export async function setChatChannelUnread(
   input: { channelId: string; messageId?: string | null },
   actor: ChatActor,
-): Promise<Outcome<{ channel: ChatChannel }>> {
+): Promise<Outcome<ChatChannelReadStateResult>> {
   const txResult = await withPgTransaction<
-    | { earlyOutcome: Outcome<{ channel: ChatChannel }> }
+    | { earlyOutcome: Outcome<ChatChannelReadStateResult> }
     | { changed: ReadChangeReceipt | null; earlyOutcome: null; notificationUnreadCount: number }
   >(async (client, controls) => {
     const chatUnread = await setChatChannelUnreadState(client, input, actor);
@@ -122,7 +137,12 @@ export async function setChatChannelUnread(
       })
       : 0;
     return {
-      changed: { channelId: chatUnread.channelId, teamId: chatUnread.teamId, userId: chatUnread.userId },
+      changed: {
+        channelId: chatUnread.channelId,
+        readStateVersion: chatUnread.readStateVersion,
+        teamId: chatUnread.teamId,
+        userId: chatUnread.userId,
+      },
       earlyOutcome: null,
       notificationUnreadCount,
     };
@@ -144,5 +164,9 @@ export async function setChatChannelUnread(
       teamId: txResult.changed.teamId,
     });
   }
-  return { status: "ok", channel: updated };
+  return {
+    status: "ok",
+    channel: updated,
+    readStateVersion: txResult.changed?.readStateVersion ?? null,
+  };
 }

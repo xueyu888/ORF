@@ -28,6 +28,7 @@ export type ChatMessagesResponse = { status?: "ok"; messages: ChatMessage[] };
 export type ChatMessageContextResponse = { status?: "ok" } & ChatMessageContext;
 export type ChatUnreadTargetResponse = { status?: "ok"; target: ChatUnreadTarget };
 export type ChatChannelResponse = { status?: "ok"; channel: ChatChannel };
+export type ChatChannelReadStateResponse = ChatChannelResponse & { readStateVersion?: string | null };
 export type ProjectChatChannelsResponse = { status?: "ok"; channels: ProjectChatChannel[] };
 export type ChatNullableChannelResponse = { status?: "ok"; channel: ChatChannel | null };
 export type ChatMessageResponse = { status?: "ok"; channel?: ChatChannel; message: ChatMessage };
@@ -258,7 +259,7 @@ export async function setChatMessageSavedRequest(input: { channelId: string; mes
 }
 
 export async function markChatChannelReadRequest(channelId: string, input: { includeThreads?: boolean; messageId?: string | null } = {}) {
-  return apiJson<ChatChannelResponse>(`/api/chat/channels/${encodeURIComponent(channelId)}/read`, {
+  return apiJson<ChatChannelReadStateResponse>(`/api/chat/channels/${encodeURIComponent(channelId)}/read`, {
     method: "PATCH",
     body: JSON.stringify({
       includeThreads: input.includeThreads ?? false,
@@ -268,7 +269,7 @@ export async function markChatChannelReadRequest(channelId: string, input: { inc
 }
 
 export async function setChatChannelUnreadRequest(input: { channelId: string; messageId?: string }) {
-  return apiJson<ChatChannelResponse>(`/api/chat/channels/${encodeURIComponent(input.channelId)}/unread`, {
+  return apiJson<ChatChannelReadStateResponse>(`/api/chat/channels/${encodeURIComponent(input.channelId)}/unread`, {
     method: "PATCH",
     body: JSON.stringify({ messageId: input.messageId ?? null }),
   });
