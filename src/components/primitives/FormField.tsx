@@ -75,13 +75,7 @@ function isHiddenInputElement(element: ReactElement<FieldControlProps>): boolean
 }
 
 function isDirectControlElement(node: ReactNode): node is ReactElement<FieldControlProps> {
-  if (!isValidElement<FieldControlProps>(node)) return false;
-  if (node.type === Fragment) return false;
-  if (isHiddenInputElement(node)) return false;
-  if (typeof node.type === "string") {
-    return isNativeControlElement(node);
-  }
-  return true;
+  return isValidElement<FieldControlProps>(node) && isKnownControlElement(node);
 }
 
 function isNativeControlElement(element: ReactElement<FieldControlProps>): boolean {
@@ -125,6 +119,8 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
   const visit = (node: ReactNode) => {
     Children.forEach(node, (child) => {
       if (!isValidElement<FieldControlProps>(child)) return;
+
+      if (isHiddenInputElement(child)) return;
 
       if (isKnownControlElement(child)) {
         controlCount += 1;
@@ -259,7 +255,7 @@ export function FormField({
   const treeInfo = directControl ? null : inspectFormFieldTree(children);
 
   let fieldId: string;
-  if (directControl && isKnownControlElement(directControl) && explicitDirectControlId) {
+  if (directControl && explicitDirectControlId) {
     if (normalizedHtmlFor && normalizedHtmlFor !== explicitDirectControlId) {
       warnDevFormFieldIssue(
         `htmlFor="${normalizedHtmlFor}" conflicts with direct control id="${explicitDirectControlId}"; using "${explicitDirectControlId}".`,
@@ -300,7 +296,7 @@ export function FormField({
       "aria-invalid": directControl.props["aria-invalid"] ?? (isInvalid ? true : undefined),
       id: explicitDirectControlId ?? fieldId,
     });
-    primaryIdPreAssigned = isKnownControlElement(directControl);
+    primaryIdPreAssigned = true;
   } else if (treeInfo) {
     if (treeInfo.explicitIds.has(fieldId)) {
       primaryIdPreAssigned = true;
