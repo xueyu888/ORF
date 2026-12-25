@@ -192,9 +192,13 @@ test("member peer review action follows the settlement review window", () => {
     role: "member",
   } as OrfUser;
   const objective = {
-    challengerUserIds: ["member-1"],
+    challengerUserIds: ["member-1", "member-2"],
     finalDueAt: "2026-06-24",
     flowStatus: "revisionRequired",
+  } as Objective;
+  const singleChallengerObjective = {
+    ...objective,
+    challengerUserIds: ["member-1"],
   } as Objective;
 
   assert.equal(
@@ -205,6 +209,16 @@ test("member peer review action follows the settlement review window", () => {
       today: "2026-06-25",
     }),
     true,
+  );
+
+  assert.equal(
+    canSubmitObjectivePeerReview({
+      objective: singleChallengerObjective,
+      currentUser: member,
+      settlementEvents: [],
+      today: "2026-06-25",
+    }),
+    false,
   );
 
   assert.equal(
