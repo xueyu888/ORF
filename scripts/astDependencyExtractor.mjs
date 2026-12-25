@@ -29,6 +29,9 @@ const DEFINED_ORDINARY_VALUE = Object.freeze({ mask: DEFINED_ORDINARY_MASK });
 const UNDEFINED_VALUE = Object.freeze({ mask: UNDEFINED_MASK });
 const UNKNOWN_VALUE = Object.freeze({ mask: UNKNOWN_MASK });
 const EMPTY_VALUE = DEFINED_ORDINARY_VALUE;
+const EMPTY_STRING_SET = new Set();
+const MAX_ORIGIN_REFS = 16;
+let originCapEpoch = 1;
 
 const KNOWN_SAFE_BUILTIN_OBJECTS = new Set([
   "Array",
@@ -217,6 +220,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     false,
     scriptKindForFilePath(filePath),
   );
+  const fileMayContainLoader =
+    source.includes("require") ||
+    source.includes("module") ||
+    source.includes("\\u") ||
+    /\bimport\s*(?:\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*\(/.test(source);
   const specifiers = [];
   const seenSpecifierNodes = new Set();
   const rootScope = createScope(null);
@@ -387,7 +395,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   }
 
   function setStructuredBinding(scope, name, value) {
-    if (hasRelevantStructuredContent(value)) {
+    if (fileMayContainLoader && hasTrackableStructuredInfo(value)) {
       scope.structuredBindings.set(name, value);
     } else {
       scope.structuredBindings.delete(name);
@@ -406,16 +414,36 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return null;
   }
 
-  function markStructuredValueMutated(value) {
-    if (value && value.originRef) {
-      value.originRef.mutated = true;
+  function hasStructuredBaseExpression(rawNode, scope) {
+    let current = unwrapExpression(rawNode);
+    while (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
+      current = unwrapExpression(current.expression);
+    }
+    return (
+      ts.isObjectLiteralExpression(current) ||
+      ts.isArrayLiteralExpression(current) ||
+      (ts.isIdentifier(current) && Boolean(lookupStructuredBinding(scope, current.text)))
+    );
+  }
+
+  function noteOriginRefLoaderCap(capMask) {
+    const known = capMask & KNOWN_CAP_MASK;
+    if (known !== CAP_NONE) {
+      noteLoaderCapability(known);
+      globalLoaderVersion += 1;
     }
   }
 
-  function markBindingStructuredMutated(scope, name) {
+  function markStructuredValueMutated(value, extraCapMask = CAP_NONE) {
+    if (!value) return;
+    markStructuredValueMutatedDeep(value, extraCapMask);
+    noteOriginRefLoaderCap(extraCapMask);
+  }
+
+  function markBindingStructuredMutated(scope, name, extraCapMask = CAP_NONE) {
     const existing = lookupStructuredBinding(scope, name);
     if (existing) {
-      markStructuredValueMutated(existing);
+      markStructuredValueMutated(existing, extraCapMask);
     }
   }
 
@@ -617,10 +645,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (!entry) {
       entry = {
         escaped,
+        evaluatedArgMutations: new Map(),
         evaluatedLoaderVersionBySig: new Map(),
         evaluatedOuterWrites: new Map(),
         evaluatedPoolVersionBySig: new Map(),
         evaluatedSignatures: new Set(),
+        hasOuterWriteOrArgMutation: false,
         hasTransientLoader: false,
         invokesOpaque: false,
         isAccessor,
@@ -632,6 +662,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         outerScope,
         outerVarScope,
         ownerScope: ownerBinding?.scope ?? null,
+        plainSigCount: 0,
         wasDirectlyCalled: false,
       };
       pool.set(node, entry);
@@ -707,6 +738,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   }
 
   function getEffectiveOuterBinding(targetLiveScope, name, isDirectCall) {
+    if (activeEvalStack.length === 0) {
+      return targetLiveScope.bindings.get(name);
+    }
     let accum = CAP_NONE;
     for (let index = activeEvalStack.length - 1; index >= 0; index -= 1) {
       const frame = activeEvalStack[index];
@@ -724,12 +758,83 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     return accum !== CAP_NONE ? accum : undefined;
   }
 
+  function getEffectiveOuterStructured(targetLiveScope, name, isDirectCall) {
+    if (activeEvalStack.length === 0) {
+      return targetLiveScope.structuredBindings.get(name) ?? null;
+    }
+    let accum = null;
+    for (let index = activeEvalStack.length - 1; index >= 0; index -= 1) {
+      const frame = activeEvalStack[index];
+      const entry = frame.outerWrites.get(targetLiveScope)?.get(name);
+      if (entry) {
+        if (entry.definite && (isDirectCall || frame.isDirectCall)) {
+          if (accum) {
+            return mergeStructuredValues(
+              accum,
+              entry.value ?? { mask: entry.mask, unknownMembers: true },
+            );
+          }
+          return entry.value ?? null;
+        }
+        if (entry.value && hasStructuredKnownCap(entry.value)) {
+          const nonExact = { ...entry.value, exactShape: false, unknownMembers: true };
+          accum = accum ? mergeStructuredValues(accum, nonExact) : nonExact;
+        }
+      }
+    }
+    const baseStructured = targetLiveScope.structuredBindings.get(name) ?? null;
+    if (accum) {
+      return baseStructured
+        ? mergeStructuredValues(baseStructured, accum)
+        : accum;
+    }
+    return baseStructured;
+  }
+
   function computeEffectiveDeferredSignature(entry, isDirectCall, callArgs = null) {
     if (!sawAnyLoaderCapability && !callArgsHasKnownCap(callArgs)) {
-      let fastSig = `Z|${isDirectCall ? "D" : "S"}|`;
+      if (
+        !isDirectCall ||
+        !callArgs ||
+        !fileMayContainLoader ||
+        !entry.hasOuterWriteOrArgMutation
+      ) {
+        let fastSig = `Z|${isDirectCall ? "D" : "S"}|`;
+        for (let scope = entry.outerScope, index = 0; scope; scope = scope.parent, index += 1) {
+          if (scope.deferredReassignVersion > 0) {
+            fastSig += `${index}#${scope.deferredReassignVersion};`;
+          }
+        }
+        return fastSig;
+      }
+      let fastSig = `ZW|d${entry.outerDepsVersion}|D|${serializeCallArgsSignature(callArgs, entry)}|`;
       for (let scope = entry.outerScope, index = 0; scope; scope = scope.parent, index += 1) {
         if (scope.deferredReassignVersion > 0) {
           fastSig += `${index}#${scope.deferredReassignVersion};`;
+        }
+        const live = scope.liveScope ?? scope;
+        const depNames = entry.outerDeps.get(live);
+        if (!depNames || depNames.size === 0) continue;
+        const parts = [];
+        for (const name of depNames) {
+          if (!scope.declaredNames.has(name)) continue;
+          const mask =
+            getEffectiveOuterBinding(live, name, isDirectCall) ??
+            scope.bindings.get(name) ??
+            DEFINED_ORDINARY_MASK;
+          const structured =
+            getEffectiveOuterStructured(live, name, isDirectCall) ??
+            scope.structuredBindings.get(name) ??
+            null;
+          if (structured || mask !== DEFINED_ORDINARY_MASK) {
+            parts.push(
+              structured ? `${name}=${mask}:${serializeStructuredValue(structured)}` : `${name}=${mask}`,
+            );
+          }
+        }
+        if (parts.length > 0) {
+          parts.sort();
+          fastSig += `${index}:${parts.join(",")};`;
         }
       }
       return fastSig;
@@ -743,13 +848,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       const depNames = entry.outerDeps.get(live);
       const names = new Set();
       for (const [name, val] of scope.bindings) {
+        const structured = scope.structuredBindings.get(name);
         if (
           (val & KNOWN_CAP_MASK) !== CAP_NONE ||
           !scope.declaredNames.has(name) ||
           name === "require" ||
           name === "module" ||
           depNames?.has(name) ||
-          scope.structuredBindings.has(name)
+          (structured && hasStructuredKnownCap(structured))
         ) {
           names.add(name);
         }
@@ -774,11 +880,16 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       const parts = [];
       for (const name of names) {
         let mask;
+        let structured;
         if (scope.declaredNames.has(name)) {
           mask =
             getEffectiveOuterBinding(live, name, isDirectCall) ??
             scope.bindings.get(name) ??
             DEFINED_ORDINARY_MASK;
+          structured =
+            getEffectiveOuterStructured(live, name, isDirectCall) ??
+            scope.structuredBindings.get(name) ??
+            null;
         } else {
           const declOwner = findBindingScope(scope, name);
           const declLive = declOwner ? (declOwner.liveScope ?? declOwner) : null;
@@ -787,11 +898,18 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
               scope.bindings.get(name) ??
               DEFINED_ORDINARY_MASK)
             : (scope.bindings.get(name) ?? DEFINED_ORDINARY_MASK);
+          structured = declLive
+            ? (getEffectiveOuterStructured(declLive, name, isDirectCall) ??
+              scope.structuredBindings.get(name) ??
+              null)
+            : (scope.structuredBindings.get(name) ?? null);
         }
-        const structured = scope.structuredBindings.get(name);
+        const relevantStructured = Boolean(
+          structured && (hasStructuredKnownCap(structured) || depNames?.has(name)),
+        );
         if (
           (mask & KNOWN_CAP_MASK) !== CAP_NONE ||
-          structured ||
+          relevantStructured ||
           !scope.declaredNames.has(name) ||
           name === "require" ||
           name === "module" ||
@@ -811,6 +929,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   }
 
   function syncClonedScopeChainWithActiveWrites(clonedScope, isDirectCall) {
+    if (activeEvalStack.length === 0) {
+      return;
+    }
     for (let scope = clonedScope; scope; scope = scope.parent) {
       const live = scope.liveScope;
       if (!live) continue;
@@ -818,6 +939,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const eff = getEffectiveOuterBinding(live, name, isDirectCall);
         if (eff !== undefined) {
           scope.bindings.set(name, eff);
+        }
+        const effStructured = getEffectiveOuterStructured(live, name, isDirectCall);
+        if (effStructured && hasTrackableStructuredInfo(effStructured)) {
+          scope.structuredBindings.set(name, effStructured);
+        } else if (eff !== undefined && !effStructured) {
+          scope.structuredBindings.delete(name);
         }
       }
       for (const name of Array.from(scope.bindings.keys())) {
@@ -829,11 +956,23 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (eff !== undefined) {
           scope.bindings.set(name, eff);
         }
+        const effStructured = getEffectiveOuterStructured(declLive, name, isDirectCall);
+        if (effStructured && hasTrackableStructuredInfo(effStructured)) {
+          scope.structuredBindings.set(name, effStructured);
+        } else if (eff !== undefined && !effStructured) {
+          scope.structuredBindings.delete(name);
+        }
       }
     }
   }
 
-  function recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedMask, definite) {
+  function recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedValueOrMask, definite) {
+    const assignedValue =
+      typeof assignedValueOrMask === "number"
+        ? { mask: assignedValueOrMask }
+        : assignedValueOrMask;
+    const assignedMask = assignedValue.mask;
+    const structured = hasTrackableStructuredInfo(assignedValue) ? assignedValue : null;
     const assignedKnown = assignedMask & KNOWN_CAP_MASK;
     if (activeTryFrames.length > 0) {
       const prevMask = (getEffectiveOuterBinding(targetOuter, name, true) ?? CAP_NONE) & KNOWN_CAP_MASK;
@@ -844,7 +983,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         }
       }
     }
-    setOuterWriteEntry(evalFrame.outerWrites, targetOuter, name, assignedMask, definite);
+    setOuterWriteEntry(evalFrame.outerWrites, targetOuter, name, assignedMask, definite, structured);
     widenEverOuterWrites(evalFrame.everOuterWrites, targetOuter, name, assignedKnown);
   }
 
@@ -921,11 +1060,17 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const everMask = (everInner?.get(name) ?? CAP_NONE) & KNOWN_CAP_MASK;
         const mask = hasNormalExit ? (mergedEntry?.mask ?? CAP_NONE) : everMask;
         const definite = hasNormalExit ? (mergedEntry?.definite ?? false) && !isUnknownMask(mask) : false;
-        if (definite || (mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE || everMask !== CAP_NONE) {
+        const value = hasNormalExit ? (mergedEntry?.value ?? null) : null;
+        if (
+          definite ||
+          (mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE ||
+          everMask !== CAP_NONE ||
+          Boolean(value && hasStructuredKnownCap(value))
+        ) {
           if (!summaryInner) {
             summaryInner = new Map();
           }
-          summaryInner.set(name, { definite, everMask, mask });
+          summaryInner.set(name, { definite, everMask, mask, value });
         }
       }
       if (summaryInner && summaryInner.size > 0) {
@@ -990,16 +1135,26 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     for (const [targetOuter, nameMap] of summary) {
       for (const [name, writeInfo] of nameMap) {
-        const { definite, everMask, mask } = writeInfo;
+        const { definite, everMask, mask, value = null } = writeInfo;
         const maskKnown = mask & KNOWN_CAP_MASK;
         const hasUnknown = isUnknownMask(mask);
         const applyDefinite = isDirectUnconditional && definite && !hasUnknown;
+        const valueHasCap = Boolean(value && hasStructuredKnownCap(value));
         const combinedEver = (everMask | maskKnown) & KNOWN_CAP_MASK;
 
         if (!callerScope) {
           if (maskKnown !== CAP_NONE) {
             const prevOuter = targetOuter.bindings.get(name) ?? UNDEFINED_MASK;
             setBinding(targetOuter, name, prevOuter | maskKnown);
+          }
+          if (valueHasCap) {
+            const prevStruct = targetOuter.structuredBindings.get(name);
+            const mergedStruct = prevStruct
+              ? mergeStructuredValues(prevStruct, { ...value, exactShape: false, unknownMembers: true })
+              : { ...value, exactShape: false, unknownMembers: true };
+            setStructuredBinding(targetOuter, name, mergedStruct);
+            noteLoaderCapability(collectStructuredLeafMask(value));
+            globalLoaderVersion += 1;
           }
           continue;
         }
@@ -1036,11 +1191,24 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (ownerInCaller) {
           if (applyDefinite) {
             setBinding(ownerInCaller, name, mask);
-            ownerInCaller.structuredBindings.delete(name);
-          } else if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
-            const prev = ownerInCaller.bindings.get(name) ?? UNDEFINED_MASK;
-            setBinding(ownerInCaller, name, prev | mask);
-            markBindingStructuredMutated(ownerInCaller, name);
+            setStructuredBinding(ownerInCaller, name, value ?? { mask });
+          } else {
+            if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
+              const prev = ownerInCaller.bindings.get(name) ?? UNDEFINED_MASK;
+              setBinding(ownerInCaller, name, prev | mask);
+              markBindingStructuredMutated(ownerInCaller, name);
+            }
+            if (valueHasCap) {
+              const prevStruct = ownerInCaller.structuredBindings.get(name);
+              const nextStruct = { ...value, exactShape: false, unknownMembers: true };
+              setStructuredBinding(
+                ownerInCaller,
+                name,
+                prevStruct ? mergeStructuredValues(prevStruct, nextStruct) : nextStruct,
+              );
+              noteLoaderCapability(collectStructuredLeafMask(value));
+              globalLoaderVersion += 1;
+            }
           }
         } else if (callerEvalFrame && isLiveAncestorOrSelf(callerEvalFrame.outerScope, targetOuter)) {
           if (activeTryFrames.length > 0 && applyDefinite) {
@@ -1050,22 +1218,53 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
               recordTryFrameEverLoaderForTarget(targetOuter, name, null, overlayScope, prevOuter);
             }
           }
-          setOuterWriteEntry(callerEvalFrame.outerWrites, targetOuter, name, mask, applyDefinite);
+          setOuterWriteEntry(
+            callerEvalFrame.outerWrites,
+            targetOuter,
+            name,
+            mask,
+            applyDefinite,
+            applyDefinite ? value : valueHasCap ? { ...value, exactShape: false, unknownMembers: true } : null,
+          );
           if (overlayScope) {
             if (applyDefinite) {
               setBinding(overlayScope, name, mask);
-              overlayScope.structuredBindings.delete(name);
-            } else if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
-              const prev = overlayScope.bindings.has(name)
-                ? overlayScope.bindings.get(name)
-                : resolveIdentifierExpressionMask(name, overlayScope.parent);
-              setBinding(overlayScope, name, prev | mask);
-              markBindingStructuredMutated(overlayScope, name);
+              setStructuredBinding(overlayScope, name, value ?? { mask });
+            } else {
+              if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
+                const prev = overlayScope.bindings.has(name)
+                  ? overlayScope.bindings.get(name)
+                  : resolveIdentifierExpressionMask(name, overlayScope.parent);
+                setBinding(overlayScope, name, prev | mask);
+                markBindingStructuredMutated(overlayScope, name);
+              }
+              if (valueHasCap) {
+                const prevStruct = overlayScope.structuredBindings.get(name);
+                const nextStruct = { ...value, exactShape: false, unknownMembers: true };
+                setStructuredBinding(
+                  overlayScope,
+                  name,
+                  prevStruct ? mergeStructuredValues(prevStruct, nextStruct) : nextStruct,
+                );
+              }
             }
           }
-        } else if (maskKnown !== CAP_NONE) {
-          const prevForeign = targetOuter.bindings.get(name) ?? UNDEFINED_MASK;
-          setBinding(targetOuter, name, prevForeign | maskKnown);
+        } else {
+          if (maskKnown !== CAP_NONE) {
+            const prevForeign = targetOuter.bindings.get(name) ?? UNDEFINED_MASK;
+            setBinding(targetOuter, name, prevForeign | maskKnown);
+          }
+          if (valueHasCap) {
+            const prevStruct = targetOuter.structuredBindings.get(name);
+            const nextStruct = { ...value, exactShape: false, unknownMembers: true };
+            setStructuredBinding(
+              targetOuter,
+              name,
+              prevStruct ? mergeStructuredValues(prevStruct, nextStruct) : nextStruct,
+            );
+            noteLoaderCapability(collectStructuredLeafMask(value));
+            globalLoaderVersion += 1;
+          }
         }
       }
     }
@@ -1158,7 +1357,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
   }
 
   function evaluateDeferredEntry(entry, options = {}) {
-    const { callArgs = null, callerScope = null, isDirectCall = false } = options;
+    const { callArgs: rawCallArgs = null, callerScope = null, isDirectCall = false } = options;
     if (isDirectCall) {
       entry.wasDirectlyCalled = true;
     }
@@ -1166,8 +1365,20 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       handleRecursiveEntryCall(entry, callerScope);
       return false;
     }
-    const signature = computeEffectiveDeferredSignature(entry, isDirectCall, callArgs);
+    let callArgs = rawCallArgs;
+    const isPlainCallArgs = Boolean(isDirectCall && callArgs && !callArgsHasKnownCap(callArgs));
+    const plainSigLimit = sawAnyLoaderCapability ? 16 : 8;
+    let signature = computeEffectiveDeferredSignature(entry, isDirectCall, callArgs);
+    if (
+      isPlainCallArgs &&
+      entry.plainSigCount >= plainSigLimit &&
+      !entry.evaluatedSignatures.has(signature)
+    ) {
+      callArgs = null;
+      signature = computeEffectiveDeferredSignature(entry, isDirectCall, null);
+    }
     const depsVersionBefore = entry.outerDepsVersion;
+    const hasWriteBefore = entry.hasOuterWriteOrArgMutation;
     const isDirectUnconditional = isDirectCall && isDirectDefiniteEligible(entry);
     const needsTransientOpaqueRerun =
       isDirectCall &&
@@ -1192,19 +1403,44 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       if (cachedSummary && cachedSummary.size > 0) {
         changed = applyOuterWriteSummary(cachedSummary, callerScope, isDirectUnconditional);
       }
+      if (isDirectCall && rawCallArgs) {
+        if (isPlainCallArgs && callArgs === null) {
+          for (const argVal of rawCallArgs.values) {
+            markStructuredValueMutated(argVal);
+          }
+        } else {
+          const cachedArgMutations = entry.evaluatedArgMutations.get(signature);
+          if (cachedArgMutations && cachedArgMutations.size > 0) {
+            const replayedCaps = applyArgMutationSummary(cachedArgMutations, rawCallArgs);
+            if (replayedCaps !== CAP_NONE) {
+              noteOriginRefLoaderCap(replayedCaps);
+              changed = true;
+            }
+          }
+        }
+      }
       if (isDirectCall && entry.invokesOpaque && !entry.hasTransientLoader) {
         flushInvocationTargets(null, { callerScope });
       }
       return changed;
     }
 
+    if (isPlainCallArgs && callArgs !== null) {
+      entry.plainSigCount += 1;
+    }
     entry.evaluatedSignatures.add(signature);
     currentlyEvaluatingEntries.add(entry);
+
+    const argRefSnapshots =
+      isDirectCall && callArgs && callArgs.values.length > 0
+        ? snapshotCallArgOriginRefs(callArgs)
+        : null;
 
     const { clonedScope, clonedVarScope } = cloneScopeChain(
       entry.outerScope,
       entry.outerVarScope,
       true,
+      uncalledFinalizationDepth > 0,
     );
     syncClonedScopeChainWithActiveWrites(clonedScope, isDirectCall);
 
@@ -1266,16 +1502,35 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       currentlyEvaluatingEntries.delete(entry);
     }
 
+    const argMutations = argRefSnapshots ? diffCallArgOriginRefs(argRefSnapshots, callArgs) : null;
+    if (
+      (finalSummary && finalSummary.size > 0) ||
+      (argMutations && argMutations.size > 0)
+    ) {
+      entry.hasOuterWriteOrArgMutation = true;
+    }
     const storeSignature =
-      entry.outerDepsVersion !== depsVersionBefore || sawAnyLoaderCapability
+      entry.outerDepsVersion !== depsVersionBefore ||
+      entry.hasOuterWriteOrArgMutation !== hasWriteBefore ||
+      sawAnyLoaderCapability
         ? computeEffectiveDeferredSignature(entry, isDirectCall, callArgs)
         : signature;
     entry.evaluatedSignatures.add(storeSignature);
     entry.evaluatedOuterWrites.set(storeSignature, finalSummary);
+    if (argMutations && argMutations.size > 0) {
+      entry.evaluatedArgMutations.set(storeSignature, argMutations);
+    } else {
+      entry.evaluatedArgMutations.delete(storeSignature);
+    }
     entry.evaluatedPoolVersionBySig.set(storeSignature, deferredPoolChangeVersion);
     entry.evaluatedLoaderVersionBySig.set(storeSignature, globalLoaderVersion);
     if (storeSignature !== signature) {
       entry.evaluatedSignatures.delete(signature);
+    }
+    if (isPlainCallArgs && callArgs === null && rawCallArgs) {
+      for (const argVal of rawCallArgs.values) {
+        markStructuredValueMutated(argVal);
+      }
     }
 
     if (finalSummary && finalSummary.size > 0) {
@@ -1827,11 +2082,6 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
               elements.push(item);
             }
           } else {
-            if (!spreadSeen && spreadVal.elements) {
-              for (const item of spreadVal.elements) {
-                elements.push(item);
-              }
-            }
             spreadSeen = true;
             overflowMask |= collectStructuredLeafMask(spreadVal);
           }
@@ -1841,14 +2091,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           elements.push(evaluateStructuredRhs(element, scope, varScope, ownerBinding));
         } else {
           const tailVal = evaluateStructuredRhs(element, scope, varScope, ownerBinding);
-          overflowMask |= tailVal.mask & CAP_OR_UNKNOWN_MASK;
+          overflowMask |= collectStructuredLeafMask(tailVal);
         }
       }
       return {
         elements,
         exactShape: !spreadSeen,
         mask: DEFINED_ORDINARY_MASK,
-        originRef: { mutated: false },
+        originRefs: [createOriginRef()],
         ...(spreadSeen ? { overflowMask: overflowMask | UNKNOWN_MASK, unknownMembers: true } : {}),
       };
     }
@@ -1859,44 +2109,86 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       let overflowMask = CAP_NONE;
       for (const property of current.properties) {
         if (ts.isPropertyAssignment(property)) {
-          if (ts.isComputedPropertyName(property.name)) {
+          const isComputed = ts.isComputedPropertyName(property.name);
+          if (isComputed) {
             visit(property.name.expression, scope, varScope);
           }
           const propName = readPropertyNameText(property.name);
           const propValue = evaluateStructuredRhs(property.initializer, scope, varScope, ownerBinding);
-          if (propName) {
+          if (propName === "__proto__" && !isComputed) {
+            exactShape = false;
+            overflowMask |= collectStructuredLeafMask(propValue) | UNKNOWN_MASK;
+            const protoCopy = omitRestObjectValue(propValue, EMPTY_STRING_SET, false);
+            if (protoCopy.properties) {
+              for (const [protoKey, protoVal] of protoCopy.properties) {
+                if (!properties.has(protoKey) && hasStructuredKnownCap(protoVal)) {
+                  properties.set(
+                    protoKey,
+                    mergeStructuredValues(protoVal, UNKNOWN_VALUE),
+                  );
+                }
+              }
+            }
+          } else if (propName !== null) {
             properties.set(propName, propValue);
           } else {
             exactShape = false;
-            overflowMask |= propValue.mask & CAP_OR_UNKNOWN_MASK;
+            const propLeaf = collectStructuredLeafMask(propValue);
+            overflowMask |= propLeaf | UNKNOWN_MASK;
+            for (const [existingKey, existingVal] of properties) {
+              properties.set(existingKey, mergeStructuredValues(existingVal, propValue));
+            }
           }
         } else if (ts.isShorthandPropertyAssignment(property)) {
           const propValue = evaluateStructuredRhs(property.name, scope, varScope);
           properties.set(property.name.text, propValue);
         } else if (ts.isSpreadAssignment(property)) {
           const spreadVal = evaluateStructuredRhs(property.expression, scope, varScope);
-          if (isExactUnmutatedStructured(spreadVal) && spreadVal.properties) {
-            for (const [key, val] of spreadVal.properties) {
+          const spreadCopy = omitRestObjectValue(spreadVal, EMPTY_STRING_SET, false);
+          if (isExactUnmutatedStructured(spreadCopy) && spreadCopy.properties) {
+            for (const [key, val] of spreadCopy.properties) {
               properties.set(key, val);
             }
           } else {
-            if (spreadVal.properties) {
-              for (const [key, val] of spreadVal.properties) {
-                properties.set(key, val);
+            exactShape = false;
+            overflowMask |= (spreadCopy.overflowMask ?? CAP_NONE) | UNKNOWN_MASK;
+            for (const [existingKey, existingVal] of properties) {
+              properties.set(
+                existingKey,
+                mergeStructuredValues(existingVal, propertyValueFor(spreadCopy, existingKey)),
+              );
+            }
+            if (spreadCopy.properties) {
+              for (const [key, val] of spreadCopy.properties) {
+                if (!properties.has(key)) {
+                  properties.set(key, val);
+                }
               }
             }
-            exactShape = false;
-            overflowMask |= collectStructuredLeafMask(spreadVal);
           }
         } else {
           exactShape = false;
           visitWithOwner(property, scope, varScope, ownerBinding);
+          if ("name" in property && property.name) {
+            const memberName = readPropertyNameText(property.name);
+            if (memberName !== null) {
+              if (ts.isMethodDeclaration(property) && memberName !== "__proto__") {
+                properties.set(memberName, DEFINED_ORDINARY_VALUE);
+              } else {
+                properties.delete(memberName);
+              }
+            } else {
+              for (const [existingKey, existingVal] of properties) {
+                properties.set(existingKey, mergeStructuredValues(existingVal, UNKNOWN_VALUE));
+              }
+            }
+          }
         }
       }
       return {
         exactShape,
         mask: DEFINED_ORDINARY_MASK,
-        originRef: { mutated: false },
+        originRefs: [createOriginRef()],
         properties,
         ...(!exactShape ? { overflowMask: overflowMask | UNKNOWN_MASK, unknownMembers: true } : {}),
       };
@@ -1942,9 +2234,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           const idx = Number(unwrappedArg.text);
           if (Number.isInteger(idx) && idx >= 0) {
             resultValue = elementValueFor(baseValue, idx);
+          } else {
+            resultValue = propertyValueFor(baseValue, null);
           }
-        } else if (baseValue.safeBuiltinObject) {
-          resultValue = { mask: DEFINED_ORDINARY_MASK | UNDEFINED_MASK };
+        } else {
+          resultValue = propertyValueFor(baseValue, null);
         }
       }
       if (!isUnshadowedAmbientIdentifier(current.expression, scope)) {
@@ -2026,18 +2320,24 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
 
     if (ts.isObjectBindingPattern(bindingName)) {
+      const excludedKeys = new Set();
+      let hasDynamicExcludedKey = false;
       for (const element of bindingName.elements) {
         if (!ts.isBindingElement(element)) continue;
         if (element.propertyName && ts.isComputedPropertyName(element.propertyName)) {
           visit(element.propertyName.expression, evalScope, varScope);
         }
         if (element.dotDotDotToken) {
-          addBindingNames(element.name, (name) =>
-            declareBinding(targetScope, name, DEFINED_ORDINARY_VALUE),
-          );
+          const restValue = omitRestObjectValue(value, excludedKeys, hasDynamicExcludedKey);
+          bindPatternFromValue(element.name, restValue, evalScope, varScope, targetScope);
           continue;
         }
         const propertyName = readBindingElementPropertyName(element);
+        if (propertyName !== null) {
+          excludedKeys.add(propertyName);
+        } else {
+          hasDynamicExcludedKey = true;
+        }
         const propValue = propertyValueFor(value, propertyName);
         const memberValue = resolveValueWithDefault(propValue, element.initializer, evalScope, varScope);
         bindPatternFromValue(element.name, memberValue, evalScope, varScope, targetScope);
@@ -2083,7 +2383,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const prev = ownerScope.bindings.get(name) ?? UNDEFINED_MASK;
         setBinding(ownerScope, name, prev | assignedMask);
         const prevStructured = ownerScope.structuredBindings.get(name);
-        const nextHasRelevant = hasRelevantStructuredContent(assignedValue);
+        const nextHasRelevant = hasTrackableStructuredInfo(assignedValue);
         if (prevStructured && nextHasRelevant) {
           setStructuredBinding(ownerScope, name, mergeStructuredValues(prevStructured, assignedValue));
         } else if (prevStructured || nextHasRelevant) {
@@ -2097,8 +2397,12 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         clearExactCallee(ownerScope, name);
         const prev = ownerScope.bindings.get(name) ?? UNDEFINED_MASK;
         setBinding(ownerScope, name, (prev & KNOWN_CAP_MASK) | assignedMask);
-        if (hasRelevantStructuredContent(assignedValue)) {
-          setStructuredBinding(ownerScope, name, { ...assignedValue, unknownMembers: true });
+        if (hasTrackableStructuredInfo(assignedValue)) {
+          setStructuredBinding(ownerScope, name, {
+            ...assignedValue,
+            exactShape: false,
+            unknownMembers: true,
+          });
         } else {
           ownerScope.structuredBindings.delete(name);
         }
@@ -2118,23 +2422,53 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         ? overlayScope.bindings.get(name)
         : resolveIdentifierExpressionMask(name, overlayScope.parent);
       setBinding(overlayScope, name, prev | assignedMask);
-      overlayScope.structuredBindings.delete(name);
+      if (hasStructuredKnownCap(assignedValue)) {
+        const prevStruct = overlayScope.structuredBindings.get(name);
+        const nextStruct = { ...assignedValue, exactShape: false, unknownMembers: true };
+        setStructuredBinding(
+          overlayScope,
+          name,
+          prevStruct ? mergeStructuredValues(prevStruct, nextStruct) : nextStruct,
+        );
+      } else {
+        overlayScope.structuredBindings.delete(name);
+      }
     } else if (isUnknown) {
       const prev = overlayScope.bindings.has(name)
         ? overlayScope.bindings.get(name)
         : resolveIdentifierExpressionMask(name, overlayScope.parent);
       setBinding(overlayScope, name, (prev & KNOWN_CAP_MASK) | assignedMask);
-      overlayScope.structuredBindings.delete(name);
+      if (hasStructuredKnownCap(assignedValue)) {
+        setStructuredBinding(overlayScope, name, {
+          ...assignedValue,
+          exactShape: false,
+          unknownMembers: true,
+        });
+      } else {
+        overlayScope.structuredBindings.delete(name);
+      }
     } else {
       setBinding(overlayScope, name, assignedMask);
       setStructuredBinding(overlayScope, name, assignedValue);
     }
     const evalFrame = currentEvalFrame();
     if (evalFrame && isLiveAncestorOrSelf(evalFrame.outerScope, targetOuter)) {
-      recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedMask, !conditional && !isUnknown);
-    } else if (hasKnownCapMask(assignedMask) && ownerScope.liveScope) {
-      const prev = targetOuter.bindings.get(name) ?? UNDEFINED_MASK;
-      setBinding(targetOuter, name, prev | (assignedMask & KNOWN_CAP_MASK));
+      recordCurrentOuterWrite(evalFrame, targetOuter, name, assignedValue, !conditional && !isUnknown);
+    } else if (ownerScope.liveScope) {
+      if (hasKnownCapMask(assignedMask)) {
+        const prev = targetOuter.bindings.get(name) ?? UNDEFINED_MASK;
+        setBinding(targetOuter, name, prev | (assignedMask & KNOWN_CAP_MASK));
+      }
+      if (hasStructuredKnownCap(assignedValue)) {
+        const prevStruct = targetOuter.structuredBindings.get(name);
+        const nextStruct = { ...assignedValue, exactShape: false, unknownMembers: true };
+        setStructuredBinding(
+          targetOuter,
+          name,
+          prevStruct ? mergeStructuredValues(prevStruct, nextStruct) : nextStruct,
+        );
+        noteOriginRefLoaderCap(collectStructuredLeafMask(assignedValue));
+      }
     }
   }
 
@@ -2143,46 +2477,77 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (ts.isElementAccessExpression(memberNode) && memberNode.argumentExpression) {
       visit(memberNode.argumentExpression, scope, varScope);
     }
+    let existing = null;
     if (ts.isIdentifier(baseExpr)) {
       const ownerScope = findBindingScope(scope, baseExpr.text);
-      const existing = ownerScope ? ownerScope.structuredBindings.get(baseExpr.text) : null;
-      if (existing) {
-        markStructuredValueMutated(existing);
-        if (isWithinCurrentFunction(scope, ownerScope)) {
-          if (ts.isPropertyAccessExpression(memberNode)) {
-            const props = new Map(existing.properties ?? []);
-            props.set(memberNode.name.text, rhsValue);
-            ownerScope.structuredBindings.set(baseExpr.text, {
-              ...existing,
-              exactShape: existing.exactShape && !existing.originRef?.mutated,
-              originRef: { mutated: false },
-              properties: props,
-              unknownMembers: true,
-            });
-          } else if (ts.isElementAccessExpression(memberNode) && memberNode.argumentExpression) {
-            const arg = unwrapExpression(memberNode.argumentExpression);
-            if (ts.isStringLiteralLike(arg)) {
-              const props = new Map(existing.properties ?? []);
-              props.set(arg.text, rhsValue);
-              ownerScope.structuredBindings.set(baseExpr.text, {
-                ...existing,
-                exactShape: false,
-                originRef: { mutated: false },
-                properties: props,
-                unknownMembers: true,
-              });
-            } else {
-              ownerScope.structuredBindings.delete(baseExpr.text);
-            }
-          }
-        } else {
-          markBindingStructuredMutated(scope, baseExpr.text);
-        }
+      existing = ownerScope ? ownerScope.structuredBindings.get(baseExpr.text) : null;
+      if (
+        !existing &&
+        ownerScope &&
+        isWithinCurrentFunction(scope, ownerScope) &&
+        (hasKnownCapMask(rhsValue.mask) || hasStructuredKnownCap(rhsValue))
+      ) {
+        existing = {
+          mask: ownerScope.bindings.get(baseExpr.text) ?? UNKNOWN_MASK,
+          originRefs: [createOriginRef()],
+          unknownMembers: true,
+        };
+        ownerScope.structuredBindings.set(baseExpr.text, existing);
       }
       markBindingDeferredEscaped(scope, baseExpr.text);
+    } else if (hasStructuredBaseExpression(baseExpr, scope)) {
+      existing = evaluateStructuredRhs(baseExpr, scope, varScope);
+    } else {
+      visit(memberNode.expression, scope, varScope);
       return;
     }
-    visit(memberNode.expression, scope, varScope);
+
+    if (!existing) {
+      return;
+    }
+    const refs = existing.originRefs;
+    if (!refs || refs.length === 0) {
+      return;
+    }
+    const rhsCaps = collectStructuredLeafMask(rhsValue) & KNOWN_CAP_MASK;
+    if (ts.isPropertyAccessExpression(memberNode)) {
+      for (const ref of refs) {
+        recordOriginRefPropertyWrite(ref, memberNode.name.text, rhsValue);
+      }
+      noteOriginRefLoaderCap(rhsCaps);
+      return;
+    }
+    if (ts.isElementAccessExpression(memberNode) && memberNode.argumentExpression) {
+      const arg = unwrapExpression(memberNode.argumentExpression);
+      if (ts.isStringLiteralLike(arg)) {
+        for (const ref of refs) {
+          recordOriginRefPropertyWrite(ref, arg.text, rhsValue);
+        }
+        noteOriginRefLoaderCap(rhsCaps);
+        return;
+      }
+      if (ts.isNumericLiteral(arg)) {
+        const idx = Number(arg.text);
+        if (Number.isInteger(idx) && idx >= 0) {
+          for (const ref of refs) {
+            recordOriginRefElementWrite(ref, idx, rhsValue);
+          }
+          noteOriginRefLoaderCap(rhsCaps);
+          return;
+        }
+      }
+      for (const ref of refs) {
+        markOriginRefMutated(ref);
+        addOriginRefOverflow(ref, rhsCaps);
+      }
+      noteOriginRefLoaderCap(rhsCaps);
+      return;
+    }
+    for (const ref of refs) {
+      markOriginRefMutated(ref);
+      addOriginRefOverflow(ref, rhsCaps);
+    }
+    noteOriginRefLoaderCap(rhsCaps);
   }
 
   function assignDestructuringTarget(rawTarget, value, scope, varScope) {
@@ -2200,8 +2565,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     }
 
     if (ts.isObjectLiteralExpression(target)) {
+      const excludedKeys = new Set();
+      let hasDynamicExcludedKey = false;
       for (const property of target.properties) {
         if (ts.isShorthandPropertyAssignment(property)) {
+          excludedKeys.add(property.name.text);
           const propValue = propertyValueFor(value, property.name.text);
           const memberValue = resolveValueWithDefault(
             propValue,
@@ -2215,10 +2583,16 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
             visit(property.name.expression, scope, varScope);
           }
           const propName = readPropertyNameText(property.name);
+          if (propName !== null) {
+            excludedKeys.add(propName);
+          } else {
+            hasDynamicExcludedKey = true;
+          }
           const propValue = propertyValueFor(value, propName);
           assignDestructuringTarget(property.initializer, propValue, scope, varScope);
         } else if (ts.isSpreadAssignment(property)) {
-          assignDestructuringTarget(property.expression, DEFINED_ORDINARY_VALUE, scope, varScope);
+          const restValue = omitRestObjectValue(value, excludedKeys, hasDynamicExcludedKey);
+          assignDestructuringTarget(property.expression, restValue, scope, varScope);
         }
       }
       return;
@@ -2509,7 +2883,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         shadowBinding(paramScope, node.name.text, DEFINED_ORDINARY_MASK);
       }
 
-      const parameters = "parameters" in node && Array.isArray(node.parameters) ? node.parameters : [];
+      const parameters = getRuntimeParameters(node);
       for (const parameter of parameters) {
         addBindingNames(parameter.name, (name) => shadowBinding(paramScope, name));
       }
@@ -2517,28 +2891,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       for (let paramIndex = 0; paramIndex < parameters.length; paramIndex += 1) {
         const parameter = parameters[paramIndex];
         if (parameter.dotDotDotToken) {
-          let restValue;
-          if (!callArgs) {
-            restValue = {
-              mask: DEFINED_ORDINARY_MASK,
-              overflowMask: UNKNOWN_MASK,
-              unknownMembers: true,
-            };
-          } else {
-            const restElements = callArgs.values.slice(paramIndex);
-            restValue = {
-              elements: restElements,
-              exactShape: !callArgs.hasUnknownSpread,
-              mask: DEFINED_ORDINARY_MASK,
-              originRef: { mutated: false },
-              ...(callArgs.hasUnknownSpread
-                ? {
-                    overflowMask: callArgs.spreadOverflowMask | UNKNOWN_MASK,
-                    unknownMembers: true,
-                  }
-                : {}),
-            };
-          }
+          const restValue = buildRestParamValue(callArgs, paramIndex);
           bindPatternFromValue(parameter.name, restValue, paramScope, paramScope, paramScope);
           continue;
         }
@@ -2546,16 +2899,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           markActiveEvalFramesOpaque();
           flushInvocationTargets(null, { accessorsOnly: true, callerScope: paramScope });
         }
-        let argValue;
-        if (!callArgs) {
-          argValue = UNKNOWN_VALUE;
-        } else if (paramIndex < callArgs.values.length) {
-          argValue = callArgs.values[paramIndex];
-        } else if (callArgs.hasUnknownSpread) {
-          argValue = { mask: callArgs.spreadOverflowMask | UNKNOWN_MASK };
-        } else {
-          argValue = UNDEFINED_VALUE;
-        }
+        const argValue = resolvePositionalArgValue(callArgs, paramIndex);
         const finalValue = resolveValueWithDefault(
           argValue,
           parameter.initializer,
@@ -2690,11 +3034,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
     if (ts.isPropertyAccessExpression(node)) {
       const unwrappedBase = unwrapExpression(node.expression);
       let resultMask;
-      if (
-        ts.isObjectLiteralExpression(unwrappedBase) ||
-        ts.isArrayLiteralExpression(unwrappedBase) ||
-        (ts.isIdentifier(unwrappedBase) && lookupStructuredBinding(scope, unwrappedBase.text))
-      ) {
+      if (hasStructuredBaseExpression(unwrappedBase, scope)) {
         const baseValue = evaluateStructuredRhs(node.expression, scope, varScope);
         resultMask = propertyValueFor(baseValue, node.name.text).mask;
       } else if (isUnshadowedSafeBuiltinObject(unwrappedBase, scope)) {
@@ -2716,10 +3056,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
 
     if (ts.isElementAccessExpression(node)) {
       const unwrappedBase = unwrapExpression(node.expression);
-      const needsStructured =
-        ts.isObjectLiteralExpression(unwrappedBase) ||
-        ts.isArrayLiteralExpression(unwrappedBase) ||
-        (ts.isIdentifier(unwrappedBase) && Boolean(lookupStructuredBinding(scope, unwrappedBase.text)));
+      const needsStructured = hasStructuredBaseExpression(unwrappedBase, scope);
       const isSafeBuiltin = !needsStructured && isUnshadowedSafeBuiltinObject(unwrappedBase, scope);
       const baseValue = needsStructured
         ? evaluateStructuredRhs(node.expression, scope, varScope)
@@ -2741,7 +3078,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
             const idx = Number(unwrappedArg.text);
             if (Number.isInteger(idx) && idx >= 0) {
               resultMask = elementValueFor(baseValue, idx).mask;
+            } else {
+              resultMask = propertyValueFor(baseValue, null).mask;
             }
+          } else {
+            resultMask = propertyValueFor(baseValue, null).mask;
           }
         } else if (isSafeBuiltin) {
           resultMask = ts.isStringLiteralLike(unwrappedArg)
@@ -2766,6 +3107,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
       let calleeMask = CAP_NONE;
       let directEntries = null;
       let exactEntry = null;
+      let receiverValue = null;
 
       if (unwrappedCallee.kind === ts.SyntaxKind.ImportKeyword) {
         calleeMask = CAP_DYNAMIC_IMPORT | DEFINED_ORDINARY_MASK;
@@ -2802,7 +3144,8 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         const baseMask = resolveIdentifierMaskTracked(baseIdent.text, scope);
         const baseStructured = lookupStructuredBinding(scope, baseIdent.text);
         if (baseStructured) {
-          calleeMask = propertyValueFor({ ...baseStructured, mask: baseMask }, unwrappedCallee.name.text).mask;
+          receiverValue = { ...baseStructured, mask: baseMask };
+          calleeMask = propertyValueFor(receiverValue, unwrappedCallee.name.text).mask;
         } else if (isUnshadowedSafeBuiltinObject(baseIdent, scope)) {
           calleeMask = DEFINED_ORDINARY_MASK;
         } else {
@@ -2824,6 +3167,9 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         directEntries = lookupDeferredEntries(scope, baseIdent.text);
         const baseMask = resolveIdentifierMaskTracked(baseIdent.text, scope);
         const baseStructured = lookupStructuredBinding(scope, baseIdent.text);
+        if (baseStructured) {
+          receiverValue = { ...baseStructured, mask: baseMask };
+        }
         if (unwrappedCallee.argumentExpression) {
           if (ts.isOptionalChain(unwrappedCallee)) {
             visitConditionally(scope, () => visit(unwrappedCallee.argumentExpression, scope, varScope));
@@ -2831,15 +3177,18 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
             visit(unwrappedCallee.argumentExpression, scope, varScope);
           }
           const unwrappedArg = unwrapExpression(unwrappedCallee.argumentExpression);
-          if (baseStructured) {
-            const baseVal = { ...baseStructured, mask: baseMask };
+          if (receiverValue) {
             if (ts.isStringLiteralLike(unwrappedArg)) {
-              calleeMask = propertyValueFor(baseVal, unwrappedArg.text).mask;
+              calleeMask = propertyValueFor(receiverValue, unwrappedArg.text).mask;
             } else if (ts.isNumericLiteral(unwrappedArg)) {
               const idx = Number(unwrappedArg.text);
               if (Number.isInteger(idx) && idx >= 0) {
-                calleeMask = elementValueFor(baseVal, idx).mask;
+                calleeMask = elementValueFor(receiverValue, idx).mask;
+              } else {
+                calleeMask = propertyValueFor(receiverValue, null).mask;
               }
+            } else {
+              calleeMask = propertyValueFor(receiverValue, null).mask;
             }
           } else if (ts.isStringLiteralLike(unwrappedArg)) {
             const derived = propertyMaskFor(baseMask, unwrappedArg.text);
@@ -2852,6 +3201,41 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           markActiveEvalFramesOpaque();
           flushInvocationTargets(directEntries, { accessorsOnly: true, callerScope: scope });
         }
+      } else if (
+        ts.isPropertyAccessExpression(unwrappedCallee) &&
+        hasStructuredBaseExpression(unwrappedCallee.expression, scope)
+      ) {
+        receiverValue = evaluateStructuredRhs(unwrappedCallee.expression, scope, varScope);
+        calleeMask = propertyValueFor(receiverValue, unwrappedCallee.name.text).mask;
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
+      } else if (
+        ts.isElementAccessExpression(unwrappedCallee) &&
+        hasStructuredBaseExpression(unwrappedCallee.expression, scope)
+      ) {
+        receiverValue = evaluateStructuredRhs(unwrappedCallee.expression, scope, varScope);
+        if (unwrappedCallee.argumentExpression) {
+          if (ts.isOptionalChain(unwrappedCallee)) {
+            visitConditionally(scope, () => visit(unwrappedCallee.argumentExpression, scope, varScope));
+          } else {
+            visit(unwrappedCallee.argumentExpression, scope, varScope);
+          }
+          const unwrappedArg = unwrapExpression(unwrappedCallee.argumentExpression);
+          if (ts.isStringLiteralLike(unwrappedArg)) {
+            calleeMask = propertyValueFor(receiverValue, unwrappedArg.text).mask;
+          } else if (ts.isNumericLiteral(unwrappedArg)) {
+            const idx = Number(unwrappedArg.text);
+            if (Number.isInteger(idx) && idx >= 0) {
+              calleeMask = elementValueFor(receiverValue, idx).mask;
+            } else {
+              calleeMask = propertyValueFor(receiverValue, null).mask;
+            }
+          } else {
+            calleeMask = propertyValueFor(receiverValue, null).mask;
+          }
+        }
+        markActiveEvalFramesOpaque();
+        flushInvocationTargets(null, { accessorsOnly: true, callerScope: scope });
       } else {
         calleeMask = visit(node.expression, scope, varScope);
       }
@@ -2889,11 +3273,6 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
                   values.push(item);
                 }
               } else {
-                if (!hasUnknownSpread && spreadVal.elements) {
-                  for (const item of spreadVal.elements) {
-                    values.push(item);
-                  }
-                }
                 hasUnknownSpread = true;
                 spreadOverflowMask |= collectStructuredLeafMask(spreadVal);
               }
@@ -2901,18 +3280,71 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
               values.push(evaluateStructuredRhs(arg, scope, varScope));
             } else {
               const tailVal = evaluateStructuredRhs(arg, scope, varScope);
-              spreadOverflowMask |= tailVal.mask & CAP_OR_UNKNOWN_MASK;
+              spreadOverflowMask |= collectStructuredLeafMask(tailVal);
             }
           }
           callArgs = { hasUnknownSpread, spreadOverflowMask, values };
         } else {
+          const isReadOnlySafe = isReadOnlySafeBuiltinCall(unwrappedCallee, scope);
+          const isObjectAssign =
+            !isReadOnlySafe &&
+            isUnshadowedObjectAssignCall(unwrappedCallee, scope) &&
+            node.arguments.length >= 1 &&
+            !node.arguments.some((arg) => ts.isSpreadElement(arg));
+          const argValues = [];
+          let combinedArgCaps = CAP_NONE;
           for (const arg of node.arguments) {
-            const unwrappedArg = ts.isSpreadElement(arg)
-              ? unwrapExpression(arg.expression)
-              : unwrapExpression(arg);
-            visit(arg, scope, varScope);
-            if (ts.isIdentifier(unwrappedArg)) {
-              markBindingStructuredMutated(scope, unwrappedArg.text);
+            const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
+            const argVal = evaluateStructuredRhs(argExpr, scope, varScope);
+            argValues.push(argVal);
+            combinedArgCaps |= collectStructuredLeafMask(argVal) & KNOWN_CAP_MASK;
+          }
+          if (isObjectAssign) {
+            let targetVal = argValues[0];
+            const rawTarget = unwrapExpression(node.arguments[0]);
+            if (
+              (!targetVal.originRefs || targetVal.originRefs.length === 0) &&
+              ts.isIdentifier(rawTarget) &&
+              combinedArgCaps !== CAP_NONE
+            ) {
+              const targetOwner = findBindingScope(scope, rawTarget.text);
+              if (targetOwner && isWithinCurrentFunction(scope, targetOwner)) {
+                targetVal = {
+                  mask: targetOwner.bindings.get(rawTarget.text) ?? UNKNOWN_MASK,
+                  originRefs: [createOriginRef()],
+                  unknownMembers: true,
+                };
+                targetOwner.structuredBindings.set(rawTarget.text, targetVal);
+              }
+            }
+            if (targetVal.originRefs && targetVal.originRefs.length > 0) {
+              for (const ref of targetVal.originRefs) {
+                markOriginRefMutated(ref);
+              }
+              for (let srcIndex = 1; srcIndex < argValues.length; srcIndex += 1) {
+                const srcCopy = omitRestObjectValue(argValues[srcIndex], EMPTY_STRING_SET, false);
+                if (srcCopy.properties) {
+                  for (const [k, v] of srcCopy.properties) {
+                    for (const ref of targetVal.originRefs) {
+                      recordOriginRefPropertyWrite(ref, k, v);
+                    }
+                  }
+                }
+                if (!isExactUnmutatedStructured(srcCopy)) {
+                  const srcOverflow = (srcCopy.overflowMask ?? CAP_NONE) & KNOWN_CAP_MASK;
+                  for (const ref of targetVal.originRefs) {
+                    addOriginRefOverflow(ref, srcOverflow);
+                  }
+                }
+              }
+              noteOriginRefLoaderCap(combinedArgCaps);
+            }
+          } else if (!isReadOnlySafe) {
+            if (receiverValue) {
+              markStructuredValueMutated(receiverValue, combinedArgCaps);
+            }
+            for (const argVal of argValues) {
+              markStructuredValueMutated(argVal, combinedArgCaps);
             }
           }
         }
@@ -2971,14 +3403,16 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         }
       }
       if (node.arguments) {
+        const argValues = [];
+        let combinedArgCaps = CAP_NONE;
         for (const arg of node.arguments) {
-          const unwrappedArg = ts.isSpreadElement(arg)
-            ? unwrapExpression(arg.expression)
-            : unwrapExpression(arg);
-          visit(arg, scope, varScope);
-          if (ts.isIdentifier(unwrappedArg)) {
-            markBindingStructuredMutated(scope, unwrappedArg.text);
-          }
+          const argExpr = ts.isSpreadElement(arg) ? arg.expression : arg;
+          const argVal = evaluateStructuredRhs(argExpr, scope, varScope);
+          argValues.push(argVal);
+          combinedArgCaps |= collectStructuredLeafMask(argVal) & KNOWN_CAP_MASK;
+        }
+        for (const argVal of argValues) {
+          markStructuredValueMutated(argVal, combinedArgCaps);
         }
       }
       markActiveEvalFramesOpaque();
@@ -3018,12 +3452,24 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           elements: Array.from({ length: spanValues.length + 1 }, () => DEFINED_ORDINARY_VALUE),
           exactShape: true,
           mask: DEFINED_ORDINARY_MASK,
+          originRefs: [createOriginRef()],
         };
         callArgs = {
           hasUnknownSpread: false,
           spreadOverflowMask: CAP_NONE,
           values: [stringsArr, ...spanValues],
         };
+      } else if (ts.isTemplateExpression(node.template)) {
+        const spanValues = [];
+        let combinedSpanCaps = CAP_NONE;
+        for (const span of node.template.templateSpans) {
+          const val = evaluateStructuredRhs(span.expression, scope, varScope);
+          spanValues.push(val);
+          combinedSpanCaps |= collectStructuredLeafMask(val) & KNOWN_CAP_MASK;
+        }
+        for (const val of spanValues) {
+          markStructuredValueMutated(val, combinedSpanCaps);
+        }
       } else {
         visit(node.template, scope, varScope);
       }
@@ -3101,6 +3547,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           assignIdentifier(leftTarget.text, rightValue, scope, { conditional: true });
           return nextMask;
         }
+        if (ts.isPropertyAccessExpression(leftTarget) || ts.isElementAccessExpression(leftTarget)) {
+          const currentMask = visit(leftTarget, scope, varScope);
+          const rightValue = visitConditionally(scope, () =>
+            evaluateStructuredRhs(node.right, scope, varScope),
+          );
+          assignMemberTarget(leftTarget, rightValue, scope, varScope);
+          return currentMask | rightValue.mask;
+        }
         visit(node.left, scope, varScope);
         return visitConditionally(scope, () => visit(node.right, scope, varScope));
       }
@@ -3116,6 +3570,14 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
           assignIdentifier(leftTarget.text, { ...rightValue, mask: mergedMask }, scope);
           return mergedMask;
         }
+        if (ts.isPropertyAccessExpression(leftTarget) || ts.isElementAccessExpression(leftTarget)) {
+          const currentMask = visit(leftTarget, scope, varScope);
+          const rightValue = visitConditionally(scope, () =>
+            evaluateStructuredRhs(node.right, scope, varScope),
+          );
+          assignMemberTarget(leftTarget, rightValue, scope, varScope);
+          return rightValue.mask | (currentMask & VAL_MAY_BE_UNDEFINED);
+        }
         visit(node.left, scope, varScope);
         return visitConditionally(scope, () => visit(node.right, scope, varScope));
       }
@@ -3125,6 +3587,11 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         if (ts.isIdentifier(leftTarget)) {
           visit(node.right, scope, varScope);
           assignIdentifier(leftTarget.text, DEFINED_ORDINARY_VALUE, scope);
+          return DEFINED_ORDINARY_MASK;
+        }
+        if (ts.isPropertyAccessExpression(leftTarget) || ts.isElementAccessExpression(leftTarget)) {
+          visit(node.right, scope, varScope);
+          assignMemberTarget(leftTarget, DEFINED_ORDINARY_VALUE, scope, varScope);
           return DEFINED_ORDINARY_MASK;
         }
         visit(node.left, scope, varScope);
@@ -3737,7 +4204,7 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
             }
           }
         } else {
-          iterItemValue = UNKNOWN_VALUE;
+          iterItemValue = { mask: collectStructuredLeafMask(iterableValue) | UNKNOWN_MASK };
         }
       } else {
         visit(node.expression, loopScope, varScope);
@@ -3757,6 +4224,33 @@ export function extractModuleSpecifiers(source, filePath = "file.ts") {
         visit(node.statement, loopScope, varScope);
       });
       return CAP_NONE;
+    }
+
+    if (ts.isDeleteExpression(node)) {
+      const target = unwrapExpression(node.expression);
+      if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+        if (ts.isElementAccessExpression(target) && target.argumentExpression) {
+          visit(target.argumentExpression, scope, varScope);
+        }
+        const baseExpr = unwrapExpression(target.expression);
+        let baseValue = null;
+        if (ts.isIdentifier(baseExpr)) {
+          baseValue = lookupStructuredBinding(scope, baseExpr.text);
+          markBindingDeferredEscaped(scope, baseExpr.text);
+        } else if (hasStructuredBaseExpression(baseExpr, scope)) {
+          baseValue = evaluateStructuredRhs(baseExpr, scope, varScope);
+        } else {
+          visit(target.expression, scope, varScope);
+        }
+        if (baseValue && baseValue.originRefs) {
+          for (const ref of baseValue.originRefs) {
+            markOriginRefMutated(ref);
+          }
+        }
+        return DEFINED_ORDINARY_MASK;
+      }
+      visit(node.expression, scope, varScope);
+      return DEFINED_ORDINARY_MASK;
     }
 
     if (ts.isVoidExpression(node)) {
@@ -3893,8 +4387,14 @@ function createScope(parent, isFunctionBoundary = false, liveScope = null) {
   };
 }
 
-function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
+function cloneScopeChain(
+  scope,
+  varScope,
+  propagateLoaderWidening,
+  isolateOriginRefs = !propagateLoaderWidening,
+) {
   const scopeMap = new Map();
+  const refCloneMap = isolateOriginRefs ? new Map() : null;
 
   function cloneOne(original) {
     if (!original) return null;
@@ -3904,6 +4404,16 @@ function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
     if (propagateLoaderWidening) {
       for (const [name, entries] of original.deferredByName) {
         clonedDeferredByName.set(name, new Set(entries));
+      }
+    }
+    const clonedStructured = new Map();
+    if (refCloneMap) {
+      for (const [name, value] of original.structuredBindings) {
+        clonedStructured.set(name, cloneStructuredValueOriginRefs(value, refCloneMap));
+      }
+    } else {
+      for (const [name, value] of original.structuredBindings) {
+        clonedStructured.set(name, value);
       }
     }
     const cloned = {
@@ -3919,7 +4429,7 @@ function cloneScopeChain(scope, varScope, propagateLoaderWidening) {
       liveScope: propagateLoaderWidening ? (original.liveScope ?? original) : null,
       loaderVersion: original.loaderVersion,
       parent: null,
-      structuredBindings: new Map(original.structuredBindings),
+      structuredBindings: clonedStructured,
     };
     scopeMap.set(original, cloned);
     cloned.parent = cloneOne(original.parent);
@@ -3965,7 +4475,11 @@ function cloneOuterWritesMap(outerWrites) {
   for (const [targetOuter, nameMap] of outerWrites) {
     const inner = new Map();
     for (const [name, entry] of nameMap) {
-      inner.set(name, { definite: entry.definite, mask: entry.mask });
+      inner.set(name, {
+        definite: entry.definite,
+        mask: entry.mask,
+        value: entry.value ?? null,
+      });
     }
     cloned.set(targetOuter, inner);
   }
@@ -3985,21 +4499,38 @@ function mergeOuterWritesMaps(mapA, mapB) {
       const b = innerB?.get(name);
       let mask = CAP_NONE;
       let definite = false;
+      let value = null;
       if (a && b) {
         mask = a.mask | b.mask;
         definite = a.definite && b.definite && !isUnknownMask(mask);
+        if (a.value || b.value) {
+          value = mergeStructuredValues(
+            a.value ?? { mask: a.mask, unknownMembers: true },
+            b.value ?? { mask: b.mask, unknownMembers: true },
+          );
+        }
       } else if (a) {
         mask = a.mask;
         definite = false;
+        if (a.value && hasStructuredKnownCap(a.value)) {
+          value = { ...a.value, exactShape: false, unknownMembers: true };
+        }
       } else if (b) {
         mask = b.mask;
         definite = false;
+        if (b.value && hasStructuredKnownCap(b.value)) {
+          value = { ...b.value, exactShape: false, unknownMembers: true };
+        }
       }
-      if (definite || (mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
+      if (
+        definite ||
+        (mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE ||
+        Boolean(value && hasStructuredKnownCap(value))
+      ) {
         if (!mergedInner) {
           mergedInner = new Map();
         }
-        mergedInner.set(name, { definite, mask });
+        mergedInner.set(name, { definite, mask, value });
       }
     }
     if (mergedInner && mergedInner.size > 0) {
@@ -4025,7 +4556,7 @@ function widenEverOuterWrites(everMap, targetOuter, name, mask) {
   }
 }
 
-function setOuterWriteEntry(outerWrites, targetOuter, name, mask, definite) {
+function setOuterWriteEntry(outerWrites, targetOuter, name, mask, definite, value = null) {
   const isUnknown = isUnknownMask(mask);
   const effectiveDefinite = definite && !isUnknown;
   let inner = outerWrites.get(targetOuter);
@@ -4034,21 +4565,36 @@ function setOuterWriteEntry(outerWrites, targetOuter, name, mask, definite) {
       inner = new Map();
       outerWrites.set(targetOuter, inner);
     }
-    inner.set(name, { definite: true, mask });
+    inner.set(name, { definite: true, mask, value });
     return;
   }
   const existing = inner?.get(name);
+  const nonExactVal =
+    value && hasStructuredKnownCap(value)
+      ? { ...value, exactShape: false, unknownMembers: true }
+      : null;
   if (existing) {
+    let nextValue = existing.value ?? null;
+    if (nonExactVal) {
+      nextValue = nextValue
+        ? mergeStructuredValues(nextValue, nonExactVal)
+        : nonExactVal;
+    } else if (isUnknown && nextValue && !hasStructuredKnownCap(nextValue)) {
+      nextValue = null;
+    } else if (isUnknown && nextValue) {
+      nextValue = { ...nextValue, exactShape: false, unknownMembers: true };
+    }
     inner.set(name, {
       definite: isUnknown ? false : existing.definite,
       mask: existing.mask | mask,
+      value: nextValue,
     });
-  } else if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE) {
+  } else if ((mask & CAP_OR_UNKNOWN_MASK) !== CAP_NONE || nonExactVal) {
     if (!inner) {
       inner = new Map();
       outerWrites.set(targetOuter, inner);
     }
-    inner.set(name, { definite: false, mask });
+    inner.set(name, { definite: false, mask, value: nonExactVal });
   }
 }
 
@@ -4356,6 +4902,435 @@ function stripUndefinedFromMask(value) {
   return { ...value, mask: cleaned };
 }
 
+function createOriginRef() {
+  return {
+    mutated: false,
+    mutationVersion: 0,
+    writtenElems: null,
+    writtenOverflowMask: CAP_NONE,
+    writtenProps: null,
+  };
+}
+
+function isCanonicalArrayIndex(name) {
+  return typeof name === "string" && /^(0|[1-9]\d*)$/.test(name);
+}
+
+function isObjectPrototypeProperty(name) {
+  return name === "__proto__" || Object.prototype.hasOwnProperty.call(Object.prototype, name);
+}
+
+function isTypeScriptThisParameter(parameter, index) {
+  return (
+    index === 0 &&
+    !parameter.dotDotDotToken &&
+    ts.isIdentifier(parameter.name) &&
+    parameter.name.text === "this"
+  );
+}
+
+function getRuntimeParameters(functionNode) {
+  if (!functionNode || !("parameters" in functionNode) || !Array.isArray(functionNode.parameters)) {
+    return [];
+  }
+  const params = functionNode.parameters;
+  if (params.length > 0 && isTypeScriptThisParameter(params[0], 0)) {
+    return params.slice(1);
+  }
+  return params;
+}
+
+function buildRestParamValue(callArgs, paramIndex) {
+  if (!callArgs) {
+    return {
+      mask: DEFINED_ORDINARY_MASK,
+      originRefs: [createOriginRef()],
+      overflowMask: UNKNOWN_MASK,
+      unknownMembers: true,
+    };
+  }
+  const restElements = callArgs.values.slice(paramIndex);
+  return {
+    elements: restElements,
+    exactShape: !callArgs.hasUnknownSpread,
+    mask: DEFINED_ORDINARY_MASK,
+    originRefs: [createOriginRef()],
+    ...(callArgs.hasUnknownSpread
+      ? {
+          overflowMask: callArgs.spreadOverflowMask | UNKNOWN_MASK,
+          unknownMembers: true,
+        }
+      : {}),
+  };
+}
+
+function resolvePositionalArgValue(callArgs, paramIndex) {
+  if (!callArgs) {
+    return UNKNOWN_VALUE;
+  }
+  if (paramIndex < callArgs.values.length) {
+    return callArgs.values[paramIndex];
+  }
+  if (callArgs.hasUnknownSpread) {
+    return { mask: callArgs.spreadOverflowMask | UNKNOWN_MASK };
+  }
+  return UNDEFINED_VALUE;
+}
+
+function mergeOriginRefs(a, b) {
+  const refsA = a?.originRefs;
+  const refsB = b?.originRefs;
+  if (!refsA && !refsB) {
+    return { overflowed: false, refs: null };
+  }
+  const merged = [];
+  const seen = new Set();
+  const addList = (list) => {
+    if (!list) return true;
+    for (const ref of list) {
+      if (seen.has(ref)) continue;
+      if (merged.length >= MAX_ORIGIN_REFS) {
+        return false;
+      }
+      seen.add(ref);
+      merged.push(ref);
+    }
+    return true;
+  };
+  const okA = addList(refsA);
+  const okB = okA ? addList(refsB) : false;
+  return {
+    overflowed: !okA || !okB,
+    refs: merged.length > 0 ? merged : null,
+  };
+}
+
+function getMutatedOriginInfo(value) {
+  const refs = value?.originRefs;
+  if (!refs || refs.length === 0) {
+    return null;
+  }
+  let anyMutated = false;
+  let overflowMask = CAP_NONE;
+  let hasWrittenProps = false;
+  let hasWrittenElems = false;
+  for (const ref of refs) {
+    if (ref.mutated) {
+      anyMutated = true;
+    }
+    if (ref.writtenOverflowMask) {
+      overflowMask |= ref.writtenOverflowMask;
+    }
+    if (ref.writtenProps && ref.writtenProps.size > 0) {
+      hasWrittenProps = true;
+    }
+    if (ref.writtenElems && ref.writtenElems.size > 0) {
+      hasWrittenElems = true;
+    }
+  }
+  if (!anyMutated && overflowMask === CAP_NONE && !hasWrittenProps && !hasWrittenElems) {
+    return null;
+  }
+  return { anyMutated, hasWrittenElems, hasWrittenProps, overflowMask, refs };
+}
+
+function isStructuredMutated(value) {
+  const refs = value?.originRefs;
+  if (!refs) return false;
+  for (const ref of refs) {
+    if (ref.mutated) return true;
+  }
+  return false;
+}
+
+function markOriginRefMutated(ref) {
+  if (!ref) return;
+  ref.mutated = true;
+  ref.mutationVersion += 1;
+}
+
+function addOriginRefOverflow(ref, mask) {
+  if (!ref) return;
+  const known = mask & KNOWN_CAP_MASK;
+  if (known !== CAP_NONE && (ref.writtenOverflowMask & known) !== known) {
+    ref.writtenOverflowMask |= known;
+    ref.mutationVersion += 1;
+    originCapEpoch += 1;
+  }
+}
+
+function recordOriginRefPropertyWrite(ref, propName, rhsValue) {
+  if (!ref || !propName) return;
+  if (!ref.writtenProps) {
+    ref.writtenProps = new Map();
+  }
+  const prev = ref.writtenProps.get(propName);
+  if (
+    ref.mutated &&
+    prev &&
+    (prev === rhsValue ||
+      (!hasTrackableStructuredInfo(prev) &&
+        !hasTrackableStructuredInfo(rhsValue) &&
+        prev.mask === rhsValue.mask))
+  ) {
+    return;
+  }
+  ref.mutated = true;
+  ref.mutationVersion += 1;
+  if ((rhsValue.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasStructuredKnownCap(rhsValue)) {
+    originCapEpoch += 1;
+  }
+  ref.writtenProps.set(propName, prev ? mergeStructuredValues(prev, rhsValue, 1) : rhsValue);
+}
+
+function recordOriginRefElementWrite(ref, elemIndex, rhsValue) {
+  if (!ref || !Number.isInteger(elemIndex) || elemIndex < 0) return;
+  if (!ref.writtenElems) {
+    ref.writtenElems = new Map();
+  }
+  const prev = ref.writtenElems.get(elemIndex);
+  if (
+    ref.mutated &&
+    prev &&
+    (prev === rhsValue ||
+      (!hasTrackableStructuredInfo(prev) &&
+        !hasTrackableStructuredInfo(rhsValue) &&
+        prev.mask === rhsValue.mask))
+  ) {
+    return;
+  }
+  ref.mutated = true;
+  ref.mutationVersion += 1;
+  if ((rhsValue.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasStructuredKnownCap(rhsValue)) {
+    originCapEpoch += 1;
+  }
+  ref.writtenElems.set(elemIndex, prev ? mergeStructuredValues(prev, rhsValue, 1) : rhsValue);
+}
+
+function collectReachableOriginRefs(value, out = new Set(), depth = 0, visited = new Set()) {
+  if (!value || depth > 5 || visited.has(value)) return out;
+  visited.add(value);
+  if (value.originRefs) {
+    for (const ref of value.originRefs) {
+      if (out.has(ref)) continue;
+      out.add(ref);
+      if (ref.writtenProps) {
+        for (const propVal of ref.writtenProps.values()) {
+          collectReachableOriginRefs(propVal, out, depth + 1, visited);
+        }
+      }
+      if (ref.writtenElems) {
+        for (const elemVal of ref.writtenElems.values()) {
+          collectReachableOriginRefs(elemVal, out, depth + 1, visited);
+        }
+      }
+    }
+  }
+  if (value.elements) {
+    for (const elem of value.elements) {
+      collectReachableOriginRefs(elem, out, depth + 1, visited);
+    }
+  }
+  if (value.properties) {
+    for (const propVal of value.properties.values()) {
+      collectReachableOriginRefs(propVal, out, depth + 1, visited);
+    }
+  }
+  return out;
+}
+
+function markStructuredValueMutatedDeep(value, extraCapMask = CAP_NONE) {
+  if (!value) return;
+  const refs = collectReachableOriginRefs(value);
+  const known = extraCapMask & KNOWN_CAP_MASK;
+  for (const ref of refs) {
+    markOriginRefMutated(ref);
+    if (known !== CAP_NONE) {
+      addOriginRefOverflow(ref, known);
+    }
+  }
+}
+
+function cloneOriginRef(ref, refMap, depth) {
+  const existing = refMap.get(ref);
+  if (existing) return existing;
+  const cloned = {
+    mutated: ref.mutated,
+    mutationVersion: ref.mutationVersion,
+    writtenElems: null,
+    writtenOverflowMask: ref.writtenOverflowMask,
+    writtenProps: null,
+  };
+  refMap.set(ref, cloned);
+  if (depth <= 5) {
+    if (ref.writtenProps && ref.writtenProps.size > 0) {
+      cloned.writtenProps = new Map();
+      for (const [k, v] of ref.writtenProps) {
+        cloned.writtenProps.set(k, cloneStructuredValueOriginRefs(v, refMap, depth + 1));
+      }
+    }
+    if (ref.writtenElems && ref.writtenElems.size > 0) {
+      cloned.writtenElems = new Map();
+      for (const [idx, v] of ref.writtenElems) {
+        cloned.writtenElems.set(idx, cloneStructuredValueOriginRefs(v, refMap, depth + 1));
+      }
+    }
+  }
+  return cloned;
+}
+
+function cloneStructuredValueOriginRefs(value, refMap, depth = 0) {
+  if (!value || depth > 5) return value;
+  const hasRefs = Boolean(value.originRefs && value.originRefs.length > 0);
+  const hasElems = Boolean(value.elements && value.elements.length > 0);
+  const hasProps = Boolean(value.properties && value.properties.size > 0);
+  if (!hasRefs && !hasElems && !hasProps) {
+    return value;
+  }
+  const next = { ...value };
+  if (hasRefs) {
+    next.originRefs = value.originRefs.map((ref) => cloneOriginRef(ref, refMap, depth));
+  }
+  if (hasElems) {
+    next.elements = value.elements.map((elem) =>
+      cloneStructuredValueOriginRefs(elem, refMap, depth + 1),
+    );
+  }
+  if (hasProps) {
+    const nextProps = new Map();
+    for (const [k, v] of value.properties) {
+      nextProps.set(k, cloneStructuredValueOriginRefs(v, refMap, depth + 1));
+    }
+    next.properties = nextProps;
+  }
+  return next;
+}
+
+function snapshotCallArgOriginRefs(callArgs) {
+  const snapshots = [];
+  for (let i = 0; i < callArgs.values.length; i += 1) {
+    const val = callArgs.values[i];
+    const refs = collectReachableOriginRefs(val);
+    if (refs.size === 0) {
+      snapshots.push(null);
+      continue;
+    }
+    const topRefs = new Set(val.originRefs ?? []);
+    const entries = [];
+    for (const ref of refs) {
+      entries.push({
+        isTop: topRefs.has(ref),
+        ref,
+        versionBefore: ref.mutationVersion,
+      });
+    }
+    snapshots.push(entries);
+  }
+  return snapshots;
+}
+
+function diffCallArgOriginRefs(snapshots, callArgs) {
+  let result = null;
+  for (let i = 0; i < snapshots.length; i += 1) {
+    const entries = snapshots[i];
+    if (!entries) continue;
+    let changed = false;
+    let nestedChanged = false;
+    let overflowMask = CAP_NONE;
+    let writtenProps = null;
+    let writtenElems = null;
+    for (const item of entries) {
+      if (item.ref.mutationVersion === item.versionBefore) continue;
+      changed = true;
+      overflowMask |= item.ref.writtenOverflowMask & KNOWN_CAP_MASK;
+      if (!item.isTop) {
+        nestedChanged = true;
+        if (item.ref.writtenProps) {
+          for (const propVal of item.ref.writtenProps.values()) {
+            overflowMask |= collectStructuredLeafMask(propVal) & KNOWN_CAP_MASK;
+          }
+        }
+        if (item.ref.writtenElems) {
+          for (const elemVal of item.ref.writtenElems.values()) {
+            overflowMask |= collectStructuredLeafMask(elemVal) & KNOWN_CAP_MASK;
+          }
+        }
+      } else {
+        if (item.ref.writtenProps) {
+          if (!writtenProps) writtenProps = new Map();
+          for (const [k, v] of item.ref.writtenProps) {
+            const prev = writtenProps.get(k);
+            writtenProps.set(k, prev ? mergeStructuredValues(prev, v) : v);
+          }
+        }
+        if (item.ref.writtenElems) {
+          if (!writtenElems) writtenElems = new Map();
+          for (const [idx, v] of item.ref.writtenElems) {
+            const prev = writtenElems.get(idx);
+            writtenElems.set(idx, prev ? mergeStructuredValues(prev, v) : v);
+          }
+        }
+      }
+    }
+    if (!changed) continue;
+    if (!result) result = new Map();
+    if (nestedChanged) {
+      if (writtenProps) {
+        for (const v of writtenProps.values()) {
+          overflowMask |= collectStructuredLeafMask(v) & KNOWN_CAP_MASK;
+        }
+      }
+      if (writtenElems) {
+        for (const v of writtenElems.values()) {
+          overflowMask |= collectStructuredLeafMask(v) & KNOWN_CAP_MASK;
+        }
+      }
+      result.set(i, { deep: true, overflowMask });
+    } else {
+      result.set(i, {
+        deep: false,
+        overflowMask,
+        writtenElems,
+        writtenProps,
+      });
+    }
+  }
+  return result;
+}
+
+function applyArgMutationSummary(argMutations, callArgs) {
+  let replayedCaps = CAP_NONE;
+  for (const [argIndex, delta] of argMutations) {
+    const targetVal = callArgs.values[argIndex];
+    if (!targetVal) continue;
+    if (delta.deep) {
+      markStructuredValueMutatedDeep(targetVal, delta.overflowMask);
+      replayedCaps |= delta.overflowMask & KNOWN_CAP_MASK;
+    } else if (targetVal.originRefs && targetVal.originRefs.length > 0) {
+      for (const ref of targetVal.originRefs) {
+        markOriginRefMutated(ref);
+        if (delta.overflowMask) {
+          addOriginRefOverflow(ref, delta.overflowMask);
+          replayedCaps |= delta.overflowMask & KNOWN_CAP_MASK;
+        }
+        if (delta.writtenProps) {
+          for (const [k, v] of delta.writtenProps) {
+            recordOriginRefPropertyWrite(ref, k, v);
+            replayedCaps |= collectStructuredLeafMask(v) & KNOWN_CAP_MASK;
+          }
+        }
+        if (delta.writtenElems) {
+          for (const [idx, v] of delta.writtenElems) {
+            recordOriginRefElementWrite(ref, idx, v);
+            replayedCaps |= collectStructuredLeafMask(v) & KNOWN_CAP_MASK;
+          }
+        }
+      }
+    }
+  }
+  return replayedCaps;
+}
+
 function hasStructuredShape(value) {
   return Boolean(
     value &&
@@ -4363,7 +5338,8 @@ function hasStructuredShape(value) {
         value.properties ||
         value.safeBuiltinObject ||
         value.exactShape ||
-        value.unknownMembers),
+        value.unknownMembers ||
+        (value.originRefs && value.originRefs.length > 0)),
   );
 }
 
@@ -4372,43 +5348,228 @@ function isExactUnmutatedStructured(value) {
     value &&
       value.exactShape &&
       !value.unknownMembers &&
-      !value.originRef?.mutated &&
+      !isStructuredMutated(value) &&
       !isUnknownMask(value.mask),
   );
 }
 
-function collectStructuredLeafMask(value, depth = 0) {
+function collectStructuredLeafMask(value, depth = 0, visited = null) {
   if (!value || depth > 4) return UNKNOWN_MASK;
+  if (visited) {
+    if (visited.has(value)) return CAP_NONE;
+    visited.add(value);
+  } else if (value.elements || value.properties || value.originRefs) {
+    visited = new Set([value]);
+  }
   let mask = value.mask & CAP_OR_UNKNOWN_MASK;
   if (value.overflowMask) {
     mask |= value.overflowMask & CAP_OR_UNKNOWN_MASK;
   }
   if (value.elements) {
     for (const elem of value.elements) {
-      mask |= collectStructuredLeafMask(elem, depth + 1);
+      mask |= collectStructuredLeafMask(elem, depth + 1, visited);
     }
   }
   if (value.properties) {
     for (const propVal of value.properties.values()) {
-      mask |= collectStructuredLeafMask(propVal, depth + 1);
+      mask |= collectStructuredLeafMask(propVal, depth + 1, visited);
+    }
+  }
+  if (value.originRefs) {
+    for (const ref of value.originRefs) {
+      if (ref.mutated) {
+        mask |= UNKNOWN_MASK;
+      }
+      if (ref.writtenOverflowMask) {
+        mask |= ref.writtenOverflowMask & CAP_OR_UNKNOWN_MASK;
+      }
+      if (ref.writtenProps) {
+        for (const propVal of ref.writtenProps.values()) {
+          mask |= collectStructuredLeafMask(propVal, depth + 1, visited);
+        }
+      }
+      if (ref.writtenElems) {
+        for (const elemVal of ref.writtenElems.values()) {
+          mask |= collectStructuredLeafMask(elemVal, depth + 1, visited);
+        }
+      }
     }
   }
   return mask;
 }
 
+function degradeMutatedMember(val, extraMask = CAP_NONE, depth = 0) {
+  const preservedCap = ((val?.mask ?? CAP_NONE) | extraMask) & KNOWN_CAP_MASK;
+  const preservedRefs = val?.originRefs && val.originRefs.length > 0 ? val.originRefs : null;
+  if (!val || depth > 4 || !hasStructuredKnownCap(val, depth)) {
+    return preservedRefs
+      ? { mask: preservedCap | UNKNOWN_MASK, originRefs: preservedRefs, unknownMembers: true }
+      : { mask: preservedCap | UNKNOWN_MASK };
+  }
+  const next = {
+    mask: preservedCap | UNKNOWN_MASK,
+    ...(preservedRefs ? { originRefs: preservedRefs } : {}),
+    unknownMembers: true,
+  };
+  const extraOverflow =
+    ((val.overflowMask ?? CAP_NONE) |
+      (getMutatedOriginInfo(val)?.overflowMask ?? CAP_NONE) |
+      extraMask) &
+    KNOWN_CAP_MASK;
+  if (extraOverflow !== CAP_NONE) {
+    next.overflowMask = extraOverflow | UNKNOWN_MASK;
+  }
+  if (val.elements && val.elements.length > 0) {
+    next.elements = val.elements.map((elem) => degradeMutatedMember(elem, CAP_NONE, depth + 1));
+  }
+  const propKeys = new Set(val.properties?.keys() ?? []);
+  if (val.originRefs) {
+    for (const ref of val.originRefs) {
+      if (ref.writtenProps) {
+        for (const k of ref.writtenProps.keys()) {
+          propKeys.add(k);
+        }
+      }
+    }
+  }
+  if (propKeys.size > 0) {
+    const degradedProps = new Map();
+    for (const k of propKeys) {
+      const propVal = propertyValueFor(val, k, depth + 1);
+      if (hasKnownCapMask(propVal.mask) || hasStructuredKnownCap(propVal, depth + 1)) {
+        degradedProps.set(k, degradeMutatedMember(propVal, CAP_NONE, depth + 1));
+      }
+    }
+    if (degradedProps.size > 0) {
+      next.properties = degradedProps;
+    }
+  }
+  return next;
+}
+
+function omitRestObjectValue(value, excludedKeys, hasDynamicExcludedKey) {
+  if (!value) {
+    return {
+      mask: DEFINED_ORDINARY_MASK,
+      originRefs: [createOriginRef()],
+      overflowMask: UNKNOWN_MASK,
+      unknownMembers: true,
+    };
+  }
+  const originInfo = getMutatedOriginInfo(value);
+  const sourceExact =
+    isExactUnmutatedStructured(value) &&
+    !value.safeBuiltinObject &&
+    (value.mask & KNOWN_CAP_MASK) === CAP_NONE;
+  const restExact = sourceExact && !hasDynamicExcludedKey;
+  const restProperties = new Map();
+  const candidateKeys = new Set();
+
+  if (value.properties) {
+    for (const key of value.properties.keys()) {
+      candidateKeys.add(key);
+    }
+  }
+  if (value.elements) {
+    for (let i = 0; i < value.elements.length; i += 1) {
+      candidateKeys.add(String(i));
+    }
+  }
+  if (originInfo) {
+    for (const ref of originInfo.refs) {
+      if (ref.writtenProps) {
+        for (const key of ref.writtenProps.keys()) {
+          candidateKeys.add(key);
+        }
+      }
+      if (ref.writtenElems) {
+        for (const idx of ref.writtenElems.keys()) {
+          candidateKeys.add(String(idx));
+        }
+      }
+    }
+  }
+  if ((value.mask & CAP_REQUIRE) !== CAP_NONE) {
+    candidateKeys.add("resolve");
+  }
+  if ((value.mask & CAP_NODE_MODULE_NS) !== CAP_NONE) {
+    candidateKeys.add("createRequire");
+  }
+  if ((value.mask & CAP_MODULE_OBJ) !== CAP_NONE) {
+    candidateKeys.add("require");
+  }
+
+  for (const key of candidateKeys) {
+    if (excludedKeys.has(key)) {
+      continue;
+    }
+    const propVal = propertyValueFor(value, key);
+    if (hasDynamicExcludedKey) {
+      restProperties.set(key, { ...propVal, mask: propVal.mask | UNDEFINED_MASK });
+    } else {
+      restProperties.set(key, propVal);
+    }
+  }
+
+  if (!restExact) {
+    for (const excludedKey of excludedKeys) {
+      if (!isObjectPrototypeProperty(excludedKey)) {
+        restProperties.set(excludedKey, UNDEFINED_VALUE);
+      }
+    }
+  }
+
+  if (restExact) {
+    return {
+      exactShape: true,
+      mask: DEFINED_ORDINARY_MASK,
+      originRefs: [createOriginRef()],
+      properties: restProperties,
+    };
+  }
+
+  const restOverflow =
+    ((value.overflowMask ?? CAP_NONE) | (originInfo?.overflowMask ?? CAP_NONE)) | UNKNOWN_MASK;
+  return {
+    mask: DEFINED_ORDINARY_MASK,
+    originRefs: [createOriginRef()],
+    overflowMask: restOverflow,
+    ...(restProperties.size > 0 ? { properties: restProperties } : {}),
+    unknownMembers: true,
+  };
+}
+
 function sliceRestElementValue(value, startIndex) {
-  const mutated = Boolean(value.originRef?.mutated);
+  const originInfo = getMutatedOriginInfo(value);
+  const mutated = Boolean(originInfo?.anyMutated);
   if (value.elements) {
     const sliced = value.elements.slice(startIndex);
     const exact = isExactUnmutatedStructured(value);
+    let overflowMask = (value.overflowMask ?? CAP_NONE) | (originInfo?.overflowMask ?? CAP_NONE);
+    if (mutated && originInfo) {
+      for (const ref of originInfo.refs) {
+        if (ref.writtenElems) {
+          for (const elemVal of ref.writtenElems.values()) {
+            overflowMask |= collectStructuredLeafMask(elemVal) & KNOWN_CAP_MASK;
+          }
+        }
+        if (ref.writtenProps) {
+          for (const [k, propVal] of ref.writtenProps) {
+            if (isCanonicalArrayIndex(k)) {
+              overflowMask |= collectStructuredLeafMask(propVal) & KNOWN_CAP_MASK;
+            }
+          }
+        }
+      }
+    }
     return {
-      elements: mutated ? sliced.map((e) => ({ mask: (e.mask & KNOWN_CAP_MASK) | UNKNOWN_MASK })) : sliced,
+      elements: mutated
+        ? sliced.map((e) => degradeMutatedMember(e, overflowMask & KNOWN_CAP_MASK))
+        : sliced,
       exactShape: exact,
       mask: DEFINED_ORDINARY_MASK,
-      originRef: { mutated: false },
-      ...(!exact
-        ? { overflowMask: (value.overflowMask ?? CAP_NONE) | UNKNOWN_MASK, unknownMembers: true }
-        : {}),
+      originRefs: [createOriginRef()],
+      ...(!exact ? { overflowMask: overflowMask | UNKNOWN_MASK, unknownMembers: true } : {}),
     };
   }
   if (isExactUnmutatedStructured(value)) {
@@ -4416,12 +5577,13 @@ function sliceRestElementValue(value, startIndex) {
       elements: [],
       exactShape: true,
       mask: DEFINED_ORDINARY_MASK,
-      originRef: { mutated: false },
+      originRefs: [createOriginRef()],
     };
   }
   return {
     mask: DEFINED_ORDINARY_MASK,
-    overflowMask: (value.overflowMask ?? CAP_NONE) | UNKNOWN_MASK,
+    originRefs: [createOriginRef()],
+    overflowMask: collectStructuredLeafMask(value) | UNKNOWN_MASK,
     unknownMembers: true,
   };
 }
@@ -4429,44 +5591,142 @@ function sliceRestElementValue(value, startIndex) {
 function serializeStructuredValue(value, depth = 0) {
   if (!value) return "0";
   if (depth > 5) return `${value.mask}:~`;
-  const mutated = value.originRef?.mutated ? 1 : 0;
+  const originInfo = getMutatedOriginInfo(value);
+  const mutated = Boolean(originInfo?.anyMutated);
+  const effectiveOverflow = (value.overflowMask ?? CAP_NONE) | (originInfo?.overflowMask ?? CAP_NONE);
   let out = `${value.mask}`;
   if (value.safeBuiltinObject) out += ":B";
-  if (value.exactShape && !mutated) out += ":E";
-  if (value.unknownMembers || mutated) out += `:U${value.overflowMask ?? 0}`;
+  if (value.exactShape && !mutated && !value.unknownMembers) out += ":E";
+  if (value.unknownMembers || mutated) out += `:U${effectiveOverflow}`;
+  if (mutated && !hasStructuredKnownCap(value, depth)) {
+    return out;
+  }
   if (value.elements) {
     out += `:[${value.elements.map((e) => serializeStructuredValue(e, depth + 1)).join(",")}]`;
   }
   if (value.properties && value.properties.size > 0) {
     const keys = Array.from(value.properties.keys()).sort();
-    out += `:{${keys.map((k) => `${k}=${serializeStructuredValue(value.properties.get(k), depth + 1)}`).join(",")}}`;
+    out += `:{${keys.map((k) => `${JSON.stringify(k)}=${serializeStructuredValue(value.properties.get(k), depth + 1)}`).join(",")}}`;
+  }
+  if (originInfo?.hasWrittenProps) {
+    const writtenMap = new Map();
+    for (const ref of originInfo.refs) {
+      if (!ref.writtenProps) continue;
+      for (const [k, v] of ref.writtenProps) {
+        const prev = writtenMap.get(k);
+        writtenMap.set(k, prev ? mergeStructuredValues(prev, v, depth + 1) : v);
+      }
+    }
+    const keys = Array.from(writtenMap.keys()).sort();
+    out += `:WP{${keys.map((k) => `${JSON.stringify(k)}=${serializeStructuredValue(writtenMap.get(k), depth + 1)}`).join(",")}}`;
+  }
+  if (originInfo?.hasWrittenElems) {
+    const writtenMap = new Map();
+    for (const ref of originInfo.refs) {
+      if (!ref.writtenElems) continue;
+      for (const [idx, v] of ref.writtenElems) {
+        const prev = writtenMap.get(idx);
+        writtenMap.set(idx, prev ? mergeStructuredValues(prev, v, depth + 1) : v);
+      }
+    }
+    const indices = Array.from(writtenMap.keys()).sort((a, b) => a - b);
+    out += `:WE[${indices.map((idx) => `${idx}=${serializeStructuredValue(writtenMap.get(idx), depth + 1)}`).join(",")}]`;
   }
   return out;
 }
 
-function hasRelevantStructuredContent(value, depth = 0) {
+function hasStructuredKnownCap(value, depth = 0, visited = null) {
   if (!value || depth > 5) return false;
-  if (value.safeBuiltinObject) return true;
+  if (depth === 0 && value._capEpoch === originCapEpoch) {
+    return value._capHit;
+  }
+  const hasContainer = Boolean(
+    value.elements ||
+      value.properties ||
+      (value.originRefs && value.originRefs.length > 0),
+  );
   if ((value.mask & KNOWN_CAP_MASK) !== CAP_NONE) {
-    return Boolean(value.elements || value.properties);
+    return hasContainer;
   }
   if (value.overflowMask && (value.overflowMask & KNOWN_CAP_MASK) !== CAP_NONE) {
     return true;
   }
+  if (!hasContainer) {
+    return false;
+  }
+  if (visited) {
+    if (visited.has(value)) return false;
+    visited.add(value);
+  } else if (depth >= 1) {
+    visited = new Set([value]);
+  }
+  let found = false;
   if (value.elements) {
     for (const elem of value.elements) {
-      if ((elem.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasRelevantStructuredContent(elem, depth + 1)) {
-        return true;
+      if ((elem.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasStructuredKnownCap(elem, depth + 1, visited)) {
+        found = true;
+        break;
       }
     }
   }
-  if (value.properties) {
+  if (!found && value.properties) {
     for (const propVal of value.properties.values()) {
-      if ((propVal.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasRelevantStructuredContent(propVal, depth + 1)) {
-        return true;
+      if (
+        (propVal.mask & KNOWN_CAP_MASK) !== CAP_NONE ||
+        hasStructuredKnownCap(propVal, depth + 1, visited)
+      ) {
+        found = true;
+        break;
       }
     }
   }
+  if (!found && value.originRefs) {
+    for (const ref of value.originRefs) {
+      if ((ref.writtenOverflowMask & KNOWN_CAP_MASK) !== CAP_NONE) {
+        found = true;
+        break;
+      }
+      if (ref.writtenProps) {
+        for (const propVal of ref.writtenProps.values()) {
+          if (
+            (propVal.mask & KNOWN_CAP_MASK) !== CAP_NONE ||
+            hasStructuredKnownCap(propVal, depth + 1, visited)
+          ) {
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (ref.writtenElems) {
+        for (const elemVal of ref.writtenElems.values()) {
+          if (
+            (elemVal.mask & KNOWN_CAP_MASK) !== CAP_NONE ||
+            hasStructuredKnownCap(elemVal, depth + 1, visited)
+          ) {
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+  }
+  if (depth === 0 && !Object.isFrozen(value)) {
+    value._capEpoch = originCapEpoch;
+    value._capHit = found;
+  }
+  return found;
+}
+
+function hasTrackableStructuredInfo(value, depth = 0) {
+  if (!value || depth > 5) return false;
+  if (value.safeBuiltinObject) return true;
+  if (isExactUnmutatedStructured(value)) return true;
+  if (value.originRefs && value.originRefs.length > 0) return true;
+  if (hasStructuredKnownCap(value, depth)) return true;
+  if (value.elements && value.elements.length > 0) return true;
+  if (value.properties && value.properties.size > 0) return true;
   return false;
 }
 
@@ -4474,7 +5734,7 @@ function callArgsHasKnownCap(callArgs) {
   if (!callArgs) return false;
   if ((callArgs.spreadOverflowMask & KNOWN_CAP_MASK) !== CAP_NONE) return true;
   for (const val of callArgs.values) {
-    if ((val.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasRelevantStructuredContent(val)) {
+    if ((val.mask & KNOWN_CAP_MASK) !== CAP_NONE || hasStructuredKnownCap(val)) {
       return true;
     }
   }
@@ -4484,19 +5744,31 @@ function callArgsHasKnownCap(callArgs) {
 function serializeArgForPattern(bindingName, value, depth = 0) {
   if (!value) return "0";
   if (depth > 4) return `${value.mask}`;
-  if (hasRelevantStructuredContent(value)) {
-    return serializeStructuredValue(value, depth);
-  }
   if (ts.isIdentifier(bindingName)) {
-    return `${value.mask}`;
+    return hasTrackableStructuredInfo(value, depth)
+      ? serializeStructuredValue(value, depth)
+      : `${value.mask}`;
   }
   if (ts.isObjectBindingPattern(bindingName)) {
     const parts = [`${value.mask}`];
+    const excludedKeys = new Set();
+    let hasDynamicExcludedKey = false;
     for (const element of bindingName.elements) {
-      if (!ts.isBindingElement(element) || element.dotDotDotToken) continue;
+      if (!ts.isBindingElement(element)) continue;
+      if (element.dotDotDotToken) {
+        const restVal = omitRestObjectValue(value, excludedKeys, hasDynamicExcludedKey);
+        parts.push(`...=${serializeArgForPattern(element.name, restVal, depth + 1)}`);
+        continue;
+      }
       const propName = readBindingElementPropertyName(element);
-      if (propName) {
-        parts.push(`${propName}=${serializeArgForPattern(element.name, propertyValueFor(value, propName), depth + 1)}`);
+      if (propName !== null) {
+        excludedKeys.add(propName);
+        parts.push(
+          `${JSON.stringify(propName)}=${serializeArgForPattern(element.name, propertyValueFor(value, propName), depth + 1)}`,
+        );
+      } else {
+        hasDynamicExcludedKey = true;
+        parts.push(`*=${serializeArgForPattern(element.name, propertyValueFor(value, null), depth + 1)}`);
       }
     }
     return `{${parts.join(",")}}`;
@@ -4507,22 +5779,24 @@ function serializeArgForPattern(bindingName, value, depth = 0) {
       const element = bindingName.elements[i];
       if (!ts.isBindingElement(element)) continue;
       if (element.dotDotDotToken) {
-        parts.push(`...${serializeStructuredValue(sliceRestElementValue(value, i), depth + 1)}`);
+        parts.push(`...${serializeArgForPattern(element.name, sliceRestElementValue(value, i), depth + 1)}`);
       } else {
         parts.push(serializeArgForPattern(element.name, elementValueFor(value, i), depth + 1));
       }
     }
     return `[${parts.join(",")}]`;
   }
-  return `${value.mask}`;
+  return hasTrackableStructuredInfo(value, depth)
+    ? serializeStructuredValue(value, depth)
+    : `${value.mask}`;
 }
 
 function serializeCallArgsSignature(callArgs, entry) {
   if (!callArgs) return "args:?";
-  const params =
-    entry?.node && "parameters" in entry.node && Array.isArray(entry.node.parameters)
-      ? entry.node.parameters
-      : null;
+  const hasParams = Boolean(
+    entry?.node && "parameters" in entry.node && Array.isArray(entry.node.parameters),
+  );
+  const params = hasParams ? getRuntimeParameters(entry.node) : null;
   if (params && params.length === 0) {
     return "args:0";
   }
@@ -4531,22 +5805,11 @@ function serializeCallArgsSignature(callArgs, entry) {
     for (let i = 0; i < params.length; i += 1) {
       const param = params[i];
       if (param.dotDotDotToken) {
-        const restElems = callArgs.values.slice(i);
-        const restStr = restElems.map((v) =>
-          hasRelevantStructuredContent(v) ? serializeStructuredValue(v, 0) : `${v.mask}`,
-        );
-        const spread = callArgs.hasUnknownSpread ? `...${callArgs.spreadOverflowMask}` : "";
-        items.push(`...[${restStr.join(",")}${spread}]`);
+        const restVal = buildRestParamValue(callArgs, i);
+        items.push(`...${serializeArgForPattern(param.name, restVal, 0)}`);
         break;
       }
-      let argVal;
-      if (i < callArgs.values.length) {
-        argVal = callArgs.values[i];
-      } else if (callArgs.hasUnknownSpread) {
-        argVal = { mask: callArgs.spreadOverflowMask | UNKNOWN_MASK };
-      } else {
-        argVal = UNDEFINED_VALUE;
-      }
+      const argVal = resolvePositionalArgValue(callArgs, i);
       items.push(serializeArgForPattern(param.name, argVal, 0));
     }
     return `args:[${items.join(",")}]`;
@@ -4595,6 +5858,12 @@ function statesEqual(snapA, snapB) {
       if (!entryB || entryA.definite !== entryB.definite || entryA.mask !== entryB.mask) {
         return false;
       }
+      if (
+        entryA.value !== entryB.value &&
+        serializeStructuredValue(entryA.value) !== serializeStructuredValue(entryB.value)
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -4615,17 +5884,91 @@ function propertyMaskFor(targetMask, propertyName) {
   return result;
 }
 
-function propertyValueFor(value, propertyName) {
-  if (value.safeBuiltinObject) {
-    return DEFINED_ORDINARY_VALUE;
+function propertyValueFor(value, propertyName, depth = 0) {
+  if (!value) {
+    return UNKNOWN_VALUE;
   }
-  const mutated = Boolean(value.originRef?.mutated);
-  const fromProp = propertyName ? value.properties?.get(propertyName) : undefined;
+  if (depth > 5) {
+    return { mask: (collectStructuredLeafMask(value, depth) & KNOWN_CAP_MASK) | UNKNOWN_MASK };
+  }
+  if (value.safeBuiltinObject) {
+    return propertyName == null
+      ? { mask: DEFINED_ORDINARY_MASK | UNDEFINED_MASK }
+      : DEFINED_ORDINARY_VALUE;
+  }
+  if (propertyName === null || propertyName === undefined) {
+    let combined = UNKNOWN_VALUE;
+    const leafCaps = collectStructuredLeafMask(value, depth) & KNOWN_CAP_MASK;
+    if (leafCaps !== CAP_NONE) {
+      combined = { mask: leafCaps | UNKNOWN_MASK };
+    }
+    const members = [];
+    if (value.properties) {
+      for (const propVal of value.properties.values()) {
+        if (hasStructuredKnownCap(propVal, depth + 1)) {
+          members.push(propVal);
+        }
+      }
+    }
+    if (value.elements) {
+      for (const elemVal of value.elements) {
+        if (hasStructuredKnownCap(elemVal, depth + 1)) {
+          members.push(elemVal);
+        }
+      }
+    }
+    if (value.originRefs) {
+      for (const ref of value.originRefs) {
+        if (ref.writtenProps) {
+          for (const propVal of ref.writtenProps.values()) {
+            if (hasStructuredKnownCap(propVal, depth + 1)) {
+              members.push(propVal);
+            }
+          }
+        }
+        if (ref.writtenElems) {
+          for (const elemVal of ref.writtenElems.values()) {
+            if (hasStructuredKnownCap(elemVal, depth + 1)) {
+              members.push(elemVal);
+            }
+          }
+        }
+      }
+    }
+    for (const member of members) {
+      combined = mergeStructuredValues(combined, member, depth + 1);
+    }
+    return combined;
+  }
+  const originInfo = getMutatedOriginInfo(value);
+  const mutated = Boolean(originInfo?.anyMutated);
+  let fromProp = value.properties?.get(propertyName);
+  if (!fromProp && value.elements && isCanonicalArrayIndex(propertyName)) {
+    const idx = Number(propertyName);
+    if (idx < value.elements.length) {
+      fromProp = value.elements[idx];
+    }
+  }
+  if (originInfo) {
+    const idx = isCanonicalArrayIndex(propertyName) ? Number(propertyName) : -1;
+    for (const ref of originInfo.refs) {
+      const written = ref.writtenProps?.get(propertyName);
+      if (written) {
+        fromProp = fromProp ? mergeStructuredValues(fromProp, written, depth + 1) : written;
+      }
+      if (idx >= 0) {
+        const writtenElem = ref.writtenElems?.get(idx);
+        if (writtenElem) {
+          fromProp = fromProp ? mergeStructuredValues(fromProp, writtenElem, depth + 1) : writtenElem;
+        }
+      }
+    }
+  }
   const derivedMask = propertyMaskFor(value.mask, propertyName);
+  const totalOverflow = (value.overflowMask ?? CAP_NONE) | (originInfo?.overflowMask ?? CAP_NONE);
   if (fromProp) {
     if (mutated) {
-      const preservedKnown = (fromProp.mask | derivedMask) & KNOWN_CAP_MASK;
-      return { mask: preservedKnown | UNKNOWN_MASK };
+      return degradeMutatedMember(fromProp, derivedMask | (totalOverflow & KNOWN_CAP_MASK), depth + 1);
     }
     if (derivedMask === CAP_NONE || (fromProp.mask & derivedMask) === derivedMask) {
       return fromProp;
@@ -4637,68 +5980,152 @@ function propertyValueFor(value, propertyName) {
   }
   if (derivedMask !== CAP_NONE) {
     return {
-      mask: derivedMask | DEFINED_ORDINARY_MASK | (value.mask & CAP_UNKNOWN),
+      mask:
+        derivedMask |
+        DEFINED_ORDINARY_MASK |
+        (value.mask & CAP_UNKNOWN) |
+        (totalOverflow & KNOWN_CAP_MASK) |
+        (mutated ? UNKNOWN_MASK : CAP_NONE),
     };
   }
   if (value.exactShape && !mutated && !value.unknownMembers && !isUnknownMask(value.mask)) {
     return UNDEFINED_VALUE;
   }
-  const overflow = value.overflowMask ?? CAP_NONE;
-  return { mask: overflow | UNKNOWN_MASK };
+  return { mask: totalOverflow | UNKNOWN_MASK };
 }
 
-function elementValueFor(value, index) {
-  const mutated = Boolean(value.originRef?.mutated);
-  if (value.elements && index < value.elements.length) {
-    const elem = value.elements[index];
-    if (mutated) {
-      return { mask: (elem.mask & KNOWN_CAP_MASK) | UNKNOWN_MASK };
+function elementValueFor(value, index, depth = 0) {
+  if (!value) {
+    return UNKNOWN_VALUE;
+  }
+  if (depth > 5) {
+    return { mask: (collectStructuredLeafMask(value, depth) & KNOWN_CAP_MASK) | UNKNOWN_MASK };
+  }
+  if (value.properties && !value.elements) {
+    return propertyValueFor(value, String(index), depth);
+  }
+  const originInfo = getMutatedOriginInfo(value);
+  const mutated = Boolean(originInfo?.anyMutated);
+  let fromElem = value.elements && index < value.elements.length ? value.elements[index] : undefined;
+  if (originInfo) {
+    const strKey = String(index);
+    for (const ref of originInfo.refs) {
+      const writtenElem = ref.writtenElems?.get(index);
+      if (writtenElem) {
+        fromElem = fromElem ? mergeStructuredValues(fromElem, writtenElem, depth + 1) : writtenElem;
+      }
+      const writtenProp = ref.writtenProps?.get(strKey);
+      if (writtenProp) {
+        fromElem = fromElem ? mergeStructuredValues(fromElem, writtenProp, depth + 1) : writtenProp;
+      }
     }
-    return elem;
+  }
+  const totalOverflow = (value.overflowMask ?? CAP_NONE) | (originInfo?.overflowMask ?? CAP_NONE);
+  if (fromElem) {
+    if (mutated) {
+      return degradeMutatedMember(fromElem, totalOverflow & KNOWN_CAP_MASK, depth + 1);
+    }
+    return fromElem;
   }
   if (value.exactShape && !mutated && !value.unknownMembers && !isUnknownMask(value.mask)) {
     return UNDEFINED_VALUE;
   }
-  const overflow = value.overflowMask ?? CAP_NONE;
-  return { mask: overflow | UNKNOWN_MASK };
+  return { mask: totalOverflow | UNKNOWN_MASK };
 }
 
-function mergeStructuredValues(a, b) {
+function mergeStructuredValues(a, b, depth = 0) {
   if (!a) return b;
   if (!b) return a;
+  if (a === b) return a;
+  if (depth > 5) {
+    return {
+      mask: a.mask | b.mask | UNKNOWN_MASK,
+      unknownMembers: true,
+    };
+  }
   const mask = a.mask | b.mask;
+  const originA = getMutatedOriginInfo(a);
+  const originB = getMutatedOriginInfo(b);
+  const mutA = Boolean(originA?.anyMutated);
+  const mutB = Boolean(originB?.anyMutated);
+  const mergedOrigin = mergeOriginRefs(a, b);
   const exactShape =
-    Boolean(a.exactShape && !a.originRef?.mutated) &&
-    Boolean(b.exactShape && !b.originRef?.mutated);
+    !mergedOrigin.overflowed &&
+    Boolean(a.exactShape && !mutA && !a.unknownMembers && !isUnknownMask(a.mask)) &&
+    Boolean(b.exactShape && !mutB && !b.unknownMembers && !isUnknownMask(b.mask));
   const unknownMembers = Boolean(
-    a.unknownMembers ||
+    mergedOrigin.overflowed ||
+      a.unknownMembers ||
       b.unknownMembers ||
-      a.originRef?.mutated ||
-      b.originRef?.mutated ||
+      mutA ||
+      mutB ||
       (!exactShape && (a.elements || b.elements || a.properties || b.properties)),
   );
-  const overflowMask = (a.overflowMask ?? CAP_NONE) | (b.overflowMask ?? CAP_NONE);
+  const overflowMask =
+    (a.overflowMask ?? CAP_NONE) |
+    (b.overflowMask ?? CAP_NONE) |
+    (originA?.overflowMask ?? CAP_NONE) |
+    (originB?.overflowMask ?? CAP_NONE);
   const safeBuiltinObject = Boolean(a.safeBuiltinObject && b.safeBuiltinObject);
   let elements;
   if (a.elements || b.elements) {
     const len = Math.max(a.elements?.length ?? 0, b.elements?.length ?? 0);
     elements = [];
     for (let index = 0; index < len; index += 1) {
-      elements.push(mergeStructuredValues(elementValueFor(a, index), elementValueFor(b, index)));
+      elements.push(
+        mergeStructuredValues(
+          elementValueFor(a, index, depth + 1),
+          elementValueFor(b, index, depth + 1),
+          depth + 1,
+        ),
+      );
+    }
+  }
+  const propKeys = new Set([
+    ...(a.properties?.keys() ?? []),
+    ...(b.properties?.keys() ?? []),
+  ]);
+  if (originA?.hasWrittenProps) {
+    for (const ref of originA.refs) {
+      if (ref.writtenProps) {
+        for (const k of ref.writtenProps.keys()) propKeys.add(k);
+      }
+    }
+  }
+  if (originB?.hasWrittenProps) {
+    for (const ref of originB.refs) {
+      if (ref.writtenProps) {
+        for (const k of ref.writtenProps.keys()) propKeys.add(k);
+      }
     }
   }
   let properties;
-  if (a.properties || b.properties) {
+  if (propKeys.size > 0 || a.properties || b.properties) {
     properties = new Map();
-    const keys = new Set([...(a.properties?.keys() ?? []), ...(b.properties?.keys() ?? [])]);
-    for (const key of keys) {
-      properties.set(key, mergeStructuredValues(propertyValueFor(a, key), propertyValueFor(b, key)));
+    for (const key of propKeys) {
+      const mergedProp = mergeStructuredValues(
+        propertyValueFor(a, key, depth + 1),
+        propertyValueFor(b, key, depth + 1),
+        depth + 1,
+      );
+      if (
+        exactShape ||
+        !isUnknownMask(mergedProp.mask) ||
+        hasKnownCapMask(mergedProp.mask) ||
+        hasStructuredKnownCap(mergedProp, depth + 1)
+      ) {
+        properties.set(key, mergedProp);
+      }
+    }
+    if (properties.size === 0 && !exactShape) {
+      properties = undefined;
     }
   }
   return {
     ...(elements ? { elements } : {}),
     ...(exactShape ? { exactShape: true } : {}),
     mask,
+    ...(mergedOrigin.refs ? { originRefs: mergedOrigin.refs } : {}),
     ...(overflowMask !== CAP_NONE ? { overflowMask } : {}),
     ...(properties ? { properties } : {}),
     ...(safeBuiltinObject ? { safeBuiltinObject: true } : {}),
@@ -4715,13 +6142,7 @@ function isUnshadowedSafeBuiltinObject(rawNode, scope) {
   );
 }
 
-function isKnownSafeBuiltinCall(unwrappedCallee, scope) {
-  if (ts.isIdentifier(unwrappedCallee)) {
-    return (
-      KNOWN_SAFE_AMBIENT_FUNCTIONS.has(unwrappedCallee.text) &&
-      !findBindingScope(scope, unwrappedCallee.text)
-    );
-  }
+function isReadOnlySafeBuiltinCall(unwrappedCallee, scope) {
   if (ts.isPropertyAccessExpression(unwrappedCallee)) {
     const base = unwrapExpression(unwrappedCallee.expression);
     if (!ts.isIdentifier(base) || findBindingScope(scope, base.text)) {
@@ -4734,6 +6155,29 @@ function isKnownSafeBuiltinCall(unwrappedCallee, scope) {
     return Boolean(allowedMethods && allowedMethods.has(unwrappedCallee.name.text));
   }
   return false;
+}
+
+function isUnshadowedObjectAssignCall(unwrappedCallee, scope) {
+  if (!ts.isPropertyAccessExpression(unwrappedCallee)) {
+    return false;
+  }
+  const base = unwrapExpression(unwrappedCallee.expression);
+  return (
+    ts.isIdentifier(base) &&
+    base.text === "Object" &&
+    unwrappedCallee.name.text === "assign" &&
+    !findBindingScope(scope, "Object")
+  );
+}
+
+function isKnownSafeBuiltinCall(unwrappedCallee, scope) {
+  if (ts.isIdentifier(unwrappedCallee)) {
+    return (
+      KNOWN_SAFE_AMBIENT_FUNCTIONS.has(unwrappedCallee.text) &&
+      !findBindingScope(scope, unwrappedCallee.text)
+    );
+  }
+  return isReadOnlySafeBuiltinCall(unwrappedCallee, scope);
 }
 
 function isKnownSafeBuiltinConstructor(rawCtor, scope) {
@@ -5026,10 +6470,16 @@ function readPropertyNameText(propertyName) {
   if (ts.isIdentifier(propertyName) || ts.isStringLiteralLike(propertyName)) {
     return propertyName.text;
   }
+  if (ts.isNumericLiteral(propertyName)) {
+    return String(Number(propertyName.text));
+  }
   if (ts.isComputedPropertyName(propertyName)) {
     const expr = unwrapExpression(propertyName.expression);
     if (ts.isStringLiteralLike(expr)) {
       return expr.text;
+    }
+    if (ts.isNumericLiteral(expr)) {
+      return String(Number(expr.text));
     }
   }
   return null;
