@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { extractModuleSpecifiers } from "./astDependencyExtractor.mjs";
 import { runFeedbackModuleBoundaryChecks } from "./check-feedback-module-boundaries.mjs";
+
+export { extractModuleSpecifiers };
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourceExtensions = new Set([".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"]);
@@ -374,6 +377,10 @@ export function checkFileImport(relativePath, specifier, context) {
       errors.push(
         `${relativePath} imports workspace package internals through ${specifier}; use @orf/* package exports instead.`,
       );
+    } else if (target.group === "modules") {
+      errors.push(
+        `${relativePath} imports vertical module internals through ${specifier}; use @orf/* module exports instead.`,
+      );
     }
     return;
   }
@@ -392,82 +399,17 @@ export function checkFileImport(relativePath, specifier, context) {
     return;
   }
 
-  if (resolved.startsWith("packages/") && /\/src(?:\/|$)/.test(resolved)) {
+  if (resolved.startsWith("packages/") && /^packages\/[^/]+\/src(?:\/|$)/.test(resolved)) {
     errors.push(
       `${relativePath} imports workspace package internals through ${specifier}; use @orf/* package exports instead.`,
     );
-  }
-}
-
-export function extractModuleSpecifiers(source, filePath = "file.ts") {
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    source,
-    ts.ScriptTarget.Latest,
-    false,
-    scriptKindForFilePath(filePath),
-  );
-  const specifiers = [];
-
-  function visit(node) {
-    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteralLike(node.moduleSpecifier)
-    ) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      node.moduleReference.expression &&
-      ts.isStringLiteralLike(node.moduleReference.expression)
-    ) {
-      specifiers.push(node.moduleReference.expression.text);
-    } else if (ts.isCallExpression(node)) {
-      const firstArg = node.arguments[0];
-      if (firstArg && ts.isStringLiteralLike(firstArg)) {
-        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-          specifiers.push(firstArg.text);
-        } else if (ts.isIdentifier(node.expression) && node.expression.text === "require") {
-          specifiers.push(firstArg.text);
-        } else if (
-          ts.isPropertyAccessExpression(node.expression) &&
-          ts.isIdentifier(node.expression.expression) &&
-          node.expression.expression.text === "require" &&
-          node.expression.name.text === "resolve"
-        ) {
-          specifiers.push(firstArg.text);
-        }
-      }
-    } else if (
-      ts.isImportTypeNode(node) &&
-      ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteralLike(node.argument.literal)
-    ) {
-      specifiers.push(node.argument.literal.text);
-    }
-
-    ts.forEachChild(node, visit);
+    return;
   }
 
-  visit(sourceFile);
-  return specifiers;
-}
-
-function scriptKindForFilePath(filePath) {
-  switch (path.extname(filePath).toLowerCase()) {
-    case ".tsx":
-      return ts.ScriptKind.TSX;
-    case ".jsx":
-      return ts.ScriptKind.JSX;
-    case ".js":
-    case ".mjs":
-    case ".cjs":
-      return ts.ScriptKind.JS;
-    default:
-      return ts.ScriptKind.TS;
+  if (resolved.startsWith("modules/") && /^modules\/[^/]+\/src(?:\/|$)/.test(resolved)) {
+    errors.push(
+      `${relativePath} imports vertical module internals through ${specifier}; use @orf/* module exports instead.`,
+    );
   }
 }
 

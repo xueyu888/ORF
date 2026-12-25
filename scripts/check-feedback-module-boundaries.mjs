@@ -3,6 +3,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { extractModuleSpecifiers } from "./astDependencyExtractor.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const feedbackPackageDir = path.join(rootDir, "modules", "feedback");
@@ -20,7 +21,17 @@ const allowedLegacyDeepImports = new Set(
   (legacyBaseline.legacyDeepImports ?? []).map((entry) => legacyDeepImportKey(entry.file, entry.specifier)),
 );
 const seenLegacyDeepImports = new Set();
-const sourceExtensions = new Set([".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"]);
+const sourceExtensions = new Set([".cjs", ".cts", ".js", ".jsx", ".mjs", ".mts", ".ts", ".tsx"]);
+const repoBaseUrlRoots = [
+  "clients/",
+  "modules/",
+  "packages/",
+  "scripts/",
+  "server/",
+  "src/",
+  "testd/",
+  "tests/",
+];
 const ignoredDirectories = new Set([
   ".artifacts",
   ".git",
@@ -419,9 +430,11 @@ async function scanSourceImports() {
   for (const filePath of await listSourceFiles(rootDir)) {
     const relativePath = slash(path.relative(rootDir, filePath));
     const source = await fs.readFile(filePath, "utf8");
-    for (const specifier of moduleSpecifiers(source)) {
-      checkSpecifier(relativePath, specifier);
-    }
+    const fileErrors = checkFeedbackSourceFileImports(relativePath, source, {
+      allowedLegacyDeepImports,
+      seenLegacyDeepImports,
+    });
+    errors.push(...fileErrors);
   }
 
   for (const key of allowedLegacyDeepImports) {
@@ -431,48 +444,80 @@ async function scanSourceImports() {
   }
 }
 
-function checkSpecifier(relativePath, specifier) {
+export function checkFeedbackSourceFileImports(relativePath, source, options = {}) {
+  const fileErrors = [];
+  const allowedDeepImports = options.allowedLegacyDeepImports ?? allowedLegacyDeepImports;
+  const seenDeepImports = options.seenLegacyDeepImports ?? new Set();
+  for (const specifier of extractModuleSpecifiers(source, relativePath)) {
+    checkFeedbackSpecifier(relativePath, specifier, {
+      allowedLegacyDeepImports: allowedDeepImports,
+      errors: fileErrors,
+      seenLegacyDeepImports: seenDeepImports,
+    });
+  }
+  return fileErrors;
+}
+
+function checkFeedbackSpecifier(relativePath, specifier, context) {
+  const { allowedLegacyDeepImports: allowedDeepImports, errors: targetErrors, seenLegacyDeepImports: seenDeepImports } = context;
+
   if (specifier === "@orf/feedback-module") {
-    errors.push(`${relativePath} imports @orf/feedback-module default entry; use one of contracts/server/web/testing.`);
+    targetErrors.push(`${relativePath} imports @orf/feedback-module default entry; use one of contracts/server/web/testing.`);
     return;
   }
 
   if (specifier.startsWith("@orf/feedback-module/")) {
     if (!allowedFeedbackSpecifiers.has(specifier)) {
-      errors.push(`${relativePath} imports unsupported feedback module subpath ${specifier}.`);
+      targetErrors.push(`${relativePath} imports unsupported feedback module subpath ${specifier}.`);
       return;
     }
     if (specifier === "@orf/feedback-module/server" && !canImportFeedbackServer(relativePath)) {
-      errors.push(`${relativePath} imports @orf/feedback-module/server outside the composition root or feedback adapter boundaries.`);
+      targetErrors.push(`${relativePath} imports @orf/feedback-module/server outside the composition root or feedback adapter boundaries.`);
       return;
     }
     if (specifier === "@orf/feedback-module/web" && !canImportFeedbackWeb(relativePath)) {
-      errors.push(`${relativePath} imports @orf/feedback-module/web outside the feedback Web adapter boundary.`);
+      targetErrors.push(`${relativePath} imports @orf/feedback-module/web outside the feedback Web adapter boundary.`);
       return;
     }
     if (specifier === "@orf/feedback-module/testing" && !canImportFeedbackTesting(relativePath)) {
-      errors.push(`${relativePath} imports @orf/feedback-module/testing outside tests.`);
+      targetErrors.push(`${relativePath} imports @orf/feedback-module/testing outside tests.`);
     }
     return;
   }
 
-  if (!specifier.startsWith(".")) {
+  const resolved = resolveFeedbackBoundaryRepoPath(relativePath, specifier);
+  if (!resolved) {
     return;
   }
 
-  const resolved = slash(path.relative(rootDir, path.resolve(rootDir, path.dirname(relativePath), specifier)));
   if (relativePath.startsWith("modules/feedback/") && !resolved.startsWith("modules/feedback/")) {
-    errors.push(`${relativePath} imports host source through ${specifier}; feedback may depend only on its own internals or explicit package protocols.`);
+    targetErrors.push(`${relativePath} imports host source through ${specifier}; feedback may depend only on its own internals or explicit package protocols.`);
     return;
   }
-  if (resolved.startsWith("modules/feedback/src/") && !relativePath.startsWith("modules/feedback/")) {
+  if ((resolved === "modules/feedback/src" || resolved.startsWith("modules/feedback/src/")) && !relativePath.startsWith("modules/feedback/")) {
     const key = legacyDeepImportKey(relativePath, specifier);
-    if (allowedLegacyDeepImports.has(key)) {
-      seenLegacyDeepImports.add(key);
+    if (allowedDeepImports.has(key)) {
+      seenDeepImports.add(key);
       return;
     }
-    errors.push(`${relativePath} imports feedback internals through ${specifier}; use @orf/feedback-module/* exports.`);
+    targetErrors.push(`${relativePath} imports feedback internals through ${specifier}; use @orf/feedback-module/* exports.`);
   }
+}
+
+function resolveFeedbackBoundaryRepoPath(relativePath, specifier) {
+  if (!specifier || specifier.startsWith("node:")) {
+    return null;
+  }
+  if (specifier.startsWith(".")) {
+    return slash(path.relative(rootDir, path.resolve(rootDir, path.dirname(relativePath), specifier)));
+  }
+  if (repoBaseUrlRoots.some((prefix) => specifier === prefix.slice(0, -1) || specifier.startsWith(prefix))) {
+    const resolved = slash(path.relative(rootDir, path.resolve(rootDir, specifier)));
+    if (!resolved.startsWith("..") && resolved !== "node_modules" && !resolved.startsWith("node_modules/")) {
+      return resolved;
+    }
+  }
+  return null;
 }
 
 function canImportFeedbackTesting(relativePath) {
@@ -486,16 +531,6 @@ function canImportFeedbackServer(relativePath) {
 
 function canImportFeedbackWeb(relativePath) {
   return relativePath.startsWith("src/feedback/");
-}
-
-function moduleSpecifiers(source) {
-  const specifiers = [];
-  const pattern = /\b(?:import|export)\s+(?:[^'"]*?\s+from\s*)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/gs;
-  let match;
-  while ((match = pattern.exec(source)) !== null) {
-    specifiers.push(match[1] ?? match[2]);
-  }
-  return specifiers;
 }
 
 function exportBlocks(source) {
