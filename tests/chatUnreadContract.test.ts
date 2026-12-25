@@ -4004,7 +4004,7 @@ test("single incremental message never bridges disjoint historical window or cre
   // R12-P2-01: subsequent latest-window reconciliation must NOT falsely overlap m1..m79 with m102..m181
   const fullTail = Array.from({ length: 80 }, (_, i) => mkMsg(102 + i));
   const reconciled = reconcileFeedLatestWindow(afterSingle, fullTail, 80);
-  assert.equal(reconciled.visibleMessagesChanged, false);
+  assert.equal(reconciled.mergedIntoVisibleWindow, false);
   assert.equal(reconciled.snapshot.messages.length, 79);
   assert.equal(reconciled.snapshot.messages[0]?.id, "m1");
   assert.equal(reconciled.snapshot.messages[78]?.id, "m79");
@@ -4042,7 +4042,7 @@ test("single incremental message never bridges disjoint historical window or cre
   const pendingWithClientId = { ...pending181, id: "m181" };
   const historicalWithPending = { ...historical, messages: [...historical.messages, pendingWithClientId, pendingUnconfirmed] };
   const reconciledWithPending = reconcileFeedLatestWindow(historicalWithPending, fullTail, 80);
-  assert.equal(reconciledWithPending.visibleMessagesChanged, false);
+  assert.equal(reconciledWithPending.mergedIntoVisibleWindow, false);
   assert.equal(reconciledWithPending.snapshot.hasNewerMessages, true);
   assert.equal(reconciledWithPending.snapshot.latestWindowMessages.length, 80);
   assert.equal(reconciledWithPending.snapshot.messages.some((m) => m.id === "m181"), false);
@@ -4062,7 +4062,7 @@ test("single incremental message never bridges disjoint historical window or cre
     80,
     { preserveVisibleWindow: true },
   );
-  assert.equal(preservedDuringPositioning.visibleMessagesChanged, false);
+  assert.equal(preservedDuringPositioning.mergedIntoVisibleWindow, false);
   assert.equal(preservedDuringPositioning.snapshot.messages, tail101To180.messages);
   assert.equal(preservedDuringPositioning.snapshot.hasNewerMessages, true);
   assert.equal(preservedDuringPositioning.snapshot.latestWindowMessages[79]?.id, "m181");
@@ -4098,7 +4098,7 @@ test("single incremental message never bridges disjoint historical window or cre
   // AND preserves newer deleted/edited versions of overlapping same-ID messages even when tail end ID matches!
   const tailWith182 = Array.from({ length: 80 }, (_, i) => mkMsg(103 + i));
   const snapshotWith182 = reconcileFeedLatestWindow(switchedToContext, tailWith182, 80).snapshot;
-  const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail, "m181").messages;
+  const chosenLatest = selectFresherLatestMessages(snapshotWith182, fullTail).messages;
   assert.equal(chosenLatest[79]?.id, "m182");
 
   const tailWithDeletedAndEdited = fullTail.map((item) => {
@@ -4111,7 +4111,7 @@ test("single incremental message never bridges disjoint historical window or cre
     return item;
   });
   const snapshotWithMutations = reconcileFeedLatestWindow(switchedToContext, tailWithDeletedAndEdited, 80).snapshot;
-  const reconciledSameTail = selectFresherLatestMessages(snapshotWithMutations, fullTail, "m181").messages;
+  const reconciledSameTail = selectFresherLatestMessages(snapshotWithMutations, fullTail).messages;
   assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
   assert.equal(reconciledSameTail.find((m) => m.id === "m150")?.body, "");
   assert.equal(reconciledSameTail.find((m) => m.id === "m160")?.body, "edited-v2");
@@ -4162,9 +4162,58 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(paginated.hasNewerMessages, true);
   assert.equal(paginated.windowKind, "context");
   const afterDisjointTail = reconcileFeedLatestWindow(paginated, Array.from({ length: 80 }, (_, i) => mkMsg(421 + i)), 80);
-  assert.equal(afterDisjointTail.visibleMessagesChanged, false);
+  assert.equal(afterDisjointTail.mergedIntoVisibleWindow, false);
   assert.equal(afterDisjointTail.snapshot.messages[afterDisjointTail.snapshot.messages.length - 1]?.id, "m340");
   assert.equal(afterDisjointTail.snapshot.hasNewerMessages, true);
+
+  // R19-P1-01: out-of-order commit S (T181 < T182) stays visible when late GET [m102..m180, m182] arrives;
+  // empty channel first GET [] -> single S2 -> delayed GET [S1] preserves both S1 and S2.
+  const confirmedS = { ...mkMsg(181), id: "s-early", body: "S" };
+  const snapshotWithEarlyS = applyFeedMessage(tail101To180, confirmedS)!;
+  const latePageWithoutS = [...Array.from({ length: 79 }, (_, i) => mkMsg(102 + i)), mkMsg(182)];
+  const mergedWithEarlyS = selectFresherLatestMessages(snapshotWithEarlyS, latePageWithoutS).messages;
+  assert.equal(mergedWithEarlyS.some((m) => m.id === "s-early"), true);
+  assert.equal(mergedWithEarlyS.some((m) => m.id === "m182"), true);
+
+  const emptySynced = replaceFeedMessages(undefined, [], 80);
+  assert.equal(emptySynced.latestPageSyncedMessageAt, "");
+  const emptyWithS2 = applyFeedMessage(emptySynced, mkMsg(2))!;
+  const emptyAfterDelayedS1 = selectFresherLatestMessages(emptyWithS2, [mkMsg(1)]).messages;
+  assert.deepEqual(emptyAfterDelayedS1.map((m) => m.id), ["m1", "m2"]);
+
+  // R19-P1-03: browsingHistory non-empty latest window (m101..m180) + disjoint m221..m300 MUST NOT splice gap
+  const disjointOnLatest = reconcileFeedLatestWindow(tail101To180, Array.from({ length: 80 }, (_, i) => mkMsg(221 + i)), 80);
+  assert.equal(disjointOnLatest.mergedIntoVisibleWindow, false);
+  assert.equal(disjointOnLatest.snapshot.hasNewerMessages, true);
+  assert.equal(disjointOnLatest.snapshot.messages[disjointOnLatest.snapshot.messages.length - 1]?.id, "m180");
+  assert.equal(disjointOnLatest.snapshot.latestWindowMessages[79]?.id, "m300");
+
+  // Single appended m281 on m101..m180 cannot fabricate overlap with disjoint m202..m281
+  const tailWithSingle281 = applyFeedMessage(tail101To180, mkMsg(281))!;
+  const disjointWithSingle281 = reconcileFeedLatestWindow(tailWithSingle281, Array.from({ length: 80 }, (_, i) => mkMsg(202 + i)), 80);
+  assert.equal(disjointWithSingle281.mergedIntoVisibleWindow, false);
+  assert.equal(disjointWithSingle281.snapshot.hasNewerMessages, true);
+
+  // R19-P2-02: same-tail delayed GET preserves in-flight savedByCurrentUser change while fresh GET syncs remote unsave
+  const snapshotBeforeSave = tail101To180;
+  const snapshotAfterSave = applyFeedMessage(
+    snapshotBeforeSave,
+    { ...mkMsg(180), savedByCurrentUser: true },
+  )!;
+  const sameTailStaleGet = selectFresherLatestMessages(snapshotAfterSave, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), {
+    requestStartSnapshot: snapshotBeforeSave,
+  }).messages;
+  assert.equal(sameTailStaleGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+  const sameTailFreshGet = selectFresherLatestMessages(snapshotAfterSave, Array.from({ length: 80 }, (_, i) => mkMsg(101 + i)), {
+    requestStartSnapshot: snapshotAfterSave,
+  }).messages;
+  assert.equal(sameTailFreshGet.find((m) => m.id === "m180")?.savedByCurrentUser, false);
+
+  // R19-P2-04: newer full tail m183..m262 wins even when m181 slid past the 80-message window
+  const newer262 = reconcileFeedLatestWindow(switchedToContext, Array.from({ length: 80 }, (_, i) => mkMsg(183 + i)), 80).snapshot;
+  const afterSlidOffSendGet = selectFresherLatestMessages(newer262, fullTail).messages;
+  assert.equal(afterSlidOffSendGet[0]?.id, "m183");
+  assert.equal(afterSlidOffSendGet[79]?.id, "m262");
 
   // R17-P1-02: replaceFeedMessages preserves newer deleted/edited versions across cache promotion and context replacement
   const deleted150 = { ...mkMsg(150), body: "", deletedAt: "2026-07-11T00:09:00.000Z", deletedBy: currentUserId, updatedAt: "2026-07-11T00:09:00.000Z" };
@@ -4186,16 +4235,28 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(staleCtxOverDeletedAndEdited.messages.find((m) => m.id === "m150")?.deletedAt, "2026-07-11T00:09:00.000Z");
   assert.equal(staleCtxOverDeletedAndEdited.messages.find((m) => m.id === "m160")?.body, edited160.body);
 
-  // R17-P2-01: acknowledgeConfirmedMessagesInSnapshot clears confirmed S1 from pendingMessages even before freshness selection
+  // R17-P2-01 & R19-P1-02: acknowledgeConfirmedMessagesInSnapshot clears confirmed S1 from pendingMessages,
+  // replaces visible pending placeholder in-place when !hasNewerMessages, and strips without splicing when hasNewerMessages
   const pendingS1 = { ...pendingUnconfirmed, id: "m181" };
   const snapshotWithS1AndS2 = {
     ...tailWithSingle182,
     messages: [...tailWithSingle182.messages, pendingS1],
     pendingMessages: [pendingS1],
   };
-  const acknowledged = acknowledgeConfirmedMessagesInSnapshot(snapshotWithS1AndS2, fullTail)!;
-  assert.equal(acknowledged.pendingMessages.length, 0);
-  assert.equal(acknowledged.messages.some((m) => m.id === "m181"), false);
+  const acknowledgedVisible = acknowledgeConfirmedMessagesInSnapshot(snapshotWithS1AndS2, fullTail)!;
+  assert.equal(acknowledgedVisible.pendingMessages.length, 0);
+  const confirmedInPlace = acknowledgedVisible.messages.find((m) => m.id === "m181");
+  assert.ok(confirmedInPlace);
+  assert.equal(Boolean(chatMessagePendingSend(confirmedInPlace)), false);
+
+  const disjointSnapshotWithS1 = {
+    ...historical,
+    messages: [...historical.messages, pendingS1],
+    pendingMessages: [pendingS1],
+  };
+  const acknowledgedHistorical = acknowledgeConfirmedMessagesInSnapshot(disjointSnapshotWithS1, fullTail)!;
+  assert.equal(acknowledgedHistorical.pendingMessages.length, 0);
+  assert.equal(acknowledgedHistorical.messages.some((m) => m.id === "m181"), false);
 
   // Realtime confirmation of same-ID pending message in historical window removes pending placeholder without injecting confirmed m181 into m1..m79
   const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
@@ -4272,6 +4333,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(anchorControllerSource, /if \(pendingUnreadScroll\.positioned\)/);
   assert.match(anchorControllerSource, /pendingUnreadScroll\.lockedMessageId = lockedMessageId/);
   assert.match(anchorControllerSource, /pendingMessageScroll\.positioned = true/);
+  assert.match(anchorControllerSource, /resolvePendingIntentViewportRevision/);
   assert.match(anchorControllerSource, /if \(pendingUnreadScrollRef\.current !== pendingUnreadScroll\) return false/);
   assert.match(anchorControllerSource, /if \(pendingMessageScrollRef\.current !== pendingMessageScroll\) return false/);
   assert.match(readObserverSource, /isFeedPositioningBlocking/);

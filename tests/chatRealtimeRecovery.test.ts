@@ -353,7 +353,7 @@ test("history feed reconciles latest data without replacing the visible reading 
   ];
 
   const reconciliation = reconcileFeedLatestWindow(historical, latest);
-  assert.equal(reconciliation.visibleMessagesChanged, false);
+  assert.equal(reconciliation.mergedIntoVisibleWindow, false);
   assert.equal(Object.hasOwn(reconciliation, "newMessageCount"), false);
   assert.deepEqual(reconciliation.snapshot.messages.map((item) => item.id), ["old-1"]);
   assert.deepEqual(reconciliation.snapshot.latestWindowMessages.map((item) => item.id), ["new-1", "new-2"]);
@@ -385,7 +385,7 @@ test("history feed caches latest window without deriving an unread-style count",
   ];
 
   const reconciliation = reconcileFeedLatestWindow(historical, latest);
-  assert.equal(reconciliation.visibleMessagesChanged, false);
+  assert.equal(reconciliation.mergedIntoVisibleWindow, false);
   assert.equal(Object.hasOwn(reconciliation, "newMessageCount"), false);
   assert.deepEqual(reconciliation.snapshot.messages.map((item) => item.id), ["old-1"]);
   assert.deepEqual(reconciliation.snapshot.latestWindowMessages.map((item) => item.id), [
@@ -406,7 +406,7 @@ test("latest feed merges recovered messages by message id without duplicates", (
     message("message-2", "2026-07-11T01:01:00.000Z"),
   ]);
 
-  assert.equal(reconciliation.visibleMessagesChanged, true);
+  assert.equal(reconciliation.mergedIntoVisibleWindow, true);
   assert.equal(Object.hasOwn(reconciliation, "newMessageCount"), false);
   assert.deepEqual(reconciliation.snapshot.messages.map((item) => item.id), ["message-1", "message-2"]);
   assert.equal(reconciliation.snapshot.hasNewerMessages, false);
