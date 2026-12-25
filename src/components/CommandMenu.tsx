@@ -32,10 +32,8 @@ import {
   type RegisteredWebModuleCommandItem,
 } from "../config/webModuleRegistry";
 import {
-  applyAppearanceModeToDocument,
-  cacheConfirmedAppearanceMode,
-  readCachedAppearanceMode,
-  type AppearanceMode,
+  toggleAppearanceMode,
+  useAppearanceMode,
 } from "../features/appearance/appearanceMode";
 import { AttentionDrawer } from "../features/attention/AttentionDrawer";
 import {
@@ -53,10 +51,7 @@ import {
   useOrfDomainData,
   useUiFeedbackActions,
 } from "../state/contexts";
-import {
-  dispatchPersonalPreferencesChanged,
-  subscribePersonalPreferencesChanged,
-} from "../utils/personalPreferences";
+import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
 import {
   buildCommandPaletteSections,
   commandOptionDomId,
@@ -75,16 +70,6 @@ import {
 } from "./primitives/overlayUtils";
 
 const mobileSheetMediaQuery = "(max-width: 640px)";
-
-function readDocumentAppearanceMode(): AppearanceMode {
-  if (typeof document !== "undefined") {
-    const attr = document.documentElement.getAttribute("data-orf-appearance");
-    if (attr === "dark" || attr === "light") {
-      return attr;
-    }
-  }
-  return readCachedAppearanceMode();
-}
 
 function useIsCompactMobileSheet() {
   const [compact, setCompact] = useState(() => (
@@ -145,7 +130,15 @@ function renderKindIcon(kind: CommandPaletteIconKind) {
   }
 }
 
-export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function CommandMenu({
+  open,
+  onClose,
+  onToggleAppearanceMode,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onToggleAppearanceMode?: () => void;
+}) {
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
   const { currentUser, logout, permissionRules } = useAuthSession();
@@ -169,7 +162,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
   const [webModuleCommandItems, setWebModuleCommandItems] = useState<RegisteredWebModuleCommandItem[]>([]);
   const [searchingWebModules, setSearchingWebModules] = useState(false);
-  const [appearanceMode, setAppearanceMode] = useState<AppearanceMode>(readDocumentAppearanceMode);
+  const appearanceMode = useAppearanceMode();
   const [attentionDrawerOpen, setAttentionDrawerOpen] = useState(false);
 
   const drag = useDraggableFloating<HTMLElement>({
@@ -209,7 +202,6 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
     setActiveItemId(null);
     setWebModuleCommandItems([]);
     setSearchingWebModules(false);
-    setAppearanceMode(readDocumentAppearanceMode());
     navigationOriginRef.current = "keyboard";
     lastPointerPosRef.current = null;
 
@@ -220,14 +212,9 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
       }
     });
 
-    const unsubscribePreferences = subscribePersonalPreferencesChanged(() => {
-      setAppearanceMode(readDocumentAppearanceMode());
-    });
-
     const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
     return () => {
       window.cancelAnimationFrame(focusFrame);
-      unsubscribePreferences();
       unregisterEscape();
       unlockScroll();
       if (
@@ -347,22 +334,23 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
   }, [activeItem, currentUser?.id, open]);
 
   const handleToggleAppearance = useCallback(() => {
-    const nextMode: AppearanceMode = appearanceMode === "dark" ? "light" : "dark";
-    setAppearanceMode(nextMode);
-    applyAppearanceModeToDocument(nextMode);
-    if (currentUser?.id) {
-      cacheConfirmedAppearanceMode(currentUser.id, nextMode);
-    }
     onClose();
-    void saveUserPreferences({ appearanceMode: nextMode })
-      .then(() => {
+    if (onToggleAppearanceMode) {
+      onToggleAppearanceMode();
+      return;
+    }
+    void toggleAppearanceMode({
+      persist: (nextMode) => saveUserPreferences({ appearanceMode: nextMode }),
+      userId: currentUser?.id,
+    }).then((result) => {
+      if (result.ok) {
         dispatchPersonalPreferencesChanged();
-        notify(nextMode === "dark" ? "已切换为暗色外观" : "已切换为亮色外观");
-      })
-      .catch(() => {
-        notify("外观切换同步失败，已保留当前预览状态。");
-      });
-  }, [appearanceMode, currentUser?.id, notify, onClose]);
+        notify(result.appearanceMode === "dark" ? "已切换为暗色外观" : "已切换为亮色外观");
+        return;
+      }
+      notify("外观切换同步失败，已恢复原外观。");
+    });
+  }, [currentUser?.id, notify, onClose, onToggleAppearanceMode]);
 
   const executeItem = useCallback(
     (item: CommandPaletteItem) => {

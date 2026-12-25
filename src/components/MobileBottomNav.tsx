@@ -13,7 +13,7 @@ import { useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { navItems } from "../config/navigation";
-import type { AppearanceMode } from "../features/appearance/appearanceMode";
+import { useAppearanceMode, type AppearanceMode } from "../features/appearance/appearanceMode";
 import { useWorkbenchNavigation } from "../features/workbench-navigation";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { useAttentionRealtime, useAuthSession } from "../state/contexts";
@@ -40,16 +40,18 @@ const coreBottomNavItems = coreBottomNavConfig
 const secondaryWorkspaceNavItems = navItems.filter((item) => !coreBottomNavPaths.has(item.path));
 
 export function MobileBottomNav({
-  appearanceMode,
+  appearanceMode: appearanceModeProp,
   onOpenAttentionDrawer,
   onOpenClientUpdateCenter,
   onToggleAppearanceMode,
 }: {
-  appearanceMode: AppearanceMode;
+  appearanceMode?: AppearanceMode;
   onOpenAttentionDrawer: () => void;
   onOpenClientUpdateCenter: () => void;
   onToggleAppearanceMode: () => void;
 }) {
+  const storeAppearanceMode = useAppearanceMode();
+  const appearanceMode = appearanceModeProp ?? storeAppearanceMode;
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
   const { currentUser, logout } = useAuthSession();

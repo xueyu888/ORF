@@ -27,9 +27,12 @@ import {
   applyAppearanceModeToDocument,
   cacheConfirmedAppearanceMode,
   defaultAppearanceMode,
+  getAppearanceMutationGeneration,
   readCachedAppearanceMode,
   readCachedUserAppearanceMode,
-  type AppearanceMode,
+  syncConfirmedAppearanceMode,
+  toggleAppearanceMode,
+  useAppearanceMode,
 } from "../features/appearance/appearanceMode";
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
 import { useAdaptiveMaterial } from "../features/appearance/material/useAdaptiveMaterial";
@@ -87,7 +90,7 @@ function AppShellFrame() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(sidebarLayoutLimits.expandedWidthPx.default);
   const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
   const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
-  const [appearanceMode, setAppearanceMode] = useState<AppearanceMode>(readCachedAppearanceMode);
+  const appearanceMode = useAppearanceMode();
   const [displayPreferences, setDisplayPreferences] = useState<UserDisplayPreferences>(defaultUserDisplayPreferences);
   const [clientUpdateCenter, setClientUpdateCenter] = useState<{ notice?: string; open: boolean }>({ open: false });
   const shellDisplayPath = location.pathname;
@@ -107,23 +110,25 @@ function AppShellFrame() {
     if (!currentUserId) {
       setSidebarCollapsed(false);
       setSidebarWidth(sidebarLayoutLimits.expandedWidthPx.default);
-      setAppearanceMode(readCachedAppearanceMode());
+      syncConfirmedAppearanceMode(readCachedAppearanceMode());
       setDisplayPreferences(defaultUserDisplayPreferences);
       return undefined;
     }
 
     const cachedUserAppearanceMode = readCachedUserAppearanceMode(currentUserId);
-    if (cachedUserAppearanceMode) setAppearanceMode(cachedUserAppearanceMode);
+    if (cachedUserAppearanceMode) syncConfirmedAppearanceMode(cachedUserAppearanceMode);
 
     const refreshPreferences = () => {
       const generation = ++refreshGeneration;
+      const appearanceGenerationAtStart = getAppearanceMutationGeneration();
       void getUserPreferences({ userId: currentUserId })
         .then((preferences) => {
           if (!cancelled && generation === refreshGeneration) {
             setSidebarCollapsed(preferences.sidebarCollapsed ?? false);
             setSidebarWidth(normalizeSidebarWidth(preferences.sidebarWidth));
-            setAppearanceMode(preferences.appearanceMode ?? defaultAppearanceMode);
-            cacheConfirmedAppearanceMode(currentUserId, preferences.appearanceMode ?? defaultAppearanceMode);
+            if (getAppearanceMutationGeneration() === appearanceGenerationAtStart) {
+              cacheConfirmedAppearanceMode(currentUserId, preferences.appearanceMode ?? defaultAppearanceMode);
+            }
             setDisplayPreferences(preferences.display ?? defaultUserDisplayPreferences);
           }
         })
@@ -213,17 +218,18 @@ function AppShellFrame() {
   }, []);
 
   const handleToggleAppearanceMode = useCallback(() => {
-    const nextMode: AppearanceMode = appearanceMode === "dark" ? "light" : "dark";
-    setAppearanceMode(nextMode);
-    if (currentUserId) {
-      cacheConfirmedAppearanceMode(currentUserId, nextMode);
-    }
-    void saveUserPreferences({ appearanceMode: nextMode })
-      .then(() => dispatchPersonalPreferencesChanged())
-      .catch(() => {
-        notify("外观切换同步失败，已保留当前预览状态。");
-      });
-  }, [appearanceMode, currentUserId, notify]);
+    void toggleAppearanceMode({
+      persist: (nextMode) => saveUserPreferences({ appearanceMode: nextMode }),
+      userId: currentUserId,
+    }).then((result) => {
+      if (result.ok) {
+        dispatchPersonalPreferencesChanged();
+        notify(result.appearanceMode === "dark" ? "已切换为暗色外观" : "已切换为亮色外观");
+        return;
+      }
+      notify("外观切换同步失败，已恢复原外观。");
+    });
+  }, [currentUserId, notify]);
 
   const visibleSidebarWidth = clampShellSidebarWidth(sidebarWidth, viewportSize.width);
   const compactDesktopChrome = desktopChromeEnabled && viewportSize.width < desktopCompactSidebarBreakpointPx;
@@ -481,7 +487,11 @@ function AppShellFrame() {
               <Outlet />
             </main>
           </div>
-          <CommandMenu open={commandOpen} onClose={() => setCommandOpen(false)} />
+          <CommandMenu
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            onToggleAppearanceMode={handleToggleAppearanceMode}
+          />
           <MobileBottomNav
             appearanceMode={appearanceMode}
             onOpenAttentionDrawer={() => setMobileAttentionOpen(true)}
