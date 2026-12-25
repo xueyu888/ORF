@@ -595,7 +595,7 @@ body:has(.orf-user-table-shell) .orf-confirm-dialog-actions {
   text-align: center;
 }
 
-.orf-user-avatar {
+:where(.orf-user-management-page) .orf-user-avatar {
   border-color: var(--orf-avatar-border);
   background: var(--orf-avatar-bg);
   color: var(--orf-avatar-text);
