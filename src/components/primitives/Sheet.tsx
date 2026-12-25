@@ -7,6 +7,7 @@ import {
   captureActiveElement,
   focusFirstInteractiveElement,
   lockBodyScroll,
+  registerOverlayEscape,
   trapFocusInContainer,
 } from "./overlayUtils";
 
@@ -52,25 +53,20 @@ export function Sheet({
     if (!open) return undefined;
     const returnFocusTo = captureActiveElement();
     const unlockScroll = lockBodyScroll();
+    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
     const frame = window.requestAnimationFrame(() => {
       if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
         focusFirstInteractiveElement(panelRef.current);
       }
     });
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        onCloseRef.current();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", handleKeyDown);
+      unregisterEscape();
       unlockScroll();
-      returnFocusTo?.focus({ preventScroll: true });
+      if (returnFocusTo && returnFocusTo !== document.body && returnFocusTo.isConnected) {
+        returnFocusTo.focus({ preventScroll: true });
+      }
     };
   }, [open]);
 

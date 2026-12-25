@@ -68,7 +68,9 @@ import {
 } from "./commandMenuModel";
 import {
   captureActiveElement,
+  isImeComposingEvent,
   lockBodyScroll,
+  registerOverlayEscape,
   trapFocusInContainer,
 } from "./primitives/overlayUtils";
 
@@ -222,20 +224,11 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
       setAppearanceMode(readDocumentAppearanceMode());
     });
 
-    const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        event.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-
-    window.addEventListener("keydown", handleGlobalKeyDown);
+    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
     return () => {
       window.cancelAnimationFrame(focusFrame);
       unsubscribePreferences();
-      window.removeEventListener("keydown", handleGlobalKeyDown);
+      unregisterEscape();
       unlockScroll();
       if (
         returnFocusTo
@@ -413,7 +406,7 @@ export function CommandMenu({ open, onClose }: { open: boolean; onClose: () => v
 
   const handleDialogKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLElement>) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      if (isImeComposingEvent(event)) {
         return;
       }
 

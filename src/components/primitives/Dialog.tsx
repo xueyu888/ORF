@@ -7,6 +7,7 @@ import {
   captureActiveElement,
   focusFirstInteractiveElement,
   lockBodyScroll,
+  registerOverlayEscape,
   trapFocusInContainer,
 } from "./overlayUtils";
 
@@ -60,33 +61,32 @@ export function Dialog({
   const panelRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const onCloseRef = useRef(onClose);
+  const closeOnEscapeRef = useRef(closeOnEscape);
   onCloseRef.current = onClose;
+  closeOnEscapeRef.current = closeOnEscape;
 
   useEffect(() => {
     if (!open) return undefined;
     const returnFocusTo = captureActiveElement();
     const unlockScroll = lockBodyScroll();
+    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current(), {
+      isEnabled: () => closeOnEscapeRef.current,
+    });
     const frame = window.requestAnimationFrame(() => {
       if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
         focusFirstInteractiveElement(panelRef.current);
       }
     });
 
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (closeOnEscape && event.key === "Escape" && !event.defaultPrevented) {
-        event.preventDefault();
-        onCloseRef.current();
-      }
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.removeEventListener("keydown", handleKeyDown);
+      unregisterEscape();
       unlockScroll();
-      returnFocusTo?.focus({ preventScroll: true });
+      if (returnFocusTo && returnFocusTo !== document.body && returnFocusTo.isConnected) {
+        returnFocusTo.focus({ preventScroll: true });
+      }
     };
-  }, [closeOnEscape, open]);
+  }, [open]);
 
   if (!open || typeof document === "undefined") {
     return null;
