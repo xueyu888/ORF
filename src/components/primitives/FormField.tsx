@@ -28,6 +28,59 @@ export function useFormFieldContext(): FormFieldControlContextValue | null {
   return useContext(FormFieldContext);
 }
 
+export type FormFieldControlProps = {
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false" | "grammar" | "spelling";
+  id?: string;
+};
+
+export type UseFormFieldControlPropsOptions = FormFieldControlProps & {
+  invalid?: boolean;
+  type?: string;
+};
+
+function useFormFieldControlState(options: UseFormFieldControlPropsOptions = {}): {
+  controlProps: FormFieldControlProps;
+  invalid: boolean;
+} {
+  const fieldContext = useContext(FormFieldContext);
+  const activeFieldContext = isHiddenInputType(options.type) ? null : fieldContext;
+  const claimantId = useId();
+  const explicitId = isNonEmptyString(options.id) ? options.id : undefined;
+
+  if (explicitId && activeFieldContext && explicitId === activeFieldContext.id) {
+    activeFieldContext.claimPrimaryId(claimantId);
+  }
+
+  const resolvedId = explicitId ?? activeFieldContext?.claimPrimaryId(claimantId);
+  const resolvedInvalid =
+    options.invalid ??
+    (options["aria-invalid"] === true ||
+      options["aria-invalid"] === "true" ||
+      Boolean(activeFieldContext?.invalid));
+  const resolvedAriaInvalid =
+    options["aria-invalid"] ?? (resolvedInvalid ? true : undefined);
+  const resolvedDescribedBy = mergeDescribedBy(
+    options["aria-describedby"],
+    activeFieldContext?.describedBy,
+  );
+
+  return {
+    controlProps: {
+      ...(resolvedDescribedBy !== undefined ? { "aria-describedby": resolvedDescribedBy } : {}),
+      ...(resolvedAriaInvalid !== undefined ? { "aria-invalid": resolvedAriaInvalid } : {}),
+      ...(resolvedId !== undefined ? { id: resolvedId } : {}),
+    },
+    invalid: resolvedInvalid,
+  };
+}
+
+export function useFormFieldControlProps(
+  options: UseFormFieldControlPropsOptions = {},
+): FormFieldControlProps {
+  return useFormFieldControlState(options).controlProps;
+}
+
 type FieldControlProps = {
   "aria-describedby"?: string;
   "aria-invalid"?: boolean | "true" | "false" | "grammar" | "spelling";
@@ -104,15 +157,19 @@ function isTraversableContainerElement(element: ReactElement<FieldControlProps>)
 type InspectedFormFieldTree = {
   controlCount: number;
   explicitIds: Set<string>;
+  explicitOpaqueIds: Set<string>;
   firstExplicitControlId?: string;
+  firstExplicitOpaqueId?: string;
   firstKnownControlKind?: "native" | "primitive";
   hasOpaqueComponent: boolean;
 };
 
 function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
   const explicitIds = new Set<string>();
+  const explicitOpaqueIds = new Set<string>();
   let controlCount = 0;
   let firstExplicitControlId: string | undefined;
+  let firstExplicitOpaqueId: string | undefined;
   let firstKnownControlKind: "native" | "primitive" | undefined;
   let hasOpaqueComponent = false;
 
@@ -143,6 +200,12 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
 
       if (typeof child.type !== "string") {
         hasOpaqueComponent = true;
+        if (!isHiddenInputType(child.props.type) && isNonEmptyString(child.props.id)) {
+          explicitOpaqueIds.add(child.props.id);
+          if (!firstExplicitOpaqueId) {
+            firstExplicitOpaqueId = child.props.id;
+          }
+        }
       }
     });
   };
@@ -152,7 +215,9 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
   return {
     controlCount,
     explicitIds,
+    explicitOpaqueIds,
     firstExplicitControlId,
+    firstExplicitOpaqueId,
     firstKnownControlKind,
     hasOpaqueComponent,
   };
@@ -275,10 +340,13 @@ export function FormField({
     );
     fieldId = treeInfo.firstExplicitControlId;
   } else {
+    const discoveredExplicitId =
+      treeInfo?.firstExplicitControlId ??
+      (treeInfo && treeInfo.controlCount === 0 ? treeInfo.firstExplicitOpaqueId : undefined);
     fieldId =
       normalizedHtmlFor ??
       explicitDirectControlId ??
-      treeInfo?.firstExplicitControlId ??
+      discoveredExplicitId ??
       generatedId;
   }
 
@@ -306,6 +374,8 @@ export function FormField({
         invalid: isInvalid,
         targetExistingId: true,
       }).node;
+    } else if (treeInfo.explicitOpaqueIds.has(fieldId)) {
+      primaryIdPreAssigned = true;
     } else if (treeInfo.firstKnownControlKind === "native") {
       const enhancedNative = enhanceNativeControlInTree(children, {
         describedBy: describedById,
@@ -369,23 +439,20 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   },
   ref,
 ) {
-  const fieldContext = useContext(FormFieldContext);
-  const activeFieldContext = isHiddenInputType(props.type) ? null : fieldContext;
-  const claimantId = useId();
-  if (id && activeFieldContext && id === activeFieldContext.id) {
-    activeFieldContext.claimPrimaryId(claimantId);
-  }
-  const resolvedId = id ?? activeFieldContext?.claimPrimaryId(claimantId);
-  const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(activeFieldContext?.invalid));
-  const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
-  const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, activeFieldContext?.describedBy);
+  const { controlProps, invalid: resolvedInvalid } = useFormFieldControlState({
+    "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
+    id,
+    invalid,
+    type: props.type,
+  });
 
   return (
     <input
       ref={ref}
-      id={resolvedId}
-      aria-describedby={resolvedDescribedBy}
-      aria-invalid={resolvedAriaInvalid}
+      id={controlProps.id}
+      aria-describedby={controlProps["aria-describedby"]}
+      aria-invalid={controlProps["aria-invalid"]}
       className={clsx(
         "orf-input orf-primitive-input",
         `orf-primitive-input-${size}`,
@@ -412,22 +479,19 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   },
   ref,
 ) {
-  const fieldContext = useContext(FormFieldContext);
-  const claimantId = useId();
-  if (id && fieldContext && id === fieldContext.id) {
-    fieldContext.claimPrimaryId(claimantId);
-  }
-  const resolvedId = id ?? fieldContext?.claimPrimaryId(claimantId);
-  const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(fieldContext?.invalid));
-  const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
-  const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, fieldContext?.describedBy);
+  const { controlProps, invalid: resolvedInvalid } = useFormFieldControlState({
+    "aria-describedby": ariaDescribedBy,
+    "aria-invalid": ariaInvalid,
+    id,
+    invalid,
+  });
 
   return (
     <textarea
       ref={ref}
-      id={resolvedId}
-      aria-describedby={resolvedDescribedBy}
-      aria-invalid={resolvedAriaInvalid}
+      id={controlProps.id}
+      aria-describedby={controlProps["aria-describedby"]}
+      aria-invalid={controlProps["aria-invalid"]}
       className={clsx(
         "orf-input orf-primitive-textarea",
         resolvedInvalid && "is-invalid",
