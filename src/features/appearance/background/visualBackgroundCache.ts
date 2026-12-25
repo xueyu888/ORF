@@ -9,6 +9,7 @@ import {
   isClientStorageAvailable,
   readStorage,
   removeStorage,
+  removeStorageByPrefix,
   resolveClientStorageKey,
   writeJsonStorage,
 } from "../../../utils/clientStorage";
@@ -17,6 +18,9 @@ import type { VisualBackgroundSelection } from "../../../utils/visualBackgrounds
 const cacheName = "orf-visual-background-images-v1";
 const cacheRoutePrefix = "/__orf-local-background-cache__/v1";
 const pendingCacheMutations = new Map<string, Promise<boolean>>();
+const pendingUserClears = new Map<string, Promise<boolean>>();
+const userCacheGenerations = new Map<string, number>();
+const activeWriteAbortControllers = new Map<string, Set<AbortController>>();
 
 type CachedVisualBackgroundManifest = {
   cachedAt: string;
@@ -35,15 +39,65 @@ export type CachedVisualBackgroundSelection = VisualBackgroundSelection & {
   sourceUrl: string;
 };
 
-function canUsePersistentBackgroundCache() {
+function cacheOrigin() {
+  return typeof window !== "undefined" && window.location?.origin
+    ? window.location.origin
+    : "http://localhost";
+}
+
+function canAccessBackgroundCacheStorage() {
   try {
     return typeof window !== "undefined"
       && typeof window.caches !== "undefined"
+      && typeof window.caches.open === "function";
+  } catch {
+    return false;
+  }
+}
+
+function canUsePersistentBackgroundCache() {
+  try {
+    return canAccessBackgroundCacheStorage()
       && isClientStorageAvailable("local")
       && typeof window.URL?.createObjectURL === "function";
   } catch {
     return false;
   }
+}
+
+function currentUserCacheGeneration(userId: string) {
+  return userCacheGenerations.get(userId) ?? 0;
+}
+
+function bumpUserCacheGeneration(userId: string) {
+  const nextGeneration = currentUserCacheGeneration(userId) + 1;
+  userCacheGenerations.set(userId, nextGeneration);
+  const controllers = activeWriteAbortControllers.get(userId);
+  if (controllers) {
+    for (const controller of controllers) {
+      controller.abort();
+    }
+    controllers.clear();
+    activeWriteAbortControllers.delete(userId);
+  }
+  return nextGeneration;
+}
+
+function trackWriteAbortController(userId: string, controller: AbortController) {
+  let controllers = activeWriteAbortControllers.get(userId);
+  if (!controllers) {
+    controllers = new Set();
+    activeWriteAbortControllers.set(userId, controllers);
+  }
+  controllers.add(controller);
+  return () => {
+    const current = activeWriteAbortControllers.get(userId);
+    if (!current) return;
+    current.delete(controller);
+    if (current.size === 0) {
+      activeWriteAbortControllers.delete(userId);
+    }
+  };
 }
 
 function manifestStorageSuffix(userId: string, scene: VisualBackgroundScene) {
@@ -54,15 +108,19 @@ function manifestStorageKey(userId: string, scene: VisualBackgroundScene) {
   return resolveClientStorageKey("visualBackgroundImageCache", manifestStorageSuffix(userId, scene));
 }
 
+function cacheUserUrlPrefix(userId: string) {
+  return `${cacheRoutePrefix}/${encodeURIComponent(userId)}/`;
+}
+
 function cacheUrl(userId: string, scene: VisualBackgroundScene, imageId: string) {
   return new URL(
     `${cacheSceneUrlPrefix(userId, scene)}${encodeURIComponent(imageId)}`,
-    window.location.origin,
+    cacheOrigin(),
   ).href;
 }
 
 function cacheSceneUrlPrefix(userId: string, scene: VisualBackgroundScene) {
-  return `${cacheRoutePrefix}/${encodeURIComponent(userId)}/${encodeURIComponent(scene)}/`;
+  return `${cacheUserUrlPrefix(userId)}${encodeURIComponent(scene)}/`;
 }
 
 async function removeSceneCacheEntries(
@@ -71,10 +129,18 @@ async function removeSceneCacheEntries(
   scene: VisualBackgroundScene,
   exceptUrl?: string,
 ) {
-  const prefix = new URL(cacheSceneUrlPrefix(userId, scene), window.location.origin).href;
+  const prefix = new URL(cacheSceneUrlPrefix(userId, scene), cacheOrigin()).href;
   const requests = await cache.keys();
   await Promise.all(requests
     .filter((request) => request.url.startsWith(prefix) && request.url !== exceptUrl)
+    .map((request) => cache.delete(request)));
+}
+
+async function removeUserCacheEntries(cache: Cache, userId: string) {
+  const prefix = new URL(cacheUserUrlPrefix(userId), cacheOrigin()).href;
+  const requests = await cache.keys();
+  await Promise.all(requests
+    .filter((request) => request.url.startsWith(prefix))
     .map((request) => cache.delete(request)));
 }
 
@@ -141,12 +207,10 @@ function readManifest(userId: string, scene: VisualBackgroundScene): CachedVisua
 }
 
 async function clearPersistedVisualBackgroundSelection(userId: string, scene: VisualBackgroundScene) {
-  if (!canUsePersistentBackgroundCache()) return false;
+  removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
+  if (!canAccessBackgroundCacheStorage()) return false;
   try {
-    const manifest = readManifest(userId, scene);
-    removeStorage("visualBackgroundImageCache", { suffix: manifestStorageSuffix(userId, scene) });
     const cache = await window.caches.open(cacheName);
-    if (manifest) await cache.delete(manifest.cacheUrl);
     await removeSceneCacheEntries(cache, userId, scene);
     return true;
   } catch {
@@ -175,16 +239,25 @@ export async function readCachedVisualBackgroundSelection(input: {
   scene: VisualBackgroundScene;
   userId: string;
 }): Promise<CachedVisualBackgroundSelection | null> {
+  const expectedGeneration = currentUserCacheGeneration(input.userId);
+  const pendingClear = pendingUserClears.get(input.userId);
+  if (pendingClear) {
+    await pendingClear.catch(() => false);
+    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
+  }
   const manifest = readManifest(input.userId, input.scene);
   if (!manifest) return null;
   try {
     const cache = await window.caches.open(cacheName);
+    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
     const response = await cache.match(manifest.cacheUrl);
+    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
     if (!response?.ok) {
       await clearCachedVisualBackgroundSelection(input);
       return null;
     }
     const blob = await response.blob();
+    if (currentUserCacheGeneration(input.userId) !== expectedGeneration) return null;
     if (blob.size === 0) {
       await clearCachedVisualBackgroundSelection(input);
       return null;
@@ -202,38 +275,65 @@ export async function readCachedVisualBackgroundSelection(input: {
   }
 }
 
-async function persistVisualBackgroundSelection(input: {
-  scene: VisualBackgroundScene;
-  selection: VisualBackgroundSelection;
-  userId: string;
-}) {
-  if (!canUsePersistentBackgroundCache()) return false;
+async function persistVisualBackgroundSelection(
+  input: {
+    scene: VisualBackgroundScene;
+    selection: VisualBackgroundSelection;
+    userId: string;
+  },
+  expectedGeneration: number,
+) {
+  const isStale = () => currentUserCacheGeneration(input.userId) !== expectedGeneration;
+  if (isStale() || !canUsePersistentBackgroundCache()) return false;
+  const pendingClear = pendingUserClears.get(input.userId);
+  if (pendingClear) {
+    await pendingClear.catch(() => false);
+    if (isStale()) return false;
+  }
   try {
     const previousManifest = readManifest(input.userId, input.scene);
     const targetUrl = cacheUrl(input.userId, input.scene, input.selection.image.id);
     const cache = await window.caches.open(cacheName);
+    if (isStale()) return false;
     const cachedResponse = await cache.match(targetUrl);
+    if (isStale()) return false;
     let hasUsableCachedImage = false;
     if (cachedResponse?.ok) {
       try {
         hasUsableCachedImage = (await cachedResponse.clone().blob()).size > 0;
       } catch {
-        await cache.delete(targetUrl);
+        if (!isStale()) {
+          await cache.delete(targetUrl);
+        }
       }
     }
+    if (isStale()) return false;
     if (!hasUsableCachedImage) {
-      const response = await window.fetch(input.selection.image.url, {
-        cache: "force-cache",
-        credentials: "include",
-      });
-      if (!response.ok) return false;
-      const blob = await response.blob();
-      if (blob.size === 0) return false;
+      const controller = new AbortController();
+      const untrackController = trackWriteAbortController(input.userId, controller);
+      let blob: Blob;
+      try {
+        const response = await window.fetch(input.selection.image.url, {
+          cache: "force-cache",
+          credentials: "include",
+          signal: controller.signal,
+        });
+        if (isStale() || !response.ok) return false;
+        blob = await response.blob();
+      } finally {
+        untrackController();
+      }
+      if (isStale() || blob.size === 0) return false;
       await cache.put(targetUrl, new Response(blob, {
         headers: { "Content-Type": blob.type || input.selection.image.mimeType || "application/octet-stream" },
         status: 200,
       }));
+      if (isStale()) {
+        await cache.delete(targetUrl).catch(() => undefined);
+        return false;
+      }
     }
+    if (isStale()) return false;
     const manifest: CachedVisualBackgroundManifest = {
       version: 1,
       userId: input.userId,
@@ -245,7 +345,13 @@ async function persistVisualBackgroundSelection(input: {
       cacheUrl: targetUrl,
       cachedAt: new Date().toISOString(),
     };
-    if (!writeJsonStorage("visualBackgroundImageCache", manifest, { suffix: manifestStorageSuffix(input.userId, input.scene) })) {
+    const suffix = manifestStorageSuffix(input.userId, input.scene);
+    if (!writeJsonStorage("visualBackgroundImageCache", manifest, { suffix })) {
+      return false;
+    }
+    if (isStale()) {
+      removeStorage("visualBackgroundImageCache", { suffix });
+      await cache.delete(targetUrl).catch(() => undefined);
       return false;
     }
     if (!previousManifest || previousManifest.cacheUrl !== targetUrl) {
@@ -262,10 +368,11 @@ export function cacheVisualBackgroundSelection(input: {
   selection: VisualBackgroundSelection;
   userId: string;
 }) {
+  const expectedGeneration = currentUserCacheGeneration(input.userId);
   return enqueueCacheMutation(
     input.userId,
     input.scene,
-    () => persistVisualBackgroundSelection(input),
+    () => persistVisualBackgroundSelection(input, expectedGeneration),
   );
 }
 
@@ -278,6 +385,38 @@ export function clearCachedVisualBackgroundSelection(input: {
     input.scene,
     () => clearPersistedVisualBackgroundSelection(input.userId, input.scene),
   );
+}
+
+export function clearUserVisualBackgroundCache(userId: string | null | undefined): Promise<boolean> {
+  const targetUserId = userId?.trim();
+  if (!targetUserId) return Promise.resolve(false);
+
+  bumpUserCacheGeneration(targetUserId);
+  removeStorageByPrefix("visualBackgroundImageCache", {
+    suffixPrefix: `${encodeURIComponent(targetUserId)}.`,
+  });
+
+  const previousClear = pendingUserClears.get(targetUserId) ?? Promise.resolve(true);
+  const nextClear = previousClear
+    .catch(() => false)
+    .then(async () => {
+      if (!canAccessBackgroundCacheStorage()) return true;
+      try {
+        const cache = await window.caches.open(cacheName);
+        await removeUserCacheEntries(cache, targetUserId);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+  pendingUserClears.set(targetUserId, nextClear);
+  void nextClear.finally(() => {
+    if (pendingUserClears.get(targetUserId) === nextClear) {
+      pendingUserClears.delete(targetUserId);
+    }
+  });
+  return nextClear;
 }
 
 export function releaseCachedVisualBackgroundSelection(selection: CachedVisualBackgroundSelection | null) {

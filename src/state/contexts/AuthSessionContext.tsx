@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { clearUserVisualBackgroundCache } from "../../features/appearance/background/visualBackgroundCache";
 import { clearChatFeedSessionCache } from "../../features/chat/chatFeedSessionCache";
 import { revokeOrfPushNotifications } from "../../features/push/orfPushRegistration";
 import { clearWorkbenchNavigationMemory } from "../../features/workbench-navigation";
@@ -190,12 +191,16 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     clearChatFeedSessionCache();
     clearPreparedVisualBackgrounds();
     clearLegacyUnscopedChatDrafts();
+    let backgroundCacheCleanup: Promise<boolean> = Promise.resolve(false);
     if (loggingOutUserId) {
       clearUserScopedStorage({ userId: loggingOutUserId });
       clearWorkbenchNavigationMemory(loggingOutUserId);
+      backgroundCacheCleanup = clearUserVisualBackgroundCache(loggingOutUserId).catch(() => false);
     }
-    void Promise.resolve(revokeOrfPushNotifications())
-      .catch(() => undefined)
+    void Promise.allSettled([
+      Promise.resolve(revokeOrfPushNotifications()),
+      backgroundCacheCleanup,
+    ])
       .finally(() => apiRequest("/api/auth/logout", { method: "POST" }))
       .finally(() => {
         window.location.assign("/auth");

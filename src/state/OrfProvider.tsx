@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { clearUserVisualBackgroundCache } from "../features/appearance/background/visualBackgroundCache";
 import { clearChatFeedSessionCache } from "../features/chat/chatFeedSessionCache";
 import { clearWorkbenchNavigationMemory } from "../features/workbench-navigation";
 import { clearLegacyUnscopedChatDrafts, clearUserScopedStorage } from "../utils/clientStorage";
@@ -66,6 +67,7 @@ function OrfSessionBoundary({ children }: { children: ReactNode }) {
       closeModal();
       clearUserScopedStorage({ userId: previousUserId });
       clearWorkbenchNavigationMemory(previousUserId);
+      void clearUserVisualBackgroundCache(previousUserId);
     }
     setSessionState((current) => ({
       generation: current.generation + 1,
