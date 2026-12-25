@@ -81,6 +81,25 @@ export function useFormFieldControlProps(
   return useFormFieldControlState(options).controlProps;
 }
 
+export const FORM_FIELD_CONTROL_MARKER = "isOrfFormFieldControl" as const;
+
+export type FormFieldControlMarker = {
+  isOrfFormFieldControl?: boolean;
+};
+
+/**
+ * Explicitly marks a custom component as a primary FormField control.
+ * Marked controls should consume FormFieldContext (by rendering Input/Textarea or
+ * calling useFormFieldControlProps) so that FormField can safely recognize their
+ * explicit `id` prop without mistaking ordinary layout wrappers for form controls.
+ */
+export function markFormFieldControl<T extends object>(
+  component: T,
+): T & { readonly isOrfFormFieldControl: true } {
+  Object.assign(component, { [FORM_FIELD_CONTROL_MARKER]: true });
+  return component as T & { readonly isOrfFormFieldControl: true };
+}
+
 type FieldControlProps = {
   "aria-describedby"?: string;
   "aria-invalid"?: boolean | "true" | "false" | "grammar" | "spelling";
@@ -123,12 +142,35 @@ function isHiddenInputType(type: unknown): boolean {
   return typeof type === "string" && type.trim().toLowerCase() === "hidden";
 }
 
+function isMarkedControlType(type: unknown, seen = new Set<unknown>()): boolean {
+  if (type === null || (typeof type !== "function" && typeof type !== "object")) {
+    return false;
+  }
+  if (seen.has(type)) {
+    return false;
+  }
+  seen.add(type);
+  if ((type as FormFieldControlMarker).isOrfFormFieldControl === true) {
+    return true;
+  }
+  if ("type" in type && (type as { type?: unknown }).type !== undefined) {
+    return isMarkedControlType((type as { type?: unknown }).type, seen);
+  }
+  return false;
+}
+
 function isHiddenInputElement(element: ReactElement<FieldControlProps>): boolean {
-  return (element.type === "input" || element.type === Input) && isHiddenInputType(element.props.type);
+  return (
+    (element.type === "input" || element.type === Input || isMarkedControlType(element.type)) &&
+    isHiddenInputType(element.props.type)
+  );
 }
 
 function isDirectControlElement(node: ReactNode): node is ReactElement<FieldControlProps> {
-  return isValidElement<FieldControlProps>(node) && isKnownControlElement(node);
+  return (
+    isValidElement<FieldControlProps>(node) &&
+    (isPrimitiveControlElement(node) || isNativeControlElement(node))
+  );
 }
 
 function isNativeControlElement(element: ReactElement<FieldControlProps>): boolean {
@@ -145,8 +187,16 @@ function isPrimitiveControlElement(element: ReactElement<FieldControlProps>): bo
   return false;
 }
 
+function isMarkedControlElement(element: ReactElement<FieldControlProps>): boolean {
+  return isMarkedControlType(element.type) && !isHiddenInputElement(element);
+}
+
 function isKnownControlElement(element: ReactElement<FieldControlProps>): boolean {
-  return isPrimitiveControlElement(element) || isNativeControlElement(element);
+  return (
+    isPrimitiveControlElement(element) ||
+    isNativeControlElement(element) ||
+    isMarkedControlElement(element)
+  );
 }
 
 function isTraversableContainerElement(element: ReactElement<FieldControlProps>): boolean {
@@ -157,20 +207,18 @@ function isTraversableContainerElement(element: ReactElement<FieldControlProps>)
 type InspectedFormFieldTree = {
   controlCount: number;
   explicitIds: Set<string>;
-  explicitOpaqueIds: Set<string>;
   firstExplicitControlId?: string;
-  firstExplicitOpaqueId?: string;
-  firstKnownControlKind?: "native" | "primitive";
+  firstKnownControlKind?: "marked" | "native" | "primitive";
   hasOpaqueComponent: boolean;
+  opaqueExplicitIds: Set<string>;
 };
 
 function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
   const explicitIds = new Set<string>();
-  const explicitOpaqueIds = new Set<string>();
+  const opaqueExplicitIds = new Set<string>();
   let controlCount = 0;
   let firstExplicitControlId: string | undefined;
-  let firstExplicitOpaqueId: string | undefined;
-  let firstKnownControlKind: "native" | "primitive" | undefined;
+  let firstKnownControlKind: "marked" | "native" | "primitive" | undefined;
   let hasOpaqueComponent = false;
 
   const visit = (node: ReactNode) => {
@@ -182,7 +230,11 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
       if (isKnownControlElement(child)) {
         controlCount += 1;
         if (!firstKnownControlKind) {
-          firstKnownControlKind = isNativeControlElement(child) ? "native" : "primitive";
+          firstKnownControlKind = isNativeControlElement(child)
+            ? "native"
+            : isPrimitiveControlElement(child)
+              ? "primitive"
+              : "marked";
         }
         if (isNonEmptyString(child.props.id)) {
           explicitIds.add(child.props.id);
@@ -201,10 +253,7 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
       if (typeof child.type !== "string") {
         hasOpaqueComponent = true;
         if (!isHiddenInputType(child.props.type) && isNonEmptyString(child.props.id)) {
-          explicitOpaqueIds.add(child.props.id);
-          if (!firstExplicitOpaqueId) {
-            firstExplicitOpaqueId = child.props.id;
-          }
+          opaqueExplicitIds.add(child.props.id);
         }
       }
     });
@@ -215,11 +264,10 @@ function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
   return {
     controlCount,
     explicitIds,
-    explicitOpaqueIds,
     firstExplicitControlId,
-    firstExplicitOpaqueId,
     firstKnownControlKind,
     hasOpaqueComponent,
+    opaqueExplicitIds,
   };
 }
 
@@ -301,6 +349,17 @@ export type FormFieldProps = {
   required?: boolean;
 };
 
+/**
+ * FormField primary control association contract:
+ * 1. Known non-hidden native controls (`input[type!=hidden]`, `select`, `textarea`) and
+ *    ORF primitives (`Input[type!=hidden]`, `Textarea`) are associated automatically.
+ * 2. Explicit `htmlFor` on `<FormField htmlFor="...">` binds `<label htmlFor>` and
+ *    reserves the primary ID when targeting an explicit `id` on an opaque custom control.
+ * 3. Custom controls can opt in cleanly via `useFormFieldControlProps(props?)` (for
+ *    generated ID, `aria-describedby`, and `aria-invalid`) and `markFormFieldControl(Comp)`
+ *    (or `Comp.isOrfFormFieldControl = true`) when exposing an explicit `id` prop directly.
+ *    Unmarked custom wrappers (e.g. `<Wrapper id="layout">`) never claim the primary ID.
+ */
 export function FormField({
   children,
   className,
@@ -340,13 +399,10 @@ export function FormField({
     );
     fieldId = treeInfo.firstExplicitControlId;
   } else {
-    const discoveredExplicitId =
-      treeInfo?.firstExplicitControlId ??
-      (treeInfo && treeInfo.controlCount === 0 ? treeInfo.firstExplicitOpaqueId : undefined);
     fieldId =
       normalizedHtmlFor ??
       explicitDirectControlId ??
-      discoveredExplicitId ??
+      treeInfo?.firstExplicitControlId ??
       generatedId;
   }
 
@@ -374,7 +430,7 @@ export function FormField({
         invalid: isInvalid,
         targetExistingId: true,
       }).node;
-    } else if (treeInfo.explicitOpaqueIds.has(fieldId)) {
+    } else if (normalizedHtmlFor && treeInfo.opaqueExplicitIds.has(fieldId)) {
       primaryIdPreAssigned = true;
     } else if (treeInfo.firstKnownControlKind === "native") {
       const enhancedNative = enhanceNativeControlInTree(children, {
