@@ -17,6 +17,7 @@ import {
 import type { ChatChannel, ChatMessage, OrfUser } from "../../../types/orf";
 import type { BeginMainMessageSendReadOptions, MainMessageSendReadToken } from "./useChatFeedReadObserver";
 import type { ChatFeedViewportOwnership } from "./useChatFeedState";
+import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
 import {
@@ -36,7 +37,7 @@ type UseChatMessageActionsInput = {
   activeChannel: ChatChannel | null;
   appendThreadReply: (message: ChatMessage) => void;
   applyChannel: (channel: ChatChannel, options?: { preserveNewerMessageActivity?: boolean }) => void;
-  applyMessage: (message: ChatMessage, options?: { updateOnly?: boolean }) => void;
+  applyMessage: (message: ChatMessage, options?: ChatFeedMessageApplyOptions) => void;
   applyPendingMessageToFeed: (message: ChatMessage) => void;
   captureFeedViewportOwnership: (channelId: string) => ChatFeedViewportOwnership;
   channels: ChatChannel[];
@@ -275,19 +276,23 @@ export function useChatMessageActions({
   }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, hasNewerMessages, loadLatestMessages, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
 
   const handlePollVote = useCallback(async (message: ChatMessage, optionIds: string[]) => {
+    const authSession = getActiveAuthSessionSnapshot();
     const response = await setChatPollVoteRequest({
       channelId: message.channelId,
       messageId: message.id,
       optionIds,
     });
+    if (!isAuthSessionSnapshotCurrent(authSession)) return;
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message, { updateOnly: true });
+    applyMessage(response.message, { mutationField: "poll", updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handlePollClose = useCallback(async (message: ChatMessage) => {
+    const authSession = getActiveAuthSessionSnapshot();
     const response = await closeChatPollRequest({ channelId: message.channelId, messageId: message.id });
+    if (!isAuthSessionSnapshotCurrent(authSession)) return;
     if (response.channel) applyChannel(response.channel);
-    applyMessage(response.message, { updateOnly: true });
+    applyMessage(response.message, { mutationField: "poll", updateOnly: true });
   }, [applyChannel, applyMessage]);
 
   const handleRetryPendingMessage = useCallback(
@@ -351,13 +356,17 @@ export function useChatMessageActions({
 
   const handleEditMessage = useCallback(
     async (message: ChatMessage, body: string) => {
+      const authSession = getActiveAuthSessionSnapshot();
       try {
         const response = await updateChatMessageRequest({ channelId: message.channelId, messageId: message.id, body });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
         if (response.channel) applyChannel(response.channel);
         applyMessage(response.message, { updateOnly: true });
         setEditingMessage(null);
       } catch (error) {
-        notify(error instanceof Error ? error.message : "编辑消息失败");
+        if (isAuthSessionSnapshotCurrent(authSession)) {
+          notify(error instanceof Error ? error.message : "编辑消息失败");
+        }
         throw error;
       }
     },
@@ -366,7 +375,9 @@ export function useChatMessageActions({
 
   const handleDeleteMessage = useCallback(
     async (message: ChatMessage) => {
+      const authSession = getActiveAuthSessionSnapshot();
       const response = await deleteChatMessageRequest({ channelId: message.channelId, messageId: message.id });
+      if (!isAuthSessionSnapshotCurrent(authSession)) return;
       if (response.channel) applyChannel(response.channel);
       applyMessage(response.message, { updateOnly: true });
     },
@@ -375,14 +386,21 @@ export function useChatMessageActions({
 
   const confirmDeleteMessage = useCallback(async () => {
     if (!deletingMessage || deleteSubmitting) return;
+    const authSession = getActiveAuthSessionSnapshot();
     setDeleteSubmitting(true);
     try {
       await handleDeleteMessage(deletingMessage);
-      setDeletingMessage(null);
+      if (isAuthSessionSnapshotCurrent(authSession)) {
+        setDeletingMessage(null);
+      }
     } catch (error) {
-      notify(error instanceof Error ? error.message : "删除消息失败");
+      if (isAuthSessionSnapshotCurrent(authSession)) {
+        notify(error instanceof Error ? error.message : "删除消息失败");
+      }
     } finally {
-      setDeleteSubmitting(false);
+      if (isAuthSessionSnapshotCurrent(authSession)) {
+        setDeleteSubmitting(false);
+      }
     }
   }, [deleteSubmitting, deletingMessage, handleDeleteMessage, notify]);
 
@@ -415,20 +433,28 @@ export function useChatMessageActions({
   }, [notify]);
 
   const handleReaction = useCallback(
-    async (message: ChatMessage, emojiName: string) => {
+    async (message: ChatMessage, emojiName: string, options: { mode?: "add" | "toggle" } = {}) => {
+      const authSession = getActiveAuthSessionSnapshot();
       const currentReaction = message.reactions.find((reaction) => reaction.emojiName === emojiName);
-      const optimisticMessage = optimisticToggleChatReaction(message, emojiName, currentUser?.id);
-      applyMessage(optimisticMessage, { updateOnly: true });
+      const reacting = options.mode === "add" ? true : !currentReaction?.reactedByCurrentUser;
+      const optimisticMessage = reacting === Boolean(currentReaction?.reactedByCurrentUser)
+        ? message
+        : optimisticToggleChatReaction(message, emojiName, currentUser?.id);
+      if (optimisticMessage !== message) {
+        applyMessage(optimisticMessage, { mutationField: "reaction", updateOnly: true });
+      }
       try {
         const response = await setChatReactionRequest({
           channelId: message.channelId,
           messageId: message.id,
           emojiName,
-          reacting: !currentReaction?.reactedByCurrentUser,
+          reacting,
         });
-        applyMessage(response.message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(response.message, { mutationField: "reaction", updateOnly: true });
       } catch (error) {
-        applyMessage(message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(message, { mutationField: "reaction", updateOnly: true });
         notify(error instanceof Error ? error.message : "更新表情失败");
       }
     },
@@ -437,16 +463,20 @@ export function useChatMessageActions({
 
   const handleRequestAcknowledgement = useCallback(
     async (message: ChatMessage) => {
+      const authSession = getActiveAuthSessionSnapshot();
       try {
         const response = await requestChatMessageAcknowledgementRequest({
           channelId: message.channelId,
           messageId: message.id,
         });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
         if (response.channel) applyChannel(response.channel);
-        applyMessage(response.message, { updateOnly: true });
+        applyMessage(response.message, { mutationField: "acknowledgement", updateOnly: true });
         await refreshChatUnreadSummary();
       } catch (error) {
-        notify(error instanceof Error ? error.message : "开启回执失败");
+        if (isAuthSessionSnapshotCurrent(authSession)) {
+          notify(error instanceof Error ? error.message : "开启回执失败");
+        }
       }
     },
     [applyChannel, applyMessage, notify, refreshChatUnreadSummary],
@@ -454,18 +484,21 @@ export function useChatMessageActions({
 
   const handlePinMessage = useCallback(
     async (message: ChatMessage) => {
+      const authSession = getActiveAuthSessionSnapshot();
       const pinned = !message.pinnedAt;
-      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { updateOnly: true });
+      applyMessage(optimisticSetChatMessagePinned(message, pinned, currentUser?.id), { mutationField: "pin", updateOnly: true });
       try {
         const response = await setChatMessagePinRequest({
           channelId: message.channelId,
           messageId: message.id,
           pinned,
         });
-        applyMessage(response.message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(response.message, { mutationField: "pin", updateOnly: true });
         reconcilePinnedCollection(response.message, Boolean(message.pinnedAt));
       } catch (error) {
-        applyMessage(message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(message, { mutationField: "pin", updateOnly: true });
         notify(error instanceof Error ? error.message : "更新固定消息失败");
       }
     },
@@ -474,18 +507,21 @@ export function useChatMessageActions({
 
   const handleSaveMessage = useCallback(
     async (message: ChatMessage) => {
+      const authSession = getActiveAuthSessionSnapshot();
       const saved = !message.savedByCurrentUser;
-      applyMessage(optimisticSetChatMessageSaved(message, saved), { updateOnly: true });
+      applyMessage(optimisticSetChatMessageSaved(message, saved), { mutationField: "save", updateOnly: true });
       try {
         const response = await setChatMessageSavedRequest({
           channelId: message.channelId,
           messageId: message.id,
           saved,
         });
-        applyMessage(response.message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(response.message, { mutationField: "save", updateOnly: true });
         reconcileSavedCollection(response.message, message.savedByCurrentUser);
       } catch (error) {
-        applyMessage(message, { updateOnly: true });
+        if (!isAuthSessionSnapshotCurrent(authSession)) return;
+        applyMessage(message, { mutationField: "save", updateOnly: true });
         notify(error instanceof Error ? error.message : "更新保存消息失败");
       }
     },

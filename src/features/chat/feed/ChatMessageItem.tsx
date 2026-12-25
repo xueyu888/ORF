@@ -44,7 +44,7 @@ type ChatMessageItemProps = {
   onPin?: (message: ChatMessage) => void;
   onPollClose?: (message: ChatMessage) => Promise<void>;
   onPollVote?: (message: ChatMessage, optionIds: string[]) => Promise<void>;
-  onReaction: (message: ChatMessage, emojiName: string) => void;
+  onReaction: (message: ChatMessage, emojiName: string, options?: { mode?: "add" | "toggle" }) => void;
   onRemovePending?: (message: ChatMessage) => void;
   onRequestAcknowledgement?: (message: ChatMessage) => void;
   onRetryPending?: (message: ChatMessage) => void;
@@ -845,11 +845,11 @@ export function ChatMessageItem({
               )}
               {acknowledgement?.currentUserPending && (
                 <>
-                  <button type="button" className="orf-chat-ack-action" onClick={() => onReaction(message, "thumbsup")}>
+                  <button type="button" className="orf-chat-ack-action" onClick={() => onReaction(message, "thumbsup", { mode: "add" })}>
                     <ChatReactionEmoji decorative emojiName="thumbsup" size="reaction" />
                     已收到
                   </button>
-                  <button type="button" className="orf-chat-ack-action" onClick={() => onReaction(message, "one")}>
+                  <button type="button" className="orf-chat-ack-action" onClick={() => onReaction(message, "one", { mode: "add" })}>
                     <ChatReactionEmoji decorative emojiName="one" size="reaction" />
                     扣1
                   </button>

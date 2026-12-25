@@ -465,7 +465,7 @@ export function ChatPage() {
     threadSummaries,
   });
 
-  const applyMessage = useCallback((message: ChatMessage, options?: { updateOnly?: boolean }) => {
+  const applyMessage = useCallback((message: ChatMessage, options?: Parameters<typeof applyMessageToFeed>[1]) => {
     applyMessageToFeed(message, options);
     applyThreadMessage(message);
     applyPanelMessage(message, thread?.rootMessage.id);

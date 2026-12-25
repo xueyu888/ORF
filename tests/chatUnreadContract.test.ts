@@ -4243,10 +4243,114 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(sameTailStaleGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.deepEqual(sameTailStaleGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
   const protectedMutationGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
-    protectedMessageIds: new Set(["m180"]),
+    protectedFieldsByMessageId: new Map([["m180", new Set(["save", "reaction"])]]),
   }).messages;
   assert.equal(protectedMutationGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.deepEqual(protectedMutationGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
+
+  // R21-P2-01: field-scoped protection for "save" keeps saved=true WITHOUT clobbering concurrent pin/reaction updates!
+  const concurrentPinAndReactionIncoming = Array.from({ length: 80 }, (_, i) => (
+    101 + i === 180
+      ? { ...mkMsg(180), pinnedAt: "2026-07-11T00:08:00.000Z", pinnedBy: "user-b", reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-c"] }], savedByCurrentUser: false }
+      : mkMsg(101 + i)
+  ));
+  const saveOnlyProtected = selectFresherLatestMessages(snapshotAfterSave, concurrentPinAndReactionIncoming, {
+    protectedFieldsByMessageId: new Map([["m180", new Set(["save"])]]),
+  }).messages;
+  assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+  assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.pinnedBy, "user-b");
+  assert.deepEqual(saveOnlyProtected.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-c"]);
+
+  // R21-P1-01: updateOnly confirms & replaces an existing visible pending placeholder in-place instead of leaving it pending!
+  const pendingVisibleS = { ...pendingUnconfirmed, id: "m181" };
+  const snapshotWithVisiblePendingS = {
+    ...tail101To180,
+    messages: [...tail101To180.messages, pendingVisibleS],
+    pendingMessages: [pendingVisibleS],
+  };
+  const confirmedViaUpdateOnly = applyFeedMessage(
+    snapshotWithVisiblePendingS,
+    { ...mkMsg(181), savedByCurrentUser: true },
+    { updateOnly: true },
+  )!;
+  assert.equal(confirmedViaUpdateOnly.pendingMessages.length, 0);
+  const replacedS = confirmedViaUpdateOnly.messages.find((m) => m.id === "m181")!;
+  assert.ok(replacedS);
+  assert.equal(Boolean(chatMessagePendingSend(replacedS)), false);
+  assert.equal(replacedS.savedByCurrentUser, true);
+
+  // R21-P1-02: stale at-tail context response (m106..m180, hasNewerMessages=false) after S181 confirmed preserves S181 & marks hasNewerMessages=true (non-promotable)
+  const tailWithConfirmedS181 = applyFeedMessage(tail101To180, mkMsg(181))!;
+  const staleContextAfterS181 = replaceFeedMessages(
+    tailWithConfirmedS181,
+    Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)),
+    80,
+    { hasNewerMessages: false, hasOlderMessages: true, windowKind: "context" },
+  );
+  assert.equal(staleContextAfterS181.hasNewerMessages, true);
+  assert.equal(staleContextAfterS181.latestWindowMessages.some((m) => m.id === "m181"), true);
+  assert.equal(staleContextAfterS181.latestPageSyncedMessageAt, null);
+  assert.equal(promoteReconciledLatestWindow(staleContextAfterS181), staleContextAfterS181);
+
+  // R21-P1-03: during preserveVisibleWindow, visible [m106..m180, m182] + full tail [m103..m182] detects missing m181 and sets hasNewerMessages=true!
+  const contextWithM182Only = applyFeedMessage(contextAtTail, mkMsg(182))!;
+  const positioningReconcileMissing181 = reconcileFeedLatestWindow(
+    contextWithM182Only,
+    Array.from({ length: 80 }, (_, i) => mkMsg(103 + i)),
+    80,
+    { preserveVisibleWindow: true },
+  );
+  assert.equal(positioningReconcileMissing181.mergedIntoVisibleWindow, false);
+  assert.equal(positioningReconcileMissing181.snapshot.hasNewerMessages, true);
+  assert.equal(positioningReconcileMissing181.snapshot.latestWindowMessages.some((m) => m.id === "m181"), true);
+
+  // R21-P2-02 & R21-P2-03: replaceFeedMessages honors protectedFieldsByMessageId (including reaction + acknowledgement)!
+  const ackSnapshot = applyFeedMessage(
+    tail101To180,
+    {
+      ...mkMsg(180),
+      acknowledgement: {
+        acknowledgedUserIds: [currentUserId],
+        currentUserAcknowledged: true,
+        currentUserPending: false,
+        pendingUserIds: [],
+        recipientUserIds: [currentUserId],
+        requestedAt: "2026-07-11T00:05:00.000Z",
+        requestedByUserId: otherUserId,
+      },
+      reactions: [{ count: 1, emojiName: "thumbsup", reactedByCurrentUser: true, userIds: [currentUserId] }],
+      savedByCurrentUser: true,
+    },
+    { updateOnly: true },
+  )!;
+  const staleContextWithPendingAck = Array.from({ length: 75 }, (_, i) => (
+    106 + i === 180
+      ? {
+          ...mkMsg(180),
+          acknowledgement: {
+            acknowledgedUserIds: [],
+            currentUserAcknowledged: false,
+            currentUserPending: true,
+            pendingUserIds: [currentUserId],
+            recipientUserIds: [currentUserId],
+            requestedAt: "2026-07-11T00:05:00.000Z",
+            requestedByUserId: otherUserId,
+          },
+          reactions: [],
+          savedByCurrentUser: false,
+        }
+      : mkMsg(106 + i)
+  ));
+  const protectedContext = replaceFeedMessages(ackSnapshot, staleContextWithPendingAck, 80, {
+    hasNewerMessages: false,
+    protectedFieldsByMessageId: new Map([["m180", new Set(["reaction", "save"])]]),
+    windowKind: "context",
+  });
+  const ctx180 = protectedContext.messages.find((m) => m.id === "m180")!;
+  assert.equal(ctx180.savedByCurrentUser, true);
+  assert.equal(ctx180.acknowledgement?.currentUserPending, false);
+  assert.equal(ctx180.acknowledgement?.currentUserAcknowledged, true);
+
   const sameTailFreshGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
     isStaleRequest: false,
   }).messages;
@@ -4264,6 +4368,7 @@ test("single incremental message never bridges disjoint historical window or cre
   const edited160 = { ...mkMsg(160), body: "edited-v2", editedAt: "2026-07-11T00:09:05.000Z", updatedAt: "2026-07-11T00:09:05.000Z" };
   const ctxWithDeleted150 = {
     ...replaceFeedMessages(undefined, Array.from({ length: 79 }, (_, i) => mkMsg(81 + i)), 80, { hasNewerMessages: true, windowKind: "context" }),
+    latestPageSyncedMessageAt: fullTail[fullTail.length - 1]!.createdAt,
     latestWindowMessages: fullTail,
   };
   const afterDelete150 = applyFeedMessage(ctxWithDeleted150, deleted150)!;
