@@ -1,5 +1,6 @@
 import { clsx } from "clsx";
 import {
+  Children,
   cloneElement,
   createContext,
   Fragment,
@@ -14,6 +15,7 @@ import {
 } from "react";
 
 type FormFieldControlContextValue = {
+  claimPrimaryId: (claimantId: string) => string | undefined;
   describedBy?: string;
   id: string;
   invalid: boolean;
@@ -28,6 +30,7 @@ export function useFormFieldContext(): FormFieldControlContextValue | null {
 type FieldControlProps = {
   "aria-describedby"?: string;
   "aria-invalid"?: boolean | "true" | "false" | "grammar" | "spelling";
+  children?: ReactNode;
   id?: string;
 };
 
@@ -46,6 +49,8 @@ const nonControlIntrinsicTags = new Set([
   "ul",
 ]);
 
+const nativeControlTags = new Set(["input", "select", "textarea"]);
+
 function mergeDescribedBy(existing: string | undefined, extra: string | undefined): string | undefined {
   const parts = [
     ...(existing ? existing.split(/\s+/) : []),
@@ -55,6 +60,10 @@ function mergeDescribedBy(existing: string | undefined, extra: string | undefine
   return Array.from(new Set(parts)).join(" ");
 }
 
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
 function isDirectControlElement(node: ReactNode): node is ReactElement<FieldControlProps> {
   if (!isValidElement<FieldControlProps>(node)) return false;
   if (node.type === Fragment) return false;
@@ -62,6 +71,146 @@ function isDirectControlElement(node: ReactNode): node is ReactElement<FieldCont
     return false;
   }
   return true;
+}
+
+function isNativeControlElement(element: ReactElement<FieldControlProps>): boolean {
+  return typeof element.type === "string" && nativeControlTags.has(element.type);
+}
+
+function isPrimitiveControlElement(element: ReactElement<FieldControlProps>): boolean {
+  return element.type === Input || element.type === Textarea;
+}
+
+function isKnownControlElement(element: ReactElement<FieldControlProps>): boolean {
+  return isPrimitiveControlElement(element) || isNativeControlElement(element);
+}
+
+function isTraversableContainerElement(element: ReactElement<FieldControlProps>): boolean {
+  if (element.type === Fragment) return true;
+  return typeof element.type === "string" && nonControlIntrinsicTags.has(element.type);
+}
+
+type InspectedFormFieldTree = {
+  controlCount: number;
+  explicitIds: Set<string>;
+  firstExplicitControlId?: string;
+  firstKnownControlKind?: "native" | "primitive";
+  hasOpaqueComponent: boolean;
+};
+
+function inspectFormFieldTree(children: ReactNode): InspectedFormFieldTree {
+  const explicitIds = new Set<string>();
+  let controlCount = 0;
+  let firstExplicitControlId: string | undefined;
+  let firstKnownControlKind: "native" | "primitive" | undefined;
+  let hasOpaqueComponent = false;
+
+  const visit = (node: ReactNode) => {
+    Children.forEach(node, (child) => {
+      if (!isValidElement<FieldControlProps>(child)) return;
+
+      if (isKnownControlElement(child)) {
+        controlCount += 1;
+        if (!firstKnownControlKind) {
+          firstKnownControlKind = isNativeControlElement(child) ? "native" : "primitive";
+        }
+        if (isNonEmptyString(child.props.id)) {
+          explicitIds.add(child.props.id);
+          if (!firstExplicitControlId) {
+            firstExplicitControlId = child.props.id;
+          }
+        }
+        return;
+      }
+
+      if (isTraversableContainerElement(child)) {
+        visit(child.props.children);
+        return;
+      }
+
+      if (typeof child.type !== "string") {
+        hasOpaqueComponent = true;
+      }
+    });
+  };
+
+  visit(children);
+
+  return {
+    controlCount,
+    explicitIds,
+    firstExplicitControlId,
+    firstKnownControlKind,
+    hasOpaqueComponent,
+  };
+}
+
+function enhanceNativeControlInTree(
+  children: ReactNode,
+  options: {
+    describedBy?: string;
+    fieldId: string;
+    invalid: boolean;
+    targetExistingId: boolean;
+  },
+): { enhanced: boolean; node: ReactNode } {
+  let enhanced = false;
+
+  const transform = (node: ReactNode): ReactNode => {
+    if (enhanced || node === null || node === undefined || typeof node === "boolean") {
+      return node;
+    }
+
+    if (Array.isArray(node)) {
+      let changed = false;
+      const mapped = node.map((item) => {
+        if (enhanced) return item;
+        const nextItem = transform(item);
+        if (nextItem !== item) changed = true;
+        return nextItem;
+      });
+      return changed ? mapped : node;
+    }
+
+    if (!isValidElement<FieldControlProps>(node)) {
+      return node;
+    }
+
+    if (isNativeControlElement(node)) {
+      const matchesTarget = options.targetExistingId
+        ? node.props.id === options.fieldId
+        : !isNonEmptyString(node.props.id);
+      if (!matchesTarget) return node;
+      enhanced = true;
+      return cloneElement(node, {
+        "aria-describedby": mergeDescribedBy(node.props["aria-describedby"], options.describedBy),
+        "aria-invalid": node.props["aria-invalid"] ?? (options.invalid ? true : undefined),
+        id: isNonEmptyString(node.props.id) ? node.props.id : options.fieldId,
+      });
+    }
+
+    if (isTraversableContainerElement(node)) {
+      const nextChildren = transform(node.props.children);
+      if (nextChildren === node.props.children) return node;
+      return cloneElement(node, undefined, nextChildren);
+    }
+
+    return node;
+  };
+
+  const nextNode = transform(children);
+  return { enhanced, node: nextNode };
+}
+
+function warnDevFormFieldIssue(message: string) {
+  if (typeof process !== "undefined" && process.env?.NODE_ENV === "production") {
+    return;
+  }
+  const metaEnv = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env;
+  if (metaEnv && !metaEnv.DEV) {
+    return;
+  }
+  console.warn(`[FormField] ${message}`);
 }
 
 export type FormFieldProps = {
@@ -85,23 +234,92 @@ export function FormField({
 }: FormFieldProps) {
   const generatedId = useId();
   const directControl = isDirectControlElement(children) ? children : null;
-  const explicitChildId =
-    directControl && typeof directControl.props.id === "string" && directControl.props.id.length > 0
+  const explicitDirectControlId =
+    directControl && isNonEmptyString(directControl.props.id)
       ? directControl.props.id
       : undefined;
-  const fieldId = htmlFor ?? explicitChildId ?? generatedId;
+  const normalizedHtmlFor = isNonEmptyString(htmlFor) ? htmlFor : undefined;
+  const treeInfo = directControl ? null : inspectFormFieldTree(children);
+
+  let fieldId: string;
+  if (directControl && isKnownControlElement(directControl) && explicitDirectControlId) {
+    if (normalizedHtmlFor && normalizedHtmlFor !== explicitDirectControlId) {
+      warnDevFormFieldIssue(
+        `htmlFor="${normalizedHtmlFor}" conflicts with direct control id="${explicitDirectControlId}"; using "${explicitDirectControlId}".`,
+      );
+    }
+    fieldId = explicitDirectControlId;
+  } else if (
+    treeInfo &&
+    !treeInfo.hasOpaqueComponent &&
+    treeInfo.controlCount === 1 &&
+    treeInfo.firstExplicitControlId &&
+    normalizedHtmlFor &&
+    !treeInfo.explicitIds.has(normalizedHtmlFor)
+  ) {
+    warnDevFormFieldIssue(
+      `htmlFor="${normalizedHtmlFor}" conflicts with nested control id="${treeInfo.firstExplicitControlId}"; using "${treeInfo.firstExplicitControlId}".`,
+    );
+    fieldId = treeInfo.firstExplicitControlId;
+  } else {
+    fieldId =
+      normalizedHtmlFor ??
+      explicitDirectControlId ??
+      treeInfo?.firstExplicitControlId ??
+      generatedId;
+  }
+
   const errorId = `${fieldId}-error`;
   const hintId = `${fieldId}-hint`;
   const describedById = error ? errorId : hint ? hintId : undefined;
   const isInvalid = Boolean(error);
 
-  const renderedControl = directControl
-    ? cloneElement(directControl, {
+  let renderedControl: ReactNode = children;
+  let primaryIdPreAssigned = false;
+
+  if (directControl) {
+    renderedControl = cloneElement(directControl, {
       "aria-describedby": mergeDescribedBy(directControl.props["aria-describedby"], describedById),
       "aria-invalid": directControl.props["aria-invalid"] ?? (isInvalid ? true : undefined),
-      id: explicitChildId ?? fieldId,
-    })
-    : children;
+      id: explicitDirectControlId ?? fieldId,
+    });
+    primaryIdPreAssigned = true;
+  } else if (treeInfo) {
+    if (treeInfo.explicitIds.has(fieldId)) {
+      primaryIdPreAssigned = true;
+      renderedControl = enhanceNativeControlInTree(children, {
+        describedBy: describedById,
+        fieldId,
+        invalid: isInvalid,
+        targetExistingId: true,
+      }).node;
+    } else if (treeInfo.firstKnownControlKind === "native") {
+      const enhancedNative = enhanceNativeControlInTree(children, {
+        describedBy: describedById,
+        fieldId,
+        invalid: isInvalid,
+        targetExistingId: false,
+      });
+      renderedControl = enhancedNative.node;
+      primaryIdPreAssigned = enhancedNative.enhanced;
+    }
+  }
+
+  const primaryClaimState: { ownerId: string | null } = {
+    ownerId: primaryIdPreAssigned ? "__preassigned__" : null,
+  };
+  const contextValue: FormFieldControlContextValue = {
+    claimPrimaryId: (claimantId: string) => {
+      if (primaryClaimState.ownerId === null) {
+        primaryClaimState.ownerId = claimantId;
+        return fieldId;
+      }
+      return primaryClaimState.ownerId === claimantId ? fieldId : undefined;
+    },
+    describedBy: describedById,
+    id: fieldId,
+    invalid: isInvalid,
+  };
 
   return (
     <div className={clsx("orf-primitive-field", isInvalid && "is-invalid", className)}>
@@ -109,7 +327,7 @@ export function FormField({
         <span>{label}</span>
         {required && <span className="orf-primitive-field-required" aria-hidden="true">*</span>}
       </label>
-      <FormFieldContext.Provider value={{ describedBy: describedById, id: fieldId, invalid: isInvalid }}>
+      <FormFieldContext.Provider value={contextValue}>
         <div className="orf-primitive-field-control">{renderedControl}</div>
       </FormFieldContext.Provider>
       {error ? (
@@ -139,7 +357,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   ref,
 ) {
   const fieldContext = useContext(FormFieldContext);
-  const resolvedId = id ?? fieldContext?.id;
+  const claimantId = useId();
+  const resolvedId = id ?? fieldContext?.claimPrimaryId(claimantId);
   const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(fieldContext?.invalid));
   const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
   const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, fieldContext?.describedBy);
@@ -177,7 +396,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   ref,
 ) {
   const fieldContext = useContext(FormFieldContext);
-  const resolvedId = id ?? fieldContext?.id;
+  const claimantId = useId();
+  const resolvedId = id ?? fieldContext?.claimPrimaryId(claimantId);
   const resolvedInvalid = invalid ?? (ariaInvalid === true || ariaInvalid === "true" || Boolean(fieldContext?.invalid));
   const resolvedAriaInvalid = ariaInvalid ?? (resolvedInvalid ? true : undefined);
   const resolvedDescribedBy = mergeDescribedBy(ariaDescribedBy, fieldContext?.describedBy);
