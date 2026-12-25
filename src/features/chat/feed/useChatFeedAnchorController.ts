@@ -263,6 +263,7 @@ export function useChatFeedAnchorController({
       settled: isRequestedPositioned,
       subscribeLayoutChanges,
       valid: () => {
+        if (pendingMessageScrollRef.current !== pendingMessageScroll) return false;
         const current = readViewportSnapshot();
         return current.mode === "browsingHistory" && current.revision === viewport.revision;
       },
@@ -321,6 +322,7 @@ export function useChatFeedAnchorController({
       },
       subscribeLayoutChanges,
       valid: () => {
+        if (pendingReadingPositionScrollRef.current !== position) return false;
         const current = readViewportSnapshot();
         return current.mode === "browsingHistory" && current.revision === viewport.revision;
       },
@@ -423,6 +425,7 @@ export function useChatFeedAnchorController({
       settled: isUnreadTargetPositioned,
       subscribeLayoutChanges,
       valid: () => {
+        if (pendingUnreadScrollRef.current !== pendingUnreadScroll) return false;
         const current = readViewportSnapshot();
         return current.mode === "browsingHistory" && current.revision === viewport.revision;
       },

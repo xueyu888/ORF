@@ -31,12 +31,17 @@ export type ChatReadTargetWatermark = {
 };
 
 export type OptimisticChannelReadEntry = ChatReadTargetWatermark & {
+  aheadInFlightMentionCount?: number;
+  aheadInFlightTargetCreatedAt?: string | null;
+  aheadInFlightUnreadCount?: number;
   baselineLastViewedAt: string | null;
   baselineMainMentionCount: number;
   baselineUnreadCount: number;
   channelId: string;
   clearsAllMainUnread: boolean;
   clearsThreads: boolean;
+  coveredMentionCount?: number;
+  coveredUnreadCount?: number;
   epoch: number;
   phase: "coalescing" | "inFlight";
   remainingMainMentionCount: number;
@@ -189,6 +194,22 @@ export function isReadTargetNewer(
   return next.targetCreatedAt > previous.targetCreatedAt;
 }
 
+function isPartialForwardAdvanceUnderTarget(
+  channel: ChatChannel,
+  entry: OptimisticChannelReadEntry,
+  currentUserId?: string,
+) {
+  const member = currentMembership(channel, currentUserId);
+  if (!member || member.manuallyUnread) return false;
+  if (entry.clearsThreads || !entry.targetMessageId || !entry.targetCreatedAt) return false;
+  const memberLastViewedAt = member.lastViewedAt ?? null;
+  const versionAdvanced = entry.baselineLastViewedAt === null
+    ? memberLastViewedAt !== null
+    : memberLastViewedAt !== null && memberLastViewedAt > entry.baselineLastViewedAt;
+  if (!versionAdvanced) return false;
+  return !member.lastReadAt || member.lastReadAt < entry.targetCreatedAt;
+}
+
 export function isOptimisticReadSupersededByServer(
   channel: ChatChannel,
   entry: OptimisticChannelReadEntry,
@@ -196,6 +217,9 @@ export function isOptimisticReadSupersededByServer(
 ) {
   const member = currentMembership(channel, currentUserId);
   if (!member) return true;
+  if (isPartialForwardAdvanceUnderTarget(channel, entry, currentUserId)) {
+    return false;
+  }
   const memberLastViewedAt = member.lastViewedAt ?? null;
   if (entry.baselineLastViewedAt === null) {
     return memberLastViewedAt !== null;
@@ -210,6 +234,48 @@ function advanceCursorTimestamp(current: string | null | undefined, next: string
   return normalizedCurrent;
 }
 
+function computeProjectedCountsForChannel(
+  channel: ChatChannel,
+  entry: OptimisticChannelReadEntry,
+  currentUserId?: string,
+) {
+  if (isPartialForwardAdvanceUnderTarget(channel, entry, currentUserId)) {
+    const member = currentMembership(channel, currentUserId);
+    const totalCoveredUnread = entry.coveredUnreadCount ??
+      Math.max(0, entry.baselineUnreadCount - entry.remainingMainUnreadCount);
+    const totalCoveredMention = entry.coveredMentionCount ??
+      Math.max(0, entry.baselineMainMentionCount - entry.remainingMainMentionCount);
+    const aheadCovered = Boolean(
+      entry.aheadInFlightTargetCreatedAt &&
+      member?.lastReadAt &&
+      member.lastReadAt >= entry.aheadInFlightTargetCreatedAt,
+    );
+    const deductedUnread = aheadCovered
+      ? (entry.aheadInFlightUnreadCount ?? 0)
+      : Math.max(0, entry.baselineUnreadCount - channel.unreadCount);
+    const deductedMention = aheadCovered
+      ? (entry.aheadInFlightMentionCount ?? 0)
+      : Math.max(0, entry.baselineMainMentionCount - channel.mainMentionCount);
+    const remainingCoveredUnread = Math.max(0, totalCoveredUnread - deductedUnread);
+    const remainingCoveredMention = Math.max(0, totalCoveredMention - deductedMention);
+    return {
+      mainMentionCount: Math.max(0, channel.mainMentionCount - remainingCoveredMention),
+      unreadCount: Math.max(0, channel.unreadCount - remainingCoveredUnread),
+    };
+  }
+
+  const extraUnreadDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, channel.unreadCount - entry.baselineUnreadCount);
+  const extraMentionDelta = entry.clearsThreads
+    ? 0
+    : Math.max(0, channel.mainMentionCount - entry.baselineMainMentionCount);
+  return {
+    mainMentionCount: entry.remainingMainMentionCount + extraMentionDelta,
+    unreadCount: entry.remainingMainUnreadCount + extraUnreadDelta,
+  };
+}
+
 export function projectChannelWithOptimisticRead(
   channel: ChatChannel,
   entry: OptimisticChannelReadEntry | undefined,
@@ -218,14 +284,7 @@ export function projectChannelWithOptimisticRead(
   if (!entry || entry.channelId !== channel.id || !currentUserId) return channel;
   if (isOptimisticReadSupersededByServer(channel, entry, currentUserId)) return channel;
 
-  const extraUnreadDelta = entry.clearsThreads
-    ? 0
-    : Math.max(0, channel.unreadCount - entry.baselineUnreadCount);
-  const extraMentionDelta = entry.clearsThreads
-    ? 0
-    : Math.max(0, channel.mainMentionCount - entry.baselineMainMentionCount);
-  const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
-  const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
+  const { mainMentionCount, unreadCount } = computeProjectedCountsForChannel(channel, entry, currentUserId);
   const threadUnreadCount = entry.clearsThreads ? 0 : channel.threadUnreadCount;
   const threadMentionCount = entry.clearsThreads ? 0 : channel.threadMentionCount;
   const mentionCount = mainMentionCount + threadMentionCount;
@@ -277,14 +336,37 @@ export function projectUnreadAnchorWithOptimisticRead(
 ): UnreadAnchor | null {
   if (!unreadAnchor || !entry || entry.channelId !== unreadAnchor.channelId) return unreadAnchor;
 
-  const extraUnreadDelta = entry.clearsThreads
-    ? 0
-    : Math.max(0, unreadAnchor.unreadCount - entry.baselineUnreadCount);
-  const extraMentionDelta = entry.clearsThreads
-    ? 0
-    : Math.max(0, unreadAnchor.mainMentionCount - entry.baselineMainMentionCount);
-  const unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
-  const mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
+  let unreadCount: number;
+  let mainMentionCount: number;
+  const isPartialForwardAnchor = Boolean(
+    !entry.clearsThreads &&
+    !unreadAnchor.manuallyUnread &&
+    entry.targetMessageId &&
+    entry.targetCreatedAt &&
+    entry.aheadInFlightTargetCreatedAt &&
+    unreadAnchor.lastReadAt &&
+    unreadAnchor.lastReadAt >= entry.aheadInFlightTargetCreatedAt &&
+    unreadAnchor.lastReadAt < entry.targetCreatedAt,
+  );
+  if (isPartialForwardAnchor) {
+    const totalCoveredUnread = entry.coveredUnreadCount ??
+      Math.max(0, entry.baselineUnreadCount - entry.remainingMainUnreadCount);
+    const totalCoveredMention = entry.coveredMentionCount ??
+      Math.max(0, entry.baselineMainMentionCount - entry.remainingMainMentionCount);
+    const remainingCoveredUnread = Math.max(0, totalCoveredUnread - (entry.aheadInFlightUnreadCount ?? 0));
+    const remainingCoveredMention = Math.max(0, totalCoveredMention - (entry.aheadInFlightMentionCount ?? 0));
+    unreadCount = Math.max(0, unreadAnchor.unreadCount - remainingCoveredUnread);
+    mainMentionCount = Math.max(0, unreadAnchor.mainMentionCount - remainingCoveredMention);
+  } else {
+    const extraUnreadDelta = entry.clearsThreads
+      ? 0
+      : Math.max(0, unreadAnchor.unreadCount - entry.baselineUnreadCount);
+    const extraMentionDelta = entry.clearsThreads
+      ? 0
+      : Math.max(0, unreadAnchor.mainMentionCount - entry.baselineMainMentionCount);
+    unreadCount = entry.remainingMainUnreadCount + extraUnreadDelta;
+    mainMentionCount = entry.remainingMainMentionCount + extraMentionDelta;
+  }
   const threadUnreadCount = entry.clearsThreads ? 0 : unreadAnchor.threadUnreadCount;
   const threadMentionCount = entry.clearsThreads ? 0 : unreadAnchor.threadMentionCount;
   const mentionCount = mainMentionCount + threadMentionCount;

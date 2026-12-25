@@ -355,13 +355,16 @@ export function useChatFeedReadObserver({
     controllerRef.current.failMainMessageSend(channelId, token);
   }, []);
 
+  // Reconcile server channel read-state versions synchronously in useLayoutEffect BEFORE
+  // scheduleVisibleReadReceipt runs in the next useLayoutEffect so batched React updates
+  // containing external manual-unread cannot leak a visibility sample before suppression engages.
+  useLayoutEffect(() => {
+    controllerRef.current.reconcileServerChannels(channels, activeChannel?.id ?? null);
+  }, [activeChannel?.id, channels]);
+
   useEffect(() => {
     setServerUnreadAnchor(activeChannel ? buildUnreadAnchor(activeChannel, currentUserId) : null);
   }, [activeChannel, currentUserId]);
-
-  useEffect(() => {
-    controllerRef.current.reconcileServerChannels(channels);
-  }, [channels]);
 
   useEffect(() => {
     if (appAttentionState.activelyViewed) {
