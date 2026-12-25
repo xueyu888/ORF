@@ -65,6 +65,7 @@ type ChatReadThroughCandidateInput = {
   messages: ChatMessage[];
   minVisibleRatio?: number;
   unreadAnchor: UnreadAnchor | null;
+  visiblePageSyncedThroughAt?: string | null;
 };
 
 export function isChatMessageUnreadForAnchor(
@@ -106,6 +107,14 @@ export function isChatMessageVisibleForReadReceipt(
   return false;
 }
 
+function isMessageBeyondSyncedVisibleBoundary(
+  message: ChatMessage,
+  visiblePageSyncedThroughAt?: string | null,
+) {
+  if (visiblePageSyncedThroughAt === undefined || visiblePageSyncedThroughAt === null) return false;
+  return visiblePageSyncedThroughAt === "" || message.createdAt > visiblePageSyncedThroughAt;
+}
+
 export function selectChatReadThroughCandidate({
   container,
   currentUserId,
@@ -113,9 +122,13 @@ export function selectChatReadThroughCandidate({
   messages,
   minVisibleRatio = chatReadReceiptVisibleRatio,
   unreadAnchor,
+  visiblePageSyncedThroughAt,
 }: ChatReadThroughCandidateInput): ChatReadThroughSelection | null {
   if (!container || !unreadAnchor) return null;
 
+  const hasUnverifiedTailMessages = messages.some(
+    (message) => !message.rootMessageId && !chatMessageSendStatus(message) && isMessageBeyondSyncedVisibleBoundary(message, visiblePageSyncedThroughAt),
+  );
   const unreadMessages = messages.filter((message) => isChatMessageUnreadForAnchor(message, unreadAnchor, currentUserId));
   if (unreadMessages.length === 0) return null;
 
@@ -128,6 +141,7 @@ export function selectChatReadThroughCandidate({
   const atLatest = isChatFeedAtLatest(container);
   let candidate: ChatMessage | null = null;
   for (const message of unreadMessages) {
+    if (isMessageBeyondSyncedVisibleBoundary(message, visiblePageSyncedThroughAt)) continue;
     const element = elementsByMessageId.get(message.id);
     if (!element) continue;
     if (isChatMessageVisibleForReadReceipt(container, element, { atLatest, minVisibleRatio })) {
@@ -152,15 +166,16 @@ export function selectChatReadThroughCandidate({
     }
   }
 
-  const coversAllMainUnread = !hasNewerMessages && uncoveredLoadedCount === 0;
+  const effectiveHasNewerMessages = hasNewerMessages || hasUnverifiedTailMessages;
+  const coversAllMainUnread = !effectiveHasNewerMessages && uncoveredLoadedCount === 0;
   const remainingMainUnreadCount = coversAllMainUnread
     ? 0
-    : !hasNewerMessages
+    : !effectiveHasNewerMessages
       ? uncoveredLoadedCount
       : Math.max(1, Math.max(uncoveredLoadedCount, unreadAnchor.unreadCount - coveredLoadedCount));
   const remainingMainMentionCount = coversAllMainUnread
     ? 0
-    : !hasNewerMessages
+    : !effectiveHasNewerMessages
       ? uncoveredLoadedMentionCount
       : Math.max(uncoveredLoadedMentionCount, unreadAnchor.mainMentionCount - coveredLoadedMentionCount);
 
@@ -431,13 +446,14 @@ export function resolveComposerInteractionReadPlan(input: {
   hasNewerMessages: boolean;
   interaction: ChatComposerInteractionKind;
   messages: ChatMessage[];
+  visiblePageSyncedThroughAt?: string | null;
 }): ChatComposerInteractionReadPlan {
   if (input.hasNewerMessages) {
     return { kind: "flush-visible" };
   }
 
   const latestMain = findLatestLoadedMainMessage(input.messages);
-  if (!latestMain) {
+  if (!latestMain || isMessageBeyondSyncedVisibleBoundary(latestMain, input.visiblePageSyncedThroughAt)) {
     return { kind: "flush-visible" };
   }
 

@@ -3,7 +3,13 @@ import { isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
 import type { AppAttentionState } from "../../interaction/appAttentionState";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
-import { buildUnreadAnchor, currentMembership, hasMainFeedUnread, type UnreadAnchor } from "./chatModels";
+import {
+  buildUnreadAnchor,
+  currentMembership,
+  hasMainFeedUnread,
+  type ChatFeedSnapshot,
+  type UnreadAnchor,
+} from "./chatModels";
 import {
   type OptimisticChannelReadEntry,
   isOptimisticReadSupersededByServer,
@@ -35,6 +41,7 @@ type UseChatFeedReadObserverInput = {
   controller?: ChatReadReceiptController;
   currentUserId?: string;
   currentUserIdRef: MutableRefObject<string | undefined>;
+  feedCacheRef?: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   feedWindowReady?: boolean;
   hasNewerMessagesRef: MutableRefObject<boolean>;
   isLatestScrollPending?: () => boolean;
@@ -64,6 +71,7 @@ export function useChatFeedReadObserver({
   controller: injectedController,
   currentUserId,
   currentUserIdRef,
+  feedCacheRef,
   feedWindowReady = true,
   hasNewerMessagesRef,
   isLatestScrollPending,
@@ -272,6 +280,7 @@ export function useChatFeedReadObserver({
       hasNewerMessages: hasNewerMessagesRef.current,
       messages: messagesRef.current,
       unreadAnchor: anchor,
+      visiblePageSyncedThroughAt: feedCacheRef?.current.get(channelId)?.visiblePageSyncedThroughAt,
     });
     if (!selection) {
       return;
@@ -329,6 +338,7 @@ export function useChatFeedReadObserver({
       hasNewerMessages: hasNewerMessagesRef.current,
       interaction: "composer-focus",
       messages: messagesRef.current,
+      visiblePageSyncedThroughAt: feedCacheRef?.current.get(channelId)?.visiblePageSyncedThroughAt,
     });
     if (plan.kind === "flush-visible") {
       scheduleVisibleReadReceipt();

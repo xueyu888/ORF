@@ -81,6 +81,8 @@ export type ChatFeedWindowKind = "context" | "latest" | "unread";
 
 export type ChatMessageMutationField = "acknowledgement" | "pin" | "poll" | "reaction" | "save";
 
+export type ChatMessageProtectedFieldSources = Partial<Record<ChatMessageMutationField, ChatMessage>>;
+
 export const allChatMessageMutationFields: readonly ChatMessageMutationField[] = [
   "acknowledgement",
   "pin",
@@ -603,54 +605,58 @@ export type ChatLatestSelection = {
 export type SelectFresherLatestMessagesOptions = {
   isStaleRequest?: boolean;
   pageSize?: number;
-  protectedFieldsByMessageId?: ReadonlyMap<string, ReadonlySet<ChatMessageMutationField>>;
+  protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
 };
+
+export function applyMessageMutationField(
+  target: ChatMessage,
+  source: ChatMessage,
+  field: ChatMessageMutationField,
+): ChatMessage {
+  if (target === source) return target;
+  if (field === "save") {
+    return target.savedByCurrentUser === source.savedByCurrentUser
+      ? target
+      : { ...target, savedByCurrentUser: source.savedByCurrentUser };
+  }
+  if (field === "pin") {
+    return target.pinnedAt === source.pinnedAt && target.pinnedBy === source.pinnedBy
+      ? target
+      : { ...target, pinnedAt: source.pinnedAt, pinnedBy: source.pinnedBy };
+  }
+  if (field === "reaction") {
+    return target.reactions === source.reactions && target.acknowledgement === source.acknowledgement
+      ? target
+      : { ...target, acknowledgement: source.acknowledgement, reactions: source.reactions };
+  }
+  if (field === "acknowledgement") {
+    return target.acknowledgement === source.acknowledgement
+      ? target
+      : { ...target, acknowledgement: source.acknowledgement };
+  }
+  if (field === "poll" && source.poll && (!target.poll?.closedAt || source.poll.closedAt)) {
+    return target.poll === source.poll ? target : { ...target, poll: source.poll };
+  }
+  return target;
+}
 
 function preserveProtectedMessageAuxiliaryState(
   messages: ChatMessage[],
-  snapshot: ChatFeedSnapshot | undefined,
-  protectedFieldsByMessageId: ReadonlyMap<string, ReadonlySet<ChatMessageMutationField>>,
+  protectedFieldsByMessageId: ReadonlyMap<string, ChatMessageProtectedFieldSources>,
   versionIndex: Map<string, ChatMessage>,
 ) {
-  if (!snapshot || protectedFieldsByMessageId.size === 0) return messages;
-  const currentById = new Map<string, ChatMessage>();
-  for (const message of [...snapshot.latestWindowMessages, ...snapshot.messages]) {
-    if (!chatMessagePendingSend(message) && protectedFieldsByMessageId.has(message.id)) {
-      currentById.set(message.id, message);
-    }
-  }
-  if (currentById.size === 0) return messages;
+  if (protectedFieldsByMessageId.size === 0) return messages;
   let changed = false;
   const next = messages.map((message) => {
     if (chatMessagePendingSend(message)) return message;
-    const fields = protectedFieldsByMessageId.get(message.id);
-    if (!fields || fields.size === 0) return message;
-    const current = currentById.get(message.id);
-    if (!current || current === message) return message;
-    const merged: ChatMessage = { ...message };
-    let messageChanged = false;
-    if (fields.has("save") && merged.savedByCurrentUser !== current.savedByCurrentUser) {
-      merged.savedByCurrentUser = current.savedByCurrentUser;
-      messageChanged = true;
+    const fieldSources = protectedFieldsByMessageId.get(message.id);
+    if (!fieldSources) return message;
+    let merged = message;
+    for (const field of allChatMessageMutationFields) {
+      const source = fieldSources[field];
+      if (source) merged = applyMessageMutationField(merged, source, field);
     }
-    if (fields.has("pin") && (merged.pinnedAt !== current.pinnedAt || merged.pinnedBy !== current.pinnedBy)) {
-      merged.pinnedAt = current.pinnedAt;
-      merged.pinnedBy = current.pinnedBy;
-      messageChanged = true;
-    }
-    if (fields.has("reaction")) {
-      merged.reactions = current.reactions;
-      merged.acknowledgement = current.acknowledgement;
-      messageChanged = true;
-    } else if (fields.has("acknowledgement")) {
-      merged.acknowledgement = current.acknowledgement;
-      messageChanged = true;
-    }
-    if (fields.has("poll") && current.poll && (!merged.poll?.closedAt || current.poll.closedAt)) {
-      merged.poll = current.poll;
-      messageChanged = true;
-    }
-    if (!messageChanged) return message;
+    if (merged === message) return message;
     versionIndex.set(merged.id, merged);
     changed = true;
     return merged;
@@ -745,19 +751,21 @@ export function selectFresherLatestMessages(
   const versionedCombined = applyNewerConfirmedVersions(combined, versionIndex);
   let protectedFields = options.protectedFieldsByMessageId;
   if (options.isStaleRequest && !existingPageIsNewer && existingSyncedPage.length > 0) {
-    const mergedFields = new Map<string, Set<ChatMessageMutationField>>();
-    if (protectedFields) {
-      for (const [messageId, fields] of protectedFields) {
-        mergedFields.set(messageId, new Set(fields));
-      }
-    }
+    const mergedFields = new Map<string, ChatMessageProtectedFieldSources>();
     for (const message of existingSyncedPage) {
-      mergedFields.set(message.id, new Set(allChatMessageMutationFields));
+      const sources: ChatMessageProtectedFieldSources = {};
+      for (const field of allChatMessageMutationFields) sources[field] = message;
+      mergedFields.set(message.id, sources);
+    }
+    if (protectedFields) {
+      for (const [messageId, fieldSources] of protectedFields) {
+        mergedFields.set(messageId, { ...(mergedFields.get(messageId) ?? {}), ...fieldSources });
+      }
     }
     protectedFields = mergedFields;
   }
   const finalMessages = protectedFields && protectedFields.size > 0
-    ? preserveProtectedMessageAuxiliaryState(versionedCombined, snapshot, protectedFields, versionIndex)
+    ? preserveProtectedMessageAuxiliaryState(versionedCombined, protectedFields, versionIndex)
     : versionedCombined;
 
   return {
@@ -793,7 +801,7 @@ export function replaceFeedMessages(
   messages: ChatMessage[],
   pageSize = chatMessagePageSize,
   flags?: Partial<Pick<ChatFeedSnapshot, "hasNewerMessages" | "hasOlderMessages" | "latestPageSyncedMessageAt" | "windowKind">> & {
-    protectedFieldsByMessageId?: ReadonlyMap<string, ReadonlySet<ChatMessageMutationField>>;
+    protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
     versionIndex?: Map<string, ChatMessage>;
   },
 ) {
@@ -801,7 +809,7 @@ export function replaceFeedMessages(
   const versionIndex = flags?.versionIndex ?? buildConfirmedVersionIndex(snapshot, messages);
   const versionedMessages = flags?.versionIndex ? messages : applyNewerConfirmedVersions(messages, versionIndex);
   const protectedMessages = flags?.protectedFieldsByMessageId?.size
-    ? preserveProtectedMessageAuxiliaryState(versionedMessages, snapshot, flags.protectedFieldsByMessageId, versionIndex)
+    ? preserveProtectedMessageAuxiliaryState(versionedMessages, flags.protectedFieldsByMessageId, versionIndex)
     : versionedMessages;
   const existingBackgroundTail = windowKind !== "latest" ? (snapshot?.latestWindowMessages ?? []) : [];
   const preserveBackgroundTail =
@@ -875,10 +883,26 @@ function upsertVersionedChannelMessage(messages: ChatMessage[], message: ChatMes
   return upsertChannelMessage(messages, message);
 }
 
+function updateConfirmedMessageInList(
+  messages: ChatMessage[],
+  message: ChatMessage,
+  mutationField?: ChatMessageMutationField,
+) {
+  if (!mutationField) return upsertVersionedChannelMessage(messages, message);
+  let changed = false;
+  const next = messages.map((item) => {
+    if (item.id !== message.id || chatMessagePendingSend(item)) return item;
+    const updated = applyMessageMutationField(item, message, mutationField);
+    if (updated !== item) changed = true;
+    return updated;
+  });
+  return changed ? next : messages;
+}
+
 export function applyFeedMessage(
   snapshot: ChatFeedSnapshot | undefined,
   message: ChatMessage,
-  options: { updateOnly?: boolean } = {},
+  options: { mutationField?: ChatMessageMutationField; updateOnly?: boolean } = {},
 ) {
   if (!snapshot && (message.rootMessageId || options.updateOnly)) return undefined;
   const rawCurrent = snapshot ?? createFeedSnapshot({ messages: [] });
@@ -894,11 +918,11 @@ export function applyFeedMessage(
   );
   if (options.updateOnly) {
     const messages = confirmedMessageExists
-      ? upsertVersionedChannelMessage(current.messages, message)
+      ? updateConfirmedMessageInList(current.messages, message, options.mutationField)
       : current.messages;
     const latestWindowMessages =
       !chatMessagePendingSend(message) && current.latestWindowMessages.some((item) => item.id === message.id)
-        ? upsertVersionedChannelMessage(current.latestWindowMessages, message)
+        ? updateConfirmedMessageInList(current.latestWindowMessages, message, options.mutationField)
         : current.latestWindowMessages;
     return messages === current.messages &&
       latestWindowMessages === current.latestWindowMessages &&
@@ -911,31 +935,36 @@ export function applyFeedMessage(
         };
   }
   if (!confirmedMessageExists && current.hasNewerMessages) {
-    if (current.latestWindowMessages.length === 0) {
-      return current;
-    }
+    if (chatMessagePendingSend(message)) return current;
     const existsInLatestWindow = current.latestWindowMessages.some((item) => item.id === message.id);
-    if (!existsInLatestWindow) {
-      // Single-message additions outside the cached tail cannot prove continuity between the old
-      // tail end and the new message; revoke direct cache promotion so "Jump to latest" fetches a full page.
-      return {
-        ...current,
-        latestPageSyncedMessageAt: null,
-        latestWindowMessages: [],
-      };
+    if (existsInLatestWindow) {
+      const latestWindowMessages = updateConfirmedMessageInList(current.latestWindowMessages, message, options.mutationField);
+      return latestWindowMessages === current.latestWindowMessages && current === rawCurrent
+        ? rawCurrent
+        : {
+            ...current,
+            latestWindowMessages,
+          };
     }
-    const latestWindowMessages = upsertVersionedChannelMessage(current.latestWindowMessages, message);
-    return latestWindowMessages === current.latestWindowMessages && current === rawCurrent
-      ? rawCurrent
-      : {
-          ...current,
-          latestWindowMessages,
-        };
+    // Single-message additions outside the cached tail cannot prove continuity between the old
+    // tail end and the new message: revoke direct promotion via latestPageSyncedMessageAt=null
+    // while retaining the confirmed messages as an unverified protection set.
+    const latestWindowMessages = trimFeedWindow(
+      upsertVersionedChannelMessage(current.latestWindowMessages, message),
+      "newer",
+    ).messages;
+    return {
+      ...current,
+      latestPageSyncedMessageAt: null,
+      latestWindowMessages,
+    };
   }
-  const messages = upsertVersionedChannelMessage(current.messages, message);
+  const messages = confirmedMessageExists && options.mutationField
+    ? updateConfirmedMessageInList(current.messages, message, options.mutationField)
+    : upsertVersionedChannelMessage(current.messages, message);
   const latestWindowMessages =
     !chatMessagePendingSend(message) && current.latestWindowMessages.some((item) => item.id === message.id)
-      ? upsertVersionedChannelMessage(current.latestWindowMessages, message)
+      ? updateConfirmedMessageInList(current.latestWindowMessages, message, options.mutationField)
       : current.latestWindowMessages;
   if (
     messages === current.messages &&

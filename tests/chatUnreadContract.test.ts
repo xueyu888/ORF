@@ -3996,7 +3996,7 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(afterSingle.messages.length, 79);
   assert.equal(afterSingle.messages[afterSingle.messages.length - 1]?.id, "m79");
   assert.equal(afterSingle.hasNewerMessages, true);
-  assert.equal(afterSingle.latestWindowMessages.length, 0);
+  assert.equal(afterSingle.latestPageSyncedMessageAt, null);
   const notPromoted = promoteReconciledLatestWindow(afterSingle);
   assert.equal(notPromoted?.messages.length, 79);
   assert.equal(notPromoted?.hasNewerMessages, true);
@@ -4011,7 +4011,8 @@ test("single incremental message never bridges disjoint historical window or cre
   assert.equal(reconciled.snapshot.hasNewerMessages, true);
   assert.equal(reconciled.snapshot.latestWindowMessages.length, 80);
 
-  // R18-P1-01: a brand-new single message outside latestWindowMessages cannot prove continuity, so it revokes direct promotion;
+  // R18-P1-01 & R22-P1-02: a brand-new single message outside latestWindowMessages cannot prove continuity,
+  // so it revokes direct promotion (latestPageSyncedMessageAt=null) while retaining confirmed tail messages for protection;
   // editing/deleting an existing ID inside latestWindowMessages keeps the reconciled tail promotable.
   const editedInTail = { ...mkMsg(150), body: "edited-150", editedAt: "2026-07-11T00:08:00.000Z", updatedAt: "2026-07-11T00:08:00.000Z" };
   const afterEditOnFullTail = applyFeedMessage(reconciled.snapshot, editedInTail);
@@ -4019,7 +4020,10 @@ test("single incremental message never bridges disjoint historical window or cre
   const promotedEdited = promoteReconciledLatestWindow(afterEditOnFullTail);
   assert.equal(promotedEdited?.messages.find((m) => m.id === "m150")?.body, "edited-150");
   const afterNewDeltaOnFullTail = applyFeedMessage(reconciled.snapshot, mkMsg(182));
-  assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.length, 0);
+  assert.equal(afterNewDeltaOnFullTail?.latestPageSyncedMessageAt, null);
+  assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.some((m) => m.id === "m181"), true);
+  assert.equal(afterNewDeltaOnFullTail?.latestWindowMessages.some((m) => m.id === "m182"), true);
+  assert.equal(promoteReconciledLatestWindow(afterNewDeltaOnFullTail), afterNewDeltaOnFullTail);
   assert.equal(afterNewDeltaOnFullTail?.hasNewerMessages, true);
 
   // R13-P2-02 & R14-P2-02: pending placeholder with same client ID at bottom of historical window never bridges disjoint reconcile,
@@ -4242,24 +4246,51 @@ test("single incremental message never bridges disjoint historical window or cre
   }).messages;
   assert.equal(sameTailStaleGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.deepEqual(sameTailStaleGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
+  const saved180Source = snapshotAfterSave.messages.find((m) => m.id === "m180")!;
   const protectedMutationGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
-    protectedFieldsByMessageId: new Map([["m180", new Set(["save", "reaction"])]]),
+    protectedFieldsByMessageId: new Map([["m180", { reaction: saved180Source, save: saved180Source }]]),
   }).messages;
   assert.equal(protectedMutationGet.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.deepEqual(protectedMutationGet.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
 
-  // R21-P2-01: field-scoped protection for "save" keeps saved=true WITHOUT clobbering concurrent pin/reaction updates!
+  // R21-P2-01 & R22-P2-01: field-scoped protection works identically in BOTH directions (PATCH->GET and GET->PATCH)!
   const concurrentPinAndReactionIncoming = Array.from({ length: 80 }, (_, i) => (
     101 + i === 180
       ? { ...mkMsg(180), pinnedAt: "2026-07-11T00:08:00.000Z", pinnedBy: "user-b", reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-c"] }], savedByCurrentUser: false }
       : mkMsg(101 + i)
   ));
   const saveOnlyProtected = selectFresherLatestMessages(snapshotAfterSave, concurrentPinAndReactionIncoming, {
-    protectedFieldsByMessageId: new Map([["m180", new Set(["save"])]]),
+    protectedFieldsByMessageId: new Map([["m180", { save: saved180Source }]]),
   }).messages;
   assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.savedByCurrentUser, true);
   assert.equal(saveOnlyProtected.find((m) => m.id === "m180")?.pinnedBy, "user-b");
   assert.deepEqual(saveOnlyProtected.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-c"]);
+
+  const snapshotAfterGetPinAndReaction = replaceFeedMessages(undefined, concurrentPinAndReactionIncoming, 80);
+  const afterLateSavePatch = applyFeedMessage(
+    snapshotAfterGetPinAndReaction,
+    { ...mkMsg(180), pinnedAt: null, pinnedBy: null, reactions: [], savedByCurrentUser: true },
+    { mutationField: "save", updateOnly: true },
+  )!;
+  assert.equal(afterLateSavePatch.messages.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+  assert.equal(afterLateSavePatch.messages.find((m) => m.id === "m180")?.pinnedBy, "user-b");
+  assert.deepEqual(afterLateSavePatch.messages.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-c"]);
+
+  // R22-P1-01: composer focus does not advance past visiblePageSyncedThroughAt onto unverified appended m182
+  const planWithUnverifiedM182 = resolveComposerInteractionReadPlan({
+    hasNewerMessages: false,
+    interaction: "composer-focus",
+    messages: [...Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)), mkMsg(182)],
+    visiblePageSyncedThroughAt: mkMsg(180).createdAt,
+  });
+  assert.deepEqual(planWithUnverifiedM182, { kind: "flush-visible" });
+  const planWithinSyncedBoundary = resolveComposerInteractionReadPlan({
+    hasNewerMessages: false,
+    interaction: "composer-focus",
+    messages: Array.from({ length: 75 }, (_, i) => mkMsg(106 + i)),
+    visiblePageSyncedThroughAt: mkMsg(180).createdAt,
+  });
+  assert.equal(planWithinSyncedBoundary.kind, "mark-message-read");
 
   // R21-P1-01: updateOnly confirms & replaces an existing visible pending placeholder in-place instead of leaving it pending!
   const pendingVisibleS = { ...pendingUnconfirmed, id: "m181" };
@@ -4341,15 +4372,37 @@ test("single incremental message never bridges disjoint historical window or cre
         }
       : mkMsg(106 + i)
   ));
+  const ackSource180 = ackSnapshot.messages.find((m) => m.id === "m180")!;
   const protectedContext = replaceFeedMessages(ackSnapshot, staleContextWithPendingAck, 80, {
     hasNewerMessages: false,
-    protectedFieldsByMessageId: new Map([["m180", new Set(["reaction", "save"])]]),
+    protectedFieldsByMessageId: new Map([["m180", { reaction: ackSource180, save: ackSource180 }]]),
     windowKind: "context",
   });
   const ctx180 = protectedContext.messages.find((m) => m.id === "m180")!;
   assert.equal(ctx180.savedByCurrentUser, true);
   assert.equal(ctx180.acknowledgement?.currentUserPending, false);
   assert.equal(ctx180.acknowledgement?.currentUserAcknowledged, true);
+
+  // R22-P2-02: explicit protected source from fresher background tail wins even when stale visible window still holds false/null/empty!
+  const fresherBg180 = { ...mkMsg(180), pinnedAt: "2026-07-11T00:08:00.000Z", pinnedBy: "user-b", reactions: [{ count: 1, emojiName: "👍", reactedByCurrentUser: false, userIds: ["user-b"] }], savedByCurrentUser: true };
+  const snapshotWithStaleVisibleAndFresherBg = {
+    ...tail101To180,
+    latestPageSyncedMessageAt: mkMsg(180).createdAt,
+    latestWindowMessages: tail101To180.messages.map((m) => m.id === "m180" ? fresherBg180 : m),
+  };
+  const ctxWithFresherSource = replaceFeedMessages(
+    snapshotWithStaleVisibleAndFresherBg,
+    Array.from({ length: 75 }, (_, i) => (106 + i === 180 ? fresherBg180 : mkMsg(106 + i))),
+    80,
+    {
+      hasNewerMessages: false,
+      protectedFieldsByMessageId: new Map([["m180", { pin: fresherBg180, reaction: fresherBg180, save: fresherBg180 }]]),
+      windowKind: "context",
+    },
+  );
+  assert.equal(ctxWithFresherSource.messages.find((m) => m.id === "m180")?.savedByCurrentUser, true);
+  assert.equal(ctxWithFresherSource.messages.find((m) => m.id === "m180")?.pinnedBy, "user-b");
+  assert.deepEqual(ctxWithFresherSource.messages.find((m) => m.id === "m180")?.reactions[0]?.userIds, ["user-b"]);
 
   const sameTailFreshGet = selectFresherLatestMessages(snapshotAfterSave, staleIncomingWithUserA, {
     isStaleRequest: false,
@@ -4411,7 +4464,8 @@ test("single incremental message never bridges disjoint historical window or cre
   const afterRealtimeConfirm = applyFeedMessage({ ...historical, messages: [...historical.messages, pendingWithClientId] }, m181);
   assert.equal(afterRealtimeConfirm?.messages.length, 79);
   assert.equal(afterRealtimeConfirm?.messages[78]?.id, "m79");
-  assert.equal(afterRealtimeConfirm?.latestWindowMessages.length, 0);
+  assert.equal(afterRealtimeConfirm?.latestPageSyncedMessageAt, null);
+  assert.equal(promoteReconciledLatestWindow(afterRealtimeConfirm), afterRealtimeConfirm);
 });
 
 test("stale same-read-version send snapshot preserves newer observed message activity and unread/mention counts while allowing deletions and authoritative updates", () => {

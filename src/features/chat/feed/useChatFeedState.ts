@@ -46,6 +46,7 @@ import {
   syncedLatestPageFromSnapshot,
   type ChatFeedSnapshot,
   type ChatMessageMutationField,
+  type ChatMessageProtectedFieldSources,
   type ChatUnreadJumpTarget,
 } from "./chatModels";
 import { shouldRecordChatFeedReadingPosition } from "./chatScrollController";
@@ -123,7 +124,9 @@ export function useChatFeedState({
   const inFlightSyncRequestsRef = useRef(new Map<string, Set<number>>());
   const latestPageCommittedSeqRef = useRef(new Map<string, number>());
   const loadedChannelWindowIdRef = useRef<string | null>(null);
-  const messageMutationSeqRef = useRef(new Map<string, Map<string, Map<ChatMessageMutationField, number>>>());
+  const messageMutationSeqRef = useRef(
+    new Map<string, Map<string, Map<ChatMessageMutationField, { message: ChatMessage; seq: number }>>>(),
+  );
   const standardWindowLoadRef = useRef<{ channelId: string; intent: "latest" | "restore" | "unread" } | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesLoadingRef = useRef(false);
@@ -185,8 +188,8 @@ export function useChatFeedState({
       }
     }
     for (const [messageId, fieldMap] of mutationMap) {
-      for (const [field, seq] of fieldMap) {
-        if (seq <= minInFlightSeq) fieldMap.delete(field);
+      for (const [field, entry] of fieldMap) {
+        if (entry.seq <= minInFlightSeq) fieldMap.delete(field);
       }
       if (fieldMap.size === 0) mutationMap.delete(messageId);
     }
@@ -215,7 +218,7 @@ export function useChatFeedState({
     pruneCompletedMessageMutations(channelId);
   }, [pruneCompletedMessageMutations]);
 
-  const recordMessageMutation = useCallback((channelId: string, messageId: string, field: ChatMessageMutationField) => {
+  const recordMessageMutation = useCallback((channelId: string, message: ChatMessage, field: ChatMessageMutationField) => {
     const nextSeq = ++feedSyncSeqRef.current;
     const inFlight = inFlightSyncRequestsRef.current.get(channelId);
     if (!inFlight || inFlight.size === 0) return;
@@ -224,12 +227,12 @@ export function useChatFeedState({
       perChannel = new Map();
       messageMutationSeqRef.current.set(channelId, perChannel);
     }
-    let fieldMap = perChannel.get(messageId);
+    let fieldMap = perChannel.get(message.id);
     if (!fieldMap) {
       fieldMap = new Map();
-      perChannel.set(messageId, fieldMap);
+      perChannel.set(message.id, fieldMap);
     }
-    fieldMap.set(field, nextSeq);
+    fieldMap.set(field, { message, seq: nextSeq });
   }, []);
 
   const collectProtectedFieldsForMessages = useCallback((
@@ -242,28 +245,31 @@ export function useChatFeedState({
     const committedSeq = latestPageCommittedSeqRef.current.get(channelId) ?? 0;
     const isStaleRequest = requestSeq < committedSeq;
     const mutationMap = messageMutationSeqRef.current.get(channelId);
-    let protectedFieldsByMessageId: Map<string, Set<ChatMessageMutationField>> | undefined;
-    const addFields = (messageId: string, fields: Iterable<ChatMessageMutationField>) => {
+    let protectedFieldsByMessageId: Map<string, ChatMessageProtectedFieldSources> | undefined;
+    const setFieldSource = (messageId: string, field: ChatMessageMutationField, source: ChatMessage) => {
       if (!protectedFieldsByMessageId) protectedFieldsByMessageId = new Map();
-      let set = protectedFieldsByMessageId.get(messageId);
-      if (!set) {
-        set = new Set();
-        protectedFieldsByMessageId.set(messageId, set);
+      let sources = protectedFieldsByMessageId.get(messageId);
+      if (!sources) {
+        sources = {};
+        protectedFieldsByMessageId.set(messageId, sources);
       }
-      for (const field of fields) set.add(field);
+      sources[field] = source;
     };
-    const syncedLatestIds = isStaleRequest && currentSnapshot
-      ? new Set(syncedLatestPageFromSnapshot(currentSnapshot).map((message) => message.id))
+    const syncedLatestById = isStaleRequest && currentSnapshot
+      ? new Map(syncedLatestPageFromSnapshot(currentSnapshot).map((message) => [message.id, message]))
       : null;
     for (const message of incomingMessages) {
       if (message.rootMessageId || chatMessagePendingSend(message)) continue;
-      if (syncedLatestIds?.has(message.id)) {
-        addFields(message.id, allChatMessageMutationFields);
+      const committedLatestMessage = syncedLatestById?.get(message.id);
+      if (committedLatestMessage) {
+        for (const field of allChatMessageMutationFields) {
+          setFieldSource(message.id, field, committedLatestMessage);
+        }
       }
       const fieldSeqs = mutationMap?.get(message.id);
       if (!fieldSeqs) continue;
-      for (const [field, seq] of fieldSeqs) {
-        if (seq > requestSeq) addFields(message.id, [field]);
+      for (const [field, entry] of fieldSeqs) {
+        if (entry.seq > requestSeq) setFieldSource(message.id, field, entry.message);
       }
     }
     return {
@@ -355,6 +361,7 @@ export function useChatFeedState({
     channels,
     currentUserId,
     currentUserIdRef,
+    feedCacheRef,
     feedWindowReady,
     hasNewerMessagesRef,
     isLatestScrollPending,

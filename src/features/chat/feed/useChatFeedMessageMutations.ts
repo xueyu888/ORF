@@ -6,6 +6,7 @@ import {
   type ChatFeedSnapshot,
   type ChatFeedWindowKind,
   type ChatMessageMutationField,
+  type ChatMessageProtectedFieldSources,
   type ChatMessageSendError,
   applyFeedMessage,
   chatMessagePageSize,
@@ -47,7 +48,7 @@ type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   messagesRef: MutableRefObject<ChatMessage[]>;
-  onMessageMutated?: (channelId: string, messageId: string, field: ChatMessageMutationField) => void;
+  onMessageMutated?: (channelId: string, message: ChatMessage, field: ChatMessageMutationField) => void;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
@@ -94,7 +95,7 @@ export function useChatFeedMessageMutations({
     context: ChatFeedContextWindow,
     windowKind: ChatFeedWindowKind,
     options: {
-      protectedFieldsByMessageId?: ReadonlyMap<string, ReadonlySet<ChatMessageMutationField>>;
+      protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
     } = {},
   ) => {
     const snapshot = replaceFeedMessages(
@@ -138,7 +139,7 @@ export function useChatFeedMessageMutations({
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
     if (!message.rootMessageId && !chatMessagePendingSend(message) && options.mutationField) {
-      onMessageMutated?.(message.channelId, message.id, options.mutationField);
+      onMessageMutated?.(message.channelId, message, options.mutationField);
     }
     commitFeedSnapshotUpdate(message.channelId, (current) => applyFeedMessage(current, message, options), {
       syncChannelId: true,
