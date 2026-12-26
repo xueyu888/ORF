@@ -16,6 +16,7 @@ import {
   formatOrfMarkdownLinkToken,
   isSafeOrfRichTextHref,
   matchOrfAttachmentMarkdownTokens,
+  orfMentionMarkdown,
   orfRichTextMarkdownToPlainText,
   orfRichTextMarkdownToPortableMarkdown,
   parseOrfInlineMarkdown,
@@ -26,6 +27,21 @@ import {
   resolveOrfMarkdownLinkSelection,
   type OrfInlineMarkdownNode,
 } from "../src/features/rich-text/orfRichTextMarkdown";
+import {
+  insertOrfRichTextDraftMention,
+  orfRichTextDraftFromStoredMarkdown,
+  reconcileOrfRichTextDraftText,
+  serializeOrfRichTextDraft,
+} from "../src/features/rich-text/orfRichTextDraft";
+import {
+  applyOrfLineMarkdown,
+  continueOrfMarkdownListOnEnter,
+  editOrfEditorLink,
+  getOrfRichTextBlockState,
+  inferOrfTextChange,
+  replaceOrfEditorText,
+} from "../src/features/rich-text/orfRichTextEditorModel";
+import { reconcileMentions } from "../src/features/chat/feed/chatModels";
 import type { ChatMessage } from "../src/types/orf";
 
 test("rich text paste normalizes external ordered list markers and continuations", () => {
@@ -2210,6 +2226,14 @@ test("inline markdown enforces multiline isolation, block code parity, depth cap
     return samples[1]!;
   };
   const scalingRunners: Array<[string, (n: number) => () => void]> = [
+    ["residual stars after crossing pairs", (n) => () => parseOrfInlineMarkdown("*.ts *a _b** c_ d* ~~a **b* c~~ d** ".repeat(n))],
+    ["portable table pipes", (n) => () => orfRichTextMarkdownToPortableMarkdown("| A | B |\n| --- | --- |\n" + "| `![a](orf-attachment:x)` | y |\n".repeat(n), { attachmentText: "a|b" })],
+    ["crossing delimiters after glob", (n) => () => parseOrfInlineMarkdown("*.ts **a ~~b** c~~ **a _b** c_ ".repeat(n))],
+    ["projected tick runs", (n) => () => orfRichTextMarkdownToPortableMarkdown("```\n" + "`![a](orf-attachment:x)".repeat(n) + "\n```", { attachmentText: "" })],
+    ["nested glob scopes", (n) => () => parseOrfInlineMarkdown("**甲/**，~~**.NET 乙**~~ 丙** ".repeat(n))],
+    ["selected line states", (n) => () => getOrfRichTextBlockState("- 甲\n".repeat(n), { from: 0, to: n * 4 })],
+    ["ordered Enter", (n) => () => continueOrfMarkdownListOnEnter("1. 甲\n".repeat(n), { from: 4, to: 4 })],
+    ["paste interior spaces", (n) => () => normalizePastedOrfRichText("a" + " ".repeat(n * 4) + "b")],
     ["mixed delims", (n) => () => orfRichTextMarkdownToPlainText(`${"*a ".repeat(n)}${"b** ".repeat(n)}`)],
     ["trailing url parens", (n) => () => orfRichTextMarkdownToPlainText(`https://example.test/${")".repeat(n * 4)}`)],
     ["repeated [a](", (n) => () => orfRichTextMarkdownToPlainText("[a](".repeat(n))],
@@ -2323,4 +2347,321 @@ test("chat markdown, clipboard projection, and plain text stay consistent for in
     orfRichTextMarkdownToPlainText("看 https://example.com/*test* 和 **重点**"),
     "看 https://example.com/*test* 和 重点",
   );
+});
+
+test("glob lookahead does not commit crossing strike or underscore pairs before a bold closer", () => {
+  for (const marker of ["~~", "_", "__"]) {
+    const source = "**a " + marker + "b** c" + marker;
+    const expected: OrfInlineMarkdownNode[] = [
+      { kind: "bold", children: [{ kind: "text", text: "a " + marker + "b" }] },
+      { kind: "text", text: " c" + marker },
+    ];
+    assert.deepEqual(parseOrfInlineMarkdown(source), expected);
+    assert.deepEqual(parseOrfInlineMarkdown("*.ts " + source), [{ kind: "text", text: "*.ts " }, ...expected]);
+    assert.deepEqual(parseOrfInlineMarkdown(source + " *.ts"), [
+      expected[0], { kind: "text", text: " c" + marker + " *.ts" },
+    ]);
+  }
+  for (const inner of ["*符号", "**符号", "价格*9"]) {
+    const label = ".NET ~~" + inner + "~~ 文件";
+    assert.deepEqual(parseOrfInlineMarkdown("**" + label + "**"), [{ kind: "bold", children: parseOrfInlineMarkdown(label) }]);
+  }
+  for (const source of ["__a ~~b_ c~~", "**a _b* c_", "_a **b__ c**", "~~a **b~~ c**", "*a ~~b** c~~"]) {
+    const expected = parseOrfInlineMarkdown(source);
+    if (expected[0]?.kind === "text") expected[0].text = "*.ts " + expected[0].text;
+    else expected.unshift({ kind: "text", text: "*.ts " });
+    assert.deepEqual(parseOrfInlineMarkdown("*.ts " + source), expected);
+  }
+});
+
+test("a filename glob cannot claim residual stars across an unmatched delimiter", () => {
+  for (const source of [
+    "__a *b_ c*", "~~a *b~~ c*", "*a _b** c_ d*",
+    "~~a **b* c~~ d**", "_a *b~~ c_ d~~ e*", "**a ~~b*** c~~",
+  ]) {
+    for (const prefix of ["*.ts ", "*.tsx ", "dir/* ", "**.NET 项目** ", "**/api/users 配置** "]) {
+      const expected = parseOrfInlineMarkdown(prefix);
+      const rest = parseOrfInlineMarkdown(source);
+      const last = expected.at(-1);
+      if (last?.kind === "text" && rest[0]?.kind === "text") {
+        last.text += rest[0].text;
+        rest.shift();
+      }
+      assert.deepEqual(parseOrfInlineMarkdown(prefix + source), expected.concat(rest), prefix + source);
+    }
+  }
+  for (const label of [".ts", ".ts 文件", ".ts **加粗**", ".ts ~~删除~~ 说明"]) {
+    assert.deepEqual(parseOrfInlineMarkdown("*" + label + "*"), [{ kind: "italic", children: parseOrfInlineMarkdown(label) }]);
+  }
+  for (const label of [".NET", "/api/users"]) {
+    const inner = "~~a **b~~ 文档";
+    assert.deepEqual(parseOrfInlineMarkdown("**" + label + " " + inner + "**"), [
+      { kind: "bold", children: parseOrfInlineMarkdown(label + " " + inner) },
+    ]);
+  }
+});
+
+test("reverse star matching respects nested scopes before reserving a prose closer", () => {
+  const right = "**注意 数据/**，~~**.NET 项目**~~ 文件**";
+  const expectedRight: OrfInlineMarkdownNode = { kind: "bold", children: [
+    { kind: "text", text: "注意 数据/**，" },
+    { kind: "strike", children: [{ kind: "bold", children: [{ kind: "text", text: ".NET 项目" }] }] },
+    { kind: "text", text: " 文件" },
+  ] };
+  for (const left of [
+    "**.NET 项目**", "**/api/users 配置**", "**/api/orders 配置**",
+    "**注意 数据/** 文件**", "**.NET 项目 **/合同.pdf https://a.test/x**",
+  ]) {
+    for (const text of ["时，请", "和"]) {
+      const pair: OrfInlineMarkdownNode[] = [...parseOrfInlineMarkdown(left), { kind: "text", text }, expectedRight];
+      assert.deepEqual(parseOrfInlineMarkdown(left + text + right), pair);
+      for (const tail of ["**目录/**", "**文件**.txt", "**保留 **/index.ts 文件**", "**.NET 项目 **/合同.pdf https://a.test/x**"]) {
+        assert.deepEqual(parseOrfInlineMarkdown(left + text + right + text + tail), [
+          ...pair, { kind: "text", text }, ...parseOrfInlineMarkdown(tail),
+        ]);
+      }
+    }
+  }
+});
+
+test("physical lines isolate tokens, inline formats, paste and document selections", () => {
+  for (const newline of ["\n", "\r", "\r\n", "\u2028", "\u2029"]) {
+    const input = "1、甲" + newline + "乙";
+    assert.equal(normalizePastedOrfRichText(input), "1. 甲\n    乙");
+    assert.deepEqual(parseOrfInlineMarkdown("*甲" + newline + "乙*"), [{ kind: "text", text: "*甲\n乙*" }]);
+    assert.deepEqual(extractOrfMentionReferences("@[张" + newline + "三](orf-user:u)"), []);
+    assert.deepEqual(matchOrfAttachmentMarkdownTokens("![图" + newline + "片](orf-attachment:a)"), []);
+    assert.equal(parseOrfMarkdownLinkToken("[甲" + newline + "乙](/doc)"), null);
+    assert.equal(applyOrfMarkdownLinkInDocument(input, { from: 0, to: input.length }, "/doc").ok, false);
+    assert.equal(parseOrfMarkdownBlocks("甲" + newline + "> 乙")[1]?.kind, "quote");
+  }
+  assert.equal(applyOrfMarkdownLinkInDocument("甲\r\n乙", { from: 2, to: 2 }, "/doc").ok, false);
+  const ref = { label: "张三", userId: "team(x)/成员" };
+  assert.deepEqual(extractOrfMentionReferences(orfMentionMarkdown(ref)), [ref]);
+});
+
+test("paste and line tools respect actual fence lengths, indentation, parent continuations and tables", () => {
+  for (const code of [
+    "````md\n```\n1、变量\n- 示例\n• 字面量  \n````", "    1、变量\n\t- 示例",
+    "> ```md\n> 1、变量  \n> ```",
+  ]) {
+    assert.equal(normalizePastedOrfRichText(code), code);
+    assert.equal(getOrfRichTextBlockState(code, { from: 0, to: code.length }).kind, "paragraph");
+    assert.equal(applyOrfLineMarkdown(code, { from: 0, to: code.length }, "quote").markdown, code);
+    const end = code.indexOf("示例") + 2;
+    if (end > 1) assert.equal(continueOrfMarkdownListOnEnter(code, { from: end, to: end }), null);
+  }
+  for (const body of ["- 父\n    - 子\n    回到父", "- 甲\nA | B\n--- | ---\na | b"]) {
+    assert.equal(normalizePastedOrfRichText(body), body);
+  }
+  assert.equal(applyOrfLineMarkdown("甲\n乙", { from: 0, to: 2 }, "quote").markdown, "> 甲\n乙");
+  assert.equal(applyOrfLineMarkdown("\n乙", { from: 0, to: 0 }, "bullet").markdown, "- \n乙");
+  const numbered = "（2） 甲\r\n（3） 乙\r\n（4） 丙";
+  assert.equal(getOrfRichTextBlockState(numbered, { from: 0, to: 1 }).kind, "ordered");
+  assert.equal(continueOrfMarkdownListOnEnter(numbered, { from: 5, to: 5 })?.markdown, "（2） 甲\r\n（3） \r\n（4） 乙\r\n（5） 丙");
+});
+
+test("link edits round-trip inside real document slots without changing adjacent structure", () => {
+  for (const [prefix, label, suffix] of [
+    ["> - [x] ", "**甲 *乙* 文**", " 与 @[张](orf-user:u)"],
+    ["- 父\n    - 子\n    ", "请看 https://a.test/报告_初稿.pdf", ""],
+    ["> | A | B |\r\n> | --- | --- |\r\n> | ", "**甲\\|乙**", " | 备注 |"],
+    ["甲\u2028> 1. ", "/feedback/42\\_x", " 后"],
+    ["| A | B |\n| --- | --- |\n| 甲 | ", "https://a.test/x\\|y", " |"],
+  ]) {
+    const body = prefix + label + suffix;
+    const added = applyOrfMarkdownLinkInDocument(body, { from: prefix.length, to: prefix.length + label.length }, "/a|b(");
+    assert.ok(added.ok, body);
+    assert.match(added.markdown, /\/a%7Cb%28/);
+    const removed = removeOrfMarkdownLinkInDocument(added.markdown, added.selection);
+    assert.ok(removed.ok, body);
+    assert.equal(removed.markdown, body);
+  }
+  const table = "| A | B |\n| --- | --- |\n|  |  |";
+  const cursor = table.length - 2;
+  const added = applyOrfMarkdownLinkInDocument(table, { from: cursor, to: cursor }, "/doc");
+  assert.ok(added.ok);
+  assert.ok(added.markdown.endsWith("|  | [/doc](/doc) |"));
+  assert.equal(parseOrfMarkdownLinkToken("[   ](/doc)"), null);
+  assert.equal(isSafeOrfRichTextHref("/doc\u0000a"), false);
+});
+
+test("draft edits preserve untouched IDs and disambiguate identical visible references", () => {
+  const original = "1. @[张](orf-user:u1)\n2. ![图](orf-pending-attachment:p)\n3. @[张](orf-user:u2)";
+  const draft = orfRichTextDraftFromStoredMarkdown(original);
+  const quoted = applyOrfLineMarkdown(draft.text, { from: 0, to: draft.text.length }, "quote");
+  const formatted = reconcileOrfRichTextDraftText(draft, quoted.markdown, quoted.changes);
+  assert.equal(serializeOrfRichTextDraft(formatted), "> " + original.replaceAll("\n", "\n> "));
+  const continued = continueOrfMarkdownListOnEnter(draft.text, { from: 5, to: 5 });
+  assert.ok(continued);
+  const after = reconcileOrfRichTextDraftText(draft, continued.markdown, continued.changes);
+  assert.equal(serializeOrfRichTextDraft(after), "1. @[张](orf-user:u1)\n2. \n3. ![图](orf-pending-attachment:p)\n4. @[张](orf-user:u2)");
+  const repeated = orfRichTextDraftFromStoredMarkdown("@[张](orf-user:u1)@[张](orf-user:u2)");
+  const changes = [inferOrfTextChange(repeated.text, "@张", 0)];
+  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(repeated, "@张", changes)), "@[张](orf-user:u2)");
+  assert.equal(reconcileMentions(repeated.text, "@张", repeated.mentions, changes)[0]?.userId, "u2");
+});
+
+test("switching lists replaces only markers and moves draft ranges without touching tasks or indentation", () => {
+  for (const [source, target, kind, from, to, insertedLength] of [
+    ["- @张", "1. @张", "ordered", 0, 2, 3],
+    ["1. @张", "- @张", "bullet", 0, 3, 2],
+    ["  - [x] @张", "  1. [x] @张", "ordered", 2, 4, 3],
+    ["  （3） [ ] @张", "  - [ ] @张", "bullet", 2, 6, 2],
+  ] as const) {
+    const original = source.replace("@张", "@[张](orf-user:u)");
+    const draft = orfRichTextDraftFromStoredMarkdown(original);
+    const edit = applyOrfLineMarkdown(source, { from: 0, to: source.length }, kind);
+    assert.equal(edit.markdown, target);
+    assert.deepEqual(edit.changes, [{ from, to, insertedLength }]);
+    const moved = reconcileOrfRichTextDraftText(draft, edit.markdown, edit.changes);
+    assert.equal(serializeOrfRichTextDraft(moved), target.replace("@张", "@[张](orf-user:u)"));
+  }
+  const body = "- [x] @[张](orf-user:a)\n- ![图](orf-attachment:p)\n- @[张](orf-user:b)";
+  const draft = orfRichTextDraftFromStoredMarkdown(body);
+  const ordered = applyOrfLineMarkdown(draft.text, { from: draft.text.length, to: 0 }, "ordered");
+  const next = reconcileOrfRichTextDraftText(draft, ordered.markdown, ordered.changes);
+  assert.equal(serializeOrfRichTextDraft(next), "1. [x] @[张](orf-user:a)\n2. ![图](orf-attachment:p)\n3. @[张](orf-user:b)");
+  const bullet = applyOrfLineMarkdown(next.text, ordered.selection, "bullet");
+  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(next, bullet.markdown, bullet.changes)), body);
+  const nested = "- 父\r\n    + [ ] 子\r\n- 乙";
+  const selected = applyOrfLineMarkdown(nested, { from: 6, to: 6 }, "ordered");
+  assert.equal(selected.markdown, "- 父\r\n    1. [ ] 子\r\n- 乙");
+  assert.equal(applyOrfLineMarkdown(selected.markdown, selected.selection, "ordered").markdown, "- 父\r\n    [ ] 子\r\n- 乙");
+});
+
+test("prepending an identical mention migrates both original IDs before binding the new mention", () => {
+  const original = "@[张](orf-user:a) @[张](orf-user:b)";
+  const draft = orfRichTextDraftFromStoredMarkdown(original);
+  const typed = replaceOrfEditorText(draft.text, { from: 0, to: 0 }, "@");
+  const query = reconcileOrfRichTextDraftText(draft, typed.markdown, typed.changes);
+  const next = replaceOrfEditorText(query.text, { from: 0, to: 1 }, "@张 ");
+  assert.deepEqual(next.changes, [{ from: 0, to: 1, insertedLength: 3 }]);
+  const migrated = reconcileOrfRichTextDraftText(query, next.markdown, next.changes);
+  const bound = insertOrfRichTextDraftMention(migrated, { start: 0, end: 2, label: "张", userId: "new" });
+  assert.equal(serializeOrfRichTextDraft(bound), "@[张](orf-user:new) " + original);
+  const prepend = replaceOrfEditorText(draft.text, { from: 0, to: 0 }, "@张 ");
+  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(draft, prepend.markdown, prepend.changes)), "@张 " + original);
+});
+
+test("editor link edits use the normalized replacement range and preserve surrounding draft references", () => {
+  const left = "@[张](orf-user:a) ";
+  const right = " @[张](orf-user:b) ![图](orf-attachment:x)";
+  let draft = orfRichTextDraftFromStoredMarkdown(left + "正文" + right);
+  for (const [before, href, after] of [
+    ["正文", "/one", "[正文](/one)"],
+    ["[正文](/one)", "/two", "[正文](/two)"],
+    ["[正文](/two)", null, "正文"],
+  ] as const) {
+    const refs = [...draft.mentions, ...draft.attachments];
+    const from = 3;
+    const to = from + before.length;
+    const next = editOrfEditorLink(draft.text, { from: from - 1, to: to + 1 }, refs, href);
+    assert.ok(next.ok);
+    assert.deepEqual(next.changes, [{ from, to, insertedLength: after.length }]);
+    draft = reconcileOrfRichTextDraftText(draft, next.markdown, next.changes);
+    assert.equal(serializeOrfRichTextDraft(draft), left + after + right);
+  }
+  for (const ref of [...draft.mentions, ...draft.attachments]) {
+    const cursor = ref.start + 1;
+    assert.equal(editOrfEditorLink(draft.text, { from: cursor, to: cursor }, [ref], "/doc").ok, false);
+    assert.equal(editOrfEditorLink(draft.text, { from: ref.end, to: ref.start }, [ref], "/doc").ok, false);
+  }
+  const ref = { start: 1, end: 3 };
+  for (const href of ["/doc", null]) {
+    assert.equal(editOrfEditorLink("[@张](/one)", { from: 10, to: 0 }, [ref], href).ok, false);
+  }
+  const blank = editOrfEditorLink("甲\n\n乙", { from: 2, to: 2 }, [], "/doc");
+  assert.ok(blank.ok);
+  assert.deepEqual(blank.changes, [{ from: 2, to: 2, insertedLength: blank.selection.to - blank.selection.from + 2 }]);
+});
+
+test("portable code removes one original padding layer and adds only the padding needed after projection", () => {
+  const token = "![a](orf-attachment:a1)";
+  for (const [source, attachmentText, expected, content] of [
+    ["`` ` " + token + "` ``", "", "`` ` ` ``", "` `"],
+    ["`" + token + "`", "`", "`` ` ``", "`"],
+    ["` " + token + " `", "`", "``  `  ``", " ` "],
+    ["`" + token + "`", "a``b", "`a``b`", "a``b"],
+    ["` " + token + " `", "a``b", "```  a``b  ```", " a``b "],
+    ["``  " + token + "  ``", "x", "``  x  ``", " x "],
+    ["`" + token + "`", "   ", "`   `", "   "],
+    ["` " + token + " `", "   ", "`     `", "     "],
+    ["`` " + token + " ``", "a``b```c", "````a``b```c````", "a``b```c"],
+    ["`" + token + "`", "", "", ""],
+    ["` " + token + " `", "", "`  `", "  "],
+    ["`   " + token + "   `", "", "`      `", "      "],
+  ] as const) {
+    const portable = orfRichTextMarkdownToPortableMarkdown(source, { attachmentText });
+    assert.equal(portable, expected);
+    assert.deepEqual(parseOrfInlineMarkdown(portable), content ? [{ kind: "code", text: content }] : []);
+  }
+  for (const prefix of ["", "> ", "> > "]) {
+    for (const closed of [true, false]) {
+      const source = prefix + "```js\n" + prefix + "``" + token + "`" + (closed ? "\n" + prefix + "```" : "");
+      const expected = prefix + "````js\n" + prefix + "```" + (closed ? "\n" + prefix + "````" : "");
+      assert.equal(orfRichTextMarkdownToPortableMarkdown(source, { attachmentText: "" }), expected);
+    }
+  }
+});
+
+test("portable code preserves trailing whitespace, table columns and inert token text", () => {
+  const token = "![a](orf-attachment:a1)";
+  for (const source of ["```md\n甲\n  " + token + "  ", "```\n甲\n" + token, "> ```\n>  " + token + "  ", "    甲  "]) {
+    const expected = source.replace(token, "");
+    const portable = orfRichTextMarkdownToPortableMarkdown(source, { attachmentText: "" });
+    assert.equal(portable, expected);
+    assert.deepEqual(parseOrfMarkdownBlocks(portable), parseOrfMarkdownBlocks(expected));
+  }
+  for (const cell of ["`甲\\|乙" + token + "`", token]) {
+    const source = "| A | B |\n| --- | --- |\n| " + cell + " | 后 |";
+    const portable = orfRichTextMarkdownToPortableMarkdown(source, { attachmentText: "丙|丁" });
+    assert.equal(portable, source.replace(token, "丙\\|丁"));
+    const table = parseOrfMarkdownBlocks(portable)[0];
+    assert.ok(table?.kind === "table");
+    assert.equal(table.table.rows[0]?.[1], "后");
+  }
+  for (const source of [token, "`" + token + "`", "```\n" + token + "\n```"]) {
+    for (const attachmentText of [token, "@[张](orf-user:u)", "![a](orf-pending-attachment:p)"]) {
+      const portable = orfRichTextMarkdownToPortableMarkdown(source, { attachmentText });
+      assert.deepEqual(extractOrfMentionReferences(portable), []);
+      assert.deepEqual(matchOrfAttachmentMarkdownTokens(portable), []);
+    }
+  }
+});
+
+test("portable degradation never reinterprets surrounding code, URLs, references or file names", () => {
+  const gap = "![图](orf-attachment:a)";
+  for (const [left, right] of [
+    ["@", "[张](orf-user:u)"], ["!", "[图](orf-attachment:b)"], ["!", "[图](orf-pending-attachment:p)"],
+    ["[标题](", "/doc)"], ["[标题](", "https://a.test)"], ["<b`", "`r>"],
+  ]) {
+    const projected = orfRichTextMarkdownToPortableMarkdown(left + gap + right, { attachmentText: "" });
+    assert.deepEqual(extractOrfMentionReferences(projected), []);
+    assert.deepEqual(matchOrfAttachmentMarkdownTokens(projected), []);
+    assert.equal(orfRichTextMarkdownToPlainText(projected), (left + right).replaceAll("`", ""));
+    assert.doesNotMatch(renderToStaticMarkup(React.createElement(OrfRichTextMarkdownViewer, { body: projected })), /<a\b|<br\b/);
+  }
+  assert.equal(orfRichTextMarkdownToPlainText("`![@[张](orf-user:u)](orf-attachment:a)`"), "![@张](orf-attachment:a)");
+  const fence = "```md\n``" + gap + "`\n<br>https://a.test\n```";
+  const portable = orfRichTextMarkdownToPortableMarkdown(fence, { attachmentText: "" });
+  const blocks = parseOrfMarkdownBlocks(portable);
+  assert.equal(blocks.length, 1);
+  assert.ok(blocks[0]?.kind === "code");
+  assert.equal(blocks[0].content, "```\n<br>https://a.test");
+  const payload = chatMessageClipboardPayload({
+    attachments: [{ fileName: "www.a.test **截图** <br> @[张](orf-user:u).md" }], body: "正文",
+  } as Pick<ChatMessage, "attachments" | "body">);
+  assert.deepEqual(extractOrfMentionReferences(payload.text), []);
+  assert.doesNotMatch(payload.html, /<a\b|<br\b|<strong>/);
+  assert.ok(payload.html.includes(renderToStaticMarkup(React.createElement(OrfRichTextMarkdownViewer, { body: payload.text }))));
+});
+
+test("title autolinks leave business nodes and explicit breaks outside the target", () => {
+  for (const label of ["查看 **@[张](orf-user:u)**", "查看 ![图](orf-attachment:a)", "标题<br>详情"]) {
+    const html = renderToStaticMarkup(React.createElement(OrfRichTextMarkdownViewer, {
+      body: label + " https://a.test", enableTitleAutolinks: true,
+    }));
+    assert.match(html, />https:\/\/a.test<\/a>/);
+  }
 });

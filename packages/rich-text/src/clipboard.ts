@@ -1,8 +1,11 @@
+import { MAX_LIST_NESTING_DEPTH, leadingOrfMarkdownIndentColumns, parseListItem, protectedOrfMarkdownLines } from "./blocks";
+import { normalizeOrfMarkdownLineEndings } from "./tokens";
+
 const unorderedClipboardMarkers = new Set(["•", "·", "●", "○", "▪", "▫", "–", "—"]);
 const markdownBlockStarterPattern = /^\s*(#{1,6}\s+|>|```|[-*_](?:\s*[-*_]){2,}\s*$|\|)/;
 
 function normalizeIndent(rawIndent: string) {
-  return rawIndent.replace(/\t/g, "    ");
+  return " ".repeat(leadingOrfMarkdownIndentColumns(rawIndent));
 }
 
 function normalizeOrderedClipboardLine(indent: string, content: string) {
@@ -24,7 +27,9 @@ function normalizeUnorderedClipboardLine(indent: string, content: string) {
 }
 
 export function normalizeOrfRichTextClipboardLine(line: string) {
-  const withoutTrailingSpace = line.replace(/[ \t]+$/g, "");
+  let end = line.length;
+  while (end > 0 && (line[end - 1] === " " || line[end - 1] === "\t")) end -= 1;
+  const withoutTrailingSpace = line.slice(0, end);
   const match = withoutTrailingSpace.match(/^([ \t]*)(.*)$/);
   const indent = normalizeIndent(match?.[1] ?? "");
   const content = match?.[2] ?? "";
@@ -33,54 +38,33 @@ export function normalizeOrfRichTextClipboardLine(line: string) {
     ?? `${indent}${content}`;
 }
 
-function listItemIndent(line: string) {
-  const match = line.match(/^([ \t]*)(?:[-*+]\s+|\d{1,6}[.)]\s+)/);
-  return match ? normalizeIndent(match[1] ?? "").length : null;
-}
-
-function shouldTreatAsListContinuation(line: string, activeListIndent: number | null, sawListItem: boolean) {
-  if (activeListIndent === null || !sawListItem) return false;
-  if (!line.trim()) return false;
-  if (markdownBlockStarterPattern.test(line)) return false;
-  if (listItemIndent(line) !== null) return false;
-  return normalizeIndent(line.match(/^([ \t]*)/)?.[1] ?? "").length <= activeListIndent;
-}
-
 export function normalizePastedOrfRichText(text: string) {
-  const normalizedLines = text
-    .replace(/\r\n?/g, "\n")
-    .split("\n")
-    .map(normalizeOrfRichTextClipboardLine);
-
-  const output: string[] = [];
-  let activeListIndent: number | null = null;
-  let sawListItem = false;
-
-  for (const line of normalizedLines) {
-    const indent = listItemIndent(line);
-    if (indent !== null) {
-      activeListIndent = indent;
-      sawListItem = true;
-      output.push(line);
-      continue;
+  const lines = normalizeOrfMarkdownLineEndings(text).split("\n");
+  const protectedLines = protectedOrfMarkdownLines(lines);
+  // Preserve explicit parent continuations after a child. Do not multiply an
+  // arbitrarily wide pasted indent by the number of subsequent short lines.
+  const indents: number[] = [];
+  return lines.map((raw, index) => {
+    if (protectedLines[index]) {
+      indents.length = 0;
+      return raw;
     }
-
-    if (!line.trim()) {
-      activeListIndent = null;
-      sawListItem = false;
-      output.push(line);
-      continue;
+    const line = normalizeOrfRichTextClipboardLine(raw);
+    const item = parseListItem(line);
+    if (item) {
+      while (indents.length && indents[indents.length - 1]! >= item.indent) indents.pop();
+      indents.push(item.indent);
+    } else if (!line.trim() || markdownBlockStarterPattern.test(line)) {
+      indents.length = 0;
+    } else if (indents.length) {
+      const indent = leadingOrfMarkdownIndentColumns(line);
+      while (indents.length > 1 && indent > indents[0]! && indent <= indents[indents.length - 1]!) indents.pop();
+      const active = indents[indents.length - 1]!;
+      if (indent <= active) {
+        const inherited = Math.min(active, indent + 4 * MAX_LIST_NESTING_DEPTH);
+        return " ".repeat(inherited + 4) + line.trimStart();
+      }
     }
-
-    if (shouldTreatAsListContinuation(line, activeListIndent, sawListItem)) {
-      output.push(`${" ".repeat((activeListIndent ?? 0) + 4)}${line.trimStart()}`);
-      continue;
-    }
-
-    activeListIndent = null;
-    sawListItem = false;
-    output.push(line);
-  }
-
-  return output.join("\n");
+    return line;
+  }).join("\n");
 }

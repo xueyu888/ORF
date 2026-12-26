@@ -1,8 +1,10 @@
+import { inferOrfTextChange, type OrfTextChange } from "./editorModel";
 import {
   type OrfAttachmentReference,
   type OrfMentionReference,
   matchOrfAttachmentMarkdownTokens,
   matchOrfMentionMarkdownTokens,
+  normalizeOrfMarkdownLineEndings,
   orfAttachmentMarkdown,
   orfMentionMarkdown,
   orfRichTextImageAlt,
@@ -72,6 +74,7 @@ export function orfRichTextDraftFromStoredMarkdown(
   markdown: string,
   options: { usersById?: OrfRichTextDraftUserLookup } = {},
 ): OrfRichTextDraft {
+  markdown = normalizeOrfMarkdownLineEndings(markdown);
   const mentions: OrfRichTextDraftMention[] = [];
   const attachments: OrfRichTextDraftAttachment[] = [];
   let text = "";
@@ -139,40 +142,39 @@ export function serializeOrfRichTextDraft(draft: OrfRichTextDraft) {
   return output + draft.text.slice(index);
 }
 
-function reconcileDraftRanges<TReference extends OrfRichTextDraftRange>(
-  previousText: string,
+export function reconcileDraftRanges<TReference extends OrfRichTextDraftRange>(
   nextText: string,
   references: TReference[],
   textForReference: (reference: TReference) => string,
+  changes: readonly OrfTextChange[],
 ) {
-  if (references.length === 0) return references;
-
-  let prefixLength = 0;
-  while (prefixLength < previousText.length && prefixLength < nextText.length && previousText[prefixLength] === nextText[prefixLength]) {
-    prefixLength += 1;
+  // References and changes are both in source order. Consume each change once.
+  let delta = 0;
+  let index = 0;
+  const kept: TReference[] = [];
+  for (const reference of references) {
+    while (index < changes.length && changes[index]!.to <= reference.start) {
+      const change = changes[index++]!;
+      delta += change.insertedLength - (change.to - change.from);
+    }
+    if (index < changes.length && changes[index]!.from < reference.end) continue;
+    const start = reference.start + delta;
+    const end = reference.end + delta;
+    if (nextText.slice(start, end) === textForReference(reference)) {
+      kept.push(delta ? { ...reference, start, end } : reference);
+    }
   }
-
-  let previousSuffix = previousText.length;
-  let nextSuffix = nextText.length;
-  while (previousSuffix > prefixLength && nextSuffix > prefixLength && previousText[previousSuffix - 1] === nextText[nextSuffix - 1]) {
-    previousSuffix -= 1;
-    nextSuffix -= 1;
-  }
-
-  const delta = nextText.length - previousText.length;
-  return references
-    .flatMap((reference) => {
-      if (reference.end <= prefixLength) return [reference];
-      if (reference.start >= previousSuffix) return [{ ...reference, start: reference.start + delta, end: reference.end + delta }];
-      return [];
-    })
-    .filter((reference) => nextText.slice(reference.start, reference.end) === textForReference(reference));
+  return kept;
 }
 
-export function reconcileOrfRichTextDraftText(previousDraft: OrfRichTextDraft, nextText: string): OrfRichTextDraft {
+export function reconcileOrfRichTextDraftText(
+  previousDraft: OrfRichTextDraft,
+  nextText: string,
+  changes: readonly OrfTextChange[] = [inferOrfTextChange(previousDraft.text, nextText)],
+): OrfRichTextDraft {
   return {
-    attachments: reconcileDraftRanges(previousDraft.text, nextText, previousDraft.attachments, orfRichTextDraftAttachmentText),
-    mentions: reconcileDraftRanges(previousDraft.text, nextText, previousDraft.mentions, orfRichTextDraftMentionText),
+    attachments: reconcileDraftRanges(nextText, previousDraft.attachments, orfRichTextDraftAttachmentText, changes),
+    mentions: reconcileDraftRanges(nextText, previousDraft.mentions, orfRichTextDraftMentionText, changes),
     text: nextText,
   };
 }

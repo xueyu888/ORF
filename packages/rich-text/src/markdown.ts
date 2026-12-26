@@ -1,15 +1,16 @@
 import {
   type OrfAttachmentReference,
   type OrfMentionReference,
-  matchOrfAttachmentMarkdownTokens,
+  isEscapedOrfMarkdownToken,
   matchOrfMentionMarkdownTokens,
-  orfMentionMarkdownTokensToPlainText,
+  normalizeOrfMarkdownLineEndings,
   replaceOrfAttachmentMarkdownTokens,
 } from "./tokens";
 import {
   type OrfMarkdownBlock,
   type OrfMarkdownList,
   parseOrfMarkdownBlocks,
+  protectedOrfMarkdownLines,
 } from "./blocks";
 import {
   type OrfInlineMarkdownNode,
@@ -18,6 +19,14 @@ import {
   formatOrfAutolinkAsLiteralMarkdownLink,
   parseOrfInlineMarkdown,
 } from "./inlineMarkdown";
+import { isAsciiWordChar } from "./inlineDelimiters";
+import {
+  containsOrfBusinessTokens,
+  decodeInlineCodeContent,
+  hasInlineCodePadding,
+  orderedBusinessTokens,
+  skipBacktickRun,
+} from "./inlineHref";
 
 export type OrfRichTextPlainTextOptions = {
   attachmentText?: string | ((reference: OrfAttachmentReference) => string);
@@ -55,6 +64,7 @@ export {
   type ParsedOrfMarkdownLinkToken,
   applyOrfMarkdownLink,
   applyOrfMarkdownLinkInDocument,
+  escapeOrfMarkdownPortableText,
   formatOrfMarkdownLinkToken,
   hrefForOrfAutolink,
   isSafeOrfRichTextHref,
@@ -78,6 +88,7 @@ export {
   matchOrfAttachmentMarkdownTokens,
   matchOrfMentionMarkdownTokenAt,
   matchOrfMentionMarkdownTokens,
+  normalizeOrfMarkdownLineEndings,
   orfAttachmentMarkdown,
   orfMentionMarkdown,
   orfMentionMarkdownTokensToPlainText,
@@ -88,16 +99,6 @@ export {
   replaceOrfAttachmentMarkdownTokens,
   unescapeOrfMarkdownPlainText,
 } from "./tokens";
-
-function replaceOrfTokensForCodePlainText(
-  value: string,
-  attachmentTokenText: (reference: OrfAttachmentReference) => string,
-) {
-  return replaceOrfAttachmentMarkdownTokens(
-    orfMentionMarkdownTokensToPlainText(value),
-    (reference) => attachmentTokenText(reference),
-  );
-}
 
 export function orfInlineNodesToPlainText(
   nodes: readonly OrfInlineMarkdownNode[],
@@ -115,7 +116,7 @@ export function orfInlineNodesToPlainText(
         output += node.text;
         break;
       case "code":
-        output += redactCodeTokens ? replaceOrfTokensForCodePlainText(node.text, attachmentTokenText) : node.text;
+        output += redactCodeTokens ? replaceCodeTokens(node.text, attachmentTokenText) : node.text;
         break;
       case "attachment":
         output += attachmentTokenText(node.reference);
@@ -198,7 +199,7 @@ function blockToPlainText(
     case "attachment":
       return attachmentTokenText(block.reference);
     case "code":
-      return replaceOrfTokensForCodePlainText(block.content, attachmentTokenText);
+      return replaceCodeTokens(block.content, attachmentTokenText);
     case "divider":
       return "";
     case "heading":
@@ -257,12 +258,20 @@ function trimBlankEdgeLines(value: string) {
   while (start < lines.length && lines[start]!.trim().length === 0) start += 1;
   if (start === lines.length) return "";
 
-  let end = lines.length - 1;
-  while (end > start && lines[end]!.trim().length === 0) end -= 1;
-
-  const sliced = lines.slice(start, end + 1);
-  sliced[sliced.length - 1] = trimTrailingHorizontalWhitespace(sliced[sliced.length - 1]!);
-  return sliced.join("\n");
+  // Trailing blank lines and horizontal spaces may belong to an unclosed
+  // fence or indented code. Only consult the block parser when trimming.
+  if (/\s$/.test(value)) {
+    const protectedLines = protectedOrfMarkdownLines(lines);
+    while (lines.length > start && protectedLines[lines.length - 1] !== "code") {
+      const last = lines[lines.length - 1]!;
+      if (last.trim()) {
+        lines[lines.length - 1] = trimTrailingHorizontalWhitespace(last);
+        break;
+      }
+      lines.pop();
+    }
+  }
+  return lines.slice(start).join("\n");
 }
 
 export function orfRichTextMarkdownToPlainText(markdown: string, options: OrfRichTextPlainTextOptions = {}) {
@@ -279,64 +288,92 @@ export function orfRichTextMarkdownToPlainText(markdown: string, options: OrfRic
   return text.replace(/[ \t\n]+/g, " ").trim();
 }
 
-function convertRawPortableCodeSegment(
+function replaceCodeTokens(
   segment: string,
   attachmentTokenText: (reference: OrfAttachmentReference) => string,
 ) {
   if (!segment.includes("@[") && !segment.includes("![")) return segment;
-  // Replace only original business tokens in a single sorted pass so removing/degrading one token
-  // inside code cannot synthesize or double-rewrite an outer `![@...](orf-attachment:...)` or `@[...](orf-user:...)`.
-  const originalTokens = [
-    ...matchOrfMentionMarkdownTokens(segment).map((m) => ({
-      end: m.index + m.token.length,
-      replacement: `@${m.reference.label}`,
-      start: m.index,
-    })),
-    ...matchOrfAttachmentMarkdownTokens(segment).map((m) => ({
-      end: m.index + m.token.length,
-      replacement: attachmentTokenText(m.reference),
-      start: m.index,
-    })),
-  ].sort((a, b) => a.start - b.start || a.end - b.end);
-  if (originalTokens.length === 0) return segment;
-
   let output = "";
   let cursor = 0;
-  for (const tok of originalTokens) {
-    if (tok.start < cursor) continue;
-    output += segment.slice(cursor, tok.start);
-    output += tok.replacement;
-    cursor = tok.end;
+  for (const { index, reference, token } of orderedBusinessTokens(segment)) {
+    if (index < cursor) continue;
+    output += segment.slice(cursor, index);
+    output += "userId" in reference ? "@" + reference.label : attachmentTokenText(reference);
+    cursor = index + token.length;
   }
-  output += segment.slice(cursor);
-
-  // If replacing an inner token brought a surrounding `![...]`/`@[...]` and `(orf-...)` together inside code,
-  // break any newly synthesized `](` so business token extractors see zero active references in portable output.
-  if (matchOrfMentionMarkdownTokens(output).length > 0 || matchOrfAttachmentMarkdownTokens(output).length > 0) {
-    const synthetic = [
-      ...matchOrfMentionMarkdownTokens(output),
-      ...matchOrfAttachmentMarkdownTokens(output),
-    ].sort((a, b) => a.index - b.index);
-    let safe = "";
-    let pos = 0;
-    for (const item of synthetic) {
-      if (item.index < pos) continue;
-      const closeBracket = item.token.indexOf("](");
-      if (closeBracket < 0) continue;
-      const splitAt = item.index + closeBracket + 1;
-      safe += output.slice(pos, splitAt);
-      safe += " ";
-      pos = splitAt;
-    }
-    output = safe + output.slice(pos);
-  }
-  return output;
+  return output + segment.slice(cursor);
 }
 
-function isAsciiWordBoundaryChar(ch: string | undefined) {
-  if (!ch) return false;
-  const code = ch.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+function convertRawPortableCodeSegment(
+  segment: string,
+  attachmentTokenText: (reference: OrfAttachmentReference) => string,
+) {
+  const output = replaceCodeTokens(segment, attachmentTokenText);
+  if (!output.includes("![") && !output.includes("@[")) return output;
+  // An inner replacement can join a surrounding label and business target.
+  // Separate the synthesized brackets without interpreting the label again.
+  let safe = "";
+  let pos = 0;
+  for (const item of orderedBusinessTokens(output)) {
+    if (item.index < pos) continue;
+    const closeBracket = item.token.indexOf("](");
+    if (closeBracket < 0) continue;
+    const splitAt = item.index + closeBracket + 1;
+    safe += output.slice(pos, splitAt) + " ";
+    pos = splitAt;
+  }
+  return safe + output.slice(pos);
+}
+
+// A deletion can merge runs of backticks. Preserve the original delimiters
+// unless the projected content can now close them.
+function projectPortableCode(
+  raw: string,
+  closedFence: boolean | undefined,
+  attachmentTokenText: (reference: OrfAttachmentReference) => string,
+) {
+  const width = /^\s*(`+)/.exec(raw)![1]!.length;
+  if (closedFence === undefined) {
+    const original = decodeInlineCodeContent(raw.slice(width, -width), width);
+    const content = convertRawPortableCodeSegment(original, attachmentTokenText);
+    if (!content) return "";
+    const pad = content.startsWith("`") || content.endsWith("`") || hasInlineCodePadding(content);
+    // ORF's single-tick parser preserves surrounding spaces. Use a wider
+    // delimiter when padding is needed so ORF and CommonMark both round-trip.
+    let size = pad ? Math.max(width, 2) : width;
+    if (content.includes("`")) {
+      const conflicts = new Set<number>();
+      for (let i = 0; i < content.length;) {
+        if (content[i] !== "`") {
+          i++;
+          continue;
+        }
+        const start = i;
+        i = skipBacktickRun(content, start);
+        if (i - start >= size) conflicts.add(i - start);
+      }
+      while (conflicts.has(size)) size++;
+    }
+    const delimiter = "`".repeat(size);
+    return delimiter + (pad ? " " + content + " " : content) + delimiter;
+  }
+
+  const projected = convertRawPortableCodeSegment(raw, attachmentTokenText);
+  if (raw === projected) return raw;
+  const firstBreak = projected.indexOf("\n");
+  if (firstBreak < 0) return projected;
+  const end = closedFence ? projected.lastIndexOf("\n") : projected.length;
+  let longest = 0;
+  let run = 0;
+  for (let i = firstBreak + 1; i < end; i++) {
+    run = projected[i] === "`" ? run + 1 : 0;
+    if (run > longest) longest = run;
+  }
+  if (longest < width) return projected;
+  const delimiter = "`".repeat(longest + 1);
+  const opening = projected.slice(0, firstBreak).replace(/`+/, delimiter);
+  const closing = closedFence ? projected.slice(end).replace(/`+/, delimiter) : "";
+  return opening + projected.slice(firstBreak, end) + closing;
 }
 
 // Strict O(n) chunked portable-Markdown builder (single final `join`, zero cons-string slicing)
@@ -400,7 +437,7 @@ class PortableMarkdownChunkBuilder {
     if (this.tailCount > len) {
       const prevSlot = this.tailSlot(len);
       const prevCh = this.tailCh[prevSlot];
-      if (isAsciiWordBoundaryChar(prevCh) || (forbidSlashBefore && prevCh === "/")) {
+      if (isAsciiWordChar(prevCh) || (forbidSlashBefore && prevCh === "/")) {
         return false;
       }
     }
@@ -508,7 +545,7 @@ class PortableMarkdownChunkBuilder {
         this.openBracketSourceId = sourceId;
         this.bracketSawReplacement = false;
         if ((prevCh === "!" || prevCh === "@") && !prevEscaped) {
-          this.openTokenPrefixSourceId = sourceId;
+          this.openTokenPrefixSourceId = this.tailSource[prevSlot]!;
           this.tokenPrefixSawReplacement = false;
         }
       } else if (ch === "]" && !escaped) {
@@ -606,10 +643,10 @@ class PortableMarkdownChunkBuilder {
     if (this.escapesByChunk) {
       for (const [chunkIdx, offsetSet] of this.escapesByChunk) {
         const chunk = this.chunks[chunkIdx]!;
-        const offsets = [...offsetSet].sort((a, b) => a - b);
         let rebuilt = "";
         let last = 0;
-        for (const offset of offsets) {
+        for (let offset = 0; offset < chunk.length; offset++) {
+          if (!offsetSet.has(offset)) continue;
           rebuilt += chunk.slice(last, offset);
           rebuilt += "\\";
           last = offset;
@@ -630,11 +667,27 @@ export function orfRichTextMarkdownToPortableMarkdown(
   const attachmentTokenText = (reference: OrfAttachmentReference) => {
     return typeof attachmentText === "function" ? attachmentText(reference) : attachmentText;
   };
-  const normalized = markdown.replace(/\r\n?/g, "\n");
+  const normalized = normalizeOrfMarkdownLineEndings(markdown);
   const replacements = collectPortableMarkdownReplacements(normalized);
   if (replacements.length === 0) {
     return trimBlankEdgeLines(convertRawPortableCodeSegment(normalized, attachmentTokenText));
   }
+
+  // Custom attachment text can introduce a pipe even in a code span. Table
+  // cells are split before inline parsing. Preserve existing escapes and
+  // only look up block context when the replacement actually contains a pipe.
+  let protectedLines: ReturnType<typeof protectedOrfMarkdownLines> | undefined;
+  let line = 0;
+  let offset = 0;
+  const protectCellPipes = (text: string, start: number) => {
+    if (!text.includes("|")) return text;
+    protectedLines ??= protectedOrfMarkdownLines(normalized.split("\n"));
+    while (offset < start) {
+      if (normalized[offset++] === "\n") line++;
+    }
+    if (protectedLines[line] !== "table") return text;
+    return text.replace(/\|/g, (pipe, index) => isEscapedOrfMarkdownToken(text, index) ? pipe : "\\|");
+  };
 
   const builder = new PortableMarkdownChunkBuilder();
   let cursor = 0;
@@ -645,18 +698,35 @@ export function orfRichTextMarkdownToPortableMarkdown(
     if (item.start < cursor) continue;
     builder.push(convertRawPortableCodeSegment(normalized.slice(cursor, item.start), attachmentTokenText), currentRawSourceId);
 
+    if (item.kind === "fence" || item.kind === "code" || item.kind === "literalLink") {
+      const raw = normalized.slice(item.start, item.end);
+      const projected = item.kind === "literalLink"
+        ? escapeOrfMarkdownPortableText(replaceCodeTokens(item.text, attachmentTokenText))
+        : projectPortableCode(raw, item.kind === "fence" ? item.closed : undefined, attachmentTokenText);
+      if (projected) {
+        builder.push(item.kind === "code" ? protectCellPipes(projected, item.start) : projected, currentRawSourceId);
+      } else {
+        builder.markEmptyTokenBoundary();
+        currentRawSourceId -= 1;
+      }
+      cursor = item.end;
+      continue;
+    }
     if (item.kind === "autolink") {
       builder.push(formatOrfAutolinkAsLiteralMarkdownLink(item.text) ?? item.text, currentRawSourceId);
       cursor = item.end;
       continue;
     }
 
-    const rawText = item.kind === "mention"
+    const replacement = item.kind === "mention"
       ? `@${escapeOrfMarkdownPortableText(item.reference.label)}`
       : attachmentTokenText({
         ...item.reference,
         alt: escapeOrfMarkdownPortableText(item.reference.alt),
       });
+    const rawText = containsOrfBusinessTokens(replacement)
+      ? escapeOrfMarkdownPortableText(replacement)
+      : protectCellPipes(replacement, item.start);
     const sourceId = nextDegradedSourceId;
     nextDegradedSourceId += 1;
     // Advance raw segment ID across every business token replacement (including empty-string attachment
@@ -666,9 +736,9 @@ export function orfRichTextMarkdownToPortableMarkdown(
     if (!rawText) {
       builder.markEmptyTokenBoundary();
     } else {
-      if (item.needSpaceBeforeIfAsciiStart && isAsciiWordBoundaryChar(rawText[0])) builder.push(" ", sourceId);
+      if (item.needSpaceBeforeIfAsciiStart && isAsciiWordChar(rawText[0])) builder.push(" ", sourceId);
       builder.push(rawText, sourceId);
-      if (item.needSpaceAfterIfAsciiEnd && isAsciiWordBoundaryChar(rawText[rawText.length - 1])) {
+      if (item.needSpaceAfterIfAsciiEnd && isAsciiWordChar(rawText[rawText.length - 1])) {
         builder.push(" ", sourceId);
       }
     }

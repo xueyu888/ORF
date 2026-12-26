@@ -1,3 +1,6 @@
+import { parseListItem, protectedOrfMarkdownLines } from "./blocks";
+import { normalizeOrfMarkdownLineEndings } from "./tokens";
+
 export type OrfRichTextTextRange = {
   from: number;
   to: number;
@@ -12,7 +15,25 @@ export type OrfRichTextBlockState = {
   label: string;
 };
 
+// Disjoint, source-ordered replacements in the original textarea coordinates.
+export type OrfTextChange = OrfRichTextTextRange & { insertedLength: number };
+
+export function inferOrfTextChange(previousText: string, nextText: string, caret = nextText.length): OrfTextChange {
+  // The post-input caret disambiguates deleting one of two identical labels.
+  const prefixLimit = Math.min(previousText.length, caret, caret + previousText.length - nextText.length);
+  let prefixLength = 0;
+  while (prefixLength < prefixLimit && previousText[prefixLength] === nextText[prefixLength]) prefixLength++;
+  let previousSuffix = previousText.length;
+  let nextSuffix = nextText.length;
+  while (previousSuffix > prefixLength && nextSuffix > prefixLength && previousText[previousSuffix - 1] === nextText[nextSuffix - 1]) {
+    previousSuffix--;
+    nextSuffix--;
+  }
+  return { from: prefixLength, to: previousSuffix, insertedLength: nextSuffix - prefixLength };
+}
+
 export type OrfRichTextEditResult = {
+  changes: OrfTextChange[];
   markdown: string;
   selection: OrfRichTextTextRange;
 };
@@ -36,35 +57,31 @@ function normalizeRange(range: OrfRichTextTextRange): OrfRichTextTextRange {
   return range.from <= range.to ? range : { from: range.to, to: range.from };
 }
 
-export function selectedOrfMarkdownLineRange(markdown: string, selection: OrfRichTextTextRange): OrfRichTextTextRange {
-  const range = normalizeRange(selection);
-  const from = markdown.lastIndexOf("\n", Math.max(0, range.from - 1)) + 1;
-  const nextNewline = markdown.indexOf("\n", range.to);
-  return {
-    from,
-    to: nextNewline === -1 ? markdown.length : nextNewline,
-  };
+function lineContext(markdown: string, selection: OrfRichTextTextRange) {
+  const { from, to } = normalizeRange(selection);
+  const lines = normalizeOrfMarkdownLineEndings(markdown).split("\n");
+  const starts = [0];
+  let first = 0;
+  let last = 0;
+  for (let index = 1; index < lines.length; index++) {
+    const end = starts[index - 1]! + lines[index - 1]!.length;
+    const start = end + (markdown.startsWith("\r\n", end) ? 2 : 1);
+    starts.push(start);
+    if (start <= from) first = index;
+    if (start < to) last = index;
+  }
+  last = Math.max(first, last);
+  const range = { from: starts[first]!, to: starts[last]! + lines[last]!.length };
+  return { first, last, lines, range, starts };
 }
 
-function currentLineRange(markdown: string, cursor: number): OrfRichTextTextRange {
-  const normalizedCursor = Math.max(0, Math.min(cursor, markdown.length));
-  const from = markdown.lastIndexOf("\n", Math.max(0, normalizedCursor - 1)) + 1;
-  const nextNewline = markdown.indexOf("\n", normalizedCursor);
-  return {
-    from,
-    to: nextNewline === -1 ? markdown.length : nextNewline,
-  };
+export function selectedOrfMarkdownLineRange(markdown: string, selection: OrfRichTextTextRange) {
+  return lineContext(markdown, selection).range;
 }
 
-function lineParts(markdown: string, range: OrfRichTextTextRange) {
-  const block = markdown.slice(range.from, range.to);
-  const hasTrailingNewline = block.endsWith("\n");
-  const lines = hasTrailingNewline ? block.slice(0, -1).split("\n") : block.split("\n");
-  return { hasTrailingNewline, lines };
-}
-
-function joinLineParts(lines: string[], hasTrailingNewline: boolean) {
-  return `${lines.join("\n")}${hasTrailingNewline ? "\n" : ""}`;
+export function isOrfMarkdownCodePosition(markdown: string, start: number) {
+  const { first, lines } = lineContext(markdown, { from: start, to: start });
+  return protectedOrfMarkdownLines(lines)[first] === "code";
 }
 
 export function replaceOrfMarkdownRange(markdown: string, range: OrfRichTextTextRange, value: string) {
@@ -87,18 +104,20 @@ export function nextOrfBlockMarkdownInsert(markdown: string, selection: OrfRichT
   };
 }
 
-function markerForKind(kind: OrfRichTextLineMarkdownKind) {
+function markerForKind(kind: OrfRichTextLineMarkdownKind, orderedIndex = 1) {
   if (kind === "heading") return "### ";
-  if (kind === "ordered") return "1. ";
+  if (kind === "ordered") return String(orderedIndex) + ". ";
   if (kind === "quote") return "> ";
   return "- ";
 }
 
+const headingMarker = /^\s{0,3}#{1,6}\s+/;
+const quoteMarker = /^\s*>\s?/;
+
 function lineMatchesKind(line: string, kind: OrfRichTextLineMarkdownKind) {
-  if (kind === "heading") return /^\s{0,3}#{1,6}\s+/.test(line);
-  if (kind === "quote") return /^\s*>\s?/.test(line);
-  if (kind === "bullet") return /^\s*[-*+]\s+/.test(line);
-  return /^\s*\d+[.)]\s+/.test(line);
+  if (kind === "heading") return headingMarker.test(line);
+  if (kind === "quote") return quoteMarker.test(line);
+  return parseListItem(line, true)?.ordered === (kind === "ordered");
 }
 
 function classifyLine(line: string): OrfRichTextBlockKind {
@@ -110,26 +129,13 @@ function classifyLine(line: string): OrfRichTextBlockKind {
   return "paragraph";
 }
 
-function lineIsInsideFencedCodeBlock(markdown: string, lineStart: number) {
-  const beforeLine = markdown.slice(0, lineStart);
-  let insideFence = false;
-  for (const line of beforeLine.split("\n")) {
-    if (/^\s{0,3}(```|~~~)/.test(line)) insideFence = !insideFence;
-  }
-  return insideFence;
-}
-
 export function getOrfRichTextBlockState(markdown: string, selection: OrfRichTextTextRange): OrfRichTextBlockState {
-  const range = selectedOrfMarkdownLineRange(markdown, selection);
-  const { lines } = lineParts(markdown, range);
+  const { first, last, lines } = lineContext(markdown, selection);
+  const protectedLines = protectedOrfMarkdownLines(lines);
   const kinds: OrfRichTextBlockKind[] = [];
-  let offset = range.from;
-
-  for (const line of lines) {
-    const lineStart = offset;
-    offset += line.length + 1;
-    if (!line.trim() || lineIsInsideFencedCodeBlock(markdown, lineStart)) continue;
-    kinds.push(classifyLine(line));
+  for (let i = first; i <= last; i++) {
+    const line = lines[i];
+    if (line?.trim() && !protectedLines[i]) kinds.push(classifyLine(line));
   }
 
   if (kinds.length === 0) return { kind: "paragraph", label: ORF_RICH_TEXT_BLOCK_LABELS.paragraph };
@@ -144,13 +150,17 @@ export function applyOrfLineMarkdown(
   kind: OrfRichTextLineMarkdownKind,
 ): OrfRichTextEditResult {
   const selectedRange = normalizeRange(selection);
-  const lineRange = selectedOrfMarkdownLineRange(markdown, selectedRange);
-  const { hasTrailingNewline, lines } = lineParts(markdown, lineRange);
-  const actionable = lines.filter((line) => line.trim());
+  const { first, last, lines: allLines, range: lineRange, starts } = lineContext(markdown, selectedRange);
+  const protectedLines = protectedOrfMarkdownLines(allLines);
+  const lines = allLines.slice(first, last + 1);
+  const editable = (line: string, index: number) => !protectedLines[first + index] && line.trim();
+  const actionable = lines.filter(editable);
 
   if (actionable.length === 0) {
+    if (lines.some((_, i) => protectedLines[first + i])) return { changes: [], markdown, selection };
     const marker = markerForKind(kind);
     return {
+      changes: [{ ...selectedRange, insertedLength: marker.length }],
       markdown: replaceOrfMarkdownRange(markdown, selectedRange, marker),
       selection: { from: selectedRange.from + marker.length, to: selectedRange.from + marker.length },
     };
@@ -158,117 +168,83 @@ export function applyOrfLineMarkdown(
 
   const allSelectedLinesAlreadyMatch = actionable.every((line) => lineMatchesKind(line, kind));
   let orderedIndex = 1;
-  const nextLines = lines.map((line) => {
-    if (!line.trim()) return line;
-    if (kind === "heading") {
-      return allSelectedLinesAlreadyMatch
-        ? line.replace(/^(\s{0,3})#{1,6}\s+/, "$1")
-        : line.replace(/^(\s{0,3})(?:#{1,6}\s+)?/, "$1### ");
+  const changes: OrfTextChange[] = [];
+  const parts: string[] = [];
+  for (const [i, line] of lines.entries()) {
+    const offset = starts[first + i]!;
+    if (!editable(line, i)) {
+      parts.push(line);
+    } else {
+      const indent = line.length - line.trimStart().length;
+      const start = kind === "heading" ? Math.min(indent, 3) : indent;
+      let end = indent;
+      const marker = allSelectedLinesAlreadyMatch ? "" : markerForKind(kind, orderedIndex++);
+      if (kind === "heading") {
+        end = headingMarker.exec(line)?.[0].length ?? start;
+      } else if (kind === "quote") {
+        if (allSelectedLinesAlreadyMatch) end = quoteMarker.exec(line)![0].length;
+      } else {
+        // markerEnd excludes both the task checkbox and the visible content.
+        end = parseListItem(line, true)?.markerEnd ?? indent;
+      }
+      if (line.slice(start, end) !== marker) {
+        changes.push({ from: offset + start, to: offset + end, insertedLength: marker.length });
+      }
+      parts.push(line.slice(0, start), marker, line.slice(end));
     }
-    if (kind === "quote") {
-      return allSelectedLinesAlreadyMatch
-        ? line.replace(/^(\s*)>\s?/, "$1")
-        : line.replace(/^(\s*)/, "$1> ");
-    }
-    if (kind === "bullet") {
-      return allSelectedLinesAlreadyMatch
-        ? line.replace(/^(\s*)[-*+]\s+/, "$1")
-        : line.replace(/^(\s*)(?:[-*+]\s+)?/, "$1- ");
-    }
-
-    const nextOrderedIndex = orderedIndex;
-    orderedIndex += 1;
-    return allSelectedLinesAlreadyMatch
-      ? line.replace(/^(\s*)\d+[.)]\s+/, "$1")
-      : line.replace(/^(\s*)(?:\d+[.)]\s+)?/, `$1${nextOrderedIndex}. `);
-  });
-
-  const nextBlock = joinLineParts(nextLines, hasTrailingNewline);
+    if (i + 1 < lines.length) parts.push(markdown.slice(offset + line.length, starts[first + i + 1]));
+  }
+  const nextBlock = parts.join("");
   return {
+    changes,
     markdown: replaceOrfMarkdownRange(markdown, lineRange, nextBlock),
     selection: { from: lineRange.from, to: lineRange.from + nextBlock.length },
   };
 }
 
-function renumberFollowingOrderedListItems(markdown: string, lineStart: number, input: {
-  delimiter: string;
-  indent: string;
-  nextNumber: number;
-}) {
-  let cursor = lineStart;
-  let nextNumber = input.nextNumber;
-  let output = markdown;
-
-  while (cursor < output.length) {
-    const range = currentLineRange(output, cursor);
-    const line = output.slice(range.from, range.to);
-    const match = /^(\s*)(\d+)([.)])(\s+)(.*)$/.exec(line);
-    if (!match || match[1] !== input.indent) break;
-    const replacement = `${input.indent}${nextNumber}${input.delimiter}${match[4] ?? " "}${match[5] ?? ""}`;
-    output = replaceOrfMarkdownRange(output, range, replacement);
-    cursor = range.from + replacement.length;
-    if (cursor < output.length && output[cursor] === "\n") cursor += 1;
-    nextNumber += 1;
-  }
-
-  return output;
-}
-
 export function continueOrfMarkdownListOnEnter(markdown: string, selection: OrfRichTextTextRange): OrfRichTextEditResult | null {
   const range = normalizeRange(selection);
   if (range.from !== range.to) return null;
-  if (lineIsInsideFencedCodeBlock(markdown, range.from)) return null;
+  const { first, lines, starts, range: lineRange } = lineContext(markdown, range);
+  const protectedLines = protectedOrfMarkdownLines(lines);
+  if (protectedLines[first]) return null;
+  const line = lines[first]!;
+  const item = parseListItem(line, true);
+  if (!item || range.from - lineRange.from < item.textStart) return null;
 
-  const lineRange = currentLineRange(markdown, range.from);
-  const line = markdown.slice(lineRange.from, lineRange.to);
-  const cursorInLine = range.from - lineRange.from;
-  const orderedMatch = /^(\s*)(\d+)([.)])(\s+)(.*)$/.exec(line);
-  const bulletMatch = /^(\s*)([-*+])(\s+)(.*)$/.exec(line);
-
-  if (orderedMatch) {
-    const indent = orderedMatch[1] ?? "";
-    const markerEnd = indent.length + (orderedMatch[2] ?? "").length + (orderedMatch[3] ?? ".").length + (orderedMatch[4] ?? " ").length;
-    if (cursorInLine < markerEnd) return null;
-    const content = line.slice(markerEnd);
-    if (!content.trim()) {
-      const nextMarkdown = replaceOrfMarkdownRange(markdown, lineRange, indent);
-      const cursor = lineRange.from + indent.length;
-      return { markdown: nextMarkdown, selection: { from: cursor, to: cursor } };
-    }
-
-    const nextNumber = Number.parseInt(orderedMatch[2] ?? "1", 10) + 1;
-    const delimiter = orderedMatch[3] ?? ".";
-    const insert = `\n${indent}${nextNumber}${delimiter} `;
-    const inserted = replaceOrfMarkdownRange(markdown, range, insert);
-    const nextSelection = range.from + insert.length;
-    const insertedLineStart = range.from + 1;
-    const insertedLineEnd = currentLineRange(inserted, insertedLineStart).to;
-    const followingLineStart = insertedLineEnd < inserted.length ? insertedLineEnd + 1 : inserted.length;
-    const nextMarkdown = renumberFollowingOrderedListItems(inserted, followingLineStart, {
-      delimiter,
-      indent,
-      nextNumber: nextNumber + 1,
-    });
-    return { markdown: nextMarkdown, selection: { from: nextSelection, to: nextSelection } };
+  const indent = line.slice(0, line.length - line.trimStart().length);
+  if (!item.text.trim()) {
+    const cursor = lineRange.from + indent.length;
+    return {
+      changes: [{ ...lineRange, insertedLength: indent.length }],
+      markdown: replaceOrfMarkdownRange(markdown, lineRange, indent),
+      selection: { from: cursor, to: cursor },
+    };
   }
 
-  if (bulletMatch) {
-    const indent = bulletMatch[1] ?? "";
-    const marker = bulletMatch[2] ?? "-";
-    const markerEnd = indent.length + marker.length + (bulletMatch[3] ?? " ").length;
-    if (cursorInLine < markerEnd) return null;
-    const content = line.slice(markerEnd);
-    if (!content.trim()) {
-      const nextMarkdown = replaceOrfMarkdownRange(markdown, lineRange, indent);
-      const cursor = lineRange.from + indent.length;
-      return { markdown: nextMarkdown, selection: { from: cursor, to: cursor } };
+  const marker = line.slice(indent.length, item.markerEnd).trimEnd();
+  let nextNumber = (item.start ?? 0) + 1;
+  const nextMarker = marker.replace(/\d+/, String(nextNumber));
+  const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const insert = lineBreak + indent + nextMarker + " ";
+  const changes: OrfTextChange[] = [{ ...range, insertedLength: insert.length }];
+  const parts = [markdown.slice(0, range.from), insert];
+  let cursor = range.from;
+  if (item.ordered) {
+    for (let i = first + 1; i < lines.length; i++) {
+      const following = lines[i]!;
+      const sibling = parseListItem(following, true);
+      if (!sibling?.ordered || sibling.indent !== item.indent || protectedLines[i]) break;
+      const number = /\d+/.exec(following)!;
+      const from = starts[i]! + number.index;
+      const to = from + number[0].length;
+      const prefix = String(++nextNumber);
+      parts.push(markdown.slice(cursor, from), prefix);
+      changes.push({ from, to, insertedLength: prefix.length });
+      cursor = to;
     }
-
-    const insert = `\n${indent}${marker} `;
-    const nextMarkdown = replaceOrfMarkdownRange(markdown, range, insert);
-    const cursor = range.from + insert.length;
-    return { markdown: nextMarkdown, selection: { from: cursor, to: cursor } };
   }
-
-  return null;
+  parts.push(markdown.slice(cursor));
+  const position = range.from + insert.length;
+  return { changes, markdown: parts.join(""), selection: { from: position, to: position } };
 }

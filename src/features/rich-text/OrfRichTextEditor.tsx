@@ -19,22 +19,27 @@ import { UserAvatar } from "../../components/UserAvatar";
 import {
   applyOrfLineMarkdown,
   continueOrfMarkdownListOnEnter,
+  editOrfEditorLink,
   getOrfRichTextBlockState,
+  inferOrfTextChange,
+  isOrfMarkdownCodePosition,
+  type OrfTextChange,
   nextOrfBlockMarkdownInsert,
+  replaceOrfEditorText,
   replaceOrfMarkdownRange,
   type OrfRichTextLineMarkdownKind,
   type OrfRichTextTextRange,
 } from "./orfRichTextEditorModel";
 import {
   type OrfAttachmentReference,
-  applyOrfMarkdownLinkInDocument,
+  normalizeOrfMarkdownLineEndings,
   orfMentionMarkdown,
   orfRichTextHasMeaningfulContent,
   orfRichTextMentionLabel,
   parseOrfAttachmentMarkdownToken,
-  removeOrfMarkdownLinkInDocument,
   resolveOrfMarkdownLinkSelection,
 } from "./orfRichTextMarkdown";
+import type { OrfRichTextDraftRange } from "./orfRichTextDraft";
 import { normalizePastedOrfRichText } from "./orfRichTextClipboard";
 
 export type OrfRichTextMentionUser = {
@@ -106,7 +111,8 @@ export type OrfRichTextEditorProps = {
   mentionPlainTextUserIds?: ReadonlySet<string>;
   mentionableUsers: OrfRichTextMentionUser[];
   onBusyChange?: (busy: boolean) => void;
-  onChange: (markdown: string) => void;
+  onChange: (markdown: string, changes: readonly OrfTextChange[]) => void;
+  referenceRanges?: readonly OrfRichTextDraftRange[];
   onEditorInteract?: () => void;
   onErrorChange?: (message: string) => void;
   onAttachmentInsert?: (insert: OrfRichTextAttachmentInsert) => void;
@@ -197,15 +203,18 @@ export function OrfRichTextEditor({
   onUploadAttachment,
   onUploadImage,
   placeholder,
+  referenceRanges,
   submitOnEnter = true,
   toolbarControls,
   transformPastedText,
-  value,
+  value: rawValue,
 }: OrfRichTextEditorProps) {
+  const value = useMemo(() => normalizeOrfMarkdownLineEndings(rawValue), [rawValue]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const beforeInputRange = useRef<OrfRichTextTextRange | null>(null);
   const suppressEditorInteractFocusRef = useRef(false);
   const disabledRef = useRef(disabled);
   const formatAttachmentTextRef = useRef(formatAttachmentText);
@@ -323,15 +332,18 @@ export function OrfRichTextEditor({
     }
   }, [focusSelection]);
 
-  const emitMarkdown = useCallback((nextMarkdown: string, selection?: OrfRichTextTextRange | number) => {
+  const emitMarkdown = useCallback((
+    nextMarkdown: string,
+    selection: OrfRichTextTextRange | number | undefined,
+    changes: readonly OrfTextChange[],
+  ) => {
     applyLocalMarkdown(nextMarkdown, selection);
-    onChangeRef.current(nextMarkdown);
+    onChangeRef.current(nextMarkdown, changes);
   }, [applyLocalMarkdown]);
 
-  const insertRawText = useCallback((text: string) => {
-    const range = textRangeForTextarea(textareaRef.current);
-    const nextMarkdown = replaceOrfMarkdownRange(markdownRef.current, range, text);
-    emitMarkdown(nextMarkdown, range.from + text.length);
+  const insertRawText = useCallback((text: string, range = textRangeForTextarea(textareaRef.current)) => {
+    const next = replaceOrfEditorText(markdownRef.current, range, text);
+    emitMarkdown(next.markdown, next.selection, next.changes);
   }, [emitMarkdown]);
 
   const actions = useMemo<OrfRichTextEditorActions>(() => ({
@@ -456,6 +468,7 @@ export function OrfRichTextEditor({
     onBusyChangeRef.current?.(true);
     onErrorChangeRef.current?.("");
     try {
+      const original = markdownRef.current;
       const upload = await uploadHandler(file);
       const attachment = upload ? parseOrfAttachmentMarkdownToken(upload.markdown) : null;
       if (!upload || !attachment) {
@@ -463,8 +476,11 @@ export function OrfRichTextEditor({
         return;
       }
       const attachmentText = formatAttachmentTextRef.current?.(attachment, upload) ?? upload.markdown;
-      const next = nextOrfBlockMarkdownInsert(markdownRef.current, selectionOverride ?? textRangeForTextarea(textareaRef.current), attachmentText);
-      emitMarkdown(next.markdown, next.selection);
+      const range = selectionOverride && original === markdownRef.current ? selectionOverride : textRangeForTextarea(textareaRef.current);
+      const next = nextOrfBlockMarkdownInsert(markdownRef.current, range, attachmentText);
+      emitMarkdown(next.markdown, next.selection, [{
+        ...range, insertedLength: next.markdown.length - markdownRef.current.length + range.to - range.from,
+      }]);
       onAttachmentInsertRef.current?.({
         range: next.insertedRange,
         reference: attachment,
@@ -498,21 +514,27 @@ export function OrfRichTextEditor({
     const range = textRangeForTextarea(textareaRef.current);
     const current = markdownRef.current;
     const selected = current.slice(range.from, range.to);
-    if (selected && selected.startsWith(prefix) && selected.endsWith(suffix)) {
+    if (selected.length >= prefix.length + suffix.length && selected.startsWith(prefix) && selected.endsWith(suffix)) {
       const inner = selected.slice(prefix.length, selected.length - suffix.length);
-      emitMarkdown(replaceOrfMarkdownRange(current, range, inner), { from: range.from, to: range.from + inner.length });
+      emitMarkdown(replaceOrfMarkdownRange(current, range, inner), { from: range.from, to: range.from + inner.length }, [
+        { from: range.from, to: range.from + prefix.length, insertedLength: 0 },
+        { from: range.to - suffix.length, to: range.to, insertedLength: 0 },
+      ]);
       return;
     }
     const nextText = `${prefix}${selected}${suffix}`;
     const nextRange = selected
       ? { from: range.from, to: range.from + nextText.length }
       : { from: range.from + prefix.length, to: range.from + prefix.length };
-    emitMarkdown(replaceOrfMarkdownRange(current, range, nextText), nextRange);
+    emitMarkdown(replaceOrfMarkdownRange(current, range, nextText), nextRange, [
+      { from: range.from, to: range.from, insertedLength: prefix.length },
+      { from: range.to, to: range.to, insertedLength: suffix.length },
+    ]);
   }, [emitMarkdown]);
 
   const applyLineMarkdown = useCallback((kind: OrfRichTextLineMarkdownKind) => {
     const next = applyOrfLineMarkdown(markdownRef.current, textRangeForTextarea(textareaRef.current), kind);
-    emitMarkdown(next.markdown, next.selection);
+    emitMarkdown(next.markdown, next.selection, next.changes);
   }, [emitMarkdown]);
 
   const openLinkEditor = useCallback(() => {
@@ -531,33 +553,23 @@ export function OrfRichTextEditor({
     focusTextareaProgrammatically();
   }, [focusTextareaProgrammatically]);
 
-  const applyLinkDraft = useCallback((event: FormEvent) => {
+  const editLink = useCallback((href: string | null) => {
+    const range = textRangeForTextarea(textareaRef.current);
+    const next = editOrfEditorLink(markdownRef.current, range, referenceRanges, href);
+    if (!next.ok) {
+      setLinkDraft((draft) => ({ ...draft, error: next.error }));
+      return;
+    }
+    emitMarkdown(next.markdown, next.selection, next.changes);
+    setLinkDraft({ error: "", open: false, url: "" });
+  }, [emitMarkdown, referenceRanges]);
+
+  const applyLinkDraft = (event: FormEvent) => {
     event.preventDefault();
     const url = linkDraft.url.trim();
-    if (!url) {
-      closeLinkEditor();
-      return;
-    }
-    const range = textRangeForTextarea(textareaRef.current);
-    const applied = applyOrfMarkdownLinkInDocument(markdownRef.current, range, url);
-    if (!applied.ok) {
-      setLinkDraft((draft) => ({ ...draft, error: applied.error }));
-      return;
-    }
-    emitMarkdown(applied.markdown, applied.selection);
-    setLinkDraft({ error: "", open: false, url: "" });
-  }, [closeLinkEditor, emitMarkdown, linkDraft.url]);
-
-  const removeLink = useCallback(() => {
-    const range = textRangeForTextarea(textareaRef.current);
-    const removed = removeOrfMarkdownLinkInDocument(markdownRef.current, range);
-    if (!removed.ok) {
-      setLinkDraft((draft) => ({ ...draft, error: removed.error }));
-      return;
-    }
-    emitMarkdown(removed.markdown, removed.selection);
-    setLinkDraft({ error: "", open: false, url: "" });
-  }, [emitMarkdown]);
+    if (url) editLink(url);
+    else closeLinkEditor();
+  };
 
   const insertMention = useCallback((user: OrfRichTextMentionUser) => {
     if (!mentionRange) return;
@@ -566,7 +578,7 @@ export function OrfRichTextEditor({
     const defaultText = plainText ? `@${label}` : orfMentionMarkdown({ label, userId: user.id });
     const mentionText = formatMentionTextRef.current?.(user, label) ?? defaultText;
     const valueWithTrailingSpace = `${mentionText} `;
-    emitMarkdown(replaceOrfMarkdownRange(markdownRef.current, mentionRange, valueWithTrailingSpace), mentionRange.from + valueWithTrailingSpace.length);
+    insertRawText(valueWithTrailingSpace, mentionRange);
     onMentionInsertRef.current?.({
       label,
       range: { from: mentionRange.from, to: mentionRange.to },
@@ -574,10 +586,31 @@ export function OrfRichTextEditor({
       user,
     });
     setMentionRange(null);
-  }, [emitMarkdown, mentionRange]);
+  }, [insertRawText, mentionRange]);
+
+  // A native replacement may share characters with the selected mention.
+  // Capture the original selection before the browser collapses it to a caret.
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const captureSelection = () => {
+      beforeInputRange.current = textRangeForTextarea(textarea);
+    };
+    textarea.addEventListener("beforeinput", captureSelection);
+    return () => textarea.removeEventListener("beforeinput", captureSelection);
+  }, []);
 
   const handleMarkdownChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
-    emitMarkdown(event.target.value);
+    const range = beforeInputRange.current;
+    beforeInputRange.current = null;
+    const previous = markdownRef.current;
+    const { value, selectionEnd } = event.target;
+    const insertedLength = range ? value.length - previous.length + range.to - range.from : -1;
+    const change = range && insertedLength >= 0 && selectionEnd === range.from + insertedLength
+      && value.startsWith(previous.slice(0, range.from)) && value.endsWith(previous.slice(range.to))
+      ? { ...range, insertedLength }
+      : inferOrfTextChange(previous, value, selectionEnd);
+    emitMarkdown(value, undefined, [change]);
     refreshEditorContext(event.target.value, {
       from: event.target.selectionStart,
       to: event.target.selectionEnd,
@@ -626,7 +659,9 @@ export function OrfRichTextEditor({
     const text = event.clipboardData?.getData("text/plain") ?? "";
     if (!text) return;
     const transform = transformPastedTextRef.current;
-    const nextText = normalizePastedOrfRichText(transform ? transform(text) : text);
+    const nextText = isOrfMarkdownCodePosition(markdownRef.current, event.currentTarget.selectionStart)
+      ? normalizeOrfMarkdownLineEndings(text)
+      : normalizePastedOrfRichText(transform ? transform(text) : text);
     if (nextText === text) return;
     event.preventDefault();
     insertRawText(nextText);
@@ -667,7 +702,7 @@ export function OrfRichTextEditor({
       const continuedList = continueOrfMarkdownListOnEnter(markdownRef.current, textRangeForTextarea(textareaRef.current));
       if (continuedList) {
         event.preventDefault();
-        emitMarkdown(continuedList.markdown, continuedList.selection);
+        emitMarkdown(continuedList.markdown, continuedList.selection, continuedList.changes);
         return;
       }
     }
@@ -800,7 +835,7 @@ export function OrfRichTextEditor({
           <button type="submit" aria-label="应用链接" title="应用链接">
             <Check className="h-4 w-4" />
           </button>
-          <button type="button" aria-label="移除链接" title="移除链接" onClick={removeLink}>
+          <button type="button" aria-label="移除链接" title="移除链接" onClick={() => editLink(null)}>
             <Unlink className="h-4 w-4" />
           </button>
           <button type="button" aria-label="关闭链接编辑" title="关闭" onClick={closeLinkEditor}>

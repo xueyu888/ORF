@@ -31,6 +31,10 @@ export function createOrfTokenScanWatermark(): OrfTokenScanWatermark {
   };
 }
 
+export function normalizeOrfMarkdownLineEndings(value: string) {
+  return value.replace(/\r\n?|[\u2028\u2029]/g, "\n");
+}
+
 export function decodeOrfRichTextUserId(rawUserId: string) {
   try {
     return decodeURIComponent(rawUserId);
@@ -67,15 +71,15 @@ export function unescapeOrfMarkdownPlainText(value: string) {
 }
 
 export function orfRichTextMentionLabel(label: string) {
-  return label.replace(/[\]\r\n]/g, " ").trim() || "成员";
+  return label.replace(/[\]\r\n\u2028\u2029]/g, " ").trim() || "成员";
 }
 
 export function orfRichTextImageAlt(alt: string) {
-  return alt.replace(/[\]\r\n]/g, " ").trim() || "附件";
+  return alt.replace(/[\]\r\n\u2028\u2029]/g, " ").trim() || "附件";
 }
 
 export function orfMentionMarkdown(reference: OrfMentionReference) {
-  return `@[${orfRichTextMentionLabel(reference.label)}](orf-user:${encodeURIComponent(reference.userId)})`;
+  return `@[${orfRichTextMentionLabel(reference.label)}](orf-user:${encodeURIComponent(reference.userId).replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
 }
 
 export function orfAttachmentMarkdown(reference: OrfAttachmentReference) {
@@ -101,7 +105,7 @@ function isAttachmentIdChar(character: string | undefined) {
 function findNextCharOrNewline(value: string, fromIndex: number, target: string) {
   for (let index = fromIndex; index < value.length; index += 1) {
     const ch = value[index];
-    if (ch === target || ch === "\n") return index;
+    if (ch === target || ch === "\n" || ch === "\r" || ch === "\u2028" || ch === "\u2029") return index;
   }
   return value.length;
 }
@@ -192,7 +196,7 @@ export function tryMatchOrfMentionTokenAtWithWatermark(
   let idEnd = idStart;
   while (idEnd < markdown.length) {
     const ch = markdown[idEnd];
-    if (ch === ")" || ch === " " || ch === "\n") break;
+    if (ch === ")" || /\s/.test(ch!)) break;
     idEnd += 1;
   }
   if (idEnd === idStart || markdown[idEnd] !== ")") {

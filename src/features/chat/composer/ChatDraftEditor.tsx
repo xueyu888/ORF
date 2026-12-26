@@ -19,6 +19,7 @@ import {
 } from "./chatRichTextDraftModel";
 import { ChatReactionPicker } from "../feed/ChatReactionPicker";
 import { displayChatReactionEmoji } from "../feed/chatReactions";
+import type { OrfTextChange } from "../../rich-text/orfRichTextEditorModel";
 
 type ChatDraftEditorToolbarState = {
   submit: () => void;
@@ -63,10 +64,10 @@ function matchesPreviewShortcut(event: KeyboardEvent) {
   );
 }
 
-function draftForEditorText(previousDraft: ChatDraft, nextText: string): ChatDraft {
+function draftForEditorText(previousDraft: ChatDraft, nextText: string, changes?: readonly OrfTextChange[]): ChatDraft {
   return {
     text: nextText,
-    mentions: reconcileMentions(previousDraft.text, nextText, previousDraft.mentions),
+    mentions: reconcileMentions(previousDraft.text, nextText, previousDraft.mentions, changes),
   };
 }
 
@@ -196,8 +197,8 @@ export function ChatDraftEditor({
     applyDraftToEditor({ ...current, text: `${current.text}${current.text ? "\n\n" : ""}${quote}\n\n` }, "end");
   }, [applyDraftToEditor]);
 
-  const handleEditorTextChange = useCallback((nextText: string) => {
-    const nextDraft = draftForEditorText(draftRef.current, nextText);
+  const handleEditorTextChange = useCallback((nextText: string, changes: readonly OrfTextChange[]) => {
+    const nextDraft = draftForEditorText(draftRef.current, nextText, changes);
     draftRef.current = nextDraft;
     onChange(nextDraft);
     setHistory((item) => item.cursorIndex === null ? item : { ...item, cursorIndex: null, restoreDraft: null });
@@ -205,9 +206,7 @@ export function ChatDraftEditor({
   }, [onChange, onTyping]);
 
   const handleMentionInsert = useCallback((insert: OrfRichTextMentionInsert) => {
-    const currentText = actionsRef.current?.getMarkdown() ?? draftRef.current.text;
-    const textDraft = draftForEditorText(draftRef.current, currentText);
-    const nextDraft = withInsertedMention(textDraft, insert);
+    const nextDraft = withInsertedMention(draftRef.current, insert);
     draftRef.current = nextDraft;
     onChange(nextDraft);
   }, [onChange]);
@@ -510,6 +509,7 @@ export function ChatDraftEditor({
         </button>
       )}
       transformPastedText={transformPastedText}
+      referenceRanges={draft.mentions}
       value={editorTextValue}
     />
   );

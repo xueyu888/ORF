@@ -19,9 +19,12 @@ import {
 import type { ChatFeedScrollAnchor } from "./chatFeedScroll";
 import {
   matchOrfMentionMarkdownTokens,
+  normalizeOrfMarkdownLineEndings,
   orfMentionMarkdown,
   orfRichTextMentionLabel,
 } from "../../rich-text/orfRichTextMarkdown";
+import { reconcileDraftRanges } from "../../rich-text/orfRichTextDraft";
+import { inferOrfTextChange, type OrfTextChange } from "../../rich-text/orfRichTextEditorModel";
 
 export type DraftMention = {
   end: number;
@@ -1948,6 +1951,7 @@ export function serializeDraft(draft: ChatDraft) {
 }
 
 export function draftFromStoredBody(body: string, usersById: Map<string, ChatUser>): ChatDraft {
+  body = normalizeOrfMarkdownLineEndings(body);
   const mentions: DraftMention[] = [];
   let text = "";
   let index = 0;
@@ -1973,24 +1977,11 @@ export function mentionRangeFor(value: string, cursor: number, mentions: DraftMe
   return { start: atIndex, end: cursor, query: match[2] ?? "" };
 }
 
-export function reconcileMentions(previousText: string, nextText: string, mentions: DraftMention[]) {
-  if (mentions.length === 0) return mentions;
-  let prefixLength = 0;
-  while (prefixLength < previousText.length && prefixLength < nextText.length && previousText[prefixLength] === nextText[prefixLength]) {
-    prefixLength += 1;
-  }
-  let previousSuffix = previousText.length;
-  let nextSuffix = nextText.length;
-  while (previousSuffix > prefixLength && nextSuffix > prefixLength && previousText[previousSuffix - 1] === nextText[nextSuffix - 1]) {
-    previousSuffix -= 1;
-    nextSuffix -= 1;
-  }
-  const delta = nextText.length - previousText.length;
-  return mentions
-    .flatMap((mention) => {
-      if (mention.end <= prefixLength) return [mention];
-      if (mention.start >= previousSuffix) return [{ ...mention, start: mention.start + delta, end: mention.end + delta }];
-      return [];
-    })
-    .filter((mention) => nextText.slice(mention.start, mention.end) === `@${mention.label}`);
+export function reconcileMentions(
+  previousText: string,
+  nextText: string,
+  mentions: DraftMention[],
+  changes: readonly OrfTextChange[] = [inferOrfTextChange(previousText, nextText)],
+) {
+  return reconcileDraftRanges(nextText, mentions, (mention) => "@" + mention.label, changes);
 }

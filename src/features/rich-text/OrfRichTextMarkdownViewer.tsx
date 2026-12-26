@@ -6,6 +6,7 @@ import {
   type OrfMarkdownList,
   type OrfMentionReference,
   hrefForOrfAutolink,
+  normalizeSafeOrfRichTextHref,
   orfInlineNodesToPlainText,
   parseOrfInlineMarkdown,
   parseOrfMarkdownBlocks,
@@ -67,12 +68,13 @@ function bareAutolinkHrefFor(line: string) {
   return null;
 }
 
-function containsLinkInlineNode(nodes: readonly OrfInlineMarkdownNode[]): boolean {
+function containsNonTitleNode(nodes: readonly OrfInlineMarkdownNode[]): boolean {
   for (const node of nodes) {
-    if (node.kind === "link" || node.kind === "autolink" || node.kind === "externalImage") {
+    if (node.kind === "link" || node.kind === "autolink" || node.kind === "externalImage"
+      || node.kind === "mention" || node.kind === "attachment" || node.kind === "hardBreak") {
       return true;
     }
-    if ((node.kind === "bold" || node.kind === "italic" || node.kind === "strike") && containsLinkInlineNode(node.children)) {
+    if ((node.kind === "bold" || node.kind === "italic" || node.kind === "strike") && containsNonTitleNode(node.children)) {
       return true;
     }
   }
@@ -120,7 +122,7 @@ function paragraphTitleLinkFor(lines: string[]): { href: string; labelNodes: Orf
     const rawLabel = (lines[0] ?? "").trim();
     if (!href || !rawLabel) return null;
     const labelNodes = parseOrfInlineMarkdown(rawLabel);
-    if (containsLinkInlineNode(labelNodes)) return null;
+    if (containsNonTitleNode(labelNodes)) return null;
     if (!isLikelyAutolinkTitle(titlePlainText(labelNodes), href)) return null;
     return { href, labelNodes };
   }
@@ -139,7 +141,7 @@ function paragraphTitleLinkFor(lines: string[]): { href: string; labelNodes: Orf
   if (!beforeAutolink || beforeAutolink.kind !== "text" || !endsWithHorizontalSpace(beforeAutolink.text)) return null;
 
   const labelNodes = trimTrailingWhitespaceNodes(prefixNodes);
-  if (labelNodes.length === 0 || containsLinkInlineNode(labelNodes)) return null;
+  if (labelNodes.length === 0 || containsNonTitleNode(labelNodes)) return null;
   if (!isLikelyAutolinkTitle(titlePlainText(labelNodes), href)) return null;
   return { href, labelNodes };
 }
@@ -187,7 +189,9 @@ function resolvedLinkFor(
   label: ReactNode,
   resolveLink: OrfRichTextMarkdownViewerProps["resolveLink"],
 ): OrfRichTextResolvedLink {
-  return resolveLink?.(href, label) ?? { href, label };
+  const resolved = resolveLink?.(href, label);
+  const target = resolved && normalizeSafeOrfRichTextHref(resolved.href);
+  return target ? { href: target, label: resolved.label } : { href, label };
 }
 
 function appendAllNodes(target: ReactNode[], items: readonly ReactNode[]) {
@@ -230,7 +234,11 @@ function renderInlineNodes(
         break;
       }
       case "autolink": {
-        const href = hrefForOrfAutolink(node.text) ?? node.text;
+        const href = hrefForOrfAutolink(node.text);
+        if (!href) {
+          appendAllNodes(nodes, context.renderPlainText(node.text, key));
+          break;
+        }
         const link = resolvedLinkFor(href, node.text, context.resolveLink);
         nodes.push(context.renderLink(link.href, link.label, `${key}:link`));
         break;

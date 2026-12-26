@@ -1,6 +1,7 @@
 import {
   type OrfAttachmentReference,
   isEscapedOrfMarkdownToken,
+  normalizeOrfMarkdownLineEndings,
   parseOrfAttachmentMarkdownToken,
 } from "./tokens";
 
@@ -51,7 +52,14 @@ export type OrfMarkdownInlineSlot = {
   text: string;
 };
 
+export type OrfMarkdownFenceRange = {
+  start: number;
+  end: number;
+  closed: boolean;
+};
+
 export type OrfMarkdownDocumentStructure = {
+  fences: OrfMarkdownFenceRange[];
   blockShapes: string[];
   blocks: OrfMarkdownBlock[];
   slots: OrfMarkdownInlineSlot[];
@@ -62,11 +70,12 @@ type ParsedMarkdownListText = Pick<OrfMarkdownListItem, "checked" | "text"> & {
 };
 
 type OffsetTrackingContext = {
+  fences: OrfMarkdownFenceRange[];
   lineStarts: readonly number[];
   slots: OrfMarkdownInlineSlot[];
 };
 
-const MAX_LIST_NESTING_DEPTH = 8;
+export const MAX_LIST_NESTING_DEPTH = 8;
 const MAX_QUOTE_NESTING_DEPTH = 4;
 
 function parseFenceOpening(line: string): { fenceLength: number; language: string | null } | null {
@@ -248,10 +257,10 @@ function stripContinuationIndentWithOffset(line: string, parentIndent: number) {
 
 // Linear O(n) list-item prefix scanner: matches horizontal indent + marker (including fullwidth `\u3000`
 // and NBSP `\u00a0`, excluding line separators `\r`/`\n`/`\u2028`/`\u2029`) without `.+$` backtracking.
-function parseListItem(line: string) {
+export function parseListItem(line: string, allowEmpty = false) {
   const indent = leadingOrfMarkdownIndentColumns(line);
   const unordered = /^[^\S\r\n\u2028\u2029]*[-*+][^\S\r\n\u2028\u2029]+/.exec(line);
-  if (unordered && unordered[0].length < line.length) {
+  if (unordered && (allowEmpty || unordered[0].length < line.length)) {
     const parsed = parseTaskListText(line.slice(unordered[0].length));
     return {
       checked: parsed.checked,
@@ -259,12 +268,13 @@ function parseListItem(line: string) {
       ordered: false,
       start: undefined,
       text: parsed.text,
+      markerEnd: unordered[0].length,
       textStart: unordered[0].length + parsed.textOffset,
     };
   }
 
   const parenthesized = /^[^\S\r\n\u2028\u2029]*[（(](\d{1,9})[）)][^\S\r\n\u2028\u2029]+/.exec(line);
-  if (parenthesized && parenthesized[0].length < line.length) {
+  if (parenthesized && (allowEmpty || parenthesized[0].length < line.length)) {
     const parsed = parseTaskListText(line.slice(parenthesized[0].length));
     return {
       checked: parsed.checked,
@@ -272,12 +282,13 @@ function parseListItem(line: string) {
       ordered: true,
       start: Number(parenthesized[1]),
       text: parsed.text,
+      markerEnd: parenthesized[0].length,
       textStart: parenthesized[0].length + parsed.textOffset,
     };
   }
 
   const ordered = /^[^\S\r\n\u2028\u2029]*(\d{1,9})[.)、．。][^\S\r\n\u2028\u2029]+/.exec(line);
-  if (ordered && ordered[0].length < line.length) {
+  if (ordered && (allowEmpty || ordered[0].length < line.length)) {
     const parsed = parseTaskListText(line.slice(ordered[0].length));
     return {
       checked: parsed.checked,
@@ -285,6 +296,7 @@ function parseListItem(line: string) {
       ordered: true,
       start: Number(ordered[1]),
       text: parsed.text,
+      markerEnd: ordered[0].length,
       textStart: ordered[0].length + parsed.textOffset,
     };
   }
@@ -410,6 +422,7 @@ function splitTableRowInternal(line: string, lineDocStart: number, trackOffsets:
   const cells: string[] = [];
   const tracked: SplitTableCell[] | undefined = trackOffsets ? [] : undefined;
 
+  let cellStart = rawStart;
   let cellChars = "";
   let cellStarts: number[] = [];
   let cellEnds: number[] = [];
@@ -427,7 +440,7 @@ function splitTableRowInternal(line: string, lineDocStart: number, trackOffsets:
       tracked.push({
         charEnds: slicedEnds,
         charStarts: slicedStarts,
-        docStart: slicedStarts[0] ?? lineDocStart + rawStart,
+        docStart: slicedStarts[0] ?? lineDocStart + cellStart + trimStart,
         text: trimmed,
       });
     }
@@ -467,6 +480,7 @@ function splitTableRowInternal(line: string, lineDocStart: number, trackOffsets:
     }
     if (character === "|") {
       flushCell();
+      cellStart = pos + 1;
       continue;
     }
     cellChars += character;
@@ -557,11 +571,21 @@ function parseMarkdownTable(
   };
 }
 
+type ProtectedLine = "code" | "table";
+
+export function protectedOrfMarkdownLines(lines: string[]) {
+  const protectedLines = new Array<ProtectedLine | undefined>(lines.length);
+  parseBlocksInternal(lines, "", 0, null, protectedLines);
+  return protectedLines;
+}
+
 function parseBlocksInternal(
   lines: string[],
   keyPrefix: string,
   quoteDepth: number,
   offsetCtx: OffsetTrackingContext | null,
+  protectedLines?: (ProtectedLine | undefined)[],
+  firstLine = 0,
 ): OrfMarkdownBlock[] {
   const blocks: OrfMarkdownBlock[] = [];
   let index = 0;
@@ -576,6 +600,7 @@ function parseBlocksInternal(
       continue;
     }
 
+    const blockStart = firstLine + index;
     const blankLineBefore = blocks.length > 0 && sawBlankLine;
     sawBlankLine = false;
 
@@ -590,6 +615,7 @@ function parseBlocksInternal(
         content.push(nextCodeLine);
         index += 1;
       }
+      protectedLines?.fill("code", blockStart, firstLine + index);
       blocks.push({ blankLineBefore, kind: "code", content: content.join("\n"), key: `${keyPrefix}code:${keyIndex}`, language: null });
       keyIndex += 1;
       continue;
@@ -648,13 +674,23 @@ function parseBlocksInternal(
 
     const fenceOpening = parseFenceOpening(line);
     if (fenceOpening) {
+      const opening = index;
       const content: string[] = [];
       index += 1;
       while (index < lines.length && !isClosingFenceLine(lines[index] ?? "", fenceOpening.fenceLength)) {
         content.push(lines[index] ?? "");
         index += 1;
       }
-      if (index < lines.length) index += 1;
+      const closed = index < lines.length;
+      if (closed) index += 1;
+      if (offsetCtx) {
+        offsetCtx.fences.push({
+          start: offsetCtx.lineStarts[opening]!,
+          end: offsetCtx.lineStarts[index - 1]! + lines[index - 1]!.length,
+          closed,
+        });
+      }
+      protectedLines?.fill("code", blockStart, firstLine + index);
       blocks.push({
         blankLineBefore,
         kind: "code",
@@ -684,7 +720,9 @@ function parseBlocksInternal(
         quoteLines,
         `${quoteKey}:`,
         quoteDepth + 1,
-        offsetCtx ? { lineStarts: quoteLineStarts, slots: offsetCtx.slots } : null,
+        offsetCtx ? { ...offsetCtx, lineStarts: quoteLineStarts } : null,
+        protectedLines,
+        blockStart,
       );
       blocks.push({ blankLineBefore, blocks: nestedBlocks, kind: "quote", key: quoteKey, lines: quoteLines });
       keyIndex += 1;
@@ -697,6 +735,7 @@ function parseBlocksInternal(
       blocks.push({ blankLineBefore, kind: "table", key: tableKey, table: table.table });
       keyIndex += 1;
       index = table.nextIndex;
+      protectedLines?.fill("table", blockStart, firstLine + index);
       continue;
     }
 
@@ -753,7 +792,7 @@ function serializeSingleBlockShape(block: OrfMarkdownBlock): string {
 }
 
 export function parseOrfMarkdownBlocks(body: string): OrfMarkdownBlock[] {
-  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const lines = normalizeOrfMarkdownLineEndings(body).split("\n");
   return parseBlocksInternal(lines, "", 0, null);
 }
 
@@ -766,8 +805,10 @@ export function parseOrfMarkdownDocumentStructure(normalizedBody: string): OrfMa
     offset += line.length + 1;
   }
   const slots: OrfMarkdownInlineSlot[] = [];
-  const blocks = parseBlocksInternal(lines, "", 0, { lineStarts, slots });
+  const fences: OrfMarkdownFenceRange[] = [];
+  const blocks = parseBlocksInternal(lines, "", 0, { fences, lineStarts, slots });
   return {
+    fences,
     blockShapes: blocks.map(serializeSingleBlockShape),
     blocks,
     slots,
