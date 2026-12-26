@@ -1,10 +1,81 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  computeChatFeedScrollTopForAnchor,
+  resolveChatFeedAnchorForLayoutToggle,
+  resolveChatFeedProtectedMessageIdForAnchor,
+  resolveChatFeedViewportModeAfterLayoutToggle,
+  restoreChatFeedScrollAnchor,
+} from "../src/features/chat/feed/chatFeedScroll";
+import { createFeedSnapshot, reconcileFeedLatestWindow } from "../src/features/chat/feed/chatModels";
+import { selectChatReadThroughCandidate } from "../src/features/chat/feed/chatReadObserver";
+import {
+  chatLayoutBlockAttribute,
+  chatLayoutToggleAttribute,
   classifyChatScrollEvent,
   hasRecentChatScrollUserIntent,
+  hasUserDisplacedPendingScroll,
+  isChatLayoutCollapseToggle,
+  isChatLayoutToggleElement,
+  resolveClampedPendingScrollBaseline,
+  shouldIgnoreChatScrollKeyForTarget,
   shouldRecordChatFeedReadingPosition,
-} from "../src/features/chat/chatScrollController";
+} from "../src/features/chat/feed/chatScrollController";
+import type { ChatMessage } from "../src/types/orf";
+
+function mockElement(
+  ElementCtor: new () => object,
+  input: {
+    attributes?: Record<string, string>;
+    disabled?: boolean;
+    selectorMatches?: readonly string[];
+  },
+) {
+  const attrs = input.attributes ?? {};
+  const matchedSelectors = new Set(input.selectorMatches ?? []);
+  const element = Object.assign(new ElementCtor(), {
+    closest(selector: string) {
+      for (const token of selector.split(",").map((part) => part.trim())) {
+        if (matchedSelectors.has(token)) return element;
+      }
+      return null;
+    },
+    getAttribute(name: string) {
+      return name in attrs ? attrs[name] : null;
+    },
+    matches(selector: string) {
+      if (selector === ":disabled") return Boolean(input.disabled);
+      return matchedSelectors.has(selector);
+    },
+  });
+  return element;
+}
+
+function makeMessage(id: string, createdAt: string, authorUserId = "user-author"): ChatMessage {
+  return {
+    attachments: [],
+    authorName: "成员",
+    authorUserId,
+    body: `消息 ${id}`,
+    channelId: "channel-1",
+    createdAt,
+    deletedAt: null,
+    deletedBy: null,
+    editedAt: null,
+    id,
+    lastReplyAt: null,
+    parentMessageId: null,
+    pinnedAt: null,
+    pinnedBy: null,
+    reactions: [],
+    replyCount: 0,
+    rootMessageId: null,
+    savedByCurrentUser: false,
+    source: "user",
+    updatedAt: createdAt,
+  };
+}
 
 test("chat scroll controller classifies programmatic scrolls as their own source", () => {
   const source = classifyChatScrollEvent({
@@ -68,4 +139,437 @@ test("chat scroll controller expires old user intent", () => {
 
   assert.equal(source, "ambient");
   assert.equal(shouldRecordChatFeedReadingPosition(source), false);
+});
+
+test("chat scroll keyboard filter ignores Space on interactive toggles but allows Space scrolling on plain links", (t) => {
+  const previousElement = globalThis.Element;
+  class FakeElement {}
+  globalThis.Element = FakeElement as unknown as typeof Element;
+  t.after(() => {
+    globalThis.Element = previousElement;
+  });
+
+  const makeTarget = (config: Parameters<typeof mockElement>[1]) =>
+    mockElement(FakeElement, config) as unknown as EventTarget;
+
+  const plainLink = makeTarget({ selectorMatches: ["a"] });
+  const button = makeTarget({ selectorMatches: ["button"] });
+  const radioOption = makeTarget({ selectorMatches: ["[role='radio']"] });
+  const expandToggle = makeTarget({
+    attributes: { [chatLayoutToggleAttribute]: "expand" },
+    selectorMatches: [`[${chatLayoutToggleAttribute}="expand"]`, `[${chatLayoutToggleAttribute}='expand']`],
+  });
+  const collapseToggle = makeTarget({
+    attributes: { [chatLayoutToggleAttribute]: "collapse" },
+    selectorMatches: [`[${chatLayoutToggleAttribute}="collapse"]`, `[${chatLayoutToggleAttribute}='collapse']`],
+  });
+  const disabledToggle = makeTarget({
+    attributes: { [chatLayoutToggleAttribute]: "collapse" },
+    disabled: true,
+    selectorMatches: [`[${chatLayoutToggleAttribute}="collapse"]`],
+  });
+  const textInput = makeTarget({ selectorMatches: ["input"] });
+
+  // Plain links still scroll the feed on Space / Shift+Space.
+  assert.equal(shouldIgnoreChatScrollKeyForTarget(" ", plainLink), false);
+  // Buttons, radios and layout toggles consume Space instead of scrolling.
+  assert.equal(shouldIgnoreChatScrollKeyForTarget(" ", button), true);
+  assert.equal(shouldIgnoreChatScrollKeyForTarget(" ", radioOption), true);
+  assert.equal(shouldIgnoreChatScrollKeyForTarget(" ", expandToggle), true);
+  assert.equal(shouldIgnoreChatScrollKeyForTarget("ArrowDown", button), false);
+  assert.equal(shouldIgnoreChatScrollKeyForTarget("ArrowDown", textInput), true);
+
+  assert.equal(isChatLayoutToggleElement(expandToggle), expandToggle);
+  assert.equal(isChatLayoutCollapseToggle(expandToggle as unknown as Element), false);
+  assert.equal(isChatLayoutToggleElement(collapseToggle), collapseToggle);
+  assert.equal(isChatLayoutCollapseToggle(collapseToggle as unknown as Element), true);
+  assert.equal(isChatLayoutToggleElement(disabledToggle), null);
+});
+
+test("chat layout toggle anchor preserves visible message position and rescues off-screen collapsed tops", () => {
+  // Expanding keeps exact message position whether its top is visible or slightly above viewport.
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      messageId: "msg-5",
+      offsetTop: 240,
+      wasExpanded: false,
+    }),
+    { messageId: "msg-5", offsetTop: 240 },
+  );
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      messageId: "msg-5",
+      offsetTop: -40,
+      wasExpanded: false,
+    }),
+    { messageId: "msg-5", offsetTop: -40 },
+  );
+
+  // Collapsing keeps exact position when the collapsible block top is visible.
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      messageId: "msg-5",
+      offsetTop: 180,
+      wasExpanded: true,
+    }),
+    { messageId: "msg-5", offsetTop: 180 },
+  );
+
+  // Collapsing a tall message whose top scrolled above viewport brings its top cleanly into view.
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      messageId: "msg-5",
+      offsetTop: -800,
+      wasExpanded: true,
+    }),
+    { messageId: "msg-5", offsetTop: 16 },
+  );
+
+  // Collapsing a reference card inside a tall message keeps the card in place if the card top is visible.
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      blockOffsetTop: 200,
+      messageId: "msg-5",
+      offsetTop: -800,
+      wasExpanded: true,
+    }),
+    { messageId: "msg-5", offsetTop: -800 },
+  );
+
+  // Collapsing a tall reference card whose own top scrolled off-screen brings the card top to 16px.
+  assert.deepEqual(
+    resolveChatFeedAnchorForLayoutToggle({
+      blockOffsetTop: -600,
+      messageId: "msg-5",
+      offsetTop: -1400,
+      wasExpanded: true,
+    }),
+    { messageId: "msg-5", offsetTop: -784 },
+  );
+});
+
+test("chat layout toggle viewport mode preserves single-screen followingLatest without promoting browsingHistory", () => {
+  assert.equal(
+    resolveChatFeedViewportModeAfterLayoutToggle({
+      clientHeight: 800,
+      modeBeforeToggle: "followingLatest",
+      scrollHeight: 520,
+    }),
+    "followingLatest",
+  );
+  assert.equal(
+    resolveChatFeedViewportModeAfterLayoutToggle({
+      clientHeight: 800,
+      modeBeforeToggle: "followingLatest",
+      scrollHeight: 1400,
+    }),
+    "browsingHistory",
+  );
+  assert.equal(
+    resolveChatFeedViewportModeAfterLayoutToggle({
+      clientHeight: 800,
+      modeBeforeToggle: "browsingHistory",
+      scrollHeight: 520,
+    }),
+    "browsingHistory",
+  );
+  assert.equal(
+    resolveChatFeedViewportModeAfterLayoutToggle({
+      clientHeight: 800,
+      modeBeforeToggle: "browsingHistory",
+      scrollHeight: 1400,
+    }),
+    "browsingHistory",
+  );
+});
+
+test("collapsing a tall earlier message restores scrollTop and keeps off-screen unread messages unread once settled", () => {
+  // Simulate msg-5 at y=2000..2260 after collapsing from 1500px; unread msg-last sits at y=3744..3800.
+  // Before anchor restore, browser temporarily clamped scrollTop to 3000 (bottom), exposing msg-last.
+  const scrollContainer = {
+    clientHeight: 800,
+    getBoundingClientRect: () => ({ bottom: 800, height: 800, left: 0, right: 400, top: 0, width: 400 }),
+    querySelectorAll: () => [
+      {
+        dataset: { chatMessageId: "msg-5" },
+        getBoundingClientRect: () => ({
+          bottom: 2260 - scrollContainer.scrollTop,
+          height: 260,
+          left: 0,
+          right: 400,
+          top: 2000 - scrollContainer.scrollTop,
+          width: 400,
+        }),
+      },
+      {
+        dataset: { chatMessageId: "msg-last" },
+        getBoundingClientRect: () => ({
+          bottom: 3800 - scrollContainer.scrollTop,
+          height: 56,
+          left: 0,
+          right: 400,
+          top: 3744 - scrollContainer.scrollTop,
+          width: 400,
+        }),
+      },
+    ],
+    scrollHeight: 3800,
+    scrollTo: ({ top }: { top: number }) => {
+      scrollContainer.scrollTop = top;
+    },
+    scrollTop: 3000,
+    style: { scrollBehavior: "" },
+  };
+  const messages = [
+    makeMessage("msg-5", "2026-07-11T00:05:00.000Z"),
+    makeMessage("msg-last", "2026-07-11T00:06:00.000Z"),
+  ];
+  const unreadAnchor = {
+    channelId: "channel-1",
+    lastReadAt: "2026-07-11T00:05:00.000Z",
+    lastReadMessageId: "msg-5",
+    mainMentionCount: 0,
+    manuallyUnread: false,
+    mentionCount: 0,
+    threadMentionCount: 0,
+    threadUnreadCount: 0,
+    unreadCount: 1,
+  };
+
+  // At the transient clamped bottom, sampling WOULD falsely mark msg-last read (why toggle gating is required).
+  const transientRead = selectChatReadThroughCandidate({
+    container: scrollContainer as unknown as HTMLElement,
+    currentUserId: "user-reader",
+    hasNewerMessages: false,
+    messages,
+    unreadAnchor,
+  });
+  assert.equal(transientRead?.coversAllMainUnread, true);
+
+  // After restoring the toggle anchor, msg-last is off-screen again and must not be marked read.
+  const anchor = resolveChatFeedAnchorForLayoutToggle({
+    messageId: "msg-5",
+    offsetTop: -1400,
+    wasExpanded: true,
+  });
+  // Before restore runs, computing scrollTop for the pending anchor already yields 1984 instead of clamped 3000.
+  assert.equal(computeChatFeedScrollTopForAnchor(scrollContainer as unknown as HTMLElement, anchor), 1984);
+  assert.equal(restoreChatFeedScrollAnchor(scrollContainer as unknown as HTMLElement, anchor), true);
+  assert.equal(scrollContainer.scrollTop, 1984);
+
+  const settledRead = selectChatReadThroughCandidate({
+    container: scrollContainer as unknown as HTMLElement,
+    currentUserId: "user-reader",
+    hasNewerMessages: false,
+    messages,
+    unreadAnchor,
+  });
+  assert.equal(settledRead, null);
+
+  // If a late background edit above msg-5 shrinks layout by 400px right before settlement,
+  // browser clamps scrollTop; computeChatFeedScrollTopForAnchor detects the drift (364 vs 104)
+  // so settlement re-restores instead of releasing protection early.
+  const driftedContainer = {
+    clientHeight: 800,
+    getBoundingClientRect: () => ({ bottom: 800, height: 800, left: 0, right: 400, top: 0, width: 400 }),
+    querySelectorAll: () => [
+      {
+        dataset: { chatMessageId: "msg-5" },
+        getBoundingClientRect: () => ({
+          bottom: 380 - driftedContainer.scrollTop,
+          height: 260,
+          left: 0,
+          right: 400,
+          top: 120 - driftedContainer.scrollTop,
+          width: 400,
+        }),
+      },
+    ],
+    scrollHeight: 1164,
+    scrollTo: ({ top }: { top: number }) => {
+      driftedContainer.scrollTop = top;
+    },
+    scrollTop: 364,
+    style: { scrollBehavior: "" },
+  };
+  assert.equal(computeChatFeedScrollTopForAnchor(driftedContainer as unknown as HTMLElement, anchor), 104);
+  assert.equal(restoreChatFeedScrollAnchor(driftedContainer as unknown as HTMLElement, anchor), true);
+  assert.equal(driftedContainer.scrollTop, 104);
+});
+
+test("hasUserDisplacedPendingScroll ignores consecutive browser clamps while allowing genuine reverse and tiny bottom scrolls", () => {
+  assert.equal(resolveClampedPendingScrollBaseline(undefined, 3000, 800), undefined);
+  assert.equal(resolveClampedPendingScrollBaseline(2244, 2944, 800), 2144);
+
+  // Double browser clamp: 3400 -> 2244, pointerdown records 2244, concurrent edit shrinks maxScrollTop to 2144.
+  assert.equal(
+    hasUserDisplacedPendingScroll({
+      clientHeight: 800,
+      expectedScrollTop: undefined,
+      firstUserInputScrollTop: 2244,
+      previousScrollTop: 2244,
+      scrollHeight: 2944,
+      scrollTop: 2144,
+    }),
+    false,
+  );
+
+  // Genuine upward scroll after pointerdown (even while maxScrollTop shrank to 2144) is recognized as user displacement.
+  assert.equal(
+    hasUserDisplacedPendingScroll({
+      clientHeight: 800,
+      expectedScrollTop: undefined,
+      firstUserInputScrollTop: 2244,
+      previousScrollTop: 2244,
+      scrollHeight: 2944,
+      scrollTop: 2000,
+    }),
+    true,
+  );
+
+  // Post-restore 2px expand + immediate downward wheel to physical bottom (maxScrollTop = 2498) hands over to user.
+  assert.equal(
+    hasUserDisplacedPendingScroll({
+      clientHeight: 500,
+      expectedScrollTop: 2496,
+      firstUserInputScrollTop: 2496,
+      previousScrollTop: 2496,
+      scrollHeight: 2998,
+      scrollTop: 2498,
+    }),
+    true,
+  );
+
+  // Sub-pixel rounding jitter (< 1px) near bottom does not falsely interrupt programmatic restore.
+  assert.equal(
+    hasUserDisplacedPendingScroll({
+      clientHeight: 500,
+      expectedScrollTop: 2496,
+      firstUserInputScrollTop: 2496,
+      previousScrollTop: 2496,
+      scrollHeight: 2998,
+      scrollTop: 2496.5,
+    }),
+    false,
+  );
+
+  // Post-restore browser clamp when content below shrinks is not misclassified as user scroll.
+  assert.equal(
+    hasUserDisplacedPendingScroll({
+      clientHeight: 800,
+      expectedScrollTop: 1984,
+      firstUserInputScrollTop: 1984,
+      previousScrollTop: 1984,
+      scrollHeight: 2700,
+      scrollTop: 1900,
+    }),
+    false,
+  );
+});
+
+test("resolveChatFeedProtectedMessageIdForAnchor protects the earliest visible preceding message required for offset preservation", () => {
+  const mkContainer = (items: Array<{ bottom: number; id: string; top: number }>) => ({
+    querySelectorAll: () => items.map((item) => ({
+      dataset: { chatMessageId: item.id },
+      getBoundingClientRect: () => ({
+        bottom: item.bottom,
+        height: item.bottom - item.top,
+        left: 0,
+        right: 400,
+        top: item.top,
+        width: 400,
+      }),
+    })),
+  }) as unknown as HTMLElement;
+
+  // msg-1 spans -250..170 above viewport top; msg-2 starts at +170. Keeping msg-2 at +170 requires protecting msg-1.
+  const expandedContainer = mkContainer([
+    { bottom: 170, id: "msg-1", top: -250 },
+    { bottom: 320, id: "msg-2", top: 170 },
+  ]);
+  assert.equal(
+    resolveChatFeedProtectedMessageIdForAnchor(expandedContainer, { messageId: "msg-2", offsetTop: 170 }),
+    "msg-1",
+  );
+
+  // Rescuing tall msg-2 from -800 to +16 needs msg-1 above it covering the 16px band.
+  const rescuedContainer = mkContainer([
+    { bottom: -800, id: "msg-1", top: -1100 },
+    { bottom: 400, id: "msg-2", top: -800 },
+  ]);
+  assert.equal(
+    resolveChatFeedProtectedMessageIdForAnchor(rescuedContainer, { messageId: "msg-2", offsetTop: 16 }),
+    "msg-1",
+  );
+
+  // When offsetTop <= 0 or target is the first message, protecting the target itself suffices.
+  assert.equal(
+    resolveChatFeedProtectedMessageIdForAnchor(expandedContainer, { messageId: "msg-2", offsetTop: -40 }),
+    "msg-2",
+  );
+  assert.equal(
+    resolveChatFeedProtectedMessageIdForAnchor(expandedContainer, { messageId: "msg-1", offsetTop: 16 }),
+    "msg-1",
+  );
+});
+
+test("reconcileFeedLatestWindow stages newer tail and preserves overlapping metadata updates when protecting an anchored message", () => {
+  const mkTimestamp = (index: number) => new Date(Date.UTC(2026, 6, 11, 0, 0, index)).toISOString();
+  const initialMessages = Array.from({ length: 320 }, (_, i) => makeMessage(`msg-${i + 1}`, mkTimestamp(i + 1)));
+  const current = createFeedSnapshot({
+    hasNewerMessages: false,
+    hasOlderMessages: true,
+    latestPageSyncedMessageAt: initialMessages.at(-1)?.createdAt ?? null,
+    messages: initialMessages,
+    visiblePageSyncedThroughAt: initialMessages.at(-1)?.createdAt ?? null,
+    windowKind: "latest",
+  });
+  const msg320Updated: ChatMessage = {
+    ...initialMessages[319],
+    pinnedAt: "2026-07-11T00:10:00.000Z",
+    pinnedBy: "user-admin",
+    reactions: [{ count: 1, emojiName: "thumbsup", reactedByCurrentUser: true, userIds: ["user-admin"] }],
+  };
+  const latestWithTwoNew = [
+    ...initialMessages.slice(-79, -1),
+    msg320Updated,
+    makeMessage("msg-321", mkTimestamp(321)),
+    makeMessage("msg-322", mkTimestamp(322)),
+  ];
+
+  // Protecting msg-1 (needed to keep msg-2 at +170px) preserves visible window AND updates overlapping msg-320 metadata.
+  const preserved = reconcileFeedLatestWindow(current, latestWithTwoNew, 80, {
+    protectedMessageId: "msg-1",
+  });
+  assert.equal(preserved.mergedIntoVisibleWindow, false);
+  assert.equal(preserved.snapshot.messages.some((item) => item.id === "msg-1"), true);
+  assert.equal(preserved.snapshot.hasNewerMessages, true);
+  assert.equal(preserved.snapshot.latestWindowMessages.some((item) => item.id === "msg-322"), true);
+  const visibleMsg320 = preserved.snapshot.messages.find((item) => item.id === "msg-320");
+  assert.equal(visibleMsg320?.pinnedAt, "2026-07-11T00:10:00.000Z");
+  assert.equal(visibleMsg320?.reactions.length, 1);
+
+  // Protecting msg-3 (which survives the 2-message trim) still merges cleanly into the visible window.
+  const merged = reconcileFeedLatestWindow(current, latestWithTwoNew, 80, {
+    protectedMessageId: "msg-3",
+  });
+  assert.equal(merged.mergedIntoVisibleWindow, true);
+  assert.equal(merged.snapshot.messages.some((item) => item.id === "msg-3"), true);
+  assert.equal(merged.snapshot.messages.some((item) => item.id === "msg-322"), true);
+});
+
+test("chat layout toggles opt into viewport anchor preservation and keep viewportModeRef single-writer", () => {
+  const messageItemSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageItem.tsx", import.meta.url), "utf8");
+  const referenceCardSource = readFileSync(new URL("../src/features/chat/references/ChatReferenceCard.tsx", import.meta.url), "utf8");
+  const pollCardSource = readFileSync(new URL("../src/features/chat/polls/ChatPollCard.tsx", import.meta.url), "utf8");
+  const stickinessSource = readFileSync(new URL("../src/features/chat/feed/useChatLatestScrollStickiness.ts", import.meta.url), "utf8");
+
+  assert.match(messageItemSource, new RegExp(`aria-expanded=\\{expanded\\}[\\s\\S]*${chatLayoutToggleAttribute}=\\{expanded \\? "collapse" : "expand"\\}`));
+  assert.match(referenceCardSource, new RegExp(`aria-expanded=\\{expanded\\}[\\s\\S]*${chatLayoutToggleAttribute}=\\{expanded \\? "collapse" : "expand"\\}`));
+  assert.match(referenceCardSource, new RegExp(`${chatLayoutBlockAttribute}="true"`));
+  assert.match(pollCardSource, new RegExp(`${chatLayoutBlockAttribute}="true"`));
+  assert.match(pollCardSource, new RegExp(`${chatLayoutToggleAttribute}="expand"`));
+  assert.match(pollCardSource, new RegExp(`${chatLayoutToggleAttribute}="collapse"`));
+  // All viewportModeRef writes must go through setViewportMode (single writer).
+  assert.equal(stickinessSource.match(/viewportModeRef\.current\s*=(?!=)/g)?.length, 1);
 });

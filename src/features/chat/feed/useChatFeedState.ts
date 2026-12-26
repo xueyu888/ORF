@@ -116,7 +116,12 @@ export function useChatFeedState({
   onUnreadSummaryRefresh,
   requestedMessageId,
 }: UseChatFeedStateInput) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessagesState] = useState<ChatMessage[]>([]);
+  const latestQueuedMessagesRef = useRef<ChatMessage[]>(messages);
+  const setMessages = useCallback((next: ChatMessage[]) => {
+    latestQueuedMessagesRef.current = next;
+    setMessagesState(next);
+  }, []);
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
   const [hasNewerMessages, setHasNewerMessages] = useState(false);
@@ -237,6 +242,8 @@ export function useChatFeedState({
     bumpViewportLayoutIntentRevision,
     handleLatestStickinessScroll,
     isLatestScrollPending,
+    isLayoutTogglePending,
+    readPendingLayoutToggle,
     readRestorableFeedPosition,
     readViewportSnapshot,
     rememberActiveFeedScroll,
@@ -251,6 +258,7 @@ export function useChatFeedState({
     appAttentionState,
     currentUserIdRef,
     feedCacheRef,
+    latestQueuedMessagesRef,
     messageScrollRef,
     messages,
     messagesLoading,
@@ -290,6 +298,7 @@ export function useChatFeedState({
     feedWindowReady,
     hasNewerMessagesRef,
     isLatestScrollPending,
+    isLayoutTogglePending,
     messageScrollRef,
     messages,
     messagesLoading,
@@ -428,13 +437,16 @@ export function useChatFeedState({
     const explicitUserLatest = mode === "explicitUser";
     const userLatestCommit = mode !== "background";
     const viewport = readViewportSnapshot();
+    const pendingLayoutToggle = !userLatestCommit ? readPendingLayoutToggle() : null;
+    const layoutTogglePending = Boolean(pendingLayoutToggle);
     const pendingPositioning =
       !userLatestCommit &&
       (hasPendingMainPositioning(channelId) || Boolean(requestedMessageIdRef.current));
     const commitLatest = userLatestCommit || (viewport.mode === "followingLatest" && !pendingPositioning);
-    const scrollAnchor = !commitLatest && !pendingPositioning && viewport.mode === "browsingHistory"
+    const scrollAnchor = !commitLatest && !pendingPositioning && !layoutTogglePending && viewport.mode === "browsingHistory"
       ? readChatFeedScrollAnchor(messageScrollRef.current)
       : null;
+    const protectedMessageId = pendingLayoutToggle?.protectedMessageId ?? scrollAnchor?.messageId ?? null;
     const currentSnapshot = feedCacheRef.current.get(channelId);
     const selection = selectFresherLatestMessages(
       currentSnapshot,
@@ -457,6 +469,7 @@ export function useChatFeedState({
       : reconcileFeedLatestWindow(currentSnapshot, selection.messages, chatMessagePageSize, {
           latestPageSyncedMessageAt: selection.syncedPageThroughAt,
           preserveVisibleWindow: pendingPositioning,
+          protectedMessageId,
           versionIndex: selection.versionIndex,
         });
     if (
@@ -488,6 +501,7 @@ export function useChatFeedState({
     canGrantLatestWindowReadEligibility,
     grantWindowReadEligibility,
     hasPendingMainPositioning,
+    readPendingLayoutToggle,
     readViewportSnapshot,
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
@@ -1112,7 +1126,7 @@ export function useChatFeedState({
       rememberActiveFeedScroll(activeChannelIdRef.current, { persistReadingPosition: true });
     }
     if (result.source === "ambient") return;
-    if (!isLatestScrollPending()) scheduleVisibleReadReceipt();
+    if (!isLatestScrollPending() && !isLayoutTogglePending()) scheduleVisibleReadReceipt();
     if (
       result.source === "user" &&
       !isLatestScrollPending() &&
@@ -1123,6 +1137,7 @@ export function useChatFeedState({
   }, [
     handleLatestStickinessScroll,
     isLatestScrollPending,
+    isLayoutTogglePending,
     loadOlderMessages,
     rememberActiveFeedScroll,
     scheduleVisibleReadReceipt,

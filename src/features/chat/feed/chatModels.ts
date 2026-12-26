@@ -1419,6 +1419,7 @@ export function reconcileFeedLatestWindow(
   options: {
     latestPageSyncedMessageAt?: string | null;
     preserveVisibleWindow?: boolean;
+    protectedMessageId?: string | null;
     versionIndex?: Map<string, ChatMessage>;
   } = {},
 ): ChatFeedLatestReconciliation {
@@ -1457,9 +1458,12 @@ export function reconcileFeedLatestWindow(
       ? options.latestPageSyncedMessageAt
       : (latestConfirmedMessage(latestRootMessages)?.createdAt ?? "");
 
-  if (!canMergeVisibleWindow) {
-    const strippedMessages = stripPendingMessagesByIds(current.messages, confirmedLatestIds);
-    const remainingMessages = applyNewerConfirmedVersions(strippedMessages, versionIndex);
+  const strippedCurrentMessages = stripPendingMessagesByIds(current.messages, confirmedLatestIds);
+  const preserveVisibleReconciliation = (
+    preserveOnlyWhenUnshown: boolean,
+    visibleMessages: ChatMessage[] = strippedCurrentMessages,
+  ): ChatFeedLatestReconciliation => {
+    const remainingMessages = applyNewerConfirmedVersions(visibleMessages, versionIndex);
     const tailHasUnshownMessages =
       hasNewerConfirmedMessageThan(latestRootMessages, remainingMessages) ||
       hasMissingConfirmedTailMessages(latestRootMessages, remainingMessages);
@@ -1467,7 +1471,7 @@ export function reconcileFeedLatestWindow(
       mergedIntoVisibleWindow: false,
       snapshot: createFeedSnapshot({
         ...current,
-        hasNewerMessages: options.preserveVisibleWindow
+        hasNewerMessages: preserveOnlyWhenUnshown
           ? current.hasNewerMessages || tailHasUnshownMessages
           : true,
         latestPageSyncedMessageAt,
@@ -1478,6 +1482,10 @@ export function reconcileFeedLatestWindow(
         visiblePageSyncedThroughAt: current.visiblePageSyncedThroughAt ?? null,
       }),
     };
+  };
+
+  if (!canMergeVisibleWindow) {
+    return preserveVisibleReconciliation(Boolean(options.preserveVisibleWindow));
   }
 
   const byId = new Map<string, ChatMessage>();
@@ -1490,6 +1498,14 @@ export function reconcileFeedLatestWindow(
   }
   const merged = Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   const trimmed = trimFeedWindow(merged, "newer");
+  if (
+    options.protectedMessageId &&
+    current.messages.some((message) => message.id === options.protectedMessageId) &&
+    !trimmed.messages.some((message) => message.id === options.protectedMessageId)
+  ) {
+    const preservedVisibleMessages = strippedCurrentMessages.map((message) => byId.get(message.id) ?? message);
+    return preserveVisibleReconciliation(true, preservedVisibleMessages);
+  }
   return {
     mergedIntoVisibleWindow: true,
     snapshot: createFeedSnapshot({

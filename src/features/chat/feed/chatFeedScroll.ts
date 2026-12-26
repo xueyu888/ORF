@@ -2,6 +2,7 @@ const chatFeedLatestThresholdPx = 160;
 const chatFeedLatestStickinessThresholdPx = 12;
 const chatFeedOldestThresholdPx = 220;
 const chatFeedUnreadOffsetPx = 48;
+const chatFeedCollapsedAnchorTopOffsetPx = 16;
 
 export type ChatFeedViewportMode = "browsingHistory" | "followingLatest";
 
@@ -103,15 +104,78 @@ export function readChatFeedScrollAnchor(element: HTMLElement | null): ChatFeedS
   return null;
 }
 
-export function restoreChatFeedScrollAnchor(element: HTMLElement | null, anchor: ChatFeedScrollAnchor | null) {
-  if (!element || !anchor) return false;
-  const target = Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-id]"))
-    .find((item) => item.dataset.chatMessageId === anchor.messageId) ?? null;
-  if (!target) return false;
+export function resolveChatFeedAnchorForLayoutToggle(input: {
+  blockOffsetTop?: number;
+  messageId: string;
+  offsetTop: number;
+  wasExpanded: boolean;
+}): ChatFeedScrollAnchor {
+  const blockOffsetTop = input.blockOffsetTop ?? input.offsetTop;
+  if (input.wasExpanded && blockOffsetTop < 0) {
+    return {
+      messageId: input.messageId,
+      offsetTop: input.offsetTop + (chatFeedCollapsedAnchorTopOffsetPx - blockOffsetTop),
+    };
+  }
+  return {
+    messageId: input.messageId,
+    offsetTop: input.offsetTop,
+  };
+}
+
+export function resolveChatFeedViewportModeAfterLayoutToggle(input: {
+  clientHeight: number;
+  modeBeforeToggle: ChatFeedViewportMode;
+  scrollHeight: number;
+}): ChatFeedViewportMode {
+  if (input.modeBeforeToggle === "followingLatest" && input.scrollHeight <= input.clientHeight) {
+    return "followingLatest";
+  }
+  return "browsingHistory";
+}
+
+export function resolveChatFeedProtectedMessageIdForAnchor(
+  element: HTMLElement | null,
+  anchor: ChatFeedScrollAnchor | null,
+): string | null {
+  if (!element || !anchor) return null;
+  if (anchor.offsetTop <= 0) return anchor.messageId;
+  const target = findChatFeedMessageElement(element, anchor.messageId);
+  if (!target) return anchor.messageId;
+  const targetViewportTop = target.getBoundingClientRect().top - anchor.offsetTop;
+  const messages = Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-id]"));
+  for (const message of messages) {
+    const id = message.dataset.chatMessageId;
+    if (!id) continue;
+    if (id === anchor.messageId) return anchor.messageId;
+    if (message.getBoundingClientRect().bottom > targetViewportTop) return id;
+  }
+  return anchor.messageId;
+}
+
+export function computeChatFeedScrollTopForAnchor(
+  element: HTMLElement | null,
+  anchor: ChatFeedScrollAnchor | null,
+): number | null {
+  if (!element || !anchor) return null;
+  const target = findChatFeedMessageElement(element, anchor.messageId);
+  if (!target) return null;
   const elementRect = element.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
   const targetTop = element.scrollTop + targetRect.top - elementRect.top;
-  setChatFeedScrollTopInstant(element, Math.max(0, targetTop - anchor.offsetTop));
+  const rawTop = Math.max(0, targetTop - anchor.offsetTop);
+  const maxScrollTop =
+    Number.isFinite(element.scrollHeight) && Number.isFinite(element.clientHeight)
+      ? Math.max(0, element.scrollHeight - element.clientHeight)
+      : null;
+  return maxScrollTop === null ? rawTop : Math.min(maxScrollTop, rawTop);
+}
+
+export function restoreChatFeedScrollAnchor(element: HTMLElement | null, anchor: ChatFeedScrollAnchor | null) {
+  if (!element) return false;
+  const nextTop = computeChatFeedScrollTopForAnchor(element, anchor);
+  if (nextTop === null) return false;
+  setChatFeedScrollTopInstant(element, nextTop);
   return true;
 }
 

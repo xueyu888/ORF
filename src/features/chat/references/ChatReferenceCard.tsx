@@ -71,6 +71,7 @@ function ChatReferenceCardBody({
         <button
           aria-expanded={expanded}
           className="orf-chat-reference-card-toggle"
+          data-chat-layout-toggle={expanded ? "collapse" : "expand"}
           onClick={() => setExpanded((value) => !value)}
           type="button"
         >
@@ -141,6 +142,7 @@ export function ChatReferenceCard({
     <aside
       aria-busy={status === "loading"}
       className={clsx("orf-chat-reference-card", `orf-chat-reference-card-${status}`, className)}
+      data-chat-layout-block="true"
       data-status={status}
       role="group"
     >

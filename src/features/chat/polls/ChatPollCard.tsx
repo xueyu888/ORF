@@ -97,7 +97,11 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
   };
 
   return (
-    <section className={clsx("orf-chat-poll-card", closed && "is-closed")} aria-label={`投票：${message.body}`}>
+    <section
+      className={clsx("orf-chat-poll-card", closed && "is-closed")}
+      aria-label={`投票：${message.body}`}
+      data-chat-layout-block="true"
+    >
       <header className="orf-chat-poll-card-header">
         <span className="orf-chat-poll-card-kicker">
           {closed ? <LockKeyhole className="h-3.5 w-3.5" /> : <BarChart3 className="h-3.5 w-3.5" />}
@@ -182,7 +186,16 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
         </span>
         {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="正在提交" />}
         {poll.canClose && !closeConfirmationOpen && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => setCloseConfirmationOpen(true)}>结束投票</Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={closeConfirmationOpen}
+            data-chat-layout-toggle="expand"
+            onClick={() => setCloseConfirmationOpen(true)}
+          >
+            结束投票
+          </Button>
         )}
       </footer>
 
@@ -190,7 +203,16 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
         <div className="orf-chat-poll-close-confirmation" role="alert">
           <span><strong>结束后不能恢复</strong><small>最终结果将向所有频道成员公开。</small></span>
           <div>
-            <Button type="button" size="sm" variant="secondary" disabled={submitting} onClick={() => setCloseConfirmationOpen(false)}>取消</Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-chat-layout-toggle="collapse"
+              disabled={submitting}
+              onClick={() => setCloseConfirmationOpen(false)}
+            >
+              取消
+            </Button>
             <Button type="button" size="sm" variant="danger" disabled={submitting} onClick={() => void confirmClose()}>确认结束</Button>
           </div>
         </div>

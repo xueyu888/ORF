@@ -237,7 +237,9 @@ function CollapsibleMessageText({
       {overflowing && (
         <button
           type="button"
+          aria-expanded={expanded}
           className="orf-chat-message-show-more"
+          data-chat-layout-toggle={expanded ? "collapse" : "expand"}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();

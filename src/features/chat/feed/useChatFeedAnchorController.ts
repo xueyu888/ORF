@@ -8,6 +8,7 @@ import {
 } from "./chatFeedReadingPosition";
 import {
   type ChatFeedViewportMode,
+  computeChatFeedScrollTopForAnchor,
   isChatFeedMessagePositioned,
   isChatFeedUnreadPositioned,
   readChatFeedScrollAnchor,
@@ -19,7 +20,10 @@ import {
 import { type ChatFeedSnapshot, rememberFeedScroll } from "./chatModels";
 import { runChatViewportLayoutIntent } from "./chatViewportLayout";
 import { readingPositionFromFeedSnapshot } from "./useChatFeedMessageMutations";
-import { useChatLatestScrollStickiness } from "./useChatLatestScrollStickiness";
+import {
+  type PendingChatLayoutToggleSnapshot,
+  useChatLatestScrollStickiness,
+} from "./useChatLatestScrollStickiness";
 
 export type RememberActiveFeedScrollOptions = {
   persistReadingPosition?: boolean;
@@ -51,6 +55,7 @@ type UseChatFeedAnchorControllerInput = {
   appAttentionState: AppAttentionState;
   currentUserIdRef: MutableRefObject<string | undefined>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
+  latestQueuedMessagesRef?: MutableRefObject<ChatMessage[]>;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
   messages: ChatMessage[];
   messagesLoading: boolean;
@@ -70,6 +75,7 @@ export function useChatFeedAnchorController({
   appAttentionState,
   currentUserIdRef,
   feedCacheRef,
+  latestQueuedMessagesRef,
   messageScrollRef,
   messages,
   messagesLoading,
@@ -87,6 +93,7 @@ export function useChatFeedAnchorController({
   const inactiveViewportModeRef = useRef<ChatFeedViewportMode | null>(null);
   const lastAttentionActivelyViewedRef = useRef(appAttentionState.activelyViewed);
   const pendingAnchorLayoutRestoreCancelRef = useRef<(() => void) | null>(null);
+  const readPendingLayoutToggleRef = useRef<() => PendingChatLayoutToggleSnapshot | null>(() => null);
 
   const rememberActiveFeedScroll = useCallback((
     channelId = activeChannelIdRef.current,
@@ -94,21 +101,25 @@ export function useChatFeedAnchorController({
   ) => {
     const element = messageScrollRef.current;
     if (!channelId || channelId !== activeChannelIdRef.current || !element) return;
-    const scrollAnchor = readChatFeedScrollAnchor(element);
-    const snapshot = rememberFeedScroll(feedCacheRef.current.get(channelId), channelId, element.scrollTop, scrollAnchor);
+    const pendingToggleAnchor = readPendingLayoutToggleRef.current()?.anchor ?? null;
+    const scrollAnchor = pendingToggleAnchor ?? readChatFeedScrollAnchor(element);
+    const scrollTop = pendingToggleAnchor
+      ? (computeChatFeedScrollTopForAnchor(element, pendingToggleAnchor) ?? element.scrollTop)
+      : element.scrollTop;
+    const snapshot = rememberFeedScroll(feedCacheRef.current.get(channelId), channelId, scrollTop, scrollAnchor);
     if (!snapshot) return;
     feedCacheRef.current.set(channelId, snapshot);
     if (options.persistReadingPosition && scrollAnchor) {
       rememberChatFeedReadingPosition({
         channelId,
         scrollAnchor,
-        scrollTop: element.scrollTop,
+        scrollTop,
         userId: currentUserIdRef.current,
       });
     }
   }, [activeChannelIdRef, currentUserIdRef, feedCacheRef, messageScrollRef]);
 
-  const rememberLatestFeedScroll = useCallback(() => {
+  const rememberSettledFeedScroll = useCallback(() => {
     rememberActiveFeedScroll(activeChannelIdRef.current, { persistReadingPosition: true });
     onAfterAnchorSettleRef.current();
   }, [activeChannelIdRef, onAfterAnchorSettleRef, rememberActiveFeedScroll]);
@@ -116,6 +127,9 @@ export function useChatFeedAnchorController({
   const {
     handleScroll: handleLatestStickinessScroll,
     isLatestScrollPending,
+    isLayoutTogglePending,
+    readEffectiveViewportMode,
+    readPendingLayoutToggle,
     readViewportSnapshot,
     requestScrollToLatest,
     runProgrammaticScroll,
@@ -125,10 +139,13 @@ export function useChatFeedAnchorController({
     appAttentionState,
     contentSelector: ".orf-chat-message-list",
     disabled: messagesLoading,
-    onAfterScrollToLatest: rememberLatestFeedScroll,
+    latestScrollKeyRef: latestQueuedMessagesRef ?? messagesRef,
+    onAfterLayoutAnchorRestore: rememberSettledFeedScroll,
+    onAfterScrollToLatest: rememberSettledFeedScroll,
     scrollKey: messages,
     scrollRef: messageScrollRef,
   });
+  readPendingLayoutToggleRef.current = readPendingLayoutToggle;
 
   const cancelPendingAnchorLayoutRestore = useCallback(() => {
     pendingAnchorLayoutRestoreCancelRef.current?.();
@@ -212,7 +229,7 @@ export function useChatFeedAnchorController({
     if (wasActivelyViewed === appAttentionState.activelyViewed) return;
 
     if (!appAttentionState.activelyViewed) {
-      inactiveViewportModeRef.current = readViewportSnapshot().mode;
+      inactiveViewportModeRef.current = readEffectiveViewportMode();
       rememberActiveFeedScroll(activeChannelId, { persistReadingPosition: true });
       return;
     }
@@ -224,6 +241,7 @@ export function useChatFeedAnchorController({
       requestScrollToLatest("auto");
       return;
     }
+    if (isLayoutTogglePending()) return;
     const readingPosition = readRestorableFeedPosition(activeChannelId);
     if (!readingPosition) return;
     pendingReadingPositionScrollRef.current = { ...readingPosition };
@@ -232,9 +250,10 @@ export function useChatFeedAnchorController({
   }, [
     activeChannelId,
     appAttentionState.activelyViewed,
+    isLayoutTogglePending,
     pendingReadingPositionScrollRef,
+    readEffectiveViewportMode,
     readRestorableFeedPosition,
-    readViewportSnapshot,
     rememberActiveFeedScroll,
     requestScrollToLatest,
     requestedMessageId,
@@ -496,6 +515,8 @@ export function useChatFeedAnchorController({
     bumpViewportLayoutIntentRevision,
     handleLatestStickinessScroll,
     isLatestScrollPending,
+    isLayoutTogglePending,
+    readPendingLayoutToggle,
     readRestorableFeedPosition,
     readViewportSnapshot,
     rememberActiveFeedScroll,

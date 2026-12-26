@@ -58,7 +58,7 @@ type UseChatFeedMessageMutationsInput = {
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
   setHasNewerMessages: Dispatch<SetStateAction<boolean>>;
   setHasOlderMessages: Dispatch<SetStateAction<boolean>>;
-  setMessages: Dispatch<SetStateAction<ChatMessage[]>>;
+  setMessages: (messages: ChatMessage[]) => void;
 };
 
 function removePendingMessageById(messages: ChatMessage[], pendingMessageId: string) {

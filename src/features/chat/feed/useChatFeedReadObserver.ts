@@ -45,6 +45,7 @@ type UseChatFeedReadObserverInput = {
   feedWindowReady?: boolean;
   hasNewerMessagesRef: MutableRefObject<boolean>;
   isLatestScrollPending?: () => boolean;
+  isLayoutTogglePending?: () => boolean;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
   messages: ChatMessage[];
   messagesLoading: boolean;
@@ -75,6 +76,7 @@ export function useChatFeedReadObserver({
   feedWindowReady = true,
   hasNewerMessagesRef,
   isLatestScrollPending,
+  isLayoutTogglePending,
   messageScrollRef,
   messages,
   messagesLoading,
@@ -265,7 +267,8 @@ export function useChatFeedReadObserver({
       !appAttentionStateRef.current.activelyViewed ||
       controllerRef.current.isManualUnreadSuppressed(channelId) ||
       isFeedPositioningBlocking(channelId) ||
-      Boolean(isLatestScrollPending?.())
+      Boolean(isLatestScrollPending?.()) ||
+      Boolean(isLayoutTogglePending?.())
     ) {
       return;
     }
@@ -312,6 +315,7 @@ export function useChatFeedReadObserver({
     hasNewerMessagesRef,
     isFeedPositioningBlocking,
     isLatestScrollPending,
+    isLayoutTogglePending,
     messageScrollRef,
     messagesLoadingRef,
     messagesRef,
