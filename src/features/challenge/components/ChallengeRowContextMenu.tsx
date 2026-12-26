@@ -15,7 +15,6 @@ export type ChallengeRowContextMenuProps = {
   addLabel?: string | null;
   dragItem?: DragItem;
   extraMenuItems?: ChallengeRowMenuItem[];
-  left: number;
   onAction: (action: ChallengeRowAction) => void;
   onActiveActionChange: (id: string | null) => void;
   onAdd?: () => void;

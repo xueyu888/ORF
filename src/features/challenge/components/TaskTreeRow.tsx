@@ -1,6 +1,6 @@
 import { clsx } from "clsx";
 import { Clock3 } from "lucide-react";
-import { HIERARCHY_TREE_METRICS, HierarchyCell } from "../../../components/OrfHierarchyTree";
+import { HierarchyCell } from "../../../components/OrfHierarchyTree";
 import { CompletionCircleIcon } from "../../../components/OrfIconAssets";
 import type { Task } from "../../../types/orf";
 import { commentCountFor } from "../model/challengeComments";
@@ -16,7 +16,7 @@ import {
 import { actionVisualStatus, subActionVisualStatus } from "../model/challengeStatus";
 import { childCreationTarget } from "../model/childCreationSession";
 import type { ChallengeTarget } from "../model/types";
-import { DisclosureAction, rowActionLeft } from "./ChallengeRowActions";
+import { DisclosureAction } from "./ChallengeRowActions";
 import { ChallengeRowContextMenu } from "./ChallengeRowContextMenu";
 import { AvatarStack, CommentCountBadge, CompletionCheckbox, EditableTitlePreview, EmptySlot, StatusChip, TimeValue } from "./ChallengeTreeCells";
 import { handleRowDoubleClick, InlineTitleEditor, isSameTarget } from "./InlineTitleEditor";
@@ -110,7 +110,6 @@ export function TaskTreeRow({
             activeActionId={handlers.activeActionId}
             addLabel={action && handlers.canMutateWorkItems(action.linkedObjectiveId) ? "新增子行动项" : null}
             dragItem={action && handlers.canMutateWorkItems(action.linkedObjectiveId) ? { type: "action", id: action.id, objectiveId: action.linkedObjectiveId } : undefined}
-            left={rowActionLeft.action}
             onAction={(rowAction) => handlers.onActionRowAction(rowAction, target)}
             onActiveActionChange={handlers.onActiveActionChange}
             onAdd={() => {
@@ -129,7 +128,6 @@ export function TaskTreeRow({
             className="orf-row-disclosure-anchor"
             expanded={open}
             label={open ? "折叠行动项" : "展开行动项"}
-            left={HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1]}
             onActiveActionChange={handlers.onActiveActionChange}
             onOpenActionChange={handlers.onOpenActionChange}
             onToggle={() => handlers.onToggleAction(action.id)}
@@ -244,7 +242,6 @@ function SubTaskTreeRow({
           actionId={actionId}
           activeActionId={handlers.activeActionId}
           dragItem={item && handlers.canMutateWorkItems(action.linkedObjectiveId) ? { type: "subAction", id: item.id, actionId: action.id } : undefined}
-          left={rowActionLeft.subAction}
           onAction={(rowAction) => handlers.onActionRowAction(rowAction, target)}
           onActiveActionChange={handlers.onActiveActionChange}
           onDragEnd={handlers.dragDrop.onDragEnd}

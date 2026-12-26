@@ -4,7 +4,7 @@ import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { DatePicker } from "../../../components/DatePicker";
-import { HIERARCHY_TREE_METRICS, HierarchyRootCell, HierarchyTreeOverlay } from "../../../components/OrfHierarchyTree";
+import { HierarchyRootCell, HierarchyTreeOverlay } from "../../../components/OrfHierarchyTree";
 import { ObjectiveFlagIcon } from "../../../components/OrfIconAssets";
 import { actionButtonClassName } from "../../../components/ui";
 import { isOpenObjectiveAlignmentRequest } from "../../../domain/orfAlignment";
@@ -28,14 +28,14 @@ import { commentCountFor } from "../model/challengeComments";
 import { deadlineRemainingTime, formatDateTimeMinute, reestimateWindowRemainingTime, type RelativeTime } from "../model/challengeDates";
 import { objectiveComplete, objectiveStatusLabel, objectiveStatusTone } from "../model/challengeStatus";
 import { objectiveFreezeUnavailableMessage, workbenchActionForObjective } from "../model/orfFlowCapabilities";
-import type { ChallengeScope, ChallengeTarget, ObjectiveNode } from "../model/types";
+import type { ChallengeTarget, ObjectiveNode } from "../model/types";
 import {
   AlignmentActionButton,
   alignmentActionForObjective,
   ObjectiveFlowAction,
   ObjectiveReviewStrips,
 } from "./ChallengeReviewModals";
-import { DisclosureAction, rowActionLeft, type ChallengeRowMenuItem } from "./ChallengeRowActions";
+import { DisclosureAction, type ChallengeRowMenuItem } from "./ChallengeRowActions";
 import { ChallengeRowContextMenu, ObjectiveProjectMenu } from "./ChallengeRowContextMenu";
 import { AvatarStack, CommentCountBadge, EditableTitlePreview, ProgressValue, StatusChip, TimeValue } from "./ChallengeTreeCells";
 import { handleRowDoubleClick, InlineTitleEditor, isSameTarget } from "./InlineTitleEditor";
@@ -54,13 +54,11 @@ export function ObjectiveTreeRow({
   handlers,
   now,
   projects,
-  scope,
 }: {
   group: ObjectiveNode;
   handlers: RowHandlers;
   now: Date;
   projects: OrfProject[];
-  scope: ChallengeScope;
 }) {
   const target: ChallengeTarget = { type: "objective", id: group.objective.id, title: group.objective.title };
   const [objectiveElement, setObjectiveElement] = useState<HTMLElement | null>(null);
@@ -158,8 +156,6 @@ export function ObjectiveTreeRow({
       <div
         className={clsx("orf-objective-header orf-challenge-row orf-challenge-row-objective", rowActive && "orf-row-active")}
         data-challenge-row-target={anchorId}
-        data-has-workbench-action={workbenchAction ? "true" : undefined}
-        data-scope={scope}
         aria-busy={draftObjectiveIsSubmitting ? "true" : undefined}
         onDoubleClick={(event) => handleRowDoubleClick(event, target, handlers.onEditTarget)}
         onPointerEnter={() => handlers.onActiveActionChange(actionId)}
@@ -174,7 +170,6 @@ export function ObjectiveTreeRow({
             className="orf-row-disclosure-anchor"
             expanded={!objectiveContentCollapsed}
             label={objectiveContentCollapsed ? "展开目标内容" : "折叠目标内容"}
-            left={HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1]}
             onActiveActionChange={handlers.onActiveActionChange}
             onOpenActionChange={handlers.onOpenActionChange}
             onToggle={() => handlers.onToggleBounty(group.objective.id)}
@@ -188,7 +183,6 @@ export function ObjectiveTreeRow({
           addForceMenu
           dragItem={!isDraftObjective && handlers.canManageProjects ? { type: "objective", id: group.objective.id, projectId: group.objective.projectId ?? null } : undefined}
           extraMenuItems={objectiveMenuItems}
-          left={rowActionLeft.objective}
           onAction={(action) => handlers.onActionRowAction(action, target)}
           onActiveActionChange={handlers.onActiveActionChange}
           onDragEnd={handlers.dragDrop.onDragEnd}
@@ -246,18 +240,22 @@ export function ObjectiveTreeRow({
           onUnavailable={handlers.onUnavailableObjectiveDeadline}
         />
         <ProgressValue value={group.objective.progress} />
-        {workbenchAction ? (
-          <Link className={actionButtonClassName({ className: "orf-row-loot-action", size: "sm", variant: "primary" })} to={workbenchAction.to}>
-            {workbenchActionLabel}
-          </Link>
-        ) : null}
-        {headerAlignmentAction ? (
-          <AlignmentActionButton
-            action={headerAlignmentAction}
-            objectiveId={group.objective.id}
-            onRequestAlignment={handlers.onRequestAlignment}
-          />
-        ) : null}
+        {(workbenchAction || headerAlignmentAction) && (
+          <div className="orf-row-actions">
+            {workbenchAction ? (
+              <Link className={actionButtonClassName({ className: "orf-row-loot-action", size: "sm", variant: "primary" })} to={workbenchAction.to}>
+                {workbenchActionLabel}
+              </Link>
+            ) : null}
+            {headerAlignmentAction ? (
+              <AlignmentActionButton
+                action={headerAlignmentAction}
+                objectiveId={group.objective.id}
+                onRequestAlignment={handlers.onRequestAlignment}
+              />
+            ) : null}
+          </div>
+        )}
       </div>
 
       <ObjectiveReviewStrips
@@ -281,7 +279,6 @@ export function ObjectiveTreeRow({
               handlers={handlers}
               parentAnchorId={anchorId}
               row={{ bounty, persistence: "persisted" }}
-              scope={scope}
             />
           ))}
           {metricTemporaryRow && (
@@ -289,7 +286,6 @@ export function ObjectiveTreeRow({
               handlers={handlers}
               parentAnchorId={anchorId}
               row={{ persistence: "temporary", placeholderTitle: metricAddLabel ?? "新增指标", temporary: metricTemporaryRow }}
-              scope={scope}
             />
           )}
           {(group.actions.length > 0 || actionTemporaryRow) && (

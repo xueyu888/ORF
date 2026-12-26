@@ -28,6 +28,7 @@ import {
   challengePlanFilterPreferenceFromRecord,
   challengePlanFilterPreferenceKey,
   challengePlanFilterPreferenceToRecord,
+  defaultChallengePlanFilterPreference,
   type ChallengePlanFilterPreference,
 } from "./model/challengeFilterPreferences";
 import {
@@ -46,7 +47,7 @@ import { unassignedObjectiveProjectName } from "./model/projectGroups";
 import type { ChallengeCommentTarget, ChallengeScope, ChallengeTarget, ObjectiveNode } from "./model/types";
 
 export function ChallengePlanPage() {
-  const { createProject, currentUser, notify, readModelInvalidations, state } = useOrf();
+  const { createProject, currentUser, readModelInvalidations, state } = useOrf();
   const canShowAllChallenges = canShowFrontend(currentUser, "challenge.scope.all");
   const canCreateObjective = hasPermission(currentUser, state.permissionRules, "objective.create");
   const location = useLocation();
@@ -61,6 +62,7 @@ export function ChallengePlanPage() {
   const [statusFilters, setStatusFilters] = useState<ChallengeStatusFilterSelection>([]);
   const [collapsedBountyIds, setCollapsedBountyIds] = useState<Set<string>>(() => new Set());
   const [collapsedActionIds, setCollapsedActionIds] = useState<Set<string>>(() => new Set());
+  const [mobileSearch, setMobileSearch] = useState("");
   const [mobileFocusedObjectiveId, setMobileFocusedObjectiveId] = useState<string | null>(null);
   const [commentTarget, setCommentTarget] = useState<ChallengeCommentTarget | null>(null);
   const [selectedMetricId, setSelectedMetricId] = useState<string | null>(null);
@@ -144,6 +146,7 @@ export function ChallengePlanPage() {
 
   const enterObjectiveCreationFilters = useCallback(
     (projectId: string | null) => {
+      setMobileSearch("");
       // 创建入口接管筛选状态后，禁止仍在途的偏好读取覆盖“未归属目标”创建上下文。
       filterPreferenceTouchedRef.current = true;
       if (canShowAllChallenges) setScope("all");
@@ -260,7 +263,8 @@ export function ChallengePlanPage() {
     () => new Set(displayedGroups.flatMap((group) => group.bounties.map((bounty) => bounty.result.id))),
     [displayedGroups],
   );
-  const emptyText = hasActiveFilters
+  const mobileQuery = mobileSearch.trim().toLocaleLowerCase();
+  const emptyText = hasActiveFilters || (mobileViewport && mobileQuery)
     ? "没有符合筛选条件的挑战目标。"
     : showAll
       ? "当前还没有挑战内容。"
@@ -281,6 +285,7 @@ export function ChallengePlanPage() {
 
   useEffect(() => {
     if (!mobileViewport) {
+      setMobileSearch("");
       setMobileFocusedObjectiveId(null);
       setCollapsedActionIds(new Set());
       return;
@@ -476,60 +481,28 @@ export function ChallengePlanPage() {
   };
 
   const closeMetricInspector = () => {
-    if (metricInspectorDirty) {
-      notify("请先保存或取消指标详情修改");
-      return;
-    }
     setMetricInspectorCollapsed(true);
     setPendingSelectedMetricId(null);
   };
 
-  const updateScope = (next: ChallengeScope) => {
+  const updateFilters = (changes: Partial<ChallengePlanFilterPreference>) => {
+    const next = { cycle: cycleFilter, member: memberFilter, project: projectFilter, scope, status: statusFilters, ...changes };
     filterPreferenceTouchedRef.current = true;
     actions.clearTransientSessionsOnFilterChange();
-    setScope(next);
-    persistChallengePlanFilterPreference({ cycle: cycleFilter, member: memberFilter, project: projectFilter, scope: next, status: statusFilters });
+    applyChallengePlanFilterPreference(next);
+    persistChallengePlanFilterPreference(next);
   };
 
-  const updateCycleFilter = (next: ChallengeCycleFilter) => {
-    filterPreferenceTouchedRef.current = true;
-    actions.clearTransientSessionsOnFilterChange();
-    setCycleFilter(next);
-    persistChallengePlanFilterPreference({ cycle: next, member: memberFilter, project: projectFilter, scope, status: statusFilters });
-  };
-
-  const updateMemberFilter = (next: ChallengeMemberFilter) => {
-    filterPreferenceTouchedRef.current = true;
-    actions.clearTransientSessionsOnFilterChange();
-    setMemberFilter(next);
-    persistChallengePlanFilterPreference({ cycle: cycleFilter, member: next, project: projectFilter, scope, status: statusFilters });
-  };
-
-  const updateStatusFilters = (next: ChallengeStatusFilterSelection) => {
-    filterPreferenceTouchedRef.current = true;
-    actions.clearTransientSessionsOnFilterChange();
-    const status = normalizeChallengeStatusFilterSelection(next);
-    setStatusFilters(status);
-    persistChallengePlanFilterPreference({ cycle: cycleFilter, member: memberFilter, project: projectFilter, scope, status });
-  };
-
-  const updateProjectFilter = (next: ChallengeProjectFilter) => {
-    filterPreferenceTouchedRef.current = true;
-    actions.clearTransientSessionsOnFilterChange();
-    setProjectFilter(next);
-    persistChallengePlanFilterPreference({ cycle: cycleFilter, member: memberFilter, project: next, scope, status: statusFilters });
+  const clearFilters = () => {
+    setMobileSearch("");
+    if (hasActiveFilters) updateFilters(defaultChallengePlanFilterPreference(scope));
   };
 
   const createProjectAndSelect = async (name: string) => {
     const project = await createProject({ name });
     if (!project) return null;
-    filterPreferenceTouchedRef.current = true;
-    actions.clearTransientSessionsOnFilterChange();
-    setCycleFilter("all");
-    setMemberFilter("all");
-    setProjectFilter(project.id);
-    setStatusFilters([]);
-    persistChallengePlanFilterPreference({ cycle: "all", member: "all", project: project.id, scope, status: [] });
+    setMobileSearch("");
+    updateFilters({ ...defaultChallengePlanFilterPreference(scope), project: project.id });
     return project;
   };
 
@@ -563,12 +536,15 @@ export function ChallengePlanPage() {
             cycleOptions={cycleOptions}
             member={memberFilter}
             memberOptions={memberOptions}
+            mobileSearch={mobileSearch}
+            onMobileSearchChange={setMobileSearch}
+            hasActiveFilters={hasActiveFilters}
             onCreateProject={createProjectAndSelect}
-            onCycleChange={updateCycleFilter}
-            onMemberChange={updateMemberFilter}
-            onProjectChange={updateProjectFilter}
-            onScopeChange={updateScope}
-            onStatusChange={updateStatusFilters}
+            onCycleChange={(cycle) => updateFilters({ cycle })}
+            onMemberChange={(member) => updateFilters({ member })}
+            onProjectChange={(project) => updateFilters({ project })}
+            onScopeChange={(scope) => updateFilters({ scope })}
+            onStatusChange={(status) => updateFilters({ status })}
             project={projectFilter}
             projectOptions={projectOptions}
             showMemberFilter={canFilterByMember}
@@ -577,12 +553,14 @@ export function ChallengePlanPage() {
           />
           {mobileViewport && !mobileFocusedGroup ? (
             <MobileChallengeOverview
-              groups={displayedGroups}
+              emptyText={emptyText}
+              groups={mobileQuery ? displayedGroups.filter(({ objective }) => objective.title.toLocaleLowerCase().includes(mobileQuery)) : displayedGroups}
+              onClearFilters={hasActiveFilters || mobileQuery ? clearFilters : undefined}
               onSelect={(objectiveId) => {
                 const group = displayedGroups.find((item) => item.objective.id === objectiveId);
                 setCollapsedActionIds(new Set(group?.actions.filter((action) => action.checklist.length > 0).map((action) => action.id) ?? []));
                 setMobileFocusedObjectiveId(objectiveId);
-                window.requestAnimationFrame(() => document.querySelector(".orf-main-content")?.scrollTo({ behavior: "smooth", top: 0 }));
+                window.scrollTo({ top: 0 });
               }}
               projects={challengeState.projects}
             />
@@ -623,7 +601,6 @@ export function ChallengePlanPage() {
                 handlers={treeHandlers}
                 now={now}
                 projects={challengeState.projects}
-                scope={scope}
                 visibleProjects={challengeTreeVisibleProjects}
               />
             </>
@@ -632,6 +609,7 @@ export function ChallengePlanPage() {
         {selectedMetric && !metricInspectorCollapsed ? (
           <MetricInspectorPanel
             access={actions.metricEditAccessForObjectiveId(selectedMetric.objectiveId)}
+            open={!commentTarget}
             objectiveTitle={selectedMetricObjective?.title ?? "目标不可用"}
             onCancelPendingSelection={() => setPendingSelectedMetricId(null)}
             onClose={closeMetricInspector}

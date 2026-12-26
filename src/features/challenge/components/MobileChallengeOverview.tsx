@@ -1,18 +1,33 @@
 import { ArrowLeft, CalendarDays, ChevronRight, ListChecks, Target } from "lucide-react";
-import { useEffect, useState } from "react";
+import { EmptyState } from "../../../components/primitives/EmptyState";
+import { Button } from "../../../components/ui";
 import type { OrfProject } from "../../../types/orf";
 import { objectiveStatusLabel, objectiveStatusTone } from "../model/challengeStatus";
 import type { ObjectiveNode } from "../model/types";
 
 export function MobileChallengeOverview({
+  emptyText,
   groups,
+  onClearFilters,
   onSelect,
   projects,
 }: {
+  emptyText: string;
   groups: ObjectiveNode[];
+  onClearFilters?: () => void;
   onSelect: (objectiveId: string) => void;
   projects: OrfProject[];
 }) {
+  if (!groups.length) {
+    return (
+      <EmptyState
+        className="orf-card"
+        title={emptyText}
+        action={onClearFilters && <Button variant="secondary" onClick={onClearFilters}>清除筛选</Button>}
+      />
+    );
+  }
+
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const resultCount = groups.reduce((count, group) => count + group.bounties.length, 0);
   const actionCount = groups.reduce((count, group) => count + group.actions.length, 0);
@@ -70,24 +85,8 @@ export function MobileChallengeOverview({
 }
 
 export function MobileChallengeFocusBar({ objectiveTitle, onBack }: { objectiveTitle: string; onBack: () => void }) {
-  const [stickyTop, setStickyTop] = useState(0);
-
-  useEffect(() => {
-    const topbar = document.querySelector<HTMLElement>(".orf-topbar");
-    if (!topbar) return undefined;
-    const sync = () => setStickyTop(Math.max(0, Math.round(topbar.getBoundingClientRect().bottom)));
-    const observer = new ResizeObserver(sync);
-    observer.observe(topbar);
-    window.addEventListener("resize", sync);
-    sync();
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", sync);
-    };
-  }, []);
-
   return (
-    <div className="orf-mobile-challenge-focus-bar" style={{ top: stickyTop }}>
+    <div className="orf-mobile-challenge-focus-bar">
       <button type="button" onClick={onBack}>
         <ArrowLeft aria-hidden="true" />
         全部目标

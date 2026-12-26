@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const challengeMobileViewportQuery = "(max-width: 768px)";
+export const challengeMobileViewportQuery = "(max-width: 960px)";
 
 function isChallengeMobileViewport() {
   return typeof window !== "undefined" && window.matchMedia(challengeMobileViewportQuery).matches;

@@ -1,7 +1,5 @@
 import { clsx } from "clsx";
-import type { CSSProperties } from "react";
 import { ChevronDown, ChevronRight, Copy, Edit3, GripVertical, MessageSquare, Plus, Trash2, type LucideIcon } from "lucide-react";
-import { HIERARCHY_TREE_METRICS } from "../../../components/OrfHierarchyTree";
 import type { ChallengeRowAction, DragItem } from "../model/types";
 
 const actionItems: { action: ChallengeRowAction; icon: LucideIcon; label: string }[] = [
@@ -10,13 +8,6 @@ const actionItems: { action: ChallengeRowAction; icon: LucideIcon; label: string
   { action: "comment", label: "评论", icon: MessageSquare },
   { action: "delete", label: "删除", icon: Trash2 },
 ];
-
-export const rowActionLeft = {
-  objective: 20,
-  bounty: HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1],
-  action: HIERARCHY_TREE_METRICS.disclosureLeftByDepth[1],
-  subAction: HIERARCHY_TREE_METRICS.disclosureLeftByDepth[2],
-} as const;
 
 export type ChallengeRowMenuItem = {
   icon: LucideIcon;
@@ -34,7 +25,6 @@ export function ChallengeRowActions({
   addLabel,
   dragItem,
   extraMenuItems,
-  left,
   onAction,
   onActiveActionChange,
   onAdd,
@@ -50,7 +40,6 @@ export function ChallengeRowActions({
   addLabel?: string | null;
   dragItem?: DragItem;
   extraMenuItems?: ChallengeRowMenuItem[];
-  left: number;
   onAction: (action: ChallengeRowAction) => void;
   onActiveActionChange: (id: string | null) => void;
   onAdd?: () => void;
@@ -75,7 +64,6 @@ export function ChallengeRowActions({
       data-open={open ? "true" : undefined}
       data-visible={visible ? "true" : undefined}
       onPointerEnter={() => onActiveActionChange(actionId)}
-      style={{ left }}
     >
       {resolvedAddActions.length > 0 && addButtonLabel ? (
         <div className="orf-block-action-slot">
@@ -197,7 +185,6 @@ export function DisclosureAction({
   className,
   expanded,
   label,
-  left,
   onActiveActionChange,
   onOpenActionChange,
   onToggle,
@@ -208,7 +195,6 @@ export function DisclosureAction({
   className?: string;
   expanded: boolean;
   label: string;
-  left?: number;
   onActiveActionChange: (id: string | null) => void;
   onOpenActionChange: (id: string | null) => void;
   onToggle: () => void;
@@ -230,7 +216,6 @@ export function DisclosureAction({
         onToggle();
       }}
       onPointerEnter={() => onActiveActionChange(actionId)}
-      style={left === undefined ? undefined : ({ "--orf-disclosure-left": `${left}px` } as CSSProperties)}
       title={label}
     >
       {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}

@@ -1,4 +1,3 @@
-import type { CSSProperties } from "react";
 import type { MetricIconTone } from "../../../components/OrfIconAssets";
 import type { ObjectiveDeadlineEditState } from "../../../domain/orfDeadline";
 import type {
@@ -13,7 +12,6 @@ import type {
   TaskChecklistItem,
 } from "../../../types/orf";
 import { childCreationDraftId, type ChildCreationTemporaryRow } from "../model/childCreationSession";
-import type { ObjectiveProjectGroup } from "../model/projectGroups";
 import type { TitleSubmissionContext } from "../model/titleSubmission";
 import type { BountyNode, ChallengeRowAction, ChallengeTarget, DragDropController, ObjectiveNode } from "../model/types";
 
@@ -102,36 +100,8 @@ export type SubActionTreeRowData =
   | { item: TaskChecklistItem; itemIndex: number; persistence: "persisted" }
   | { persistence: "temporary"; placeholderTitle: string; temporary: ChildCreationTemporaryRow };
 
-export type ProjectAccentStyle = CSSProperties & {
-  "--orf-project-accent": string;
-  "--orf-project-accent-deep": string;
-  "--orf-project-accent-soft": string;
-};
-
-const projectAccentPalette = {
-  projects: [
-    { accent: "47, 140, 195", deep: "38, 74, 112", soft: "219, 235, 244" },
-    { accent: "185, 138, 56", deep: "96, 78, 52", soft: "238, 226, 204" },
-    { accent: "69, 184, 191", deep: "43, 103, 118", soft: "218, 238, 235" },
-    { accent: "168, 139, 221", deep: "82, 75, 132", soft: "231, 224, 242" },
-  ],
-  unassigned: { accent: "111, 126, 146", deep: "74, 86, 105", soft: "232, 237, 243" },
-} as const;
-
 export function projectSectionDomId(projectId: string) {
   return `orf-project-${encodeURIComponent(projectId)}`;
-}
-
-export function projectAccentStyle(project: ObjectiveProjectGroup, index: number): ProjectAccentStyle {
-  const palette = project.isUnassigned
-    ? projectAccentPalette.unassigned
-    : projectAccentPalette.projects[index % projectAccentPalette.projects.length];
-
-  return {
-    "--orf-project-accent": palette.accent,
-    "--orf-project-accent-deep": palette.deep,
-    "--orf-project-accent-soft": palette.soft,
-  } as ProjectAccentStyle;
 }
 
 export function isRowActionOpen(openActionId: string | null, actionId: string) {

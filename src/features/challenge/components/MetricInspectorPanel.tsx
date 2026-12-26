@@ -1,8 +1,8 @@
 import { clsx } from "clsx";
-import { MessageSquare, Pencil, Save, X } from "lucide-react";
+import { MessageSquare, Pencil, Save } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, IconButton } from "../../../components/ui";
-import { useDraggableFloating } from "../../../hooks/useDraggableFloating";
+import { Button } from "../../../components/ui";
+import { Sheet } from "../../../components/primitives/Sheet";
 import {
   normalizeResultDetails,
   normalizeResultDetailsInput,
@@ -16,6 +16,7 @@ import type { MetricEditAccess } from "../model/orfFlowCapabilities";
 type MetricInspectorPanelProps = {
   access: MetricEditAccess;
   objectiveTitle: string;
+  open: boolean;
   onClose: () => void;
   onComment: () => void;
   onDirtyChange: (dirty: boolean) => void;
@@ -30,6 +31,7 @@ type MetricInspectorPanelProps = {
 export function MetricInspectorPanel({
   access,
   objectiveTitle,
+  open,
   onClose,
   onComment,
   onDirtyChange,
@@ -40,7 +42,6 @@ export function MetricInspectorPanel({
   pendingSelectionTitle,
   result,
 }: MetricInspectorPanelProps) {
-  const panelDrag = useDraggableFloating<HTMLElement>({ resetKey: result.id });
   const persistedDetails = useMemo(
     () => normalizeResultDetails(result),
     [result.id, result.detail],
@@ -120,28 +121,30 @@ export function MetricInspectorPanel({
   };
 
   return (
-    <aside
-      ref={panelDrag.ref}
-      className="orf-metric-inspector-panel orf-draggable-floating"
-      data-no-row-edit="true"
-      style={panelDrag.style}
+    <Sheet
+      open={open}
+      onClose={() => {
+        if (savingDetails) return;
+        if (detailsDirty) {
+          setDetailsError("请先保存或取消指标详情修改");
+          return;
+        }
+        onClose();
+      }}
+      side="right"
+      responsiveBottomOnMobile
+      initialFocus="panel"
+      closeLabel="收起指标详情"
+      title="指标详情"
+      subtitle={objectiveTitle}
+      footer={
+        <Button onClick={onComment} size="sm" type="button" variant="ghost">
+          <MessageSquare className="h-3.5 w-3.5" />
+          评论
+        </Button>
+      }
     >
-      <header className="orf-metric-inspector-header orf-drag-handle" {...panelDrag.handleProps}>
-        <div className="min-w-0">
-          <div className="orf-metric-inspector-kicker">指标详情</div>
-          <h2 className="orf-metric-inspector-title" title={result.title}>{result.title}</h2>
-          <div className="orf-metric-inspector-objective" title={objectiveTitle}>{objectiveTitle}</div>
-        </div>
-        <IconButton
-          icon={X}
-          label="收起指标详情"
-          onClick={onClose}
-          size="sm"
-          type="button"
-          variant="ghost"
-        />
-      </header>
-
+      <h3 className="orf-metric-inspector-title">{result.title}</h3>
       {pendingSelectionTitle && detailsDirty ? (
         <div className="orf-metric-inspector-pending">
           <div className="orf-metric-inspector-pending-title">当前详情未保存</div>
@@ -161,11 +164,11 @@ export function MetricInspectorPanel({
         </div>
       ) : null}
 
-      <section className="orf-metric-inspector-section orf-metric-inspector-detail-section">
+      <section className="orf-metric-inspector-section">
         <div className="orf-metric-inspector-section-head">
           <div>
             <div className="orf-metric-inspector-label">指标说明</div>
-            {detailsError ? <div className="orf-metric-inspector-error">{detailsError}</div> : null}
+            {detailsError ? <div role="alert" className="orf-metric-inspector-error">{detailsError}</div> : null}
           </div>
           {canEdit && !editing ? (
             <Button onClick={beginEdit} size="sm" type="button" variant="secondary">
@@ -188,7 +191,10 @@ export function MetricInspectorPanel({
               aria-label="编辑指标详情"
               className="orf-metric-inspector-textarea"
               disabled={savingDetails}
-              onChange={(event) => setDraft({ detail: event.target.value })}
+              onChange={(event) => {
+                setDetailsError(null);
+                setDraft({ detail: event.target.value });
+              }}
               rows={8}
               value={draft.detail}
             />
@@ -208,13 +214,6 @@ export function MetricInspectorPanel({
           </div>
         )}
       </section>
-
-      <footer className="orf-metric-inspector-footer">
-        <Button onClick={onComment} size="sm" type="button" variant="ghost">
-          <MessageSquare className="h-3.5 w-3.5" />
-          评论
-        </Button>
-      </footer>
-    </aside>
+    </Sheet>
   );
 }

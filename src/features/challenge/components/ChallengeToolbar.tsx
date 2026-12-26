@@ -1,5 +1,5 @@
-import { CalendarDays, Filter, FolderKanban, Plus, UserRound } from "lucide-react";
-import { useState } from "react";
+import { CalendarDays, Filter, FolderKanban, Plus, Search, UserRound } from "lucide-react";
+import { useId, useState } from "react";
 import { MultiSelectMenu, SelectMenu, type SelectOption } from "../../../components/SelectMenu";
 import { Button, IconButton } from "../../../components/ui";
 import {
@@ -21,6 +21,9 @@ export function ChallengeToolbar({
   cycleOptions,
   member,
   memberOptions,
+  mobileSearch,
+  onMobileSearchChange,
+  hasActiveFilters,
   onCreateProject,
   onScopeChange,
   onCycleChange,
@@ -39,6 +42,9 @@ export function ChallengeToolbar({
   cycleOptions: string[];
   member: ChallengeMemberFilter;
   memberOptions: ChallengeMemberOption[];
+  mobileSearch: string;
+  onMobileSearchChange: (value: string) => void;
+  hasActiveFilters: boolean;
   onCreateProject: (name: string) => Promise<{ id: string } | null>;
   onScopeChange: (scope: ChallengeScope) => void;
   onCycleChange: (cycle: ChallengeCycleFilter) => void;
@@ -51,6 +57,8 @@ export function ChallengeToolbar({
   scope: ChallengeScope;
   status: ChallengeStatusFilterSelection;
 }) {
+  const filtersId = useId();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newProjectName, setNewProjectName] = useState("");
@@ -71,6 +79,7 @@ export function ChallengeToolbar({
       if (createdProject) {
         setNewProjectName("");
         setCreateOpen(false);
+        setFiltersOpen(false);
       }
     } finally {
       setCreating(false);
@@ -79,8 +88,29 @@ export function ChallengeToolbar({
 
   return (
     <div className="orf-task-toolbar">
+      <div className="orf-mobile-challenge-search">
+        <label>
+          <Search aria-hidden="true" size={16} />
+          <input
+            aria-label="搜索目标"
+            type="search"
+            placeholder="搜索目标"
+            value={mobileSearch}
+            onChange={(event) => onMobileSearchChange(event.target.value)}
+          />
+        </label>
+        <IconButton
+          icon={Filter}
+          label="筛选挑战"
+          aria-controls={filtersId}
+          aria-expanded={filtersOpen}
+          data-active={hasActiveFilters || undefined}
+          onClick={() => setFiltersOpen(!filtersOpen)}
+          type="button"
+        />
+      </div>
       <ScopeTabs canShowAll={canShowAll} onChange={onScopeChange} value={scope} />
-      <div className="orf-task-toolbar-actions">
+      <div className="orf-task-toolbar-actions" id={filtersId} data-open={filtersOpen}>
         {canManageProjects && (
           createOpen ? (
             <form
@@ -166,11 +196,13 @@ function ScopeTabs({ canShowAll, onChange, value }: { canShowAll: boolean; onCha
     : [{ value: "mine" as const, label: "我的挑战" }];
 
   return (
-    <div className="orf-scope-tabs">
+    <div className="orf-segmented-control" role="group" aria-label="挑战范围">
       {items.map((item) => (
         <button
           key={item.value}
-          className={`orf-scope-tab ${value === item.value ? "orf-scope-tab-active" : "orf-scope-tab-inactive"}`}
+          type="button"
+          aria-pressed={value === item.value}
+          className={`orf-segmented-option${value === item.value ? " orf-scope-tab-active" : ""}`}
           onClick={() => onChange(item.value)}
         >
           {item.label}

@@ -1,13 +1,14 @@
 import { clsx } from "clsx";
+import { useEffect, useRef } from "react";
 import { Clock3 } from "lucide-react";
+import { Button } from "../../../components/ui";
 import { HierarchyCell } from "../../../components/OrfHierarchyTree";
 import { MetricSquareIcon, type MetricIconTone } from "../../../components/OrfIconAssets";
 import { commentCountFor } from "../model/challengeComments";
 import { bountyDropTargetForEvent, dropTargetClass, handleRowDragLeave, handleRowDragOver, handleRowDrop } from "../model/challengeDragDrop";
 import { bountyStatusLabel } from "../model/challengeStatus";
 import { childCreationTarget } from "../model/childCreationSession";
-import type { ChallengeScope, ChallengeTarget } from "../model/types";
-import { rowActionLeft } from "./ChallengeRowActions";
+import type { ChallengeTarget } from "../model/types";
 import { ChallengeRowContextMenu } from "./ChallengeRowContextMenu";
 import { CommentCountBadge, EditableTitlePreview, EmptySlot, ProgressValue, StatusChip, TimeValue } from "./ChallengeTreeCells";
 import { handleRowDoubleClick, InlineTitleEditor, isSameTarget } from "./InlineTitleEditor";
@@ -54,12 +55,10 @@ export function MetricTreeRow({
   row,
   handlers,
   parentAnchorId,
-  scope,
 }: {
   row: MetricTreeRowData;
   handlers: RowHandlers;
   parentAnchorId: string;
-  scope: ChallengeScope;
 }) {
   const temporary = row.persistence === "temporary" ? row.temporary : null;
   const placeholderTitle = row.persistence === "temporary" ? row.placeholderTitle : "";
@@ -68,6 +67,11 @@ export function MetricTreeRow({
     ? childCreationTarget(temporary)
     : { type: "bounty", id: bounty!.result.id, title: bounty!.result.title, objectiveId: bounty!.result.objectiveId };
   const complete = bounty?.status === "settled";
+  const openTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(openTimer.current), []);
+  const openDetails = () => {
+    if (target.type === "bounty") handlers.onSelectMetric(target);
+  };
   const anchorId = temporary ? `temporary-metric:${temporary.id}` : `bounty:${bounty!.result.id}`;
   const actionId = anchorId;
   const rowActive = handlers.activeActionId === actionId || isRowActionOpen(handlers.openActionId, actionId);
@@ -97,10 +101,15 @@ export function MetricTreeRow({
         )}
         data-challenge-row-target={anchorId}
         data-selected={selected ? "true" : undefined}
-        data-scope={scope}
         onClick={(event) => {
           if (disabled || !bounty || shouldIgnoreMetricSelection(event.target)) return;
-          handlers.onSelectMetric(target as Extract<ChallengeTarget, { type: "bounty" }>);
+          // Only editable titles need to wait for the double-click edit gesture.
+          window.clearTimeout(openTimer.current);
+          if (event.target instanceof Element && event.target.closest('[data-editable="true"]')) {
+            if (event.detail === 1) openTimer.current = window.setTimeout(openDetails, 300);
+          } else {
+            openDetails();
+          }
         }}
         onDoubleClick={(event) => {
           if (!disabled) handleRowDoubleClick(event, target, handlers.onEditTarget);
@@ -118,7 +127,6 @@ export function MetricTreeRow({
             actionId={actionId}
             activeActionId={handlers.activeActionId}
             dragItem={bounty && handlers.canMutateMetrics(bounty.result.objectiveId) ? { type: "bounty", id: bounty.result.id, objectiveId: bounty.result.objectiveId } : undefined}
-            left={rowActionLeft.bounty}
             onAction={(action) => handlers.onActionRowAction(action, target)}
             onActiveActionChange={handlers.onActiveActionChange}
             onDragEnd={handlers.dragDrop.onDragEnd}
@@ -171,7 +179,11 @@ export function MetricTreeRow({
         <EmptySlot />
         <TimeValue icon={Clock3} value={bounty ? bounty.updatedAt || "未设置" : "未设置"} />
         <ProgressValue value={bounty ? bounty.progress : 0} />
-        {scope === "mine" ? <EmptySlot /> : null}
+        {bounty && (
+          <Button type="button" variant="ghost" size="sm" aria-label={`查看指标详情：${title}`} onClick={openDetails}>
+            详情
+          </Button>
+        )}
       </div>
     </div>
   );

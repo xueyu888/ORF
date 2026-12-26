@@ -5,9 +5,9 @@ import { IconButton } from "../../../components/ui";
 import type { OrfProject } from "../../../types/orf";
 import { dropTargetClass, handleRowDragLeave, handleRowDragOver, handleRowDrop, projectDropTargetForEvent } from "../model/challengeDragDrop";
 import { groupChallengeGroupsByProject, type ObjectiveProjectGroup } from "../model/projectGroups";
-import type { ChallengeScope, ObjectiveNode } from "../model/types";
+import type { ObjectiveNode } from "../model/types";
 import { ObjectiveTreeRow } from "./ObjectiveTreeRow";
-import { objectivePanelHasOpenRowMenu, projectAccentStyle, projectSectionDomId, type RowHandlers } from "./treeShared";
+import { objectivePanelHasOpenRowMenu, projectSectionDomId, type RowHandlers } from "./treeShared";
 
 export type { RowHandlers } from "./treeShared";
 
@@ -17,7 +17,6 @@ export function ChallengeTree({
   handlers,
   now,
   projects,
-  scope,
   visibleProjects,
 }: {
   emptyText: string;
@@ -25,14 +24,13 @@ export function ChallengeTree({
   handlers: RowHandlers;
   now: Date;
   projects: OrfProject[];
-  scope: ChallengeScope;
   visibleProjects: OrfProject[];
 }) {
   const projectGroups = groupChallengeGroupsByProject(groups, visibleProjects);
 
   return (
     <div className="orf-project-list">
-      {projectGroups.map((project, index) => {
+      {projectGroups.map((project) => {
         const hasOpenRowMenu = project.objectives.some((group) => objectivePanelHasOpenRowMenu(group, handlers.openActionId));
 
         return (
@@ -45,7 +43,6 @@ export function ChallengeTree({
             data-has-open-row-menu={hasOpenRowMenu ? "true" : undefined}
             data-project-group-id={project.id}
             id={projectSectionDomId(project.id)}
-            style={projectAccentStyle(project, index)}
             onDragLeave={(event) => handleRowDragLeave(event, handlers.dragDrop)}
             onDragOver={(event) => handleRowDragOver(event, handlers.dragDrop, projectDropTargetForEvent(handlers.dragDrop.dragItem, project.projectId))}
             onDrop={(event) => handleRowDrop(event, handlers.dragDrop, projectDropTargetForEvent(handlers.dragDrop.dragItem, project.projectId))}
@@ -57,6 +54,18 @@ export function ChallengeTree({
               onDeleteProject={handlers.onDeleteProject}
               project={project}
             />
+            {project.objectives.length > 0 && (
+              <div className="orf-challenge-columns">
+                <span>目标 / 指标 / 行动项 · 积分</span>
+                <span>流程</span>
+                <span>参与者</span>
+                <span>状态</span>
+                <span>剩余时间</span>
+                <span>截止 / 更新</span>
+                <span>进度</span>
+                <span>操作</span>
+              </div>
+            )}
             <div className="orf-project-body">
               {project.objectives.length > 0 ? (
                 project.objectives.map((group) => (
@@ -66,7 +75,6 @@ export function ChallengeTree({
                     handlers={handlers}
                     now={now}
                     projects={projects}
-                    scope={scope}
                   />
                 ))
               ) : (
