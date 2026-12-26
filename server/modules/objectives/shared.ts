@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+export { makeId } from "../../recordId";
 import { and, eq, inArray } from "drizzle-orm";
 import type { ObjectiveFreezeBlockReason } from "@orf/contracts/domain/orfLifecycle";
 import { uniqueParticipantUserIds } from "@orf/contracts/domain/orfObjectiveParticipants";
@@ -40,14 +40,6 @@ export const nowIso = () => {
   lastNowMs = nextNowMs;
   return new Date(nextNowMs).toISOString();
 };
-
-let idCounter = 0;
-const nextIdCounter = () => {
-  idCounter = (idCounter + 1) % Number.MAX_SAFE_INTEGER;
-  return idCounter.toString(36);
-};
-
-export const makeId = (prefix: string) => `${prefix}-${Date.now()}-${nextIdCounter()}-${randomUUID()}`;
 
 export function nullableTrimmedText(value: string | null | undefined) {
   const trimmed = value?.trim();

@@ -40,10 +40,11 @@ import {
   type BountyPrimaryView,
   type BountyStatusSubFilter,
 } from "../features/bounty-hall/model/bountyHallViews";
-import { challengePathForTarget, parseChallengeTargetHash } from "../features/challenge/model/challengeLinks";
+import { challengePathForTarget, parseChallengeTargetHash } from "../domain/legacyChallengeLinks";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { getUserPreferences, saveUserPreferences } from "../state/apiClient";
-import { useAuthSession, useOrfDomainData, useRealtimeInvalidations } from "../state/contexts";
+import { useOrfDomainData } from "../state/contexts/DomainDataContext";
+import { useAuthSession, useRealtimeInvalidations } from "../state/contexts";
 import { bountyHallQuery } from "../state/readModelQueries";
 import { useReadModelQuery } from "../state/useReadModelQuery";
 import "../styles/pages/bounty.css";
@@ -58,10 +59,8 @@ export function BountyHallPage() {
     applyForBounty,
     state,
     taskManagementLoaded,
-    taskManagementStatus,
   } = useOrfDomainData();
-  const settlementFactsReady =
-    taskManagementLoaded && taskManagementStatus === "ready";
+  const settlementFactsReady = taskManagementLoaded;
   const location = useLocation();
   const navigate = useNavigate();
   const filterPreferenceTouchedRef = useRef(false);

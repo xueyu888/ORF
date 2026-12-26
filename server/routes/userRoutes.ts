@@ -9,14 +9,16 @@ import {
   enableScopedUser,
   getRegistrationRequests,
   getScopedUsers,
+  type HasUserReference,
   recordUserOnlineActivity,
   rejectRegistrationRequest,
   resetScopedUserPassword,
   updateScopedUser,
 } from "../repositories/userRepository";
 import { runtimeScopeStorageId } from "../repositories/runtimeScope";
-import { publishRealtimeReadModelInvalidation } from "../realtime/realtimeEventBus";
+import { publishPresenceInvalidation, publishRealtimeReadModelInvalidation } from "../realtime/realtimeEventBus";
 import { recordRealtimePresenceActivity } from "../realtime/presenceRegistry";
+import { activeDirectoryMembers } from "@orf/contracts/domain/userDisplayProfile";
 import type { UserPresenceActivityInput } from "@orf/contracts/types/orf";
 
 const userRoleSchema = z.enum(["admin", "member"]);
@@ -48,22 +50,20 @@ const userActivityBodySchema = z.object({
 function publishUsersInvalidation(scope: Parameters<typeof runtimeScopeStorageId>[0], actorUserId?: string | null, targetUserId = "users") {
   publishRealtimeReadModelInvalidation(runtimeScopeStorageId(scope), {
     actorUserId,
-    models: ["users", "taskManagement", "bountyHall"],
+    models: ["users"],
     reason: "user.changed",
     target: { id: targetUserId, type: "user" },
   });
 }
 
-function publishUserPresenceInvalidation(scope: Parameters<typeof runtimeScopeStorageId>[0], actorUserId: string) {
-  publishRealtimeReadModelInvalidation(runtimeScopeStorageId(scope), {
-    actorUserId,
-    models: ["users"],
-    reason: "user.presence.changed",
-    target: { id: actorUserId, type: "user" },
-  });
-}
+export function registerUserRoutes(app: FastifyInstance, hasExternalReference: HasUserReference) {
+  app.get("/api/users/directory", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
 
-export function registerUserRoutes(app: FastifyInstance) {
+    return { users: activeDirectoryMembers(await getScopedUsers(context.scope)) };
+  });
+
   app.get("/api/users", async (request, reply) => {
     const scope = await requireAdminScope(request, reply);
     if (!scope) {
@@ -97,7 +97,7 @@ export function registerUserRoutes(app: FastifyInstance) {
     });
     const activity = presence.active ? await recordUserOnlineActivity(context.user.id) : null;
     if (activity?.updated || presence.changed) {
-      publishUserPresenceInvalidation(context.scope, context.user.id);
+      publishPresenceInvalidation(runtimeScopeStorageId(context.scope), context.user.id);
     }
     return { ok: true, lastOnlineAt: activity?.lastOnlineAt ?? context.user.lastOnlineAt };
   });
@@ -194,7 +194,7 @@ export function registerUserRoutes(app: FastifyInstance) {
     }
 
     const params = userParamsSchema.parse(request.params);
-    const users = await deleteScopedUser(context.scope, context.user.id, params.userId);
+    const users = await deleteScopedUser(context.scope, context.user.id, params.userId, hasExternalReference);
     publishUsersInvalidation(context.scope, context.user.id, params.userId);
     return { users };
   });

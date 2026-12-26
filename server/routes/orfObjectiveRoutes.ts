@@ -2,13 +2,8 @@ import { isAchievementPeriod } from "@orf/contracts/domain/achievementPeriod";
 import { isValidObjectiveBasePoints } from "@orf/contracts/domain/orfSettlement";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import {
-  requireAdminContext,
-  requireObjectiveContentEditContext,
-  requireTargetInScope,
-  requireUserScopeContext,
-  requireWriteContext,
-} from "../auth/accessPolicy";
+import { requireAdminContext, requireUserScopeContext, requireWriteContext } from "../auth/accessPolicy";
+import { requireObjectiveContentEditContext, requireTargetInScope } from "../modules/objectives/accessPolicy";
 import {
   acceptObjectiveChallenge,
   applyForObjectiveChallenge,
@@ -16,8 +11,6 @@ import {
   canDeleteObjective,
   createObjective,
   createObjectiveAlignmentRequest,
-  createProject,
-  deleteProject,
   deleteObjective,
   freezeObjectiveAfterReestimate,
   publishObjective,
@@ -45,7 +38,6 @@ const requiredTextSchema = z.string().trim().min(1);
 const optionalTextSchema = z.string().trim().transform((value) => value || undefined).optional();
 const optionalNullableTextSchema = z.string().trim().transform((value) => value || null).nullable().optional();
 const objectiveParamsSchema = z.object({ objectiveId: z.string().min(1) });
-const projectParamsSchema = z.object({ projectId: z.string().min(1) });
 const trialReviewParamsSchema = objectiveParamsSchema.extend({ trialReviewId: z.string().min(1) });
 const alignmentRequestParamsSchema = objectiveParamsSchema.extend({ alignmentRequestId: z.string().min(1) });
 const applicationParamsSchema = objectiveParamsSchema.extend({ applicationId: z.string().min(1) });
@@ -58,9 +50,6 @@ const createObjectiveBodySchema = z.object({
   cycle: z.string().trim().min(1),
   boundary: z.string().trim().min(1),
   finalDueAt: dateOnlySchema.optional(),
-});
-const createProjectBodySchema = z.object({
-  name: requiredTextSchema,
 });
 const objectiveDetailsBodySchema = z.object({
   title: requiredTextSchema.optional(),
@@ -295,42 +284,6 @@ function objectiveInvalidErrorMessage(reason: ObjectiveMutationInvalidReason | u
 }
 
 export function registerOrfObjectiveRoutes(app: FastifyInstance) {
-  app.post("/api/projects", async (request, reply) => {
-    const context = await requireAdminContext(request, reply);
-    if (!context) {
-      return reply;
-    }
-
-    const body = createProjectBodySchema.parse(request.body);
-    const outcome = await createProject(body, { scope: context.scope, userId: context.user.id });
-    if (outcome.status === "invalid") {
-      return reply.code(400).send({ error: "Project name is required" });
-    }
-    if (outcome.status === "duplicate") {
-      return reply.code(409).send({ error: "Project already exists", project: outcome.project });
-    }
-
-    return { project: outcome.project };
-  });
-
-  app.delete("/api/projects/:projectId", async (request, reply) => {
-    const params = projectParamsSchema.parse(request.params);
-    const context = await requireAdminContext(request, reply);
-    if (!context) {
-      return reply;
-    }
-
-    const outcome = await deleteProject(params.projectId, { scope: context.scope, userId: context.user.id });
-    if (outcome.status === "notFound") {
-      return reply.code(404).send({ error: "Project not found" });
-    }
-    if (outcome.status === "hasFeedback") {
-      return reply.code(409).send({ error: "Project has linked feedback", project: outcome.project });
-    }
-
-    return { project: outcome.project };
-  });
-
   app.post("/api/objectives", async (request, reply) => {
     const context = await requireWriteContext(request, reply, "objective.create");
     if (!context) {

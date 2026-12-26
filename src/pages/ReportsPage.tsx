@@ -24,7 +24,7 @@ import {
   type SettlementDaySummary,
   type TimeRange,
 } from "../domain/reportsLeaderboard";
-import { challengePathForTarget } from "../features/challenge/model/challengeLinks";
+import { challengePathForTarget } from "../domain/legacyChallengeLinks";
 import { LeaderboardSourceBar, type SourceSelection } from "../features/reports/LeaderboardSourceBar";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { useAuthSession, useRealtimeInvalidations } from "../state/contexts";

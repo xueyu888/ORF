@@ -7,7 +7,7 @@ import {
   getMyWorkLogDay,
   getPersonalBackgrounds,
   getWorkLogActivity,
-  getWorkLogObjectives,
+  getWorkLogOptions,
   getWorkLogReport,
   searchDriveRequest,
   type BountyHallData,
@@ -56,7 +56,7 @@ const keys = {
   personalBackground: (userId: string, scene: VisualBackgroundScene) => `visual-background.personal:${userId}:${scene}`,
   workLogActivity: (limit: number) => `work-logs.activity:${limit}`,
   workLogDay: (userId: string, date: string) => `work-logs.day:${encodeURIComponent(userId)}:${date}`,
-  workLogObjectives: "work-logs.objectives",
+  workLogOptions: "work-logs.options",
   workLogReport: (from: string, to: string, scope: WorkLogReportScope) => `work-logs.report:${from}:${to}:${scope}`,
   reports: "reports",
 } as const;
@@ -125,7 +125,7 @@ function anonymousWorkLogDayQuery(date: string): ReadModelQuery<WorkLogDayRespon
   };
 }
 
-export const workLogObjectives = cachedQuery(keys.workLogObjectives, () => getWorkLogObjectives(), 120_000);
+export const workLogOptions = cachedQuery(keys.workLogOptions, getWorkLogOptions, 120_000);
 export const workLogDay = (date: string, userId?: string | null): ReadModelQuery<WorkLogDayResponse> => {
   const scopedUserId = normalizeWorkLogUserId(userId);
   if (!scopedUserId) {
@@ -195,14 +195,13 @@ function localToday() {
 export async function preloadProductionReadModels(userId?: string | null) {
   const scopedUserId = normalizeWorkLogUserId(userId);
   const batches: Array<Array<() => Promise<unknown>>> = [
-    [loadBountyHall, loadChatBootstrap],
+    [loadChatBootstrap],
     [loadChatUsers, loadDriveBootstrap],
     [
-      workLogObjectives.load,
+      workLogOptions.load,
       ...(scopedUserId ? [() => workLogDay(localToday(), scopedUserId).load()] : []),
       workLogActivity(workLogActivityCollapsedLimit + 1).load,
     ],
-    [loadReportsPage],
   ];
   const results: PromiseSettledResult<unknown>[] = [];
   for (const batch of batches) {

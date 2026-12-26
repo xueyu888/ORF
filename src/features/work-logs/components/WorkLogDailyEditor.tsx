@@ -51,12 +51,11 @@ export type WorkLogDailyEditorProps = {
   flushDraftRef: MutableRefObject<(() => void) | null>;
   linkedEntryId: string | null;
   notify: (message: string) => void;
-  objectivesError: string;
-  objectivesLoading: boolean;
+  optionsError: string;
   onChangeDate: (date: string) => void;
   onChangeView: (view: WorkLogViewMode) => void;
   onComment: (entry: WorkLogEntry) => void;
-  onRefreshObjectives: () => void;
+  onRefreshOptions: () => void;
   onRefreshSummaries: () => void;
   refreshWorkLogReminderState: () => Promise<void>;
   systemBroadcasts: readonly SystemBroadcast[];
@@ -75,12 +74,11 @@ export function WorkLogDailyEditor({
   flushDraftRef,
   linkedEntryId,
   notify,
-  objectivesError,
-  objectivesLoading,
+  optionsError,
   onChangeDate,
   onChangeView,
   onComment,
-  onRefreshObjectives,
+  onRefreshOptions,
   onRefreshSummaries,
   refreshWorkLogReminderState,
   systemBroadcasts,
@@ -95,10 +93,10 @@ export function WorkLogDailyEditor({
     entries,
     flushDraftRef,
     notify,
-    objectivesError,
+    optionsError,
     onChangeDate,
     onChangeView,
-    onRefreshObjectives,
+    onRefreshOptions,
     onRefreshSummaries,
     refreshWorkLogReminderState,
     systemBroadcasts,
@@ -201,7 +199,7 @@ export function WorkLogDailyEditor({
         deletingEntryId={editor.deletingEntryId}
         entries={entries}
         linkedEntryId={linkedEntryId}
-        loading={dayLoading || objectivesLoading}
+        loading={dayLoading}
         notify={notify}
         onComment={onComment}
         onDelete={editor.deleteEntry}
@@ -303,7 +301,7 @@ function WorkLogEditorCard({
           />
         </div>
       )}
-      {draft.objectiveTitleSnapshot && draft.classificationKind === "objective" && (
+      {draft.objectiveTitleSnapshot && draft.editingEntryId && (
         <div className="work-logs-snapshot-note">
           历史目标：{draft.objectiveTitleSnapshot}
         </div>

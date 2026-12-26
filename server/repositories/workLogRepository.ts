@@ -1,6 +1,6 @@
 import { canReadWorkLog } from "../access/resourceAudience";
 import { workLogVisibilityFilter } from "../workLogs/workLogAccess";
-import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, or } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type {
   WorkLogActivityItem,
@@ -9,47 +9,29 @@ import type {
   WorkLogClassificationKind,
   WorkLogClassificationSuggestion,
   WorkLogEntry,
-  WorkLogObjectiveOption,
   WorkLogReport,
   WorkLogReportScope,
 } from "@orf/contracts/types/orf";
 import {
-  canAttachObjectiveToWorkLog,
-  canShowObjectiveInDefaultWorkLogList,
-  canSaveUnscopedWorkLog,
-  canUseAllWorkLogObjectiveOptions,
-  canUseWorkLogCategoryInput,
   canUseWorkLogCategories,
   doesWorkLogClassificationSuggestionMatch,
   findBuiltInWorkLogCategoryForInput,
   listBuiltInWorkLogCategoryOptions,
-  requiresObjectiveProgressEstimate,
-  workLogObjectiveSelectionCandidateFlowStatuses,
-  workLogObjectiveDefaultFlowStatuses,
+  workLogEntryClassification,
+  type WorkLogEntryClassification,
   type WorkLogClassificationSelection,
 } from "@orf/contracts/domain/orfWorkLogs";
-import { isObjectiveChallenger } from "@orf/contracts/domain/orfObjectiveParticipants";
+import { normalizeWorkLogCategoryDisplayName, normalizeWorkLogEntryInput, type WorkLogDayEntryInput } from "../workLogs/workLogEntryInput";
+import { findLegacyWorkLogObjective, legacySuggestionTarget } from "../workLogs/legacyWorkLogObjectives";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { db } from "../db/client";
-import { commentThreads, objectives, teamMembers, users, workLogCategories, workLogClassificationDecisions, workLogEntries } from "../db/schema";
+import { commentThreads, teamMembers, users, workLogCategories, workLogClassificationDecisions, workLogEntries } from "../db/schema";
 import { publishRealtimeReadModelInvalidation } from "../realtime/realtimeEventBus";
 import type { AuthenticatedOrfUser } from "../auth/accessPolicy";
 import type { RuntimeScope } from "./runtimeScope";
 import { runtimeScopeStorageId } from "./runtimeScope";
 import { reconcileWorkLogReminderState } from "../workLogs/workLogReminderState";
 import { notifyTeamOfWorkLogSubmission } from "../workLogs/workLogSubmissionNotification";
-
-export type WorkLogDayEntryInput = {
-  bodyMarkdown: string;
-  categoryId?: string | null;
-  categoryName?: string | null;
-  classificationSuggestion?: WorkLogClassificationSuggestion | null;
-  durationMinutes?: number | null;
-  objectiveId?: string | null;
-  preserveExistingClassification?: boolean;
-  remainingEstimatePercent?: number | null;
-  workDate?: string | null;
-};
 
 export type WorkLogDaySaveOutcome =
   | { status: "ok"; entries: WorkLogEntry[] }
@@ -84,31 +66,13 @@ export type WorkLogReportQuery = {
   to: string;
 };
 
-type WorkLogObjectiveListScope = "attachment" | "default" | "search";
-
 const nowIso = () => new Date().toISOString();
 const makeWorkLogId = () => `worklog-${Date.now()}-${Math.random().toString(16).slice(2)}-${randomUUID()}`;
 const makeWorkLogCategoryId = () => `worklog-category-${Date.now()}-${Math.random().toString(16).slice(2)}-${randomUUID()}`;
 const makeWorkLogClassificationDecisionId = () => `worklog-classification-decision-${Date.now()}-${randomUUID()}`;
 
-function normalizeWorkLogCategoryDisplayName(value: string) {
-  return value.replace(/\s+/g, " ").trim().slice(0, 48);
-}
-
 function normalizeWorkLogCategoryNameKey(value: string) {
   return normalizeWorkLogCategoryDisplayName(value).toLocaleLowerCase();
-}
-
-function normalizeWorkLogObjectiveSearchQuery(value: string | null | undefined) {
-  return value?.replace(/\s+/g, " ").trim().slice(0, 80) ?? "";
-}
-
-function escapedWorkLogObjectiveSearchPattern(value: string) {
-  return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
-}
-
-function isWorkLogObjectiveChallenger(row: { challengerUserIds: string[] }, userId: string) {
-  return isObjectiveChallenger(row, userId);
 }
 
 function toWorkLogEntry(row: typeof workLogEntries.$inferSelect): WorkLogEntry {
@@ -132,17 +96,6 @@ function toWorkLogEntry(row: typeof workLogEntries.$inferSelect): WorkLogEntry {
   };
 }
 
-function existingWorkLogClassificationKind(row: {
-  categoryIdSnapshot?: string | null;
-  categoryNameSnapshot?: string | null;
-  objectiveIdSnapshot?: string | null;
-  objectiveTitleSnapshot?: string | null;
-}): "category" | "objective" | null {
-  if (row.objectiveIdSnapshot || row.objectiveTitleSnapshot) return "objective";
-  if (row.categoryIdSnapshot || row.categoryNameSnapshot) return "category";
-  return null;
-}
-
 function reconcileReminderAfterWorkLogChange(teamId: string, userId: string) {
   void reconcileWorkLogReminderState({
     publishRealtime: true,
@@ -150,187 +103,6 @@ function reconcileReminderAfterWorkLogChange(teamId: string, userId: string) {
     userId,
   }).catch((error) => {
     console.warn("[work-log] reminder state reconciliation failed", { teamId, userId }, error);
-  });
-}
-
-function normalizeWorkLogEntryInput(
-  user: AuthenticatedOrfUser,
-  input: WorkLogDayEntryInput,
-  options: {
-    existingDurationMinutes?: number | null;
-    preserveExistingClassificationKind?: "category" | "objective" | null;
-  } = {},
-) {
-  const objectiveId = input.objectiveId?.trim() || null;
-  const categoryId = input.categoryId?.trim() || null;
-  const categoryName = normalizeWorkLogCategoryDisplayName(input.categoryName ?? "");
-  const preserveExistingClassificationKind = options.preserveExistingClassificationKind ?? null;
-  const bodyMarkdown = input.bodyMarkdown.trim();
-  const remainingEstimatePercent = input.remainingEstimatePercent ?? null;
-  const durationMinutes = input.durationMinutes === undefined
-    ? options.existingDurationMinutes ?? null
-    : input.durationMinutes;
-  if (!bodyMarkdown) {
-    return { status: "invalid" as const, reason: "emptyBody" as const };
-  }
-  if (preserveExistingClassificationKind && (objectiveId || categoryId || categoryName)) {
-    return { status: "invalid" as const, reason: "classificationConflict" as const };
-  }
-  if ((objectiveId && (categoryId || categoryName)) || (categoryId && categoryName)) {
-    return { status: "invalid" as const, reason: "classificationConflict" as const };
-  }
-  if (
-    !objectiveId &&
-    !categoryId &&
-    !categoryName &&
-    !preserveExistingClassificationKind &&
-    !canSaveUnscopedWorkLog(user)
-  ) {
-    return { status: "invalid" as const, reason: "objectiveRequired" as const };
-  }
-  if ((categoryId || categoryName) && !canUseWorkLogCategoryInput(user, { categoryId, categoryName })) {
-    return { status: "invalid" as const, reason: "categoryForbidden" as const };
-  }
-  if (
-    remainingEstimatePercent !== null &&
-    (!Number.isInteger(remainingEstimatePercent) || remainingEstimatePercent < 0 || remainingEstimatePercent > 100)
-  ) {
-    return { status: "invalid" as const, reason: "invalidEstimate" as const };
-  }
-  if (objectiveId && requiresObjectiveProgressEstimate(user) && remainingEstimatePercent === null) {
-    return { status: "invalid" as const, reason: "estimateRequired" as const };
-  }
-  if (
-    durationMinutes !== null &&
-    (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440)
-  ) {
-    return { status: "invalid" as const, reason: "invalidDuration" as const };
-  }
-
-  return {
-    status: "ok" as const,
-    entry: {
-      categoryId,
-      categoryName,
-      objectiveId,
-      bodyMarkdown,
-      preserveExistingClassificationKind,
-      remainingEstimatePercent:
-        objectiveId || preserveExistingClassificationKind === "objective"
-          ? remainingEstimatePercent
-          : null,
-      durationMinutes,
-    },
-  };
-}
-
-async function listAuthorWorkLogObjectiveRows(input: {
-  listScope: WorkLogObjectiveListScope;
-  objectiveIds?: string[];
-  searchQuery?: string | null;
-  scope: RuntimeScope;
-  user: AuthenticatedOrfUser;
-}) {
-  const storageScopeId = runtimeScopeStorageId(input.scope);
-  const searchQuery = normalizeWorkLogObjectiveSearchQuery(input.searchQuery);
-  const usesAllObjectiveOptions =
-    input.listScope === "default" && canUseAllWorkLogObjectiveOptions(input.user);
-  const flowStatuses =
-    input.listScope === "default" && !usesAllObjectiveOptions
-      ? workLogObjectiveDefaultFlowStatuses
-      : workLogObjectiveSelectionCandidateFlowStatuses;
-  const filters = [eq(objectives.teamId, storageScopeId)];
-  filters.push(inArray(objectives.flowStatus, [...flowStatuses]));
-  if (input.listScope === "default" && !usesAllObjectiveOptions) {
-    filters.push(sql`${objectives.challengerUserIds} ? ${input.user.id}`);
-  }
-  if (input.objectiveIds) {
-    filters.push(inArray(objectives.id, input.objectiveIds));
-  }
-  if (input.listScope === "search" && searchQuery) {
-    const pattern = escapedWorkLogObjectiveSearchPattern(searchQuery);
-    filters.push(or(
-      sql`${objectives.title} ILIKE ${pattern} ESCAPE '\\'`,
-      sql`${objectives.id} ILIKE ${pattern} ESCAPE '\\'`,
-    )!);
-  }
-
-  const rows = await db
-    .select({
-      finalDueAt: objectives.finalDueAt,
-      flowStatus: objectives.flowStatus,
-      id: objectives.id,
-      challengerUserIds: objectives.challengerUserIds,
-      title: objectives.title,
-    })
-    .from(objectives)
-    .where(and(...filters))
-    .orderBy(asc(objectives.finalDueAt), asc(objectives.title), asc(objectives.id));
-  if (input.listScope === "default") {
-    return rows.filter(
-      usesAllObjectiveOptions ? canAttachObjectiveToWorkLog : canShowObjectiveInDefaultWorkLogList,
-    );
-  }
-  if (input.listScope === "search" && !searchQuery) return rows.filter(canShowObjectiveInDefaultWorkLogList);
-  return rows.filter(canAttachObjectiveToWorkLog);
-}
-
-async function listLatestWorkLogObjectiveEstimateByObjectiveId(input: {
-  objectiveIds: string[];
-  scope: RuntimeScope;
-  user: AuthenticatedOrfUser;
-}) {
-  const latestEstimateByObjectiveId = new Map<string, number>();
-  if (input.objectiveIds.length === 0) return latestEstimateByObjectiveId;
-
-  const rows = await db
-    .select({
-      objectiveId: workLogEntries.objectiveIdSnapshot,
-      remainingEstimatePercent: workLogEntries.remainingEstimatePercent,
-    })
-    .from(workLogEntries)
-    .where(and(
-      eq(workLogEntries.teamId, runtimeScopeStorageId(input.scope)),
-      eq(workLogEntries.authorUserId, input.user.id),
-      inArray(workLogEntries.objectiveIdSnapshot, input.objectiveIds),
-      sql`${workLogEntries.remainingEstimatePercent} IS NOT NULL`,
-    ))
-    .orderBy(desc(workLogEntries.updatedAt), desc(workLogEntries.createdAt), desc(workLogEntries.id));
-
-  for (const row of rows) {
-    if (!row.objectiveId || row.remainingEstimatePercent === null) continue;
-    if (!latestEstimateByObjectiveId.has(row.objectiveId)) {
-      latestEstimateByObjectiveId.set(row.objectiveId, row.remainingEstimatePercent);
-    }
-  }
-  return latestEstimateByObjectiveId;
-}
-
-export async function listWorkLogObjectiveOptions(
-  user: AuthenticatedOrfUser,
-  scope: RuntimeScope,
-  options: { mode?: "default" | "search"; searchQuery?: string | null } = {},
-): Promise<WorkLogObjectiveOption[]> {
-  const rows = await listAuthorWorkLogObjectiveRows({
-    listScope: options.mode === "search" ? "search" : "default",
-    scope,
-    searchQuery: options.searchQuery,
-    user,
-  });
-  const latestEstimateByObjectiveId = await listLatestWorkLogObjectiveEstimateByObjectiveId({
-    objectiveIds: rows.map((row) => row.id),
-    scope,
-    user,
-  });
-  return rows.map((row) => {
-    return {
-      id: row.id,
-      title: row.title,
-      flowStatus: row.flowStatus,
-      finalDueAt: row.finalDueAt,
-      isUserChallenger: isWorkLogObjectiveChallenger(row, user.id),
-      latestRemainingEstimatePercent: latestEstimateByObjectiveId.get(row.id) ?? null,
-    };
   });
 }
 
@@ -394,29 +166,6 @@ type ResolvedWorkLogCategory = {
   storageCategoryId: string | null;
 };
 
-function selectedWorkLogClassificationSnapshot(input: {
-  categoryId?: string | null;
-  categoryName?: string | null;
-  objectiveId?: string | null;
-  objectiveTitle?: string | null;
-}): WorkLogClassificationSelection {
-  if (input.objectiveId || input.objectiveTitle) {
-    return {
-      kind: "objective",
-      targetId: input.objectiveId ?? null,
-      targetName: input.objectiveTitle ?? input.objectiveId ?? "历史目标",
-    };
-  }
-  if (input.categoryId || input.categoryName) {
-    return {
-      kind: "category",
-      targetId: input.categoryId ?? null,
-      targetName: input.categoryName ?? input.categoryId ?? "历史分类",
-    };
-  }
-  return { kind: "uncategorized", targetId: null, targetName: "未归类" };
-}
-
 async function findWorkLogCategoryById(scope: RuntimeScope, categoryId: string) {
   const [category] = await db
     .select({
@@ -448,15 +197,7 @@ async function suggestedWorkLogClassificationSnapshot(input: {
 }) {
   const { suggestion } = input;
   if (suggestion.kind === "objective") {
-    const objectiveId = suggestion.objectiveId ?? "";
-    const [objective] = objectiveId
-      ? await db
-          .select({ title: objectives.title })
-          .from(objectives)
-          .where(and(eq(objectives.teamId, runtimeScopeStorageId(input.scope)), eq(objectives.id, objectiveId)))
-          .limit(1)
-      : [];
-    return { targetId: objectiveId || null, targetName: objective?.title ?? (objectiveId || "未知目标") };
+    return legacySuggestionTarget(input.scope, suggestion.objectiveId ?? "");
   }
   if (suggestion.kind === "category") {
     const categoryId = suggestion.categoryId ?? "";
@@ -597,58 +338,38 @@ async function resolveOrCreateWorkLogCategoryForInput(input: {
     : { status: "invalid", reason: "invalidCategory" };
 }
 
-async function resolveWorkLogCategoryForInput(input: {
-  categoryId: string | null;
-  categoryName: string;
-  existingCategoryIdSnapshot?: string | null;
-  scope: RuntimeScope;
-  user: AuthenticatedOrfUser;
-}): Promise<
-  | { status: "ok"; category: ResolvedWorkLogCategory | null; preserveExistingSnapshot: boolean }
-  | { status: "invalid"; reason: "invalidCategory" }
-> {
-  if (!input.categoryId && !input.categoryName) {
-    return { status: "ok", category: null, preserveExistingSnapshot: false };
+async function prepareWorkLogEntry(
+  user: AuthenticatedOrfUser,
+  scope: RuntimeScope,
+  input: WorkLogDayEntryInput,
+  existing?: WorkLogEntry,
+) {
+  const normalized = normalizeWorkLogEntryInput(user, input, existing);
+  if (normalized.status !== "ok") return normalized;
+
+  const { patch, newObjectiveId, categoryInput } = normalized;
+  if (newObjectiveId) {
+    const objective = await findLegacyWorkLogObjective(newObjectiveId, user, scope);
+    if (!objective) return { status: "invalid" as const, reason: "invalidObjective" as const };
+    patch.objectiveId = objective.id;
+    patch.objectiveIdSnapshot = objective.id;
+    patch.objectiveTitleSnapshot = objective.title;
   }
-  if (input.categoryId && input.existingCategoryIdSnapshot === input.categoryId) {
-    return { status: "ok", category: null, preserveExistingSnapshot: true };
+  if (categoryInput) {
+    const result = await resolveOrCreateWorkLogCategoryForInput({ ...categoryInput, scope, user });
+    if (result.status !== "ok") return result;
+    patch.categoryId = result.category?.storageCategoryId ?? null;
+    patch.categoryIdSnapshot = result.category?.snapshotCategoryId ?? null;
+    patch.categoryNameSnapshot = result.category?.name ?? null;
   }
 
-  const result = await resolveOrCreateWorkLogCategoryForInput({
-    categoryId: input.categoryId,
-    categoryName: input.categoryName,
-    scope: input.scope,
-    user: input.user,
-  });
-  return result.status === "ok"
-    ? { status: "ok", category: result.category, preserveExistingSnapshot: false }
-    : result;
-}
-
-async function resolveWorkLogObjectiveForInput(input: {
-  existingObjectiveIdSnapshot?: string | null;
-  objectiveId: string | null;
-  scope: RuntimeScope;
-  user: AuthenticatedOrfUser;
-}) {
-  if (!input.objectiveId) {
-    return { status: "ok" as const, objective: null, preserveExistingSnapshot: false };
-  }
-  if (input.existingObjectiveIdSnapshot === input.objectiveId) {
-    return { status: "ok" as const, objective: null, preserveExistingSnapshot: true };
-  }
-
-  const [objective] = await listAuthorWorkLogObjectiveRows({
-    listScope: "attachment",
-    objectiveIds: [input.objectiveId],
-    scope: input.scope,
-    user: input.user,
-  });
-  if (!objective) {
-    return { status: "invalid" as const, reason: "invalidObjective" as const };
-  }
-
-  return { status: "ok" as const, objective, preserveExistingSnapshot: false };
+  const classification = workLogEntryClassification({ ...existing, ...patch });
+  const selected: WorkLogClassificationSelection = {
+    kind: classification.kind,
+    targetId: classification.categoryId ?? classification.objectiveId,
+    targetName: classification.title,
+  };
+  return { status: "ok" as const, patch, selected };
 }
 
 export async function createMyWorkLogEntry(
@@ -661,47 +382,19 @@ export async function createMyWorkLogEntry(
     return { status: "forbidden" };
   }
 
-  const normalized = normalizeWorkLogEntryInput(user, input);
-  if (normalized.status !== "ok") {
-    return normalized;
-  }
-
-  const objectiveResult = await resolveWorkLogObjectiveForInput({
-    objectiveId: normalized.entry.objectiveId ?? null,
-    scope,
-    user,
-  });
-  if (objectiveResult.status !== "ok") {
-    return objectiveResult;
-  }
-  const categoryResult = await resolveWorkLogCategoryForInput({
-    categoryId: normalized.entry.categoryId,
-    categoryName: normalized.entry.categoryName,
-    scope,
-    user,
-  });
-  if (categoryResult.status !== "ok") {
-    return categoryResult;
-  }
+  const prepared = await prepareWorkLogEntry(user, scope, input);
+  if (prepared.status !== "ok") return prepared;
 
   const storageScopeId = runtimeScopeStorageId(scope);
   const updatedAt = nowIso();
-  const objective = objectiveResult.objective;
-  const category = categoryResult.category;
   const entryId = makeWorkLogId();
-  const selectedClassification = selectedWorkLogClassificationSnapshot({
-    objectiveId: objective?.id,
-    objectiveTitle: objective?.title,
-    categoryId: category?.snapshotCategoryId,
-    categoryName: category?.name,
-  });
   const classificationDecision = await buildWorkLogClassificationDecision({
-    bodyMarkdownSnapshot: normalized.entry.bodyMarkdown,
+    bodyMarkdownSnapshot: prepared.patch.bodyMarkdown,
     createdAt: updatedAt,
     entryId,
     operation: "create",
     scope,
-    selected: selectedClassification,
+    selected: prepared.selected,
     suggestion: input.classificationSuggestion,
     user,
   });
@@ -712,15 +405,7 @@ export async function createMyWorkLogEntry(
     authorUserId: user.id,
     authorNameSnapshot: user.name,
     workDate,
-    objectiveId: objective?.id ?? null,
-    objectiveIdSnapshot: objective?.id ?? null,
-    objectiveTitleSnapshot: objective?.title ?? null,
-    categoryId: category?.storageCategoryId ?? null,
-    categoryIdSnapshot: category?.snapshotCategoryId ?? null,
-    categoryNameSnapshot: category?.name ?? null,
-    bodyMarkdown: normalized.entry.bodyMarkdown,
-    remainingEstimatePercent: normalized.entry.remainingEstimatePercent,
-    durationMinutes: normalized.entry.durationMinutes,
+    ...prepared.patch,
     sortOrder,
     createdAt: updatedAt,
     updatedAt,
@@ -742,8 +427,8 @@ export async function createMyWorkLogEntry(
   await notifyTeamOfWorkLogSubmission({
     authorName: user.name,
     authorUserId: user.id,
-    classificationKind: selectedClassification.kind,
-    classificationTitle: selectedClassification.targetName,
+    classificationKind: prepared.selected.kind,
+    classificationTitle: prepared.selected.targetName,
     entryId,
     teamId: storageScopeId,
     workDate,
@@ -774,91 +459,21 @@ export async function updateMyWorkLogEntry(
     return { status: "notFound" };
   }
 
-  const normalized = normalizeWorkLogEntryInput(user, input, {
-    existingDurationMinutes: existing.durationMinutes,
-    preserveExistingClassificationKind: input.preserveExistingClassification === true
-      ? existingWorkLogClassificationKind(existing)
-      : null,
-  });
-  if (normalized.status !== "ok") {
-    return normalized;
-  }
+  const prepared = await prepareWorkLogEntry(user, scope, input, existing);
+  if (prepared.status !== "ok") return prepared;
 
   const updatedAt = nowIso();
   const savedWorkDate = input.workDate?.trim() || existing.workDate;
   const savedSortOrder = savedWorkDate === existing.workDate
     ? existing.sortOrder
     : await getNextWorkLogSortOrder(scope, user.id, savedWorkDate);
-  let targetPatch: Partial<typeof workLogEntries.$inferInsert> = {};
-  let categoryPatch: Partial<typeof workLogEntries.$inferInsert> = {};
-  let selectedClassification: WorkLogClassificationSelection;
-
-  if (normalized.entry.preserveExistingClassificationKind) {
-    selectedClassification = selectedWorkLogClassificationSnapshot({
-      objectiveId: existing.objectiveIdSnapshot,
-      objectiveTitle: existing.objectiveTitleSnapshot,
-      categoryId: existing.categoryIdSnapshot,
-      categoryName: existing.categoryNameSnapshot,
-    });
-  } else {
-    const objectiveResult = await resolveWorkLogObjectiveForInput({
-      existingObjectiveIdSnapshot: existing.objectiveIdSnapshot ?? null,
-      objectiveId: normalized.entry.objectiveId ?? null,
-      scope,
-      user,
-    });
-    if (objectiveResult.status !== "ok") {
-      return objectiveResult;
-    }
-    const categoryResult = await resolveWorkLogCategoryForInput({
-      existingCategoryIdSnapshot: existing.categoryIdSnapshot ?? null,
-      categoryId: normalized.entry.categoryId,
-      categoryName: normalized.entry.categoryName,
-      scope,
-      user,
-    });
-    if (categoryResult.status !== "ok") {
-      return categoryResult;
-    }
-
-    targetPatch = objectiveResult.preserveExistingSnapshot
-      ? {}
-      : {
-          objectiveId: objectiveResult.objective?.id ?? null,
-          objectiveIdSnapshot: objectiveResult.objective?.id ?? null,
-          objectiveTitleSnapshot: objectiveResult.objective?.title ?? null,
-        };
-    categoryPatch = categoryResult.preserveExistingSnapshot
-      ? {}
-      : {
-          categoryId: categoryResult.category?.storageCategoryId ?? null,
-          categoryIdSnapshot: categoryResult.category?.snapshotCategoryId ?? null,
-          categoryNameSnapshot: categoryResult.category?.name ?? null,
-        };
-    selectedClassification = selectedWorkLogClassificationSnapshot({
-      objectiveId: normalized.entry.objectiveId,
-      objectiveTitle: objectiveResult.preserveExistingSnapshot
-        ? existing.objectiveTitleSnapshot
-        : objectiveResult.objective?.title,
-      categoryId: normalized.entry.categoryId || normalized.entry.categoryName
-        ? (categoryResult.preserveExistingSnapshot
-            ? existing.categoryIdSnapshot
-            : categoryResult.category?.snapshotCategoryId)
-        : null,
-      categoryName: normalized.entry.categoryId || normalized.entry.categoryName
-        ? (categoryResult.preserveExistingSnapshot
-            ? existing.categoryNameSnapshot
-            : categoryResult.category?.name)
-        : null,
-    });
-  }
   const classificationDecision = await buildWorkLogClassificationDecision({
-    bodyMarkdownSnapshot: normalized.entry.bodyMarkdown,
+    bodyMarkdownSnapshot: prepared.patch.bodyMarkdown,
     createdAt: updatedAt,
     entryId: existing.id,
     operation: "update",
     scope,
-    selected: selectedClassification,
+    selected: prepared.selected,
     suggestion: input.classificationSuggestion,
     user,
   });
@@ -866,11 +481,7 @@ export async function updateMyWorkLogEntry(
     await tx
       .update(workLogEntries)
       .set({
-        ...targetPatch,
-        ...categoryPatch,
-        bodyMarkdown: normalized.entry.bodyMarkdown,
-        remainingEstimatePercent: normalized.entry.remainingEstimatePercent,
-        durationMinutes: normalized.entry.durationMinutes,
+        ...prepared.patch,
         sortOrder: savedSortOrder,
         updatedAt,
         workDate: savedWorkDate,
@@ -921,7 +532,7 @@ export async function deleteMyWorkLogEntry(
 
   publishRealtimeReadModelInvalidation(storageScopeId, {
     actorUserId: user.id,
-    models: ["taskManagement", "workLogs"],
+    models: ["workLogs"],
     reason: "workLog.changed",
     target: { id: `${user.id}:${existing.workDate}`, type: "workLog" },
   });
@@ -975,14 +586,7 @@ export async function listWorkLogActivity(scope: RuntimeScope, viewerUserId: str
   }));
 }
 
-type WorkLogClassificationSnapshot = {
-  categoryId: string | null;
-  kind: WorkLogClassificationKind;
-  objectiveId: string | null;
-  title: string;
-};
-
-type ReportClassificationAccumulator = WorkLogClassificationSnapshot & {
+type ReportClassificationAccumulator = WorkLogEntryClassification & {
   entryCount: number;
   latestEntryAt: string | null;
   latestRemainingEstimatePercent: number | null;
@@ -1040,32 +644,7 @@ function isLaterTimestamp(left: string | null, right: string) {
   return !left || new Date(right).getTime() >= new Date(left).getTime();
 }
 
-function workLogClassificationSnapshot(entry: typeof workLogEntries.$inferSelect): WorkLogClassificationSnapshot {
-  if (entry.objectiveIdSnapshot || entry.objectiveTitleSnapshot) {
-    return {
-      categoryId: null,
-      kind: "objective",
-      objectiveId: entry.objectiveIdSnapshot,
-      title: entry.objectiveTitleSnapshot ?? entry.objectiveIdSnapshot ?? "历史目标",
-    };
-  }
-  if (entry.categoryIdSnapshot || entry.categoryNameSnapshot) {
-    return {
-      categoryId: entry.categoryIdSnapshot,
-      kind: "category",
-      objectiveId: null,
-      title: entry.categoryNameSnapshot ?? entry.categoryIdSnapshot ?? "历史分类",
-    };
-  }
-  return {
-    categoryId: null,
-    kind: "uncategorized",
-    objectiveId: null,
-    title: "未归类",
-  };
-}
-
-function workLogClassificationKey(classification: WorkLogClassificationSnapshot) {
+function workLogClassificationKey(classification: WorkLogEntryClassification) {
   if (classification.kind === "objective") {
     return `objective:${classification.objectiveId ?? classification.title}`;
   }
@@ -1148,7 +727,7 @@ export async function getWorkLogReport(
       const cell = cellMap.get(key);
       if (!cell) continue;
 
-      const classification = workLogClassificationSnapshot(entry);
+      const classification = workLogEntryClassification(entry);
       cell.entryCount += 1;
       cell.entries.push({
         id: entry.id,

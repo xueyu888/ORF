@@ -1,10 +1,9 @@
 import type { FastifyBaseLogger } from "fastify";
-import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
 import type { WorkLogReminderState } from "@orf/contracts/types/orf";
-import { workLogFaeMemberNameList } from "@orf/contracts/domain/orfWorkLogs";
 import { env } from "../env";
 import { db } from "../db/client";
-import { objectives, teamMembers, teams, users, workLogEntries, workLogReminderStates } from "../db/schema";
+import { teamMembers, teams, users, workLogEntries, workLogReminderStates } from "../db/schema";
 import { publishNotificationEvent } from "../messageSystem/notificationPublisher";
 import {
   publishRealtimeWorkLogReminderRequired,
@@ -17,7 +16,6 @@ type WorkLogReminderClock = {
 };
 
 type WorkLogReminderDebtSnapshot = {
-  eligible: boolean;
   missingDates: string[];
   requiredDates: string[];
   windowEndDate: string;
@@ -26,7 +24,6 @@ type WorkLogReminderDebtSnapshot = {
 
 type WorkLogReminderStateRow = typeof workLogReminderStates.$inferSelect;
 
-const nowIso = () => new Date().toISOString();
 const reminderTargetId = (teamId: string, userId: string) => `work-log-debt:${teamId}:${userId}`;
 
 function localReminderClock(now: Date, timeZone: string): WorkLogReminderClock {
@@ -158,58 +155,18 @@ async function getReminderStateRow(teamId: string, userId: string) {
   return row ?? null;
 }
 
-async function isWorkLogReminderEligibleUser(teamId: string, userId: string) {
-  const [row] = await db
+// FAE and admins qualify on the same active, login-linked membership as other authors.
+function listWorkLogReminderEligibleUsers(teamId: string, userId?: string) {
+  return db
     .select({ id: users.id })
     .from(teamMembers)
     .innerJoin(users, eq(teamMembers.userId, users.id))
     .where(and(
       eq(teamMembers.teamId, teamId),
-      eq(users.id, userId),
+      userId === undefined ? undefined : eq(users.id, userId),
       eq(users.status, "active"),
-      or(
-        eq(teamMembers.role, "admin"),
-        and(
-          eq(teamMembers.role, "member"),
-          or(
-            inArray(users.name, [...workLogFaeMemberNameList]),
-            sql`exists (
-              select 1
-              from ${objectives}
-              where ${objectives.teamId} = ${teamMembers.teamId}
-                and ${objectives.challengerUserIds} ? (${users.id})::text
-            )`,
-          ),
-        ),
-      ),
-    ))
-    .limit(1);
-  return Boolean(row);
-}
-
-async function listWorkLogReminderEligibleUsers(teamId: string) {
-  return db
-    .select({ id: users.id, name: users.name })
-    .from(teamMembers)
-    .innerJoin(users, eq(teamMembers.userId, users.id))
-    .where(and(
-      eq(teamMembers.teamId, teamId),
-      eq(users.status, "active"),
-      or(
-        eq(teamMembers.role, "admin"),
-        and(
-          eq(teamMembers.role, "member"),
-          or(
-            inArray(users.name, [...workLogFaeMemberNameList]),
-            sql`exists (
-              select 1
-              from ${objectives}
-              where ${objectives.teamId} = ${teamMembers.teamId}
-                and ${objectives.challengerUserIds} ? (${users.id})::text
-            )`,
-          ),
-        ),
-      ),
+      isNotNull(users.oryIdentityId),
+      inArray(teamMembers.role, ["admin", "member"]),
     ))
     .orderBy(asc(users.name), asc(users.id));
 }
@@ -218,10 +175,9 @@ async function computeWorkLogDebtSnapshot(teamId: string, userId: string, now: D
   const clock = localReminderClock(now, env.ORF_WORK_LOG_REMINDER_TIME_ZONE);
   const windowEndDate = reminderWindowEndDate(clock);
   const requiredDates = dateRangeEndingAt(windowEndDate, env.ORF_WORK_LOG_REMINDER_WINDOW_DAYS);
-  const eligible = await isWorkLogReminderEligibleUser(teamId, userId);
+  const eligible = (await listWorkLogReminderEligibleUsers(teamId, userId)).length > 0;
   if (!eligible || requiredDates.length === 0) {
     return {
-      eligible,
       missingDates: [],
       requiredDates,
       windowEndDate,
@@ -239,7 +195,6 @@ async function computeWorkLogDebtSnapshot(teamId: string, userId: string, now: D
     ));
   const filledDates = new Set(rows.map((row) => row.workDate));
   return {
-    eligible,
     missingDates: requiredDates.filter((date) => !filledDates.has(date)),
     requiredDates,
     windowEndDate,

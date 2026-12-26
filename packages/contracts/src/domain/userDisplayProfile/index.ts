@@ -1,4 +1,10 @@
-import type { OrfUser, OrfUserDisplayProfile } from "../../types/orf";
+import type { DirectoryMember, OrfUser, OrfUserDisplayProfile } from "../../types/orf";
+
+export function activeDirectoryMembers(users: readonly OrfUser[]): DirectoryMember[] {
+  return users.filter((user) => user.status === "active").map(({ id, name, avatarUrl, authLinked }) => ({
+    id, name, avatarUrl, authLinked: authLinked === true,
+  }));
+}
 
 type UserDisplayProfileSource = Pick<OrfUserDisplayProfile, "avatarUrl" | "id" | "name">;
 

@@ -35,7 +35,7 @@ import { useAppAttentionState } from "../../features/interaction/useAppAttention
 import { enqueueSystemBroadcast } from "../../features/notifications/notificationBroadcasts";
 import { registerOrfPushNotifications } from "../../features/push/orfPushRegistration";
 import { publishChatRealtimeEvent } from "../../features/realtime/chatRealtimeEventBus";
-import { readModelInvalidationKey } from "../../features/realtime/readModelInvalidations";
+import { readModelInvalidationKey, recordReadModelInvalidation } from "../../features/realtime/readModelInvalidations";
 import {
   buildChatRealtimeRecoveryState,
   type ChatRealtimeRecoveryState,
@@ -249,7 +249,8 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, []);
 
   const receiveReadModelInvalidation = useCallback((invalidation: OrfReadModelInvalidation) => {
-    setReadModelInvalidations((items) => [invalidation, ...items.filter((item) => item.id !== invalidation.id)].slice(0, 64));
+    const userId = activeUserIdRef.current;
+    setReadModelInvalidations((items) => recordReadModelInvalidation(items, invalidation, userId));
   }, []);
 
   const receiveClientUpdateAvailable = useCallback((update: ClientUpdateAvailable) => {

@@ -1,10 +1,11 @@
 import { Download, FileText, FileVideo, Loader2, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Dialog, Input } from "../../../components/primitives";
+import { useDirectory } from "../../../state/contexts/DirectoryContext";
 import { SelectMenu } from "../../../components/SelectMenu";
 import { Button, actionButtonClassName } from "../../../components/ui";
 import { attachmentNativeVideoContentType } from "../../../domain/attachmentPreviewKind";
-import type { ChatMessage, ChatUser, OrfProject } from "../../../types/orf";
+import type { ChatMessage, ChatUser } from "../../../types/orf";
 import { OrfRichTextMarkdownViewer } from "../../rich-text/OrfRichTextMarkdownViewer";
 import type { ChatAttachmentFilePreviewState } from "../preview/chatAttachmentPreview";
 import { formatFileSize } from "../feed/chatFormat";
@@ -17,7 +18,6 @@ export function ChannelModal({
   defaultProjectId,
   onClose,
   onCreate,
-  projects,
   users,
 }: {
   canCreatePrivate: boolean;
@@ -26,12 +26,14 @@ export function ChannelModal({
   defaultProjectId?: string | null;
   onClose: () => void;
   onCreate: (input: { displayName: string; header?: string; memberUserIds?: string[]; name?: string; projectId?: string | null; purpose?: string; type: "public" | "private" }) => Promise<void>;
-  projects: OrfProject[];
   users: ChatUser[];
 }) {
   const [type, setType] = useState<"public" | "private">(() => canCreatePrivate ? "private" : "public");
   const [displayName, setDisplayName] = useState("");
-  const [projectId, setProjectId] = useState(() => (defaultProjectId && projects.some((project) => project.id === defaultProjectId) ? defaultProjectId : ""));
+  const { projects, projectsLoaded } = useDirectory();
+  const [selectedProjectId, setProjectId] = useState(defaultProjectId ?? "");
+  const projectPending = Boolean(selectedProjectId) && !projectsLoaded;
+  const projectId = projects.find((project) => project.id === selectedProjectId)?.id ?? "";
   const [purpose, setPurpose] = useState("");
   const [header, setHeader] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -42,14 +44,11 @@ export function ChannelModal({
     if (type === "private" && !canCreatePrivate && canCreatePublic) setType("public");
     if (type === "public" && !canCreatePublic && canCreatePrivate) setType("private");
   }, [canCreatePrivate, canCreatePublic, type]);
-  useEffect(() => {
-    setProjectId(defaultProjectId && projects.some((project) => project.id === defaultProjectId) ? defaultProjectId : "");
-  }, [defaultProjectId, projects]);
   const toggleSelected = (userId: string) => {
     setSelected((items) => items.includes(userId) ? items.filter((id) => id !== userId) : [...items, userId]);
   };
   const submit = async () => {
-    if (!canCreateSelectedType) return;
+    if (!canCreateSelectedType || projectPending) return;
     setSaving(true);
     try {
       await onCreate({ type, displayName, projectId: projectId || null, purpose, header, memberUserIds: selected });
@@ -66,7 +65,7 @@ export function ChannelModal({
       footer={(
         <>
           <Button onClick={onClose} variant="secondary">取消</Button>
-          <Button disabled={!canCreateSelectedType || !displayName.trim()} loading={saving} onClick={() => void submit()}>
+          <Button disabled={projectPending || !canCreateSelectedType || !displayName.trim()} loading={saving} onClick={() => void submit()}>
             {saving ? "创建中" : "创建"}
           </Button>
         </>
@@ -81,10 +80,11 @@ export function ChannelModal({
         绑定项目
         <SelectMenu
           ariaLabel="绑定项目"
-          value={projectId}
+          value={projectPending ? selectedProjectId : projectId}
           searchable
           searchPlaceholder="搜索项目"
           options={[
+            ...(projectPending ? [{ value: selectedProjectId, label: "正在加载项目" }] : []),
             { value: "", label: "不绑定项目", alwaysVisible: true },
             ...projects.map((project) => ({ value: project.id, label: project.name })),
           ]}

@@ -44,7 +44,9 @@ import {
 } from "../features/workbench-navigation";
 import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { saveUserPreferences } from "../state/apiClient";
+import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
+import type { LegacyCommandTargets } from "../domain/orfReadModel";
+import { apiJson, saveUserPreferences } from "../state/apiClient";
 import {
   getActiveAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -52,7 +54,7 @@ import {
 import {
   useAttentionRealtime,
   useAuthSession,
-  useOrfDomainData,
+  useRealtimeInvalidations,
   useUiFeedbackActions,
 } from "../state/contexts";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
@@ -129,6 +131,26 @@ function renderKindIcon(kind: CommandPaletteIconKind) {
   }
 }
 
+const emptyTargets: LegacyCommandTargets = { objectives: [], results: [], tasks: [] };
+
+function useLegacyCommandTargets(open: boolean) {
+  const { readModelInvalidations, realtimeConnectionEpoch } = useRealtimeInvalidations();
+  const key = readModelInvalidationKey(readModelInvalidations, "taskManagement");
+  const [targets, setTargets] = useState(emptyTargets);
+  useEffect(() => {
+    if (!open) {
+      setTargets(emptyTargets);
+      return;
+    }
+    const controller = new AbortController();
+    void apiJson<LegacyCommandTargets>("/api/legacy/command-targets", { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setTargets(data); })
+      .catch(() => { if (!controller.signal.aborted) setTargets(emptyTargets); });
+    return () => controller.abort();
+  }, [open, key, realtimeConnectionEpoch]);
+  return targets;
+}
+
 export function CommandMenu({
   open,
   onClose,
@@ -142,7 +164,7 @@ export function CommandMenu({
   const workbenchNavigation = useWorkbenchNavigation();
   const { currentUser, logout, permissionRules } = useAuthSession();
   const { attentionState } = useAttentionRealtime();
-  const { state } = useOrfDomainData();
+  const legacyTargets = useLegacyCommandTargets(open);
   const { notify } = useUiFeedbackActions();
   const isCompactMobile = useIsCompactMobileSheet();
 
@@ -253,7 +275,7 @@ export function CommandMenu({
       lastLocation,
       permissionRules,
       query,
-      state,
+      legacyTargets,
       storedStack,
       webModuleCommandItems,
       workbenchStack: workbenchNavigation.stack,
@@ -267,7 +289,7 @@ export function CommandMenu({
     open,
     permissionRules,
     query,
-    state,
+    legacyTargets,
     webModuleCommandItems,
     workbenchNavigation.stack,
   ]);

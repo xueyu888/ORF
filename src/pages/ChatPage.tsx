@@ -56,7 +56,7 @@ import {
 import { chatRealtimeReconciliationScope } from "../features/chat/sync/chatRealtimeReconciliation";
 import { useChatRealtimeEvents } from "../features/chat/sync/useChatRealtimeEvents";
 import { useRealtimeReconciliation } from "../features/realtime/useRealtimeReconciliation";
-import { useOrf } from "../state/OrfProvider";
+import { useAttentionRealtime, useAuthSession, useUiFeedbackActions } from "../state/OrfProvider";
 import {
   SYSTEM_CONVERSATION_DEFINITIONS,
   isSystemConversationId,
@@ -89,13 +89,12 @@ export function ChatPage() {
   const {
     appAttentionState,
     chatRealtimeRecoveryState,
-    currentUser,
-    notify,
     readModelInvalidations,
     refreshChatUnreadSummary,
     refreshNotifications,
-    state,
-  } = useOrf();
+  } = useAttentionRealtime();
+  const { currentUser } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
 
   const {
     applyChannel,
@@ -244,12 +243,7 @@ export function ChatPage() {
     if (modal === "channel") return;
     if (!bootstrap?.permissions.canRead) return;
     if (!bootstrap.permissions.canCreatePrivateChannel && !bootstrap.permissions.canCreatePublicChannel) return;
-    const requestedProjectId = searchParams.get("projectId");
-    setChannelModalProjectId(
-      requestedProjectId && state.projects.some((project) => project.id === requestedProjectId)
-        ? requestedProjectId
-        : null,
-    );
+    setChannelModalProjectId(searchParams.get("projectId"));
     setModal("channel");
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
@@ -264,7 +258,6 @@ export function ChatPage() {
     modal,
     searchParams,
     setSearchParams,
-    state.projects,
   ]);
 
   useEffect(() => {
@@ -884,7 +877,6 @@ export function ChatPage() {
           onSaveEdit={handleEditMessage}
           onUpdateChannel={handleUpdateRightPanelChannel}
           notify={notify}
-          projects={state.projects}
           renderMessageBody={renderChatSystemMessageBody}
           renderReferenceCard={renderChatSystemReferenceCard}
           searchLoading={searchLoading}
@@ -933,7 +925,6 @@ export function ChatPage() {
         onConfirmDelete={() => void confirmDeleteMessage()}
         onCreateChannel={handleCreateChannel}
         onOpenConversation={handleOpenConversation}
-        projects={state.projects}
       />
     </div>
   );

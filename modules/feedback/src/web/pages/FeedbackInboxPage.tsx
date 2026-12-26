@@ -53,7 +53,7 @@ const workQueues = [
 export function FeedbackInboxPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const host = useFeedbackWebHost();
-  const { currentUser, feedbackInvalidationKey, notify } = host.useSession();
+  const { currentUser, feedbackInvalidationKey, notify, projects } = host.useSession();
   const currentUserId = currentUser?.id ?? null;
   const suppressNextPreferenceRestoreRef = useRef(false);
   const searchParamSignature = searchParams.toString();
@@ -79,8 +79,8 @@ export function FeedbackInboxPage() {
   const [csvExporting, setCsvExporting] = useState(false);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const selectedProject = useMemo(
-    () => feedbackData.projects.find((project) => project.id === projectId) ?? null,
-    [feedbackData.projects, projectId],
+    () => projects.find((project) => project.id === projectId) ?? null,
+    [projects, projectId],
   );
   const canImportExport = canImportExportTeamFeedback(currentUser);
   const issueCounts = issueList.counts;
@@ -88,8 +88,8 @@ export function FeedbackInboxPage() {
   const assigneeOptions = issueList.assigneeOptions;
   const authorOptions = issueList.authorOptions;
   const projectOptions = useMemo(
-    () => [...feedbackData.projects].sort((left, right) => left.name.localeCompare(right.name, "zh-Hans-CN")),
-    [feedbackData.projects],
+    () => [...projects].sort((left, right) => left.name.localeCompare(right.name, "zh-Hans-CN")),
+    [projects],
   );
 
   const persistFilterPreference = useCallback((nextSearchParams: URLSearchParams) => {

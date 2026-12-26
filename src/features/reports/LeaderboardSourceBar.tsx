@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useId, useRef } from "react";
 import { Link } from "react-router-dom";
-import { challengePathForTarget } from "../challenge/model/challengeLinks";
+import { challengePathForTarget } from "../../domain/legacyChallengeLinks";
 import { Popover } from "../../components/primitives";
 import type { LeaderboardPointSource, LeaderboardRow } from "../../domain/reportsLeaderboard";
 

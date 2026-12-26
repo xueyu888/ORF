@@ -184,6 +184,7 @@ function createFeedbackDriveContextProvider(database: FeedbackServerDatabase): D
     },
     searchReferences(input) {
       return searchFeedbackReferences(database, {
+        feedbackIds: input.contextIds,
         limit: input.limit,
         query: input.query,
         teamId: input.storageScopeId,

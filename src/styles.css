@@ -1,6 +1,7 @@
 @import "./styles/tokens.css";
 @import "./styles/foundation.css";
 @import "./styles/material.css";
+@import "./features/comments/CommentPanel.css";
 @import "./styles/controls.css";
 @import "./styles/overlays.css";
 @import "./styles/primitives.css";

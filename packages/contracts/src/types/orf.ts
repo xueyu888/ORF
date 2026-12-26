@@ -88,7 +88,12 @@ export type DriveContextType =
   | "chatThread";
 export type DriveSearchScope = "active" | "trash";
 export type DriveSearchContextFilter = "all" | DriveContextType;
-export type DriveSearchSource = "all" | "manual" | "chat" | "project" | "objective" | "result" | "task" | "feedback" | "workLog";
+export type LegacyDriveContextOption = {
+  id: string;
+  title: string;
+  type: Extract<DriveContextType, "objective" | "result" | "task">;
+};
+export type DriveSearchSource = "all" | "manual" | "chat" | "project" | "legacy" | "objective" | "result" | "task" | "feedback" | "workLog";
 export type DriveSearchStatus = "active" | "all" | "trash";
 export type DriveSearchUpdatedRange = "all" | "7d" | "30d";
 export type DriveSearchType = "all" | "file" | "folder";
@@ -108,6 +113,10 @@ export interface OrfUserDisplayProfile {
   id: string;
   name: string;
   avatarUrl?: string | null;
+}
+
+export interface DirectoryMember extends OrfUserDisplayProfile {
+  authLinked: boolean;
 }
 
 export interface PermissionRule {

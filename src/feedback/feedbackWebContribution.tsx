@@ -31,11 +31,12 @@ import {
   emptyCommentDraft,
   serializeCommentDraft,
   type CommentMentionUser,
-} from "../features/challenge/comments/CommentPanel";
+} from "../features/comments/CommentPanel";
 import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
 import { validOrfRichTextDraftAttachments, type OrfRichTextDraft } from "../features/rich-text/orfRichTextDraft";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
-import { useOrf } from "../state/OrfProvider";
+import { useCommentActions } from "../features/comments/useCommentActions";
+import { useAuthSession, useDirectory, useRealtimeInvalidations, useUiFeedbackActions } from "../state/OrfProvider";
 import type { CommentAttachment, OrfUser } from "../types/orf";
 import { feedbackChatReferenceCardRegistration } from "./feedbackChatReferenceCardProvider";
 
@@ -63,21 +64,18 @@ const feedbackWebHost: FeedbackWebHost = {
     },
   },
   useSession() {
-    const {
-      addComment,
-      currentUser,
-      loadCommentMentionableUsers,
-      notify,
-      readModelInvalidations,
-      state,
-      updateCommentMessage,
-      uploadCommentAttachment,
-    } = useOrf();
+    const { currentUser, permissionRules } = useAuthSession();
+    const { notify } = useUiFeedbackActions();
+    const { projects, projectsLoaded } = useDirectory();
+    const { readModelInvalidations } = useRealtimeInvalidations();
+    const { addComment, loadCommentMentionableUsers, updateCommentMessage, uploadCommentAttachment } = useCommentActions({ notify });
 
     return {
       addComment,
-      canManageAllComments: hasPermission(currentUser, state.permissionRules, "comment.manage"),
+      canManageAllComments: hasPermission(currentUser, permissionRules, "comment.manage"),
       currentUser: currentUser as FeedbackWebUser | null,
+      projects,
+      projectsLoaded,
       feedbackInvalidationKey: readModelInvalidationKey(readModelInvalidations, "feedback"),
       loadCommentMentionableUsers: async (input) => loadCommentMentionableUsers(input) as Promise<FeedbackWebUser[]>,
       notify,

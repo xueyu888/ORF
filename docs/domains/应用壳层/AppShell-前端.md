@@ -1,6 +1,6 @@
 # AppShell-前端
 
-> 状态：生效 | 权威范围：登录后全局外壳结构、导航树、预取与缓存边界、命令菜单、待我处理、客户端更新提示与全局浮层 | 代码入口：`src/components/AppShell.tsx`、`src/components/Sidebar.tsx`、`src/components/MobileBottomNav.tsx`、`src/components/CommandMenu.tsx`、`src/routing/routeModules.ts`、`src/routing/routePreload.ts` | 最后核验：2026-12-24
+> 状态：生效 | 权威范围：登录后全局外壳结构、导航树、预取与缓存边界、命令菜单、待我处理、客户端更新提示与全局浮层 | 代码入口：`src/components/AppShell.tsx`、`src/components/Sidebar.tsx`、`src/components/MobileBottomNav.tsx`、`src/components/CommandMenu.tsx`、`src/routing/routeModules.ts`、`src/routing/routePreload.ts` | 最后核验：2026-12-26
 
 AppShell 的视觉层级、主题、背景消费、组件几何和响应式验收统一遵守 [前端视觉系统.md](../../design/前端视觉系统.md)，显隐控制 key 见 [前端显隐配置.md](../../architecture/前端显隐配置.md)。本文只描述外壳结构、入口和前端状态，不另行定义材质或控件造型。
 
@@ -11,7 +11,7 @@ AppShell 是登录后页面共享的全局外壳。未登录认证入口由 [登
 页面切换采用“路由模块预取 + 会话级读模型缓存 + 背景图片预热 + 后台失效刷新”：
 
 - `src/routing/routeModules.ts` 是生产页面代码分包和按路由预取的唯一注册表；`src/routing/routePreload.ts` 基于导航意图（侧边栏悬停/聚焦、移动端底栏与抽屉触控）按目标路由精确预取代码分包、对应读模型与目标页个性化背景预解码（`preloadRouteExperience`），避免登录空闲期盲目拉取全部路由与读模型。目标页有个性化背景时，预取链由 `visualBackgrounds.ts` 准备并由页面一次性消费同一图片选择。
-- pathname 只选择页面，不能触发用户、权限、通知或任务读模型的全局重新初始化；外壳布局和背景 scene 只能消费已确认的 pathname。
+- 登录后独立加载当前用户权限、成员目录和项目目录。切换页面复用会话，后台预取不加载任务管理快照。进入旧目标路由组才按角色加载快照，离开该组即卸载。
 - 服务端 API 和数据库仍是业务事实源；`src/state/readModelCache.ts` 只保存当前登录会话内可丢弃的读模型投影。已有缓存立即渲染，过期或收到 `orf.read-model.invalidated` 后后台刷新；退出登录或切换身份必须同时清空通用读模型缓存和聊天消息窗口缓存。
 
 ### 1.1 页面关系
@@ -126,8 +126,8 @@ AppShell 由外壳皮肤层、显示偏好投射层、侧边栏、顶部栏、�
 | `<Sidebar>` | 待我处理 | 仅在 `AttentionState.count > 0` 时展示数量与轻量面板；普通聊天总未读不进入此入口 |
 | `<Sidebar>` | 用户区菜单 | 头像 + 用户名，打开菜单提供个人设置、关于与更新、查看头像、退出登录；展开态右对齐，折叠态从窄栏右侧弹出并留在可视区内 |
 | `<Topbar>` | 路径、搜索与全局动作 | 根据当前路由显示标题（`/tasks/objectives/:objectiveId/loot` 固定显示 `目标战利品`）；全页展示搜索触发器；按权限展示 `新建目标`（跳转 `/tasks`）与非悬赏大厅的 `新建反馈`（跳转 `/feedback/new`） |
-| `<CommandMenu>` | 搜索输入与结果 | 支持搜索页面、全局动作、目标、指标、任务与反馈；公共 `/auth` 路由不进入快捷页列表 |
-| `<GlobalModals>` | 全局业务浮层 | 承载指标、征召和加派等浮层，不承载目标创建或反馈创建 |
+| `<CommandMenu>` | 搜索输入与结果 | 页面、全局动作、反馈各自提供搜索结果。打开菜单时才加载目标、指标和任务，加载失败不影响其他分组。快捷页排除 `/auth` |
+| `<GlobalModals>` | 旧目标业务浮层 | 随旧目标路由挂载，承载指标、征召和加派等浮层 |
 
 ## 4. 核心交互、页面状态与关联文档
 

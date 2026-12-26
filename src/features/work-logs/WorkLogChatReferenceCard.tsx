@@ -1,3 +1,4 @@
+import { workLogEntryClassification } from "../../domain/orfWorkLogs";
 import { NotebookPen, Tags, Target } from "lucide-react";
 import { z } from "zod";
 import { getWorkLogActivity } from "../../state/apiClient";
@@ -11,7 +12,6 @@ import {
   formatWorkLogDurationMinutes,
   formatWorkLogProgressEstimate,
   parseWorkLogStatusUpdateMarkdown,
-  workLogEntryClassification,
   workLogStatusUpdateTemplateSections,
 } from "./workLogEditorModel";
 

@@ -30,7 +30,7 @@ import {
   uploadVisualBackground,
   type PersonalBackgroundsData,
 } from "../../state/apiClient";
-import { useOrf } from "../../state/OrfProvider";
+import { useAuthSession, useRealtimeInvalidations, useUiFeedbackActions } from "../../state/OrfProvider";
 import { cacheLoginBackgroundPreview, clearCachedLoginBackgroundPreview } from "../../utils/loginBackgroundCache";
 import { dispatchVisualBackgroundChanged } from "../appearance/background/visualBackgroundRuntime";
 import { AdaptiveMaterialSliders, PageApplyTargetsSection } from "./components/AdaptiveMaterialSliders";
@@ -53,7 +53,9 @@ import {
 import { visualSkinInvalidationKey, visualSkinSettingInvalidations, type VisualSkinScope } from "./visualSkinWorkbenchModel";
 
 export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
-  const { currentUser, notify, readModelInvalidations } = useOrf();
+  const { currentUser } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
+  const { readModelInvalidations } = useRealtimeInvalidations();
   const confirm = useConfirmDialog();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const observedSettingsInvalidationKeyRef = useRef<string | null>(null);

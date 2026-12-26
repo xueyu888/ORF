@@ -165,7 +165,7 @@ export async function getChatDriveBootstrap(channelId: string, actor: ChatActor)
 }
 
 export async function addDriveContextLink(
-  input: { contextId: string; contextType: DriveContextType; label?: string | null; nodeId: string },
+  input: { contextId: string; contextType: DriveContextType; contextFilter?: DriveContextType; label?: string | null; nodeId: string },
   actor: ChatActor,
 ): Promise<Outcome<{ details: DriveNodeDetails }>> {
   if (!actor.canRead || !actor.canWrite) return { status: "forbidden" };
@@ -207,11 +207,11 @@ export async function addDriveContextLink(
       timestamp: now,
     });
   });
-  return getDriveNodeDetails({ nodeId: input.nodeId }, actor);
+  return getDriveNodeDetails(input, actor);
 }
 
 export async function deleteDriveContextLink(
-  input: { linkId: string; nodeId: string },
+  input: { linkId: string; nodeId: string; contextFilter?: DriveContextType },
   actor: ChatActor,
 ): Promise<Outcome<{ details: DriveNodeDetails }>> {
   if (!actor.canRead || !actor.canWrite) return { status: "forbidden" };
@@ -244,7 +244,7 @@ export async function deleteDriveContextLink(
       timestamp: now,
     });
   });
-  return getDriveNodeDetails({ nodeId: input.nodeId }, actor);
+  return getDriveNodeDetails(input, actor);
 }
 
 export async function getDriveFileContent(

@@ -15,7 +15,6 @@ import { DriveDetailsInspector } from "./DriveDetailsInspector";
 
 export function DrivePreviewController({
   canWrite,
-  contextOptions,
   details,
   detailsLoading,
   node,
@@ -31,11 +30,10 @@ export function DrivePreviewController({
   uploadTarget,
 }: {
   canWrite: boolean;
-  contextOptions: DriveContextOption[];
   details: DriveNodeDetails | null;
   detailsLoading: boolean;
   node: DriveNode | null;
-  onAddContext?: (contextKey: string) => void;
+  onAddContext?: (option: DriveContextOption) => void;
   onBackToBrowse: () => void;
   onCopyResourceLink?: (node: DriveNode) => void;
   onRemoveContext?: (linkId: string) => void;
@@ -113,7 +111,6 @@ export function DrivePreviewController({
           )}
           <DriveDetailsInspector
             canWrite={canWrite}
-            contextOptions={contextOptions}
             details={details}
             loading={detailsLoading}
             node={node}

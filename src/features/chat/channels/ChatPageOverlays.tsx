@@ -1,6 +1,6 @@
 import { MessageSquareText, RefreshCw } from "lucide-react";
 import { Button } from "../../../components/ui";
-import type { ChatBootstrap, ChatMessage, OrfProject } from "../../../types/orf";
+import type { ChatBootstrap, ChatMessage } from "../../../types/orf";
 import type { ChatAttachmentFilePreviewState } from "../preview/chatAttachmentPreview";
 import { AttachmentPreview, ChannelModal, ConversationModal, DeleteMessageDialog } from "./ChatDialogs";
 import { chatPresenceProtocolUpgradeMessage } from "./chatPresence";
@@ -69,7 +69,6 @@ export function ChatPageOverlays({
   onConfirmDelete,
   onCreateChannel,
   onOpenConversation,
-  projects,
 }: {
   attachmentPreview: ChatAttachmentFilePreviewState | null;
   bootstrap: ChatBootstrap;
@@ -85,7 +84,6 @@ export function ChatPageOverlays({
   onConfirmDelete: () => void;
   onCreateChannel: (input: Parameters<typeof ChannelModal>[0]["onCreate"] extends (arg: infer T) => Promise<void> ? T : never) => Promise<void>;
   onOpenConversation: (userIds: string[]) => Promise<void>;
-  projects: OrfProject[];
 }) {
   return (
     <>
@@ -97,7 +95,6 @@ export function ChatPageOverlays({
           defaultProjectId={channelModalProjectId}
           onClose={onCloseChannelModal}
           onCreate={onCreateChannel}
-          projects={projects}
           users={bootstrap.users}
         />
       )}

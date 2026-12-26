@@ -1,11 +1,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
-import {
-  requireResultDeleteContext,
-  requireResultEditContext,
-  requireTargetInScope,
-  requireUserScopeContext,
-} from "../auth/accessPolicy";
+import { requireUserScopeContext } from "../auth/accessPolicy";
+import { requireResultDeleteContext, requireResultEditContext, requireTargetInScope } from "../modules/objectives/accessPolicy";
 import {
   getPermissionRulesForScope,
   hasRolePermission,

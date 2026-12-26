@@ -5,16 +5,16 @@ import {
   type ReconciliationState,
 } from "../features/realtime/realtimeRecoveryModel";
 
-type AdminUsersSynchronizationInput = {
+type DirectorySynchronizationInput = {
   userId: string | null;
   connectionEpoch: number;
   invalidationKey: string;
-  membersPageVisible: boolean;
+  refreshOnFocus: boolean;
   refresh: () => Promise<void>;
 };
 
-/** One retrying refresh queue owns the administrator's member-list snapshot. */
-export function useAdminUsersSynchronization(input: AdminUsersSynchronizationInput) {
+/** Serialize and retry refreshes independently for each directory. */
+export function useDirectorySynchronization(input: DirectorySynchronizationInput) {
   const [state, setState] = useState<ReconciliationState>(initialReconciliationState);
   const refreshRef = useRef(input.refresh);
   const coordinatorRef = useRef<ReturnType<typeof createReconciliationCoordinator> | null>(null);
@@ -48,7 +48,7 @@ export function useAdminUsersSynchronization(input: AdminUsersSynchronizationInp
   }, [input.invalidationKey, input.userId]);
 
   useEffect(() => {
-    if (!input.userId || !input.membersPageVisible) return;
+    if (!input.userId || !input.refreshOnFocus) return;
     const request = (reason: "page-mounted" | "focus" | "visibility" | "online") =>
       coordinatorRef.current?.request({ epoch: input.connectionEpoch + 1, reason });
     request("page-mounted");
@@ -65,7 +65,7 @@ export function useAdminUsersSynchronization(input: AdminUsersSynchronizationInp
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [input.connectionEpoch, input.membersPageVisible, input.userId]);
+  }, [input.connectionEpoch, input.refreshOnFocus, input.userId]);
 
   return state;
 }

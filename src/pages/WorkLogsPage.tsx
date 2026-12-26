@@ -13,8 +13,8 @@ import { PageScaffold } from "../components/PageScaffold";
 import { Tabs } from "../components/primitives";
 import { Button, IconButton } from "../components/ui";
 import { hasPermission } from "../config/permissions";
-import { CommentPanel, type CommentReplyInput } from "../features/challenge/comments/CommentPanel";
-import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
+import { CommentPanel, type CommentReplyInput } from "../features/comments/CommentPanel";
+import { useCommentActions } from "../features/comments/useCommentActions";
 import { WorkLogActivityFeed } from "../features/work-logs/components/WorkLogActivityFeed";
 import { WorkLogDailyEditor } from "../features/work-logs/components/WorkLogDailyEditor";
 import { WorkLogReportPanel } from "../features/work-logs/components/WorkLogReportPanel";
@@ -29,7 +29,7 @@ import {
   workLogEntryIdFromSearch,
   type WorkLogViewMode,
 } from "../features/work-logs/components/shared";
-import { useWorkLogReads } from "../features/work-logs/useWorkLogReads";
+import { useWorkLogReads, useWorkLogComments } from "../features/work-logs/useWorkLogReads";
 import {
   workLogCommentTargetForEntry,
   workLogCommentThreadsForEntry,
@@ -40,7 +40,7 @@ import {
   workLogActivityExpandedLimit,
 } from "../features/work-logs/workLogReadModelConfig";
 import { getWorkLogActivity } from "../state/apiClient";
-import { useOrf } from "../state/OrfProvider";
+import { useAttentionRealtime, useAuthSession, useUiFeedbackActions } from "../state/OrfProvider";
 import type {
   WorkLogActivityItem,
   WorkLogCategoryOption,
@@ -73,20 +73,9 @@ export function WorkLogsPage() {
   const viewMode = viewFromSearch(location.search);
   const linkedWorkLogEntryId = workLogEntryIdFromSearch(location.search);
   const linkedCommentId = commentIdFromSearch(location.search);
-  const {
-    addComment,
-    currentUser,
-    deleteCommentMessage,
-    dismissSystemBroadcast,
-    loadCommentMentionableUsers,
-    notify,
-    readModelInvalidations,
-    refreshWorkLogReminderState,
-    state,
-    systemBroadcasts,
-    updateCommentMessage,
-    uploadCommentAttachment,
-  } = useOrf();
+  const { currentUser, permissionRules } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
+  const { dismissSystemBroadcast, refreshWorkLogReminderState, systemBroadcasts } = useAttentionRealtime();
   const [linkedActivityEntry, setLinkedActivityEntry] =
     useState<WorkLogActivityItem | null>(null);
   const [activityExpanded, setActivityExpanded] = useState(false);
@@ -99,7 +88,7 @@ export function WorkLogsPage() {
   const flushDraftRef = useRef<(() => void) | null>(null);
 
   const reportRange = monthRange(reportMonth);
-  const { objectives, day, activity, report, refreshSummaries } = useWorkLogReads({
+  const { options, day, activity, report, refreshSummaries } = useWorkLogReads({
     userId: currentUser?.id ?? null,
     date: viewDate,
     activityLimit: activityExpanded
@@ -107,19 +96,14 @@ export function WorkLogsPage() {
       : workLogActivityCollapsedLimit + 1,
     ...reportRange,
     scope: reportScope,
-    invalidationKey: readModelInvalidationKey(readModelInvalidations, "workLogs"),
   });
 
-  const categories = objectives.data?.categories ?? emptyCategories;
+  const categories = options.data?.categories ?? emptyCategories;
   const classificationSuggestionEnabled =
-    objectives.data?.classificationSuggestionEnabled ?? false;
+    options.data?.classificationSuggestionEnabled ?? false;
   const myEntries = day.data?.entries ?? emptyEntries;
   const activityEntries = activity.data?.entries ?? emptyActivity;
   const currentMember = currentUser?.name ?? "User";
-  const workLogCommentThreads = useMemo(
-    () => state.comments.filter((thread) => thread.targetType === "workLog"),
-    [state.comments],
-  );
 
   useEffect(() => {
     if (!linkedWorkLogEntryId) {
@@ -202,6 +186,19 @@ export function WorkLogsPage() {
         : displayedActivityEntries.slice(0, workLogActivityCollapsedLimit),
     [activityExpanded, displayedActivityEntries],
   );
+  const comments = useWorkLogComments(myEntries, visibleActivityEntries, commentTarget?.id);
+  const {
+    addComment,
+    deleteCommentMessage,
+    loadCommentMentionableUsers,
+    updateCommentMessage,
+    uploadCommentAttachment,
+  } = useCommentActions({
+    applyCommentThread: comments.refresh,
+    applyRemovedCommentThread: comments.refresh,
+    onFailed: comments.refresh,
+    notify,
+  });
   const activityHasMore =
     !activityExpanded &&
     displayedActivityEntries.length > workLogActivityCollapsedLimit;
@@ -250,10 +247,10 @@ export function WorkLogsPage() {
       {viewMode === "today" && (
         <div className="work-logs-today-view">
           <WorkLogActivityFeed
-            commentThreads={workLogCommentThreads}
+            commentThreads={comments.threads}
             currentUserId={currentUser?.id ?? null}
             entries={visibleActivityEntries}
-            error={activity.error}
+            error={activity.error || comments.error}
             expanded={activityExpanded}
             hasMore={activityHasMore}
             linkedEntryId={linkedWorkLogEntryId}
@@ -265,7 +262,7 @@ export function WorkLogsPage() {
           <WorkLogDailyEditor
             categories={categories}
             classificationSuggestionEnabled={classificationSuggestionEnabled}
-            commentThreads={workLogCommentThreads}
+            commentThreads={comments.threads}
             currentUser={currentUser}
             dayError={day.error}
             dayLoading={day.loading}
@@ -274,12 +271,11 @@ export function WorkLogsPage() {
             flushDraftRef={flushDraftRef}
             linkedEntryId={linkedActivityEntryVisible ? null : linkedWorkLogEntryId}
             notify={notify}
-            objectivesError={objectives.error}
-            objectivesLoading={objectives.loading}
+            optionsError={options.error}
             onChangeDate={changeDate}
             onChangeView={changeView}
             onComment={openWorkLogComments}
-            onRefreshObjectives={objectives.refresh}
+            onRefreshOptions={options.refresh}
             onRefreshSummaries={refreshSummaries}
             refreshWorkLogReminderState={refreshWorkLogReminderState}
             systemBroadcasts={systemBroadcasts}
@@ -306,7 +302,7 @@ export function WorkLogsPage() {
       {commentTarget && (
         <CommentPanel
           key={`${commentTarget.type}:${commentTarget.id}`}
-          canManageAllComments={hasPermission(currentUser, state.permissionRules, "comment.manage")}
+          canManageAllComments={hasPermission(currentUser, permissionRules, "comment.manage")}
           currentMember={currentMember}
           currentUserAvatarUrl={currentUser?.avatarUrl}
           currentUserId={currentUser?.id ?? ""}
@@ -317,7 +313,6 @@ export function WorkLogsPage() {
               targetId: commentTarget.id,
               targetTitle: commentTarget.title,
               body,
-              author: currentMember,
               parentMessageId: replyInput?.parentMessageId,
               replyToMessageId: replyInput?.replyToMessageId,
               replyToAuthor: replyInput?.replyToAuthor,
@@ -340,7 +335,7 @@ export function WorkLogsPage() {
           targetId={commentTarget.id}
           targetTitle={commentTarget.title}
           targetType={commentTarget.type}
-          threads={workLogCommentThreadsForEntry(workLogCommentThreads, commentTarget.id)}
+          threads={workLogCommentThreadsForEntry(comments.threads, commentTarget.id)}
         />
       )}
     </PageScaffold>

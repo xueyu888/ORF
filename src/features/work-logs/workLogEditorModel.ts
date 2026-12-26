@@ -1,3 +1,4 @@
+import { workLogEntryClassification } from "../../domain/orfWorkLogs";
 import { orfRichTextHasMeaningfulContent } from "../rich-text/OrfRichTextEditor";
 import type {
   WorkLogCategoryOption,
@@ -55,13 +56,6 @@ export type WorkLogClassificationChoice = {
   description?: string;
   disabled?: boolean;
   alwaysVisible?: boolean;
-};
-
-export type WorkLogEntryClassification = {
-  categoryId: string | null;
-  kind: WorkLogClassificationKind;
-  objectiveId: string | null;
-  title: string;
 };
 
 type WorkLogObjectiveOptionLookup = {
@@ -640,31 +634,6 @@ export function workLogSuggestionLabel(
     return "保持未归类";
   }
   return "";
-}
-
-export function workLogEntryClassification(entry: WorkLogEntry): WorkLogEntryClassification {
-  if (entry.objectiveIdSnapshot || entry.objectiveTitleSnapshot) {
-    return {
-      categoryId: null,
-      kind: "objective",
-      objectiveId: entry.objectiveIdSnapshot ?? null,
-      title: entry.objectiveTitleSnapshot ?? entry.objectiveIdSnapshot ?? "历史目标",
-    };
-  }
-  if (entry.categoryIdSnapshot || entry.categoryNameSnapshot) {
-    return {
-      categoryId: entry.categoryIdSnapshot ?? null,
-      kind: "category",
-      objectiveId: null,
-      title: entry.categoryNameSnapshot ?? entry.categoryIdSnapshot ?? "历史分类",
-    };
-  }
-  return {
-    categoryId: null,
-    kind: "uncategorized",
-    objectiveId: null,
-    title: "未归类",
-  };
 }
 
 export function formatWorkLogDurationMinutes(value: number | null | undefined) {

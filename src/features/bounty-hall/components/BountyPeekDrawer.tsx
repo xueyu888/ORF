@@ -28,7 +28,7 @@ import type {
 } from "../../../types/orf";
 import { localDateString } from "../../../utils/date";
 import { remainingTime } from "../../challenge/model/challengeDates";
-import { challengePathForTarget } from "../../challenge/model/challengeLinks";
+import { challengePathForTarget } from "../../../domain/legacyChallengeLinks";
 import { BountyBadge } from "../BountyHallSkin";
 import {
   bountyOptionalText,

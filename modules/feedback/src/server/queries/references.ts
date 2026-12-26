@@ -78,7 +78,7 @@ export async function listFeedbackReferences(
 
 export async function searchFeedbackReferences(
   database: FeedbackReferenceDatabase,
-  input: { readonly limit?: number; readonly query: string; readonly teamId: string },
+  input: { readonly feedbackIds?: readonly string[]; readonly limit?: number; readonly query: string; readonly teamId: string },
 ): Promise<FeedbackReferenceSummary[]> {
   const teamId = input.teamId.trim();
   const normalizedQuery = input.query.trim();
@@ -93,6 +93,7 @@ export async function searchFeedbackReferences(
     .from(feedback)
     .where(and(
       eq(feedback.teamId, teamId),
+      input.feedbackIds ? inArray(feedback.id, [...input.feedbackIds]) : undefined,
       or(
         sql`${feedback.id} ILIKE ${pattern} ESCAPE '\\'`,
         sql`${feedback.title} ILIKE ${pattern} ESCAPE '\\'`,

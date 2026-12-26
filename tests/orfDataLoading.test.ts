@@ -7,7 +7,7 @@ test("reports page uses the public reports read model independently from role ta
   assert.equal(isReportsReadModelPath("/reports/member"), true);
 });
 
-test("non-report pages keep role-specific task management read models", () => {
+test("legacy objective routes select a role-scoped task management read model", () => {
   assert.equal(isReportsReadModelPath("/tasks"), false);
   assert.equal(taskManagementPathForRole("admin"), "/api/tasks-page");
   assert.equal(taskManagementPathForRole("member"), "/api/my-challenges?scope=mine");

@@ -20,6 +20,7 @@ import { registerOrfReadRoutes } from "./routes/orfReadRoutes";
 import { registerCommentRoutes } from "./routes/commentRoutes";
 import { registerChatRoutes } from "./routes/chatRoutes";
 import { registerGitLabOrfChatRoutes } from "./routes/gitLabOrfChatRoutes";
+import { registerLegacyDriveContextProviders } from "./modules/drive";
 import { registerDriveRoutes } from "./routes/driveRoutes";
 import { registerUserRoutes } from "./routes/userRoutes";
 import { registerUserAvatarRoutes } from "./users/avatar/avatarRoutes";
@@ -28,6 +29,9 @@ import { registerCurrentUserAccessRoutes } from "./routes/currentUserAccessRoute
 import { registerRealtimeRoutes } from "./routes/realtimeRoutes";
 import { registerOrfResultRoutes } from "./routes/orfResultRoutes";
 import { registerOrfTaskRoutes } from "./routes/orfTaskRoutes";
+import { registerLegacyCommentTargets } from "./modules/objectives/legacyCommentTargets";
+import { detachObjectiveProjects, hasObjectiveUserReference } from "./modules/objectives/legacyReferences";
+import { registerProjectRoutes } from "./routes/projectRoutes";
 import { registerOrfObjectiveRoutes } from "./routes/orfObjectiveRoutes";
 import { registerClientUpdateRoutes } from "./routes/clientUpdateRoutes";
 import { registerPushRoutes } from "./routes/pushRoutes";
@@ -117,6 +121,7 @@ export async function buildServer(options: {
     registerOptionalIntegrations(app);
   }
   registerWorkLogCommentTargetAdapter();
+  registerLegacyCommentTargets();
   registerAuthRoutes(app);
 
   registerRealtimeRoutes(app);
@@ -128,18 +133,20 @@ export async function buildServer(options: {
   registerSettingsRoutes(app);
   registerCommentRoutes(app);
   registerChatRoutes(app);
+  registerLegacyDriveContextProviders();
   registerDriveRoutes(app);
   if (optionalIntegrationsEnabled) {
     registerGitLabOrfChatRoutes(app);
   }
   const feedbackModule = registerFeedbackServerModule(createOrfFeedbackServerHost(app, { startBackgroundJobs }));
   registerLocalSettlementRoutes(app);
+  registerProjectRoutes(app, detachObjectiveProjects);
   registerOrfObjectiveRoutes(app);
   registerOrfResultRoutes(app);
   registerOrfTaskRoutes(app);
   registerWorkLogRoutes(app);
   registerUserAvatarRoutes(app);
-  registerUserRoutes(app);
+  registerUserRoutes(app, hasObjectiveUserReference);
   registerPermissionRoutes(app);
 
   const stopClientUpdatePushScheduler = startBackgroundJobs ? startClientUpdatePushScheduler(app.log) : () => undefined;

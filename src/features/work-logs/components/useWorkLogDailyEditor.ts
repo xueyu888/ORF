@@ -72,10 +72,10 @@ export type UseWorkLogDailyEditorOptions = {
   entries: WorkLogEntry[];
   flushDraftRef: MutableRefObject<(() => void) | null>;
   notify: (message: string) => void;
-  objectivesError: string;
+  optionsError: string;
   onChangeDate: (date: string) => void;
   onChangeView: (view: WorkLogViewMode) => void;
-  onRefreshObjectives: () => void;
+  onRefreshOptions: () => void;
   onRefreshSummaries: () => void;
   refreshWorkLogReminderState: () => Promise<void>;
   systemBroadcasts: readonly SystemBroadcast[];
@@ -91,10 +91,10 @@ export function useWorkLogDailyEditor({
   entries,
   flushDraftRef,
   notify,
-  objectivesError,
+  optionsError,
   onChangeDate,
   onChangeView,
-  onRefreshObjectives,
+  onRefreshOptions,
   onRefreshSummaries,
   refreshWorkLogReminderState,
   systemBroadcasts,
@@ -124,7 +124,7 @@ export function useWorkLogDailyEditor({
   }, []);
 
   const editorDraft = editorSession?.draft ?? blankWorkLogEditorDraft();
-  const combinedError = error || dayError || objectivesError;
+  const combinedError = error || dayError || optionsError;
   const canWrite =
     currentUser?.role === "admin" || currentUser?.role === "member";
   const canManageWorkLogCategories = canUseWorkLogCategories(currentUser);
@@ -521,7 +521,9 @@ export function useWorkLogDailyEditor({
           ? classificationObservation.suggestion
           : null;
       const saveInput = {
-        ...submittedDraftInput,
+        bodyMarkdown: submittedDraftInput.bodyMarkdown,
+        categoryId: submittedDraftInput.categoryId,
+        categoryName: submittedDraftInput.categoryName,
         classificationSuggestion: classificationSuggestionForSave,
         preserveExistingClassification:
           submittedDraft.editingEntryId &&
@@ -585,7 +587,7 @@ export function useWorkLogDailyEditor({
       ) {
         return;
       }
-      if (submittedDraftInput.categoryName) onRefreshObjectives();
+      if (submittedDraftInput.categoryName) onRefreshOptions();
       const currentSession = editorSessionRef.current;
       if (currentSession?.revision === submittedSession.revision) {
         clearStoredWorkLogEditorDraft(submittedSession);

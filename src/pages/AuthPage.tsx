@@ -22,7 +22,7 @@ import {
 } from "../features/auth/credentialMemory";
 import { readLastWorkbenchLocationHref } from "../features/workbench-navigation";
 import { getUserPreferences, getVisualBackgrounds } from "../state/apiClient";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession, useUiFeedbackActions } from "../state/OrfProvider";
 import {
   defaultVisualBackgroundCrop,
   defaultVisualMaterialPreferences,
@@ -69,7 +69,8 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function AuthPage() {
   const navigate = useNavigate();
-  const { authReady, currentUser, isApproved, isAuthenticated, loginWithPassword, notify, registerWithPassword } = useOrf();
+  const { authReady, currentUser, isApproved, isAuthenticated, loginWithPassword, registerWithPassword } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
   const [cachedHero] = useState<AuthHeroOption | null>(() => {
     const cached = readCachedLoginBackgroundPreview();

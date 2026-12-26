@@ -5,7 +5,7 @@ import { Tabs } from "../components/primitives/Tabs";
 import { Button } from "../components/ui";
 import { userRoleLabel } from "../domain/userPresentation";
 import { permissionDefinitions, rolePermissionKeys, type PermissionKey } from "../config/permissions";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession, useDirectory } from "../state/OrfProvider";
 import type { PermissionRule, UserRole } from "../types/orf";
 
 const roles: UserRole[] = ["member", "admin"];
@@ -44,16 +44,16 @@ function setRolePermissionAllowed(permissionRules: PermissionRule[], role: UserR
 }
 
 export function PermissionsPage() {
-  const { state, updateRolePermissionRules } = useOrf();
+  const { users, updateRolePermissionRules } = useDirectory();
+  const { permissionRules: savedPermissionRules } = useAuthSession();
   const [selectedRole, setSelectedRole] = useState<UserRole>("member");
   const [selectedCategory, setSelectedCategory] = useState<PermissionCategoryFilter>(() => (
     typeof window !== "undefined" && window.matchMedia("(max-width: 560px)").matches ? permissionCategories[0] : "all"
   ));
   const [permissionQuery, setPermissionQuery] = useState("");
-  const [draftPermissionRules, setDraftPermissionRules] = useState(state.permissionRules);
+  const [draftPermissionRules, setDraftPermissionRules] = useState(savedPermissionRules);
   const [isSavingPermissions, setIsSavingPermissions] = useState(false);
-  const savedPermissionRules = state.permissionRules;
-  const selectedRoleUserCount = state.users.filter((user) => user.role === selectedRole).length;
+  const selectedRoleUserCount = users.filter((user) => user.role === selectedRole).length;
   const locked = selectedRole === "admin";
   const memberPermissions = new Set(rolePermissionKeys(draftPermissionRules, "member"));
   const savedPermissions = new Set(rolePermissionKeys(savedPermissionRules, "member"));
@@ -104,7 +104,7 @@ export function PermissionsPage() {
                 onClick={() => setSelectedRole(role)}
               >
                 {userRoleLabel[role]}
-                <span>{state.users.filter((user) => user.role === role).length} 人</span>
+                <span>{users.filter((user) => user.role === role).length} 人</span>
                 {role === "member" && changeCount > 0 && <span className="orf-role-draft" aria-label="有未保存更改" />}
               </button>
             ))}

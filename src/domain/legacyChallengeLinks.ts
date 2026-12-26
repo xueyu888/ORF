@@ -1,5 +1,3 @@
-import type { ChallengeTarget } from "./types";
-
 export type ChallengeUrlTargetType = "objective" | "bounty" | "action" | "subAction";
 
 export interface ChallengeUrlTarget {
@@ -9,8 +7,8 @@ export interface ChallengeUrlTarget {
 
 const challengeUrlTargetTypes = new Set<ChallengeUrlTargetType>(["objective", "bounty", "action", "subAction"]);
 
-export function challengeLinkForTarget(target: ChallengeTarget) {
-  return `${window.location.origin}${window.location.pathname}#${challengeTargetHash(challengeUrlTargetForTarget(target))}`;
+export function challengeLinkForTarget(target: ChallengeUrlTarget) {
+  return `${window.location.origin}${window.location.pathname}#${challengeTargetHash(target)}`;
 }
 
 export function challengePathForTarget(target: ChallengeUrlTarget, path = "/tasks") {
@@ -35,13 +33,6 @@ export function parseChallengeTargetHash(hash: string): ChallengeUrlTarget | nul
   return {
     id: decodeHashId(rawId),
     type,
-  };
-}
-
-function challengeUrlTargetForTarget(target: ChallengeTarget): ChallengeUrlTarget {
-  return {
-    id: target.id,
-    type: target.type,
   };
 }
 

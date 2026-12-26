@@ -30,3 +30,4 @@ export {
 export {
   getDriveNodeDetails,
 } from "./permissionsAndActivity";
+export { listLegacyDriveContextOptions, registerLegacyDriveContextProviders } from "./legacyContexts";

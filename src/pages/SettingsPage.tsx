@@ -21,7 +21,7 @@ import {
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { Button } from "../components/ui";
 import { SelectMenu } from "../components/SelectMenu";
-import { useOrf } from "../state/OrfProvider";
+import { useRealtimeInvalidations, useUiFeedbackActions } from "../state/OrfProvider";
 import { VisualSkinWorkbench } from "../features/settings/VisualSkinWorkbench";
 
 type RequestStatus = "idle" | "loading" | "success" | "error";
@@ -160,7 +160,8 @@ function AttachmentLimitSettingSection({
   saveSettings: (input: Pick<ChatSettingsData, "attachmentMaxBytes">) => Promise<ChatSettingsData>;
   title: string;
 }) {
-  const { notify, readModelInvalidations } = useOrf();
+  const { notify } = useUiFeedbackActions();
+  const { readModelInvalidations } = useRealtimeInvalidations();
   const settingsInvalidationKey = readModelInvalidationKey(readModelInvalidations, "settings");
   const [settings, setSettings] = useState<ChatSettingsData | null>(null);
   const [inputValue, setInputValue] = useState("2");
@@ -281,7 +282,8 @@ function AttachmentLimitSettingSection({
 }
 
 function GitLabOrfChatSettingSection() {
-  const { notify, readModelInvalidations } = useOrf();
+  const { notify } = useUiFeedbackActions();
+  const { readModelInvalidations } = useRealtimeInvalidations();
   const settingsInvalidationKey = readModelInvalidationKey(readModelInvalidations, "settings");
   const [settings, setSettings] = useState<GitLabOrfChatSettingsData | null>(null);
   const [draftChannelId, setDraftChannelId] = useState("");

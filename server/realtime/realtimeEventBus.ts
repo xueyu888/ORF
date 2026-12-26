@@ -44,11 +44,11 @@ function removeSubscriber(subscriber: RealtimeSubscriber) {
   return disconnectRealtimePresence(subscriber.id);
 }
 
-function publishPresenceInvalidation(teamId: string, userId: string) {
+export function publishPresenceInvalidation(teamId: string, userId: string) {
   publishRealtimeReadModelInvalidation(teamId, {
     actorUserId: userId,
     models: ["users"],
-    reason: "user.changed",
+    reason: "user.presence.changed",
     target: { id: userId, type: "user" },
   });
 }

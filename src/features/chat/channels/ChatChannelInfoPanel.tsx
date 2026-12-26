@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, GitBranch, Loader2, Plus, Power, Trash2 } from "lucide-react";
 import { Input, Textarea } from "../../../components/primitives";
+import { useDirectory } from "../../../state/contexts/DirectoryContext";
 import { SelectMenu } from "../../../components/SelectMenu";
 import { Button, IconButton } from "../../../components/ui";
 import { chatChannelAllowsIntegrationProvider } from "../../../domain/chatIntegrationProvider";
@@ -14,7 +15,7 @@ import {
   type GitLabOrfChatSettingsData,
   type GitLabOrfChatSubscription,
 } from "../../../state/apiClient";
-import type { ChatChannel, ChatUser, OrfProject } from "../../../types/orf";
+import type { ChatChannel, ChatUser } from "../../../types/orf";
 import { formatPresence } from "./chatPresence";
 import { ChatPresenceAvatar } from "./ChatPresenceAvatar";
 import { ChatUserPicker } from "./ChatUserPicker";
@@ -27,7 +28,6 @@ type ChatChannelInfoPanelProps = {
   onAddMembers: (userIds: string[]) => Promise<void>;
   onRemoveMember: (userId: string) => Promise<void>;
   onUpdateChannel: (input: Partial<Pick<ChatChannel, "displayName" | "header" | "projectId" | "purpose">>) => Promise<void>;
-  projects: OrfProject[];
   users: ChatUser[];
   usersById: Map<string, ChatUser>;
 };
@@ -40,10 +40,10 @@ export function ChatChannelInfoPanel({
   onAddMembers,
   onRemoveMember,
   onUpdateChannel,
-  projects,
   users,
   usersById,
 }: ChatChannelInfoPanelProps) {
+  const { projects } = useDirectory();
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [displayName, setDisplayName] = useState(channel.displayName);
   const [purpose, setPurpose] = useState(channel.purpose);

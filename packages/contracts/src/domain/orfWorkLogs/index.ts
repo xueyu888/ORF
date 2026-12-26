@@ -3,6 +3,7 @@ import type {
   WorkLogCategoryOption,
   WorkLogClassificationKind,
   WorkLogClassificationSuggestion,
+  WorkLogEntry,
   WorkLogObjectiveSelectionAvailability,
 } from "../../types/orf";
 import { isObjectiveAcceptedByFlow, isObjectiveSettledOrClosed, objectiveFlowStatuses } from "../orfLifecycle";
@@ -31,6 +32,38 @@ export type WorkLogClassificationSelection = {
   targetName: string;
 };
 
+export type WorkLogEntryClassification = {
+  categoryId: string | null;
+  kind: WorkLogClassificationKind;
+  objectiveId: string | null;
+  title: string;
+};
+
+export function workLogEntryClassification(entry: Pick<WorkLogEntry,
+  "objectiveIdSnapshot" | "objectiveTitleSnapshot" | "categoryIdSnapshot" | "categoryNameSnapshot"
+>): WorkLogEntryClassification {
+  // A category chosen later takes precedence without erasing the original goal or progress.
+  if (entry.categoryIdSnapshot || entry.categoryNameSnapshot) {
+    return {
+      categoryId: entry.categoryIdSnapshot ?? null,
+      kind: "category",
+      objectiveId: null,
+      title: entry.categoryNameSnapshot ?? entry.categoryIdSnapshot ?? "历史分类",
+    };
+  }
+  if (entry.objectiveIdSnapshot || entry.objectiveTitleSnapshot) {
+    return {
+      categoryId: null,
+      kind: "objective",
+      objectiveId: entry.objectiveIdSnapshot ?? null,
+      title: entry.objectiveTitleSnapshot ?? entry.objectiveIdSnapshot ?? "历史目标",
+    };
+  }
+  return { categoryId: null, kind: "uncategorized", objectiveId: null, title: "未归类" };
+}
+
+// Repeated entryId query parameters must fit in one HTTP request line.
+export const workLogCommentBatchSize = 48;
 export const workLogFaeMemberNameList = ["邓滨虎", "何永杰"] as const;
 export const workLogBuiltInCategoryPolicies = [
   {

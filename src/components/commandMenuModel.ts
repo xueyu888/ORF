@@ -4,17 +4,16 @@ import { quickActions, quickPages, type NavigationPageItem, type QuickActionId }
 import { hasPermission } from "../config/permissions";
 import type { RegisteredWebModuleCommandItem } from "../config/webModuleRegistry";
 import type { AppearanceMode } from "../features/appearance/appearanceMode";
-import { challengePathForTarget, parseChallengeTargetHash } from "../features/challenge/model/challengeLinks";
-import {
-  filterResultsForVisibleObjectives,
-  filterTasksForVisibleObjectives,
-  visibleObjectiveIdsForUser,
-  visibleObjectivesForUser,
-} from "../features/challenge/model/objectiveVisibility";
+import { challengePathForTarget, parseChallengeTargetHash } from "../domain/legacyChallengeLinks";
 import type { WorkbenchLocation, WorkbenchNavigationStack } from "../features/workbench-navigation";
-import type { Objective, OrfState, OrfUser, Result, Task } from "../types/orf";
+import type { LegacyCommandTargets } from "../domain/orfReadModel";
+import type { OrfState, OrfUser } from "../types/orf";
 import { commandTypeLabel, statusLabel } from "../utils/labels";
 import { breadcrumb } from "./appShellBreadcrumb";
+
+type Objective = LegacyCommandTargets["objectives"][number];
+type Result = LegacyCommandTargets["results"][number];
+type Task = LegacyCommandTargets["tasks"][number];
 
 export type CommandPaletteGroupId = "recent" | "pages" | "actions" | "entities" | "feedback";
 
@@ -75,7 +74,7 @@ export type BuildCommandPaletteInput = {
   readonly lastLocation: WorkbenchLocation | null;
   readonly permissionRules: OrfState["permissionRules"];
   readonly query: string;
-  readonly state: Pick<OrfState, "objectives" | "results" | "tasks">;
+  readonly legacyTargets: LegacyCommandTargets;
   readonly storedStack: WorkbenchNavigationStack;
   readonly webModuleCommandItems: readonly RegisteredWebModuleCommandItem[];
   readonly workbenchStack: WorkbenchNavigationStack;
@@ -132,10 +131,7 @@ export function cycleActiveItemId(
 
 export function buildCommandPaletteSections(input: BuildCommandPaletteInput): CommandPaletteSections {
   const normalizedQuery = normalizeQuery(input.query);
-  const visibleObjectives = visibleObjectivesForUser(input.state.objectives, input.currentUser);
-  const visibleObjectiveIds = visibleObjectiveIdsForUser(input.state.objectives, input.currentUser);
-  const visibleResults = filterResultsForVisibleObjectives(input.state.results, visibleObjectiveIds, input.currentUser);
-  const visibleTasks = filterTasksForVisibleObjectives(input.state.tasks, visibleObjectiveIds, input.currentUser);
+  const { objectives: visibleObjectives, results: visibleResults, tasks: visibleTasks } = input.legacyTargets;
 
   const visibleObjectivesById = new Map(visibleObjectives.map((objective) => [objective.id, objective]));
   const visibleResultsById = new Map(visibleResults.map((result) => [result.id, result]));

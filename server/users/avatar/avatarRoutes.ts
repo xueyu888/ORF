@@ -31,7 +31,7 @@ async function readAvatarUpload(request: FastifyRequest) {
 function publishAvatarInvalidation(input: { actorUserId: string; scopeId: string }) {
   publishRealtimeReadModelInvalidation(input.scopeId, {
     actorUserId: input.actorUserId,
-    models: ["users", "taskManagement", "bountyHall"],
+    models: ["users"],
     reason: "user.changed",
     target: { id: input.actorUserId, type: "user" },
   });

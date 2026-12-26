@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { canUseWorkLogCategories } from "@orf/contracts/domain/orfWorkLogs";
+import { canUseWorkLogCategories, workLogCommentBatchSize } from "@orf/contracts/domain/orfWorkLogs";
 import { isDateOnlyString } from "@orf/contracts/utils/date";
-import { requireUserScopeContext } from "../auth/accessPolicy";
+import { requireUserScopeContext, type AuthenticatedOrfUser } from "../auth/accessPolicy";
 import {
   createMyWorkLogEntry,
   deleteMyWorkLogEntry,
@@ -10,9 +10,10 @@ import {
   listWorkLogCategoryOptions,
   listMyWorkLogDay,
   listWorkLogActivity,
-  listWorkLogObjectiveOptions,
   updateMyWorkLogEntry,
 } from "../repositories/workLogRepository";
+import { listWorkLogObjectiveOptions } from "../workLogs/legacyWorkLogObjectives";
+import { listWorkLogComments } from "../workLogs/workLogCommentTarget";
 import {
   isWorkLogClassificationSuggestionConfigured,
   suggestWorkLogClassification,
@@ -21,7 +22,7 @@ import {
   reconcileWorkLogReminderState,
   snoozeWorkLogReminderState,
 } from "../workLogs/workLogReminderState";
-import { runtimeScopeStorageId } from "../repositories/runtimeScope";
+import { runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
 
 const dateSchema = z.string().refine(isDateOnlyString, "Expected YYYY-MM-DD date");
 
@@ -38,8 +39,10 @@ const myDayParamsSchema = z.object({
   date: dateSchema,
 });
 
-const entryParamsSchema = z.object({
-  entryId: z.string().trim().min(1),
+const entryIdSchema = z.string().trim().min(1);
+const entryParamsSchema = z.object({ entryId: entryIdSchema });
+const commentQuerySchema = z.object({
+  entryId: z.union([entryIdSchema, z.array(entryIdSchema).min(1).max(workLogCommentBatchSize)]),
 });
 
 const classificationDecisionSuggestionSchema = z.discriminatedUnion("kind", [
@@ -139,6 +142,13 @@ function workLogSaveFailureMessage(reason: string) {
   return "目标不存在或当前用户不能给该目标填写工作日志";
 }
 
+async function workLogOptions({ scope, user }: { scope: RuntimeScope; user: AuthenticatedOrfUser }) {
+  return {
+    categories: await listWorkLogCategoryOptions(scope, user),
+    classificationSuggestionEnabled: canUseWorkLogCategories(user) && isWorkLogClassificationSuggestionConfigured(),
+  };
+}
+
 export function registerWorkLogRoutes(app: FastifyInstance) {
   app.get("/api/work-logs/reminder-state", async (request, reply) => {
     const context = await requireUserScopeContext(request, reply);
@@ -169,6 +179,21 @@ export function registerWorkLogRoutes(app: FastifyInstance) {
     };
   });
 
+  app.get("/api/work-logs/comments", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const { entryId } = commentQuerySchema.parse(request.query);
+    const entryIds = Array.isArray(entryId) ? entryId : [entryId];
+    return { comments: await listWorkLogComments(runtimeScopeStorageId(context.scope), context.user.id, entryIds) };
+  });
+
+  app.get("/api/work-logs/options", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    return workLogOptions(context);
+  });
+
   app.get("/api/work-logs/objectives", async (request, reply) => {
     const context = await requireUserScopeContext(request, reply);
     if (!context) {
@@ -176,18 +201,14 @@ export function registerWorkLogRoutes(app: FastifyInstance) {
     }
 
     const query = objectiveOptionsQuerySchema.parse(request.query);
-    const [categories, objectives] = await Promise.all([
-      listWorkLogCategoryOptions(context.scope, context.user),
+    const [options, objectives] = await Promise.all([
+      workLogOptions(context),
       listWorkLogObjectiveOptions(context.user, context.scope, {
         mode: query.mode,
         searchQuery: query.q,
       }),
     ]);
-    return {
-      categories,
-      classificationSuggestionEnabled: canUseWorkLogCategories(context.user) && isWorkLogClassificationSuggestionConfigured(),
-      objectives,
-    };
+    return { ...options, objectives };
   });
 
   app.post("/api/work-logs/classification-suggestion", async (request, reply) => {

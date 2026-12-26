@@ -1,19 +1,19 @@
+import { workLogCommentBatchSize } from "../../domain/orfWorkLogs";
 import type {
+  CommentThread,
   WorkLogActivityItem,
   WorkLogCategoryOption,
   WorkLogClassificationSuggestion,
   WorkLogEntry,
-  WorkLogObjectiveOption,
   WorkLogReminderState,
   WorkLogReport,
   WorkLogReportScope,
 } from "../../types/orf";
 import { apiJson } from "./httpClient";
 
-export type WorkLogObjectivesResponse = {
+export type WorkLogOptionsResponse = {
   categories: WorkLogCategoryOption[];
   classificationSuggestionEnabled: boolean;
-  objectives: WorkLogObjectiveOption[];
 };
 export type WorkLogDayResponse = { entries: WorkLogEntry[] };
 export type WorkLogActivityResponse = { entries: WorkLogActivityItem[] };
@@ -27,18 +27,22 @@ export type WorkLogEntrySaveInput = {
   categoryId?: string | null;
   categoryName?: string | null;
   classificationSuggestion?: WorkLogClassificationSuggestion | null;
-  objectiveId?: string | null;
   preserveExistingClassification?: boolean;
-  remainingEstimatePercent?: number | null;
   workDate?: string;
 };
 
-export async function getWorkLogObjectives(input: { mode?: "default" | "search"; q?: string } = {}) {
-  const params = new URLSearchParams();
-  if (input.mode) params.set("mode", input.mode);
-  if (input.q?.trim()) params.set("q", input.q.trim());
-  const query = params.toString() ? `?${params.toString()}` : "";
-  return apiJson<WorkLogObjectivesResponse>(`/api/work-logs/objectives${query}`);
+export async function getWorkLogOptions() {
+  return apiJson<WorkLogOptionsResponse>("/api/work-logs/options");
+}
+
+export async function getWorkLogComments(entryIds: readonly string[], signal: AbortSignal) {
+  const requests: Promise<{ comments: CommentThread[] }>[] = [];
+  for (let offset = 0; offset < entryIds.length; offset += workLogCommentBatchSize) {
+    const query = new URLSearchParams();
+    for (const id of entryIds.slice(offset, offset + workLogCommentBatchSize)) query.append("entryId", id);
+    requests.push(apiJson(`/api/work-logs/comments?${query}`, { signal }));
+  }
+  return (await Promise.all(requests)).flatMap(({ comments }) => comments);
 }
 
 export async function getWorkLogReminderState() {

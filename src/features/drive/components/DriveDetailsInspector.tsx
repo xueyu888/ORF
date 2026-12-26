@@ -1,5 +1,4 @@
 import { Loader2, RotateCcw, Unlink } from "lucide-react";
-import { SelectMenu } from "../../../components/SelectMenu";
 import { Button } from "../../../components/ui";
 import type { DriveNode, DriveNodeDetails } from "../../../types/orf";
 import {
@@ -7,11 +6,11 @@ import {
   formatDriveFileSize as formatFileSize,
 } from "../drivePresentation";
 import { contextTypeLabel, type DriveContextOption } from "./driveBrowserTypes";
+import { DriveContextPicker } from "./DriveContextPicker";
 import { DriveVersionAndActivity } from "./DriveVersionAndActivity";
 
 export function DriveDetailsInspector({
   canWrite,
-  contextOptions,
   details,
   loading,
   node,
@@ -21,11 +20,10 @@ export function DriveDetailsInspector({
   onRestoreVersion,
 }: {
   canWrite: boolean;
-  contextOptions: DriveContextOption[];
   details: DriveNodeDetails | null;
   loading: boolean;
   node: DriveNode | null;
-  onAddContext?: (contextKey: string) => void;
+  onAddContext?: (option: DriveContextOption) => void;
   onRemoveContext?: (linkId: string) => void;
   onRestoreNode?: () => void;
   onRestoreVersion?: (versionId: string) => void;
@@ -35,7 +33,6 @@ export function DriveDetailsInspector({
       return (
         <DriveDetailsContent
           canWrite={canWrite}
-          contextOptions={contextOptions}
           details={details}
           onAddContext={onAddContext}
           onRemoveContext={onRemoveContext}
@@ -50,7 +47,6 @@ export function DriveDetailsInspector({
   return (
     <DriveDetailsContent
       canWrite={canWrite}
-      contextOptions={contextOptions}
       details={details}
       onAddContext={onAddContext}
       onRemoveContext={onRemoveContext}
@@ -115,7 +111,6 @@ function DriveDetailsLoading({
 
 function DriveDetailsContent({
   canWrite,
-  contextOptions,
   details,
   onAddContext,
   onRemoveContext,
@@ -123,9 +118,8 @@ function DriveDetailsContent({
   onRestoreVersion,
 }: {
   canWrite: boolean;
-  contextOptions: DriveContextOption[];
   details: DriveNodeDetails;
-  onAddContext?: (contextKey: string) => void;
+  onAddContext?: (option: DriveContextOption) => void;
   onRemoveContext?: (linkId: string) => void;
   onRestoreNode?: () => void;
   onRestoreVersion?: (versionId: string) => void;
@@ -176,20 +170,7 @@ function DriveDetailsContent({
         ) : (
           <p>未关联工作对象</p>
         )}
-        {canWrite && onAddContext && contextOptions.length > 0 && (
-          <SelectMenu
-            ariaLabel="关联工作对象"
-            placeholder="关联工作对象"
-            searchable
-            searchPlaceholder="搜索工作对象"
-            value=""
-            onChange={onAddContext}
-            options={contextOptions.map((option) => ({
-              value: `${option.type}:${option.id}`,
-              label: `${contextTypeLabel(option.type)} · ${option.title}`,
-            }))}
-          />
-        )}
+        {canWrite && onAddContext && <DriveContextPicker onSelect={onAddContext} />}
       </div>
 
       <DriveVersionAndActivity

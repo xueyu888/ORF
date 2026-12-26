@@ -67,7 +67,7 @@ import {
 import { drivePreviewUrl } from "./drivePresentation";
 import { useDriveMobileViewport } from "./useDriveMobileViewport";
 
-export type { DriveContextOption, DriveUploaderOption };
+export type { DriveUploaderOption };
 
 type DriveUploadResult = {
   announcementMessage?: ChatMessage | null;
@@ -78,7 +78,6 @@ type DriveBrowserProps = {
   bootstrap: DriveBootstrap | null;
   canWrite: boolean;
   contextLabel?: string;
-  contextOptions?: DriveContextOption[];
   currentUserId?: string | null;
   initialSelectedNodeId?: string | null;
   loading: boolean;
@@ -97,6 +96,7 @@ type DriveBrowserProps = {
     contextType?: DriveSearchContextFilter;
     previewKind?: DrivePreviewKind | "all";
     query?: string;
+    signal?: AbortSignal;
     source?: DriveSearchSource;
     status?: DriveSearchStatus;
     type?: DriveSearchType;
@@ -115,7 +115,6 @@ export function DriveBrowser({
   bootstrap,
   canWrite,
   contextLabel,
-  contextOptions = [],
   currentUserId = null,
   initialSelectedNodeId = null,
   loading,
@@ -152,6 +151,7 @@ export function DriveBrowser({
   const [searchFilters, setSearchFilters] = useState<DriveSearchFilters>(defaultDriveSearchFilters);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<DriveNode[]>([]);
+  const searchRequest = useRef<AbortController | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [textPreviewByFileId, setTextPreviewByFileId] = useState<Map<string, string>>(new Map());
   const [textPreviewLoadingIds, setTextPreviewLoadingIds] = useState<Set<string>>(new Set());
@@ -164,6 +164,10 @@ export function DriveBrowser({
   const previewColumnRef = useRef<HTMLElement | null>(null);
   const versionInputRef = useRef<HTMLInputElement | null>(null);
   const mobileViewport = useDriveMobileViewport();
+
+  useEffect(() => {
+    if (mode === "search") return () => searchRequest.current?.abort();
+  }, [mode]);
 
   useEffect(() => {
     loadDetailsRef.current = onLoadDetails;
@@ -325,28 +329,45 @@ export function DriveBrowser({
 
   const runSearch = async (nextQuery = searchQuery, nextFilters = searchFilters) => {
     if (!onSearch) return;
+    searchRequest.current?.abort();
+    searchRequest.current = new AbortController();
+    const { signal } = searchRequest.current;
+    const input = {
+      ...nextFilters,
+      query: nextQuery,
+      signal,
+      uploaderId: nextFilters.uploaderId === "all" ? undefined : nextFilters.uploaderId,
+    };
     setMode("search");
     setResourceLoading(true);
     setErrorMessage(null);
     try {
-      const nodes = await onSearch({
-        contextType: nextFilters.contextType,
-        previewKind: nextFilters.previewKind,
-        query: nextQuery,
-        source: nextFilters.source,
-        status: nextFilters.status,
-        type: nextFilters.type,
-        updated: nextFilters.updated,
-        uploaderId: nextFilters.uploaderId === "all" ? undefined : nextFilters.uploaderId,
-      });
+      const nodes = await onSearch(input);
+      if (signal.aborted) return;
       setSearchResults(nodes);
       setSelectedNodeId(nodes[0]?.id ?? null);
     } catch (error) {
+      if (signal.aborted) return;
       const message = error instanceof Error ? error.message : "搜索失败";
       setErrorMessage(message);
       notify(message);
+      return;
     } finally {
-      setResourceLoading(false);
+      if (!signal.aborted) setResourceLoading(false);
+    }
+    // Only the full resource browser expands a general search to legacy titles.
+    if (!nextQuery.trim() || input.source !== "all" || input.contextType !== "all") return;
+    try {
+      const extra = await onSearch({ ...input, source: "legacy" });
+      if (signal.aborted || !extra.length) return;
+      setSearchResults((current) => {
+        const byId = new Map(current.map((node) => [node.id, node]));
+        for (const node of extra) if (!byId.has(node.id)) byId.set(node.id, node);
+        return [...byId.values()];
+      });
+      setSelectedNodeId((current) => current ?? extra[0].id);
+    } catch {
+      if (!signal.aborted) notify("未能补充目标、指标和任务的搜索结果");
     }
   };
 
@@ -550,10 +571,8 @@ export function DriveBrowser({
     }
   };
 
-  const addContext = async (contextKey: string) => {
-    if (!effectiveNode || !onAddContextLink || !contextKey) return;
-    const [type, id] = contextKey.split(":", 2) as [DriveContextType, string];
-    if (!type || !id) return;
+  const addContext = async ({ id, type }: DriveContextOption) => {
+    if (!effectiveNode || !onAddContextLink) return;
     setErrorMessage(null);
     try {
       const nextDetails = await onAddContextLink({ contextId: id, contextType: type, nodeId: effectiveNode.id });
@@ -796,7 +815,6 @@ export function DriveBrowser({
 
           <DrivePreviewController
             canWrite={canMutateDrive}
-            contextOptions={contextOptions}
             details={details}
             detailsLoading={detailsLoading}
             node={effectiveNode}

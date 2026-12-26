@@ -15,7 +15,7 @@ import {
 } from "../../../domain/orfAlignment";
 import { canPublishObjectiveByFlow, type objectiveFreezeReadinessAfterReestimate } from "../../../domain/orfLifecycle";
 import { fetchMyLocalSettlementReview, type LocalSettlementReview } from "../../../services/localSettlementClient";
-import { useOrf } from "../../../state/OrfProvider";
+import { useOrfDomainData } from "../../../state/contexts/DomainDataContext";
 import type {
   CommentThread,
   ObjectiveAlignmentRequest,
@@ -23,7 +23,7 @@ import type {
   ObjectiveSettlementEvent,
   OrfUser,
 } from "../../../types/orf";
-import { CommentPanel, type CommentReplyInput } from "../comments/CommentPanel";
+import { CommentPanel, type CommentReplyInput } from "../../comments/CommentPanel";
 import { canSubmitObjectivePeerReview } from "../model/orfFlowCapabilities";
 import type { ChallengeCommentTarget, ObjectiveNode } from "../model/types";
 import { EmptySlot } from "./ChallengeTreeCells";
@@ -547,7 +547,7 @@ export function ChallengeCommentModal({
     state,
     updateCommentMessage,
     uploadCommentAttachment,
-  } = useOrf();
+  } = useOrfDomainData();
 
   if (!commentTarget) return null;
 
@@ -572,7 +572,6 @@ export function ChallengeCommentModal({
           targetId: commentTarget.id,
           targetTitle: commentTarget.title,
           body,
-          author: currentMember,
           parentMessageId: replyInput?.parentMessageId,
           replyToMessageId: replyInput?.replyToMessageId,
           replyToAuthor: replyInput?.replyToAuthor,

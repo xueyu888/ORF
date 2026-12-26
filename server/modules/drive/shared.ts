@@ -16,7 +16,7 @@ import type {
 import { pool } from "../../db/client";
 import { withPgTransaction } from "../../db/unitOfWork";
 import { driveNodeVisibleSql } from "../../drive/driveAccess";
-import { requireDriveContextProvider } from "../../drive/driveContextProviderRegistry";
+import { resolveDriveContextTitles } from "../../drive/driveContextProviderRegistry";
 import type { DriveStoredPreviewMetadata } from "../../drive/drivePreviewService";
 import { env } from "../../env";
 import {
@@ -283,9 +283,25 @@ function driveSearchSnippet(node: DriveNode, contexts: DriveSearchMeta["contexts
   return candidates.find((value) => value.toLowerCase().includes(normalizedQuery)) ?? candidates[0] ?? null;
 }
 
-export function driveSearchNodeDto(row: DriveSearchRow, query?: string): DriveNode {
+export async function mapDriveSearchRows(
+  rows: readonly DriveSearchRow[],
+  teamId: string,
+  referenceTypes: DriveContextType[],
+  query?: string,
+): Promise<DriveNode[]> {
+  const parsed = rows.map((row) => ({ row, contexts: parseDriveSearchContexts(row.search_contexts) }));
+  const titles = await resolveDriveContextTitles(teamId, parsed.flatMap((item) => item.contexts), referenceTypes);
+  return parsed.map(({ row, contexts }) => {
+    for (const context of contexts) {
+      const title = titles.get(context.contextType)?.get(context.contextId);
+      if (title && (context.contextType === "feedback" || !context.label)) context.contextTitle = title;
+    }
+    return driveSearchNodeDto(row, contexts, query);
+  });
+}
+
+function driveSearchNodeDto(row: DriveSearchRow, contexts: DriveSearchMeta["contexts"], query?: string): DriveNode {
   const node = driveNodeDto(row);
-  const contexts = parseDriveSearchContexts(row.search_contexts);
   const sourceLabels = driveSearchSourceLabels(contexts);
   const searchMeta: DriveSearchMeta = {
     contexts,
@@ -356,80 +372,6 @@ export function driveContextLinkDto(row: DriveContextLinkRow): DriveContextLink 
     createdByName: row.created_by_name,
     createdAt: iso(row.created_at) ?? nowIso(),
   };
-}
-
-function feedbackContextIdsFromRows(rows: readonly Pick<DriveContextLinkRow, "context_id" | "context_type">[]) {
-  return Array.from(new Set(
-    rows
-      .filter((row) => row.context_type === "feedback")
-      .map((row) => row.context_id.trim())
-      .filter(Boolean),
-  ));
-}
-
-export async function feedbackContextTitles(teamId: string, feedbackIds: readonly string[]) {
-  const ids = Array.from(new Set(feedbackIds.map((id) => id.trim()).filter(Boolean)));
-  if (ids.length === 0) return new Map<string, string>();
-
-  const references = await requireDriveContextProvider("feedback").getReferences({
-    contextIds: ids,
-    storageScopeId: teamId,
-  });
-  return new Map(references.map((reference) => [reference.id, reference.title]));
-}
-
-export async function searchFeedbackContextIds(teamId: string, query: string) {
-  const normalizedQuery = query.trim();
-  if (!normalizedQuery) return [];
-  const references = await requireDriveContextProvider("feedback").searchReferences({
-    limit: 120,
-    query: normalizedQuery,
-    storageScopeId: teamId,
-  });
-  return references.map((reference) => reference.id);
-}
-
-export async function enrichDriveContextLinkRowsWithFeedbackTitles(
-  rows: readonly DriveContextLinkRow[],
-  teamId: string,
-): Promise<DriveContextLinkRow[]> {
-  const titles = await feedbackContextTitles(teamId, feedbackContextIdsFromRows(rows));
-  if (titles.size === 0) return [...rows];
-  return rows.map((row) => row.context_type === "feedback"
-    ? { ...row, context_title: titles.get(row.context_id) ?? row.context_title }
-    : row);
-}
-
-function driveSearchFeedbackContextIds(value: unknown) {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const input = item as Record<string, unknown>;
-    return input.contextType === "feedback" && typeof input.contextId === "string" ? [input.contextId] : [];
-  });
-}
-
-export async function enrichDriveSearchRowsWithFeedbackTitles(
-  rows: readonly DriveSearchRow[],
-  teamId: string,
-): Promise<DriveSearchRow[]> {
-  const titles = await feedbackContextTitles(teamId, rows.flatMap((row) => driveSearchFeedbackContextIds(row.search_contexts)));
-  if (titles.size === 0) return [...rows];
-
-  return rows.map((row) => {
-    if (!Array.isArray(row.search_contexts)) return row;
-    let changed = false;
-    const searchContexts = row.search_contexts.map((item) => {
-      if (!item || typeof item !== "object") return item;
-      const input = item as Record<string, unknown>;
-      if (input.contextType !== "feedback" || typeof input.contextId !== "string") return item;
-      const title = titles.get(input.contextId);
-      if (!title) return item;
-      changed = true;
-      return { ...input, contextTitle: title };
-    });
-    return changed ? { ...row, search_contexts: searchContexts } : row;
-  });
 }
 
 export function sanitizeDriveName(value: string) {

@@ -5,6 +5,7 @@ import type {
 } from "@orf/contracts/types/orf";
 import { pool } from "../../db/client";
 import { driveNodeVisibleSql } from "../../drive/driveAccess";
+import { resolveDriveContextTitles } from "../../drive/driveContextProviderRegistry";
 import {
   makeId,
   nowIso,
@@ -17,8 +18,6 @@ import {
   driveContextLinkDto,
   driveNodeDto,
   driveNodeEventDto,
-  enrichDriveContextLinkRowsWithFeedbackTitles,
-  feedbackContextTitles,
   getDriveNodeById,
   listDriveFileVersions,
   type ChatChannelAccessRow,
@@ -104,16 +103,13 @@ export async function listDriveNodeEvents(nodeId: string, teamId: string, limit 
   return rows.map(driveNodeEventDto);
 }
 
-export async function listDriveContextLinks(nodeId: string, teamId: string) {
+export async function listDriveContextLinks(nodeId: string, teamId: string, contextFilter?: DriveContextType) {
   const { rows } = await pool.query<DriveContextLinkRow>(
     `
       SELECT l.id, l.node_id, l.context_type, l.context_id, l.label, l.created_by, creator.name AS created_by_name,
              l.created_at,
              CASE
                WHEN l.context_type = 'project' THEN p.name
-               WHEN l.context_type = 'objective' THEN o.title
-               WHEN l.context_type = 'result' THEN r.title
-               WHEN l.context_type = 'task' THEN t.title
                WHEN l.context_type = 'workLog' THEN wl.work_date || ' · ' || wl.author_name_snapshot
                WHEN l.context_type = 'chatChannel' THEN COALESCE(c.display_name, c.name)
                WHEN l.context_type = 'chatMessage' THEN COALESCE(NULLIF(left(regexp_replace(cm.body, '\\s+', ' ', 'g'), 80), ''), '聊天消息')
@@ -123,20 +119,25 @@ export async function listDriveContextLinks(nodeId: string, teamId: string) {
       FROM drive_node_context_links l
       LEFT JOIN users creator ON creator.id = l.created_by
       LEFT JOIN projects p ON p.id = l.context_id AND p.team_id = l.team_id AND l.context_type = 'project'
-      LEFT JOIN objectives o ON o.id = l.context_id AND o.team_id = l.team_id AND l.context_type = 'objective'
-      LEFT JOIN results r ON r.id = l.context_id AND r.team_id = l.team_id AND l.context_type = 'result'
-      LEFT JOIN tasks t ON t.id = l.context_id AND t.team_id = l.team_id AND l.context_type = 'task'
       LEFT JOIN work_log_entries wl ON wl.id = l.context_id AND wl.team_id = l.team_id AND l.context_type = 'workLog'
       LEFT JOIN chat_channels c ON c.id = l.context_id AND c.team_id = l.team_id AND l.context_type = 'chatChannel'
       LEFT JOIN chat_messages cm ON cm.id = l.context_id AND cm.team_id = l.team_id AND cm.deleted_at IS NULL AND l.context_type = 'chatMessage'
       LEFT JOIN chat_messages ct ON ct.id = l.context_id AND ct.team_id = l.team_id AND ct.deleted_at IS NULL AND ct.root_message_id IS NULL AND l.context_type = 'chatThread'
       WHERE l.team_id = $1
         AND l.node_id = $2
+        AND ($3::drive_context_type IS NULL OR l.context_type = $3)
       ORDER BY l.created_at DESC
     `,
-    [teamId, nodeId],
+    [teamId, nodeId, contextFilter],
   );
-  return (await enrichDriveContextLinkRowsWithFeedbackTitles(rows, teamId)).map(driveContextLinkDto);
+  const titles = await resolveDriveContextTitles(teamId, rows.map((row) => ({
+    contextType: row.context_type,
+    contextId: row.context_id,
+  })));
+  return rows.map((row) => driveContextLinkDto({
+    ...row,
+    context_title: titles.get(row.context_type)?.get(row.context_id) ?? row.context_title,
+  }));
 }
 
 export async function listDriveNodePath(nodeId: string, teamId: string) {
@@ -177,30 +178,6 @@ export async function resolveDriveContext(teamId: string, contextType: DriveCont
     );
     return rows[0]?.title ?? null;
   }
-  if (contextType === "objective") {
-    const { rows } = await pool.query<{ title: string }>(
-      "SELECT title FROM objectives WHERE team_id = $1 AND id = $2 LIMIT 1",
-      [teamId, contextId],
-    );
-    return rows[0]?.title ?? null;
-  }
-  if (contextType === "result") {
-    const { rows } = await pool.query<{ title: string }>(
-      "SELECT title FROM results WHERE team_id = $1 AND id = $2 LIMIT 1",
-      [teamId, contextId],
-    );
-    return rows[0]?.title ?? null;
-  }
-  if (contextType === "task") {
-    const { rows } = await pool.query<{ title: string }>(
-      "SELECT title FROM tasks WHERE team_id = $1 AND id = $2 LIMIT 1",
-      [teamId, contextId],
-    );
-    return rows[0]?.title ?? null;
-  }
-  if (contextType === "feedback") {
-    return (await feedbackContextTitles(teamId, [contextId])).get(contextId) ?? null;
-  }
   if (contextType === "workLog") {
     const { rows } = await pool.query<{ title: string }>(
       `
@@ -232,6 +209,10 @@ export async function resolveDriveContext(teamId: string, contextType: DriveCont
     );
     return rows[0]?.title ?? null;
   }
+  if (contextType !== "chatChannel") {
+    const titles = await resolveDriveContextTitles(teamId, [{ contextId, contextType }], [contextType]);
+    return titles.get(contextType)?.get(contextId) ?? null;
+  }
   const { rows } = await pool.query<{ title: string }>(
     "SELECT COALESCE(display_name, name) AS title FROM chat_channels WHERE team_id = $1 AND id = $2 AND archived_at IS NULL LIMIT 1",
     [teamId, contextId],
@@ -240,7 +221,7 @@ export async function resolveDriveContext(teamId: string, contextType: DriveCont
 }
 
 export async function getDriveNodeDetails(
-  input: { nodeId: string },
+  input: { nodeId: string; contextFilter?: DriveContextType },
   actor: ChatActor,
 ): Promise<Outcome<{ details: DriveNodeDetails }>> {
   if (!actor.canRead) return { status: "forbidden" };
@@ -249,7 +230,7 @@ export async function getDriveNodeDetails(
   if (!node) return { status: "notFound" };
   const [activity, contextLinks, path, versions] = await Promise.all([
     listDriveNodeEvents(node.id, teamId),
-    listDriveContextLinks(node.id, teamId),
+    listDriveContextLinks(node.id, teamId, input.contextFilter),
     listDriveNodePath(node.id, teamId),
     node.file ? listDriveFileVersions(node.file.id, teamId) : Promise.resolve([]),
   ]);

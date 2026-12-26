@@ -8,7 +8,7 @@ import { useConfirmDialog } from "../components/ConfirmDialog";
 import { userAccountLifecycleActions } from "../domain/userAccountLifecycle";
 import { userRoleLabel, userStatusLabel } from "../domain/userPresentation";
 import { UserAvatar } from "../components/UserAvatar";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession, useDirectory, useUiFeedbackActions } from "../state/OrfProvider";
 import type { OrfUser, UserRole } from "../types/orf";
 
 type RoleFilter = "all" | UserRole;
@@ -62,17 +62,17 @@ export function MembersPage() {
   const {
     approveRegistrationRequest,
     createUser,
-    currentUser,
     deleteUser,
     disableUser,
     enableUser,
-    notify,
     rejectRegistrationRequest,
     resetUserPassword,
-    state,
+    users: members,
     usersSyncFailed,
     updateUser,
-  } = useOrf();
+  } = useDirectory();
+  const { currentUser } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
   const [query, setQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
   const [dialog, setDialog] = useState<UserDialogState>(null);
@@ -80,21 +80,21 @@ export function MembersPage() {
   const [passwordSubmitting, setPasswordSubmitting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [processingUserId, setProcessingUserId] = useState<string | null>(null);
-  const currentUserId = currentUser?.id ?? state.currentUserId;
-  const editingUser = dialog?.userId ? state.users.find((user) => user.id === dialog.userId) : null;
+  const currentUserId = currentUser?.id;
+  const editingUser = dialog?.userId ? members.find((user) => user.id === dialog.userId) : null;
   const isCurrentUser = (user: OrfUser) => user.id === currentUserId;
-  const isEditingCurrentAdmin = editingUser?.id === currentUserId && editingUser.role === "admin";
+  const isEditingCurrentAdmin = editingUser?.role === "admin" && editingUser.id === currentUserId;
   const dialogBusy = submitting || passwordSubmitting;
 
   const users = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
 
-    return state.users.filter((user) => {
+    return members.filter((user) => {
       const matchesQuery = !normalizedQuery || user.name.toLowerCase().includes(normalizedQuery) || user.email.toLowerCase().includes(normalizedQuery);
       const matchesRole = roleFilter === "all" || user.role === roleFilter;
       return matchesQuery && matchesRole;
     });
-  }, [query, roleFilter, state.users]);
+  }, [query, roleFilter, members]);
 
   const openAddDialog = () => {
     setPasswordDraft("");
@@ -276,7 +276,7 @@ export function MembersPage() {
           <div className="orf-user-toolbar-actions">
             <div className="orf-permission-metrics" aria-label="成员概览">
               <span>
-                <strong>{state.users.length}</strong>用户
+                <strong>{members.length}</strong>用户
               </span>
               <span>
                 <strong>{roles.length}</strong>角色

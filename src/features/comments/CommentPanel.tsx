@@ -3,30 +3,30 @@ import type { FormEvent, MutableRefObject, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
 import { Link } from "react-router-dom";
-import { ImagePreviewDialog, type ImagePreview } from "../../../components/ImagePreviewDialog";
-import { useConfirmDialog } from "../../../components/ConfirmDialog";
-import { IconButton } from "../../../components/ui";
-import { UserAvatar } from "../../../components/UserAvatar";
-import { useDraggableFloating } from "../../../hooks/useDraggableFloating";
-import type { CommentAttachment, CommentMessage, CommentTargetType, CommentThread, OrfUser } from "../../../types/orf";
-import { OrfRichTextDraftEditor } from "../../rich-text/OrfRichTextDraftEditor";
+import { ImagePreviewDialog, type ImagePreview } from "../../components/ImagePreviewDialog";
+import { useConfirmDialog } from "../../components/ConfirmDialog";
+import { IconButton } from "../../components/ui";
+import { UserAvatar } from "../../components/UserAvatar";
+import { useDraggableFloating } from "../../hooks/useDraggableFloating";
+import type { CommentAttachment, CommentMessage, CommentTargetType, CommentThread, OrfUser } from "../../types/orf";
+import { OrfRichTextDraftEditor } from "../rich-text/OrfRichTextDraftEditor";
 import {
   type OrfAttachmentReference,
   type OrfMentionReference,
-} from "../../rich-text/orfRichTextMarkdown";
+} from "../rich-text/orfRichTextMarkdown";
 import {
   type OrfRichTextDraft,
   createEmptyOrfRichTextDraft,
   orfRichTextDraftFromStoredMarkdown,
   orfRichTextDraftHasMeaningfulContent,
   serializeOrfRichTextDraft,
-} from "../../rich-text/orfRichTextDraft";
-import type { OrfRichTextAttachmentUploadResult } from "../../rich-text/OrfRichTextEditor";
+} from "../rich-text/orfRichTextDraft";
+import type { OrfRichTextAttachmentUploadResult } from "../rich-text/OrfRichTextEditor";
 import {
   OrfRichTextMarkdownViewer,
   type OrfRichTextAttachmentPlacement,
-} from "../../rich-text/OrfRichTextMarkdownViewer";
-import { formatFileSize } from "../../../utils/fileSize";
+} from "../rich-text/OrfRichTextMarkdownViewer";
+import { formatFileSize } from "../../utils/fileSize";
 import { commentTimeDisplay } from "./commentTime";
 
 function isInternalCommentHref(href: string) {
@@ -161,28 +161,26 @@ export function CommentPanel({
     }
   }, [commentEntries, editState]);
 
-  useEffect(() => {
-    const focusedId = focusedCommentId?.trim();
-    if (!focusedId) return;
-    const focusedEntry = commentEntryForFocusId(commentEntries, focusedId);
-    if (!focusedEntry) return;
+  const focusedId = focusedCommentId?.trim();
+  const focusedEntry = focusedId ? commentEntryForFocusId(commentEntries, focusedId) : null;
+  const focusedMessageId = focusedEntry?.message.id;
+  const focusedRootId = focusedEntry?.message.parentMessageId
+    ?? (focusedEntry?.threadId === focusedId ? focusedMessageId : null);
 
-    const selectedId = focusedEntry.message.id;
-    const rootMessageId = focusedEntry.message.parentMessageId ?? focusedEntry.message.id;
-    const shouldOpenReplyDetail = Boolean(focusedEntry.message.parentMessageId || focusedEntry.threadId === focusedId);
-    setSelectedMessageId(selectedId);
+  useEffect(() => {
+    if (!focusedMessageId) return;
+    setSelectedMessageId(focusedMessageId);
     setEditState(null);
     setDraftMode({ type: "default" });
     setDraft(emptyCommentDraft());
-    setActiveRootMessageId(shouldOpenReplyDetail ? rootMessageId : null);
+    setActiveRootMessageId(focusedRootId ?? null);
 
     const frameId = window.requestAnimationFrame(() => {
-      const element = messageElementRefs.current.get(selectedId);
-      element?.scrollIntoView({ behavior: "smooth", block: "center" });
+      messageElementRefs.current.get(focusedMessageId)?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
     return () => window.cancelAnimationFrame(frameId);
-  }, [commentEntries, focusedCommentId]);
+  }, [focusedMessageId, focusedRootId]);
 
   const resetDraft = () => {
     setDraftMode({ type: "default" });

@@ -18,7 +18,7 @@ import type {
   OrfUser,
 } from "../../../types/orf";
 import { localDateString } from "../../../utils/date";
-import { challengePathForTarget } from "../../challenge/model/challengeLinks";
+import { challengePathForTarget } from "../../../domain/legacyChallengeLinks";
 import { defaultBountyHallSortKey } from "./bountyHallFilterPreferences";
 import { isCurrentUserRelatedBounty } from "./bountyHallItems";
 import type { BountyItem, SortKey } from "./bountyHallTypes";

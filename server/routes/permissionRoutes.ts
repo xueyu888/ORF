@@ -45,7 +45,7 @@ export function registerPermissionRoutes(app: FastifyInstance) {
     const body = updateRolePermissionsBodySchema.parse(request.body);
     const permissionRules = await replaceRolePermissionRules(scope, params.role, body.permissionRules);
     publishRealtimeReadModelInvalidation(runtimeScopeStorageId(scope), {
-      models: ["permissions", "taskManagement"],
+      models: ["permissions"],
       reason: "permission.changed",
       target: { id: params.role, type: "permission" },
     });

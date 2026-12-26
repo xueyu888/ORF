@@ -15,6 +15,7 @@ import {
   ChallengePlanPage,
   ChatPage,
   DrivePage,
+  LegacyObjectiveRoutes,
   LootSubmitPage,
   MembersPage,
   PermissionsPage,
@@ -30,14 +31,16 @@ export function App() {
     <Routes>
       <Route path="auth" element={<AuthRoute />} />
       <Route element={<RequireAuth />}>
-        <Route path="bounties" element={<LazyRoute><BountyHallPage /></LazyRoute>} />
-        <Route path="tasks" element={<LazyRoute><ChallengePlanPage /></LazyRoute>} />
+        <Route element={<LazyRoute><LegacyObjectiveRoutes /></LazyRoute>}>
+          <Route path="bounties" element={<LazyRoute><BountyHallPage /></LazyRoute>} />
+          <Route path="tasks" element={<LazyRoute><ChallengePlanPage /></LazyRoute>} />
+          <Route path="tasks/objectives/:objectiveId/loot" element={<LazyRoute><LootSubmitPage /></LazyRoute>} />
+        </Route>
         <Route path="work-logs" element={<LazyRoute><WorkLogsPage /></LazyRoute>} />
         <Route path="drive" element={<Navigate to="/resources" replace />} />
         <Route path="resources" element={<LazyRoute><DrivePage /></LazyRoute>} />
         <Route path="resources/:nodeId" element={<LazyRoute><DrivePage /></LazyRoute>} />
         <Route path="resources/:nodeId/preview" element={<LazyRoute><DrivePage /></LazyRoute>} />
-        <Route path="tasks/objectives/:objectiveId/loot" element={<LazyRoute><LootSubmitPage /></LazyRoute>} />
         <Route path="chat" element={<LazyRoute><ChatPage /></LazyRoute>} />
         <Route path="chat/system/:systemConversationId" element={<LazyRoute><ChatPage /></LazyRoute>} />
         <Route path="chat/:channelId" element={<LazyRoute><ChatPage /></LazyRoute>} />

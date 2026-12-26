@@ -54,8 +54,6 @@ export async function runFeedbackModuleBoundaryChecks() {
   await checkWebPublicBoundary();
   await checkHostFeedbackNotificationBoundary();
   await checkHostFeedbackChatReferenceBoundary();
-  await checkHostCommentTargetBoundary();
-  await checkHostDriveFeedbackBoundary();
   await checkFeedbackLegacyRemovalBoundary();
   await checkDrizzleSchemaComposition();
   await checkTsconfigPaths();
@@ -308,26 +306,24 @@ async function checkHostFeedbackChatReferenceBoundary() {
   }
 }
 
-async function checkHostCommentTargetBoundary() {
-  const commentRoutesSource = await fs.readFile(path.join(rootDir, "server", "routes", "commentRoutes.ts"), "utf8");
-  if (/\bz\.enum\(\s*\[\s*["']objective["']\s*,\s*["']result["']\s*,\s*["']task["']\s*,\s*["']subtask["']\s*,\s*["']feedback["']\s*\]\s*\)/.test(commentRoutesSource)) {
-    errors.push("server/routes/commentRoutes.ts must not hardcode feedback in the comment target type schema; use the comment target registry.");
-  }
+function checkHostServiceSource(relativePath, source, fileErrors) {
+  const comments = relativePath.startsWith("server/modules/comments/") || relativePath === "server/routes/commentRoutes.ts";
+  const notifications = relativePath.startsWith("server/modules/notifications/") || relativePath === "server/messageSystem/notificationPublisher.ts";
+  const drive = relativePath.startsWith("server/modules/drive/") || relativePath === "server/repositories/driveRepository.ts";
+  if (!comments && !notifications && !drive) return;
 
-  const notificationPublisherSource = await fs.readFile(path.join(rootDir, "server", "messageSystem", "notificationPublisher.ts"), "utf8");
-  if (/\bvalue\s*===\s*["']feedback["']/.test(notificationPublisherSource)) {
-    errors.push("server/messageSystem/notificationPublisher.ts must not hardcode feedback as a comment reply target; use the comment target registry.");
-  }
-}
-
-async function checkHostDriveFeedbackBoundary() {
-  const driveRepositoryPath = path.join(rootDir, "server", "repositories", "driveRepository.ts");
-  const source = await fs.readFile(driveRepositoryPath, "utf8");
-  if (/\b(?:FROM|JOIN)\s+feedback\b/i.test(source)) {
-    errors.push("server/repositories/driveRepository.ts must not query the feedback table directly; resolve feedback contexts through the registered feedback reference provider.");
+  if (/\b(?:FROM|JOIN|UPDATE|INTO)\s+(?:"?\w+"?\.)?"?feedback\b/i.test(source)
+      || /\.(?:from|\w*join|update|insert|delete)\(\s*(?:\w+\.)?feedback\b/i.test(source)) {
+    fileErrors.push(`${relativePath} must not query the feedback table directly; use a registered provider.`);
   }
   if (source.includes("feedbackReferenceRegistry")) {
-    errors.push("server/repositories/driveRepository.ts must not import feedback-specific registries; use the drive-owned context provider registry.");
+    fileErrors.push(`${relativePath} must not import feedback-specific registries; use the owning module's provider registry.`);
+  }
+  if ((comments || notifications) && /["'`]feedback["'`]/.test(source)) {
+    fileErrors.push(`${relativePath} must not hardcode feedback as a comment target; use the comment target registry.`);
+  }
+  if (comments && /\b(?:objectives|taskManagement)\b/.test(source)) {
+    fileErrors.push(`${relativePath} must delegate legacy target authorization and invalidation to the registered adapter.`);
   }
 }
 
@@ -446,6 +442,7 @@ async function scanSourceImports() {
 
 export function checkFeedbackSourceFileImports(relativePath, source, options = {}) {
   const fileErrors = [];
+  checkHostServiceSource(relativePath, source, fileErrors);
   const allowedDeepImports = options.allowedLegacyDeepImports ?? allowedLegacyDeepImports;
   const seenDeepImports = options.seenLegacyDeepImports ?? new Set();
   for (const specifier of extractModuleSpecifiers(source, relativePath)) {
@@ -488,6 +485,12 @@ function checkFeedbackSpecifier(relativePath, specifier, context) {
   const resolved = resolveFeedbackBoundaryRepoPath(relativePath, specifier);
   if (!resolved) {
     return;
+  }
+
+  if ((relativePath.startsWith("src/feedback/") || relativePath.startsWith("src/features/comments/") ||
+       relativePath.startsWith("src/features/work-logs/") || relativePath === "src/pages/WorkLogsPage.tsx") &&
+      (resolved === "src/features/challenge" || resolved.startsWith("src/features/challenge/"))) {
+    targetErrors.push(`${relativePath} imports the challenge UI through ${specifier}; use the shared comments feature.`);
   }
 
   if (relativePath.startsWith("modules/feedback/") && !resolved.startsWith("modules/feedback/")) {

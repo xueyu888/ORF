@@ -1,14 +1,13 @@
-import { workLogTargetVisibleSql } from "../workLogs/workLogAccess";
-import { sqlText } from "../access/resourceAudience";
-import { and, sql, desc, eq, inArray } from "drizzle-orm";
+import { listProjects } from "../modules/projects";
+import { listCommentThreads } from "../modules/comments";
+import { legacyCommentTargetTypes } from "../modules/objectives/legacyCommentTargets";
+import { desc, eq, inArray } from "drizzle-orm";
 import { createDefaultOrfReadModelRules, type ReportsPageData, type TaskManagementData } from "@orf/contracts/domain/orfReadModel";
 import type {
-  CommentThread,
   Evidence,
   Objective,
   ObjectiveAlignmentRequest,
   ObjectiveLoot,
-  OrfProject,
   ObjectiveTrialReview,
   OrfState,
   OrfUserDisplayProfile,
@@ -17,9 +16,6 @@ import type {
 } from "@orf/contracts/types/orf";
 import { db } from "../db/client";
 import {
-  commentAttachments,
-  commentMessages,
-  commentThreads,
   evidence,
   objectiveAcceptanceReviews,
   objectiveAlignmentRequests,
@@ -27,7 +23,6 @@ import {
   objectiveSettlementEvents,
   objectives,
   objectiveTrialReviews,
-  projects,
   pointLedger,
   results,
   resultTrendPoints,
@@ -38,13 +33,6 @@ import {
 import { getPermissionRulesForScope } from "../repositories/permissionRepository";
 import { runtimeScope, runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
-import {
-  isMissingCommentStorageError,
-  mapCommentThreadRows,
-  type CommentAttachmentRow,
-  type CommentMessageRow,
-  type CommentThreadRow,
-} from "../modules/comments";
 import { getUserAvatarUrlMap } from "../users/avatar/avatarRepository";
 import { uniqueParticipantUserIds } from "@orf/contracts/domain/orfObjectiveParticipants";
 import {
@@ -63,20 +51,9 @@ import {
 } from "./orfReadModelMappers";
 export type TaskManagementDataScope = {
   scope: RuntimeScope;
-  viewerUserId?: string | null;
 };
 
-type ProjectRow = typeof projects.$inferSelect;
 type TaskRow = typeof tasks.$inferSelect;
-
-function mapProjectRows(projectRows: readonly ProjectRow[]): OrfProject[] {
-  return projectRows.map((project) => ({
-    id: project.id,
-    name: project.name,
-    createdAt: project.createdAt,
-    updatedAt: project.updatedAt,
-  }));
-}
 
 function scopedStorageId(scope: TaskManagementDataScope) {
   const storageId = runtimeScopeStorageId(scope.scope).trim();
@@ -84,37 +61,6 @@ function scopedStorageId(scope: TaskManagementDataScope) {
     throw new Error("Runtime scope is required");
   }
   return storageId;
-}
-
-async function getCommentRows(scope: TaskManagementDataScope): Promise<[CommentThreadRow[], CommentMessageRow[], CommentAttachmentRow[]]> {
-  try {
-    const storageScopeId = scopedStorageId(scope);
-    const visibleWorkLogTarget = workLogTargetVisibleSql(
-      "comment_threads.target_id", "comment_threads.team_id", sqlText(scope.viewerUserId ?? ""),
-    );
-    const threadRows = await db.select().from(commentThreads).where(and(
-      eq(commentThreads.teamId, storageScopeId),
-      sql.raw(`(target_type <> 'workLog' OR ${visibleWorkLogTarget})`),
-    ));
-    const threadIds = threadRows.map((thread) => thread.id);
-    const messageRows =
-      threadIds.length > 0
-        ? await db.select().from(commentMessages).where(inArray(commentMessages.threadId, threadIds))
-        : [];
-    const messageIds = messageRows.map((message) => message.id);
-    const attachmentRows =
-      messageIds.length > 0
-        ? await db.select().from(commentAttachments).where(inArray(commentAttachments.messageId, messageIds))
-        : [];
-
-    return [threadRows, messageRows, attachmentRows];
-  } catch (error) {
-    if (isMissingCommentStorageError(error)) {
-      return [[], [], []];
-    }
-
-    throw error;
-  }
 }
 
 async function getResultTrendRows(resultIds: string[]) {
@@ -217,7 +163,7 @@ export function userProfilesForReportsPageData(
 export async function getTaskManagementData(scope: TaskManagementDataScope): Promise<TaskManagementData> {
   const storageScopeId = scopedStorageId(scope);
   const objectiveRows = await db.select().from(objectives).where(eq(objectives.teamId, storageScopeId)).orderBy(desc(objectives.createdAt), desc(objectives.id));
-  const projectRows = await db.select().from(projects).where(eq(projects.teamId, storageScopeId)).orderBy(desc(projects.createdAt), desc(projects.id));
+  const projectItems = await listProjects(scope.scope);
   const resultRows = await db.select().from(results).where(eq(results.teamId, storageScopeId));
   const taskRows = await db.select().from(tasks).where(eq(tasks.teamId, storageScopeId));
   const evidenceRows = await db.select().from(evidence).where(eq(evidence.teamId, storageScopeId));
@@ -231,7 +177,7 @@ export async function getTaskManagementData(scope: TaskManagementDataScope): Pro
   const taskIds = taskRows.map((task) => task.id);
   const trendRows = await getResultTrendRows(resultIds);
   const checklistRows = await getChecklistRows(taskIds);
-  const [commentThreadRows, commentMessageRows, commentAttachmentRows] = await getCommentRows(scope);
+  const commentItems = await listCommentThreads({ teamId: storageScopeId, targetTypes: legacyCommentTargetTypes });
   const { userNameById, userProfiles: scopeUserProfiles } = await getUserMapsForStorageScope(storageScopeId);
   const orderedTaskRows = [...taskRows].sort((left, right) => left.sortOrder - right.sortOrder);
   const objectiveParticipantAvatarUrls = await getUserAvatarUrlMap(objectiveRows.flatMap((objective) => [...objective.challengerUserIds, ...objective.assignedChallengerUserIds]));
@@ -249,14 +195,6 @@ export async function getTaskManagementData(scope: TaskManagementDataScope): Pro
   const trendByResult = groupResultTrends(trendRows);
 
   const orderedResultRows = [...resultRows].sort((left, right) => left.sortOrder - right.sortOrder);
-  const projectItems: OrfProject[] = mapProjectRows(projectRows);
-  const nonFeedbackCommentThreadRows = commentThreadRows.filter((thread) => thread.targetType !== "feedback");
-  const nonFeedbackCommentThreadIds = new Set(nonFeedbackCommentThreadRows.map((thread) => thread.id));
-  const commentItems: CommentThread[] = await mapCommentThreadRows({
-    attachmentRows: commentAttachmentRows,
-    messageRows: commentMessageRows.filter((message) => nonFeedbackCommentThreadIds.has(message.threadId)),
-    threadRows: nonFeedbackCommentThreadRows,
-  });
   const taskItems: Task[] = orderedTaskRows.map((task) => {
     const definitionContributorUserIds = taskDefinitionContributorUserIds(task);
     return {

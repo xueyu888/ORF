@@ -5,7 +5,6 @@ import { Sidebar } from "./Sidebar";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Button } from "./ui";
 import { CommandMenu, commandSearchPlaceholder } from "./CommandMenu";
-import { GlobalModals } from "./GlobalModals";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { isImeComposingEvent } from "./primitives/overlayUtils";
 import { Toasts } from "./Toasts";
@@ -584,7 +583,6 @@ function AppShellFrame() {
             open={clientUpdateCenter.open}
             onClose={() => setClientUpdateCenter({ open: false })}
           />
-          <GlobalModals />
           <Toasts />
         </div>
       </ChatFloatingImagePreviewProvider>

@@ -21,8 +21,4 @@ export {
   type AttentionRealtimeContextValue,
   type RealtimeInvalidationContextValue,
 } from "./AttentionRealtimeContext";
-export {
-  DomainDataProvider,
-  useOrfDomainData,
-  type DomainDataContextValue,
-} from "./DomainDataContext";
+export { DirectoryProvider, useDirectory } from "./DirectoryContext";

@@ -1,7 +1,7 @@
 import { Loader2, MessageSquare, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { IconButton } from "../../../components/ui";
-import type { ChatChannel, ChatMessage, ChatSearchResult, ChatThread, ChatThreadSummary, ChatUser, OrfProject } from "../../../types/orf";
+import type { ChatChannel, ChatMessage, ChatSearchResult, ChatThread, ChatThreadSummary, ChatUser } from "../../../types/orf";
 import { ChatChannelInfoPanel } from "./ChatChannelInfoPanel";
 import type { ChatAttachmentPreviewHandler } from "../preview/chatAttachmentPreview";
 import { chatChannelInfoLabel } from "./chatChannelPresentation";
@@ -66,7 +66,6 @@ type ChatRightPanelProps = {
   onTyping: (channelId: string) => void;
   onUpdateChannel: (input: Partial<Pick<ChatChannel, "displayName" | "header" | "projectId" | "purpose">>) => Promise<void>;
   notify: (message: string) => void;
-  projects: OrfProject[];
   renderMessageBody?: (message: ChatMessage) => string | null | undefined;
   renderReferenceCard?: (message: ChatMessage) => ReactNode;
   searchPerformed: boolean;
@@ -217,7 +216,6 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
           onAddMembers={props.onAddMembers}
           onRemoveMember={props.onRemoveMember}
           onUpdateChannel={props.onUpdateChannel}
-          projects={props.projects}
           users={props.allUsers}
           usersById={props.usersById}
         />

@@ -41,7 +41,7 @@ import {
 } from "../features/loot/TrialReviewStage";
 import type { LootStageKind } from "../features/loot/types";
 import type { LocalSettlementSummary } from "../services/localSettlementClient";
-import { useOrf } from "../state/OrfProvider";
+import { useOrfDomainData } from "../state/contexts/DomainDataContext";
 import { localDateString } from "../utils/date";
 
 export function LootSubmitPage() {
@@ -58,7 +58,7 @@ export function LootSubmitPage() {
     submitContributionReview,
     submitLoot,
     submitObjectiveTrialReview,
-  } = useOrf();
+  } = useOrfDomainData();
   const taskManagementInvalidationKey = useMemo(
     () => readModelInvalidationKey(readModelInvalidations, "taskManagement"),
     [readModelInvalidations],

@@ -82,13 +82,13 @@ export function FeedbackIssuePage() {
     feedbackInvalidationKey,
     loadCommentMentionableUsers,
     notify,
+    projects,
     updateCommentMessage,
     uploadCommentAttachment,
   } = host.useSession();
   const feedbackReadModel = useFeedbackIssueDetailReadModel(feedbackId, Boolean(currentUser && feedbackId), feedbackInvalidationKey);
   const feedbackData = feedbackReadModel.data;
   const users = feedbackData.users;
-  const projects = feedbackData.projects;
   const feedback = feedbackData.feedback.find((item) => item.id === feedbackId) ?? null;
   const relationReferenceIds = useMemo(
     () => feedback ? feedback.relations.map((relation) => feedbackRelationOtherId(feedback.id, relation)).filter((id): id is string => Boolean(id)) : [],

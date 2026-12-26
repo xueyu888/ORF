@@ -1,6 +1,6 @@
 # AppShell-后端
 
-> 状态：生效 | 权威范围：全局外壳依赖的认证会话、权限、个人偏好与客户端更新接口边界 | 代码入口：`server/routes/currentUserAccessRoutes.ts`、`server/routes/settingsRoutes.ts`、`server/routes/clientUpdateRoutes.ts` | 最后核验：2026-12-24
+> 状态：生效 | 权威范围：全局外壳依赖的认证会话、权限、个人偏好与客户端更新接口边界 | 代码入口：`server/routes/currentUserAccessRoutes.ts`、`server/routes/settingsRoutes.ts`、`server/routes/clientUpdateRoutes.ts` | 最后核验：2026-12-26
 
 AppShell 没有独立业务模型，也不拥有页面数据计算规则。
 
@@ -21,9 +21,10 @@ AppShell 没有独立业务模型，也不拥有页面数据计算规则。
 | --- | --- |
 | 登录态判断 | `GET /api/auth/session` |
 | 登出 | `POST /api/auth/logout` |
-| 任务管理数据 | `GET /api/tasks-page` |
+| 项目目录 | `GET /api/projects` 按当前团队返回项目，独立注册于 `server/routes/projectRoutes.ts` |
+| 命令菜单中的旧目标搜索 | 打开菜单时单独请求 `GET /api/legacy/command-targets`，仅返回当前用户可见的目标及其指标和任务的搜索字段 |
 | 聊天与系统通知入口 | `GET /api/chat/unread-summary`、`GET /api/notifications` |
-| 成员管理数据 | `GET /api/users` |
+| 成员目录 | `GET /api/users/directory` 只返回当前团队活跃成员的 `id`、`name`、`avatarUrl`、`authLinked`。管理员使用 `GET /api/users` 并按同一规则派生目录 |
 | 当前用户权限 | `GET /api/me/access` |
 | 当前用户个人偏好 | `/api/settings/personal/preferences`；`sidebarWidth` 保存桌面展开态全局侧边栏宽度，服务端统一限制为 `220px～560px` |
 | 客户端最新发布 | `GET /api/client-updates/latest`、`GET /api/client-updates/releases/:version` |

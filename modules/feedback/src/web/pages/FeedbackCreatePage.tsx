@@ -46,7 +46,7 @@ export function FeedbackCreatePage() {
   const [searchParams] = useSearchParams();
   const host = useFeedbackWebHost();
   const { CommentDraftFields, ImagePreviewDialog, UserAvatar } = host.components;
-  const { currentUser, feedbackInvalidationKey, notify } = host.useSession();
+  const { currentUser, feedbackInvalidationKey, notify, projects, projectsLoaded } = host.useSession();
   const feedbackReadModel = useFeedbackIssueReadModel(Boolean(currentUser), feedbackInvalidationKey);
   const feedbackData = feedbackReadModel.data;
   const canCreateFeedback = canCreateTeamFeedback(currentUser);
@@ -56,7 +56,6 @@ export function FeedbackCreatePage() {
   const defaultAssigneeUserId = currentUser?.id ?? assigneeOptions[0]?.id ?? "";
   const initialAssigneeUserId = assigneeOptions.some((user) => user.id === defaultAssigneeUserId) ? defaultAssigneeUserId : assigneeOptions[0]?.id ?? defaultAssigneeUserId;
   const projectParam = searchParams.get("project") ?? "";
-  const initialProjectId = feedbackData.projects.some((project) => project.id === projectParam) ? projectParam : "";
   const draftStorageScope = useMemo<FeedbackCreateDraftScope | null>(
     () => currentUser ? { projectContextId: projectParam || null, userId: currentUser.id } : null,
     [currentUser?.id, projectParam],
@@ -67,7 +66,7 @@ export function FeedbackCreatePage() {
   const [cause, setCause] = useState<string>(defaultCause);
   const [impact, setImpact] = useState<FeedbackImpact>("medium");
   const [assigneeUserId, setAssigneeUserId] = useState(initialAssigneeUserId);
-  const [projectId, setProjectId] = useState(initialProjectId);
+  const [projectId, setProjectId] = useState(projectParam);
   const [pendingAttachments, setPendingAttachments] = useState<PendingFeedbackAttachment[]>([]);
   const [attachmentMaxBytes, setAttachmentMaxBytes] = useState<number | null>(null);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
@@ -103,7 +102,7 @@ export function FeedbackCreatePage() {
     setCause(defaultCause);
     setImpact("medium");
     setAssigneeUserId(initialAssigneeUserId);
-    setProjectId(initialProjectId);
+    setProjectId(projectParam);
     clearPendingAttachmentState();
     setRestoredDraftNotice(null);
   }
@@ -181,18 +180,13 @@ export function FeedbackCreatePage() {
     };
   }, []);
 
+  // The directory may arrive after a draft or a project-specific link.
+  const projectPending = Boolean(projectId) && !projectsLoaded;
   useEffect(() => {
-    if (projectId && !feedbackData.projects.some((project) => project.id === projectId)) {
+    if (projectsLoaded && projectId && !projects.some((project) => project.id === projectId)) {
       setProjectId("");
     }
-  }, [feedbackData.projects, projectId]);
-
-  useEffect(() => {
-    if (projectId || !projectParam) return;
-    if (feedbackData.projects.some((project) => project.id === projectParam)) {
-      setProjectId(projectParam);
-    }
-  }, [feedbackData.projects, projectId, projectParam]);
+  }, [projects, projectsLoaded, projectId]);
 
   useEffect(() => {
     if (assigneeUserId && assigneeOptions.some((user) => user.id === assigneeUserId)) {
@@ -248,7 +242,7 @@ export function FeedbackCreatePage() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submitting || projectPending) return;
     if (!title.trim() || !body || !cause.trim() || !assigneeUserId.trim()) {
       notify("请填写标题、正文、分类和处理人");
       return;
@@ -391,8 +385,9 @@ export function FeedbackCreatePage() {
             value={projectId}
             onChange={setProjectId}
             options={[
+              ...(projectPending ? [{ value: projectId, label: "正在加载项目" }] : []),
               { value: "", label: "不归属项目" },
-              ...feedbackData.projects.map((project) => ({ value: project.id, label: project.name })),
+              ...projects.map((project) => ({ value: project.id, label: project.name })),
             ]}
           />
           <FeedbackSelect label="分类" searchable value={cause} onChange={setCause} options={causeOptions.map((item) => ({ value: item, label: item }))} />
@@ -400,7 +395,7 @@ export function FeedbackCreatePage() {
         </aside>
 
         <div className="feedback-create-submit-row">
-          <FeedbackButton disabled={submitting} type="submit">
+          <FeedbackButton disabled={submitting || projectPending} type="submit">
             <Check aria-hidden="true" />
             {submitting ? "创建中..." : "创建反馈"}
           </FeedbackButton>

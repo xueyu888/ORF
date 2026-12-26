@@ -34,7 +34,7 @@ import {
   isAuthSessionSnapshotCurrent,
 } from "../state/authSessionGuard";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
-import { useAuthSession, useOrf } from "../state/OrfProvider";
+import { useAuthSession, useDirectory, useRealtimeInvalidations, useUiFeedbackActions } from "../state/OrfProvider";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
 import { SegmentedControl } from "../features/settings/components/visualSkinShared";
 import { VisualSkinWorkbench } from "../features/settings/VisualSkinWorkbench";
@@ -76,8 +76,10 @@ const displayDensityOptions: Array<{ label: string; value: UserDisplayPreference
 ];
 
 export function PersonalSettingsPage() {
-  const { currentUser, deleteCurrentUserAvatar, notify, readModelInvalidations, uploadCurrentUserAvatar } = useOrf();
-  const { refreshSession } = useAuthSession();
+  const { deleteCurrentUserAvatar, uploadCurrentUserAvatar } = useDirectory();
+  const { currentUser, refreshSession } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
+  const { readModelInvalidations } = useRealtimeInvalidations();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const refreshSessionRef = useRef(refreshSession);

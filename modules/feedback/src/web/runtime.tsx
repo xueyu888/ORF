@@ -3,6 +3,7 @@ import type {
   FeedbackWebAttachment,
   FeedbackWebCommentMessage,
   FeedbackWebCommentThread,
+  FeedbackWebProject,
   FeedbackWebUser,
 } from "./types";
 
@@ -25,6 +26,8 @@ export type FeedbackWebSession = {
   canManageAllComments: boolean;
   currentUser: FeedbackWebUser | null;
   feedbackInvalidationKey: string;
+  projects: readonly FeedbackWebProject[];
+  projectsLoaded: boolean;
   notify: (message: string) => void;
   addComment(input: {
     body: string;

@@ -5,7 +5,7 @@ import { resolveObjectiveDeadlineEditState, type ObjectiveDeadlineEditState } fr
 import { objectiveLifecycleInitialState, objectiveStageForFlowStatus } from "../../../domain/orfLifecycle";
 import { isObjectiveChallenger } from "../../../domain/orfObjectiveParticipants";
 import type { ResultDetailsInput } from "../../../domain/orfResultDetails";
-import { useOrf } from "../../../state/OrfProvider";
+import { useOrfDomainData } from "../../../state/contexts/DomainDataContext";
 import type { Objective, ObjectiveSettlementEvent } from "../../../types/orf";
 import { localDateString } from "../../../utils/date";
 import { applyListItemAnchor, createListItemAnchor, listContainsAnchoredItem, type ListItemAnchor } from "../../interaction/listItemAnchor";
@@ -20,7 +20,7 @@ import {
   type ChallengeProjectFilter,
   type ChallengeStatusFilterSelection,
 } from "../model/challengeFilters";
-import { challengeLinkForTarget } from "../model/challengeLinks";
+import { challengeLinkForTarget } from "../../../domain/legacyChallengeLinks";
 import {
   canAccessDragItem,
   canAccessTarget,
@@ -283,7 +283,7 @@ export function useChallengePlanActions({
     updateTaskChecklistItem,
     updateTaskChecklistItemLabel,
     updateTaskTitle,
-  } = useOrf();
+  } = useOrfDomainData();
   const role = currentUser?.role;
   const showAll = canShowAllChallenges && filters.scope === "all";
 

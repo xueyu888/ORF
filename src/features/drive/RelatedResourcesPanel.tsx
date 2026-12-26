@@ -170,7 +170,7 @@ export function RelatedResourcesPanel({
     setLinkingNodeId(node.id);
     setErrorMessage(null);
     try {
-      await addDriveContextLinkRequest({ contextId, contextType, nodeId: node.id });
+      await addDriveContextLinkRequest({ contextId, contextType, contextFilter: contextType, nodeId: node.id });
       invalidateDriveContextResources(contextType, contextId);
       setSearchResults((items) => items.filter((item) => item.id !== node.id));
       setSearchQuery("");
@@ -192,7 +192,7 @@ export function RelatedResourcesPanel({
     setUnlinkingNodeId(node.id);
     setErrorMessage(null);
     try {
-      const response = await getDriveNodeDetailsRequest({ nodeId: node.id });
+      const response = await getDriveNodeDetailsRequest({ nodeId: node.id, contextFilter: contextType });
       const link = response.details.contextLinks.find(
         (item) => item.contextType === contextType && item.contextId === contextId,
       );
@@ -202,7 +202,7 @@ export function RelatedResourcesPanel({
         report("资源关联已刷新");
         return;
       }
-      await deleteDriveContextLinkRequest({ linkId: link.id, nodeId: node.id });
+      await deleteDriveContextLinkRequest({ linkId: link.id, nodeId: node.id, contextFilter: contextType });
       invalidateDriveContextResources(contextType, contextId);
       report("资源已取消关联");
       loadResources(true);

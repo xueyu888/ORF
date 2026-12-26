@@ -40,7 +40,7 @@ export interface RuntimeLifecycleRegistry {
 }
 
 export type CommentTargetAccess = "allowed" | "forbidden" | "notFound";
-export type CommentTargetInvalidationModel = "feedback" | "taskManagement";
+export type CommentTargetInvalidationModel = "feedback" | "taskManagement" | "workLogs";
 
 export type CommentTargetActor = {
   readonly canManageAllComments?: boolean;
@@ -88,10 +88,13 @@ export interface CommentTargetAdapter<
   readonly invalidationModel: TInvalidationModel;
   readonly protocolVersion: 1;
   readonly type: TType;
+  attachmentMaxBytes?(): Promise<number>;
   canComment(actor: CommentTargetActor, target: CommentTargetSnapshot<TType>): Promise<CommentTargetAccess>;
   canRead(actor: CommentTargetActor, target: CommentTargetSnapshot<TType>): Promise<CommentTargetAccess>;
   href(targetId: string, commentId?: string | null): string;
   lockForComment(unitOfWork: OrfUnitOfWorkToken, target: CommentTargetSnapshot<TType>): Promise<boolean>;
+  /** null keeps all active members eligible. An empty list grants no mentions. */
+  mentionableUserIds?(actor: CommentTargetActor, target: CommentTargetSnapshot<TType>): Promise<readonly string[] | null>;
   resolve(targetId: string): Promise<CommentTargetSnapshot<TType> | null>;
   afterMessageCommitted?(
     event: CommentMessageCommittedEvent<TType>,
@@ -249,6 +252,7 @@ export interface DriveContextProvider<TType extends string = string> {
     readonly storageScopeId: string;
   }): Promise<readonly DriveContextReference[]>;
   searchReferences(input: {
+    readonly contextIds?: readonly string[];
     readonly limit?: number;
     readonly query: string;
     readonly storageScopeId: string;

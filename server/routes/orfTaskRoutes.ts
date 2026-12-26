@@ -1,9 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import {
-  authorizeObjectiveWorkItemMutation,
-  requireWorkItemTargetMutation,
-} from "../auth/accessPolicy";
+import { authorizeObjectiveWorkItemMutation, requireWorkItemTargetMutation } from "../modules/objectives/accessPolicy";
 import { getDefaultRuntimeScopeForUser } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
 import {

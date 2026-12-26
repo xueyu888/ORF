@@ -7,7 +7,7 @@ import { hasPermission } from "../../config/permissions";
 import { objectiveChallengerTargets } from "../../domain/orfObjectiveParticipants";
 import { latestObjectiveTrialReview } from "../../domain/orfTrialReview";
 import { getUserPreferences, saveUserPreferences } from "../../state/apiClient";
-import { useOrf } from "../../state/OrfProvider";
+import { useOrfDomainData } from "../../state/contexts/DomainDataContext";
 import type { OrfProject, OrfState, Result } from "../../types/orf";
 import { localDateString } from "../../utils/date";
 import { ChallengeCommentModal, useObjectivePeerReviewActionLabels } from "./components/ChallengeReviewModals";
@@ -40,14 +40,14 @@ import {
   type ChallengeProjectFilter,
   type ChallengeStatusFilterSelection,
 } from "./model/challengeFilters";
-import { parseChallengeTargetHash, type ChallengeUrlTarget } from "./model/challengeLinks";
+import { parseChallengeTargetHash, type ChallengeUrlTarget } from "../../domain/legacyChallengeLinks";
 import { draftObjectiveId, type DraftReturnContext } from "./model/objectiveCreationSession";
 import { workbenchActionForObjective } from "./model/orfFlowCapabilities";
 import { unassignedObjectiveProjectName } from "./model/projectGroups";
 import type { ChallengeCommentTarget, ChallengeScope, ChallengeTarget, ObjectiveNode } from "./model/types";
 
 export function ChallengePlanPage() {
-  const { createProject, currentUser, readModelInvalidations, state } = useOrf();
+  const { createProject, currentUser, state } = useOrfDomainData();
   const canShowAllChallenges = canShowFrontend(currentUser, "challenge.scope.all");
   const canCreateObjective = hasPermission(currentUser, state.permissionRules, "objective.create");
   const location = useLocation();
@@ -142,7 +142,7 @@ export function ChallengePlanPage() {
   const showAll = canShowAllChallenges && scope === "all";
   const canFilterByMember = canShowAllChallenges && scope === "all";
   const effectiveMemberFilter = canFilterByMember ? memberFilter : "all";
-  const baseChallengeState = useChallengeReadModelData({ readModelInvalidations, showAll, state });
+  const baseChallengeState = useChallengeReadModelData(state, currentUser?.role === "admin" && !showAll);
 
   const enterObjectiveCreationFilters = useCallback(
     (projectId: string | null) => {

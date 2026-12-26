@@ -6,10 +6,20 @@ import type {
   OrfUser,
   PermissionRule,
   Result,
+  Task,
 } from "../../types/orf";
 import type { PermissionKey } from "../../config/permissions";
 export type { ReportsPageData } from "../reportsLeaderboard";
 export { createDefaultOrfReadModelRules, defaultOrfReadModelRules } from "./orfStateDefaults";
+
+export type LegacyCommandTargets = {
+  objectives: Pick<Objective, "id" | "title" | "cycle" | "description" | "whyItMatters" | "boundary" | "successDefinition" |
+    "status" | "flowStatus" | "challengers" | "assignedChallengers">[];
+  results: Pick<Result, "id" | "objectiveId" | "title" | "detail" | "definer" | "unit" | "reviewCadence" | "status">[];
+  tasks: (Pick<Task, "id" | "linkedObjectiveId" | "title" | "description" | "assignee" | "priority" | "status" | "tags"> & {
+    checklist: Pick<Task["checklist"][number], "id" | "label">[];
+  })[];
+};
 
 export type TaskManagementData = Pick<
   OrfState,

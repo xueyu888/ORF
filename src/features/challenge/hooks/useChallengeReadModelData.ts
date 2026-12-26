@@ -1,47 +1,39 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getMyChallengesData, type TaskManagementData } from "../../../state/apiClient";
 import type { OrfState } from "../../../types/orf";
-import type { OrfReadModelInvalidation } from "../../../types/realtime";
-import { readModelInvalidationKey } from "../../realtime/readModelInvalidations";
+import { mergeUserDisplayProfiles } from "../../../domain/userDisplayProfile";
 
 export type ChallengeReadModelState = OrfState;
 
-export function useChallengeReadModelData(input: {
-  readModelInvalidations: OrfReadModelInvalidation[];
-  showAll: boolean;
-  state: OrfState;
-}): ChallengeReadModelState {
-  const { readModelInvalidations, showAll, state } = input;
-  const [challengeData, setChallengeData] = useState<TaskManagementData | null>(null);
-  const loadChallengeData = useCallback(async () => {
-    setChallengeData(await getMyChallengesData(showAll ? "all" : "mine"));
-  }, [showAll]);
-  const taskManagementInvalidationKey = useMemo(
-    () => readModelInvalidationKey(readModelInvalidations, "taskManagement"),
-    [readModelInvalidations],
-  );
+export function useChallengeReadModelData(state: OrfState, adminViewingMine: boolean): ChallengeReadModelState {
+  const [mine, setMine] = useState<TaskManagementData | null>(null);
 
+  // The default snapshot is already scoped to the member, or to all objectives for an admin.
   useEffect(() => {
-    void loadChallengeData().catch(() => setChallengeData(null));
-  }, [
-    loadChallengeData,
-    state.comments,
-    state.objectiveAlignmentRequests,
-    state.objectiveTrialReviews,
-    state.objectives,
-    state.projects,
-    state.results,
-    state.tasks,
-    taskManagementInvalidationKey,
-  ]);
+    if (!adminViewingMine) return;
+    let current = true;
+    void getMyChallengesData("mine")
+      .then((data) => { if (current) setMine(data); })
+      .catch(() => { if (current) setMine(null); });
+    return () => { current = false; };
+  }, [adminViewingMine, state.comments, state.objectives]);
 
-  return useMemo<ChallengeReadModelState>(() => {
-    if (!challengeData) return state;
-    const { pendingChallengeApplications: _pendingChallengeApplications, ...taskManagementData } = challengeData;
-
-    return {
+  return useMemo(() => {
+    const source = adminViewingMine ? mine : null;
+    const { pendingChallengeApplications: _pending, ...data } = source ?? { pendingChallengeApplications: [] };
+    const scoped = source ? {
       ...state,
-      ...taskManagementData,
-    };
-  }, [challengeData, state]);
+      ...data,
+      userProfiles: mergeUserDisplayProfiles(source.userProfiles, state.userProfiles),
+    } : state;
+    const ids = new Set(state.projects.map((project) => project.id));
+    const objectives = scoped.objectives.map((objective) =>
+      objective.projectId && !ids.has(objective.projectId) ? { ...objective, projectId: null } : objective,
+    );
+    const assigned = new Set(objectives.map((objective) => objective.projectId));
+    const projects = adminViewingMine || state.users.find((user) => user.id === state.currentUserId)?.role !== "admin"
+      ? state.projects.filter((project) => assigned.has(project.id))
+      : state.projects;
+    return { ...scoped, objectives, projects };
+  }, [adminViewingMine, mine, state]);
 }

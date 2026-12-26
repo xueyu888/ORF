@@ -1,6 +1,9 @@
-import { resolveWorkLogAccess } from "./workLogAccess";
-import { and, eq } from "drizzle-orm";
+import { resolveWorkLogAccess, workLogTargetVisibleSql } from "./workLogAccess";
+import { workLogEntryClassification } from "@orf/contracts/domain/orfWorkLogs";
+import { sqlText } from "../access/resourceAudience";
+import { and, eq, sql } from "drizzle-orm";
 import {
+  listCommentThreads,
   registerCommentTargetAdapter,
   type CommentTargetAccess,
   type CommentTargetActor,
@@ -27,21 +30,17 @@ async function canUseWorkLogCommentTarget(actor: CommentTargetActor, target: Com
   return actor.role === "admin" || actor.role === "member" ? "allowed" : "forbidden";
 }
 
-function workLogCommentTitle(row: {
-  authorNameSnapshot: string;
-  categoryIdSnapshot?: string | null;
-  categoryNameSnapshot?: string | null;
-  objectiveIdSnapshot?: string | null;
-  objectiveTitleSnapshot?: string | null;
-  workDate: string;
-}) {
-  const targetLabel =
-    row.objectiveTitleSnapshot ??
-    row.objectiveIdSnapshot ??
-    row.categoryNameSnapshot ??
-    row.categoryIdSnapshot ??
-    "未归类";
-  return `${row.authorNameSnapshot} · ${row.workDate} · ${targetLabel}`;
+export function listWorkLogComments(teamId: string, viewerId: string, entryIds: string[]) {
+  return listCommentThreads({
+    teamId,
+    targetTypes: ["workLog"],
+    targetIds: entryIds,
+    visible: sql.raw(workLogTargetVisibleSql(
+      "comment_threads.target_id",
+      "comment_threads.team_id",
+      sqlText(viewerId),
+    )),
+  });
 }
 
 async function resolveWorkLogCommentTarget(targetId: string): Promise<CommentTargetSnapshot | null> {
@@ -65,7 +64,7 @@ async function resolveWorkLogCommentTarget(targetId: string): Promise<CommentTar
         storageScopeId: entry.teamId,
         targetId: entry.id,
         targetType: "workLog",
-        title: workLogCommentTitle(entry),
+        title: `${entry.authorNameSnapshot} · ${entry.workDate} · ${workLogEntryClassification(entry).title}`,
       }
     : null;
 }
@@ -82,11 +81,15 @@ async function lockWorkLogCommentTarget(unitOfWork: OrfUnitOfWorkToken, target: 
 }
 
 const workLogCommentTargetAdapter: CommentTargetAdapter = {
-  invalidationModel: "taskManagement",
+  invalidationModel: "workLogs",
   protocolVersion: 1,
   type: "workLog",
   canComment: async (actor, target) => canUseWorkLogCommentTarget(actor, target),
   canRead: async (actor, target) => canUseWorkLogCommentTarget(actor, target),
+  async mentionableUserIds(actor, target) {
+    const access = await resolveWorkLogAccess(target.storageScopeId, target.targetId, actor.id);
+    return access ? access.audience?.readerUserIds ?? null : [];
+  },
   href(targetId, commentId) {
     const query = new URLSearchParams({ entry: targetId, view: "today" });
     if (commentId?.trim()) {

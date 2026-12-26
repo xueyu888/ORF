@@ -11,7 +11,9 @@ import {
   type ChatBootstrapResponse,
   type UserPreferences,
 } from "../src/state/apiClient";
-import { readModelInvalidationKey } from "../src/features/realtime/readModelInvalidations";
+import { activeDirectoryMembers } from "../src/domain/userDisplayProfile";
+import { subscribeRealtimeEvents } from "../server/realtime/realtimeEventBus";
+import { readModelInvalidationKey, recordReadModelInvalidation } from "../src/features/realtime/readModelInvalidations";
 import { confirmApiAuthenticationExpiredSession } from "../src/state/orfProviderAuth";
 import { loadEmptyOrfStateSnapshot } from "../src/state/orfStateSnapshot";
 import type { AuthSession } from "../src/state/apiClient";
@@ -402,6 +404,30 @@ test("readModelInvalidationKey can separate presence updates from structural use
   );
 });
 
+test("unrelated directory and work log events cannot evict objective or self refresh keys", () => {
+  const task: OrfReadModelInvalidation = {
+    createdAt: "2026-07-04T01:00:00.000Z", id: "objective", models: ["taskManagement", "bountyHall"], reason: "objective.changed",
+  };
+  const self: OrfReadModelInvalidation = {
+    ...task, id: "profile", models: ["users"], reason: "user.changed", target: { type: "user", id: "self" },
+  };
+  let events = [self, task];
+  for (let i = 0; i < 100; i++) {
+    events = recordReadModelInvalidation(events, {
+      ...self, id: "profile-" + i, target: { type: "user", id: "other" },
+    }, "self");
+    events = recordReadModelInvalidation(events, {
+      ...task, id: "comment-" + i, models: ["workLogs"], reason: "comment.changed",
+    }, "self");
+  }
+  assert.equal(events.length, 4);
+  assert.equal(readModelInvalidationKey(events, "taskManagement"), readModelInvalidationKey([task], "taskManagement"));
+  assert.equal(readModelInvalidationKey(events, "users", { targetId: "self" }), readModelInvalidationKey([self], "users"));
+  const next = recordReadModelInvalidation(events, { ...task, id: "next", models: ["taskManagement"] }, "self");
+  assert.equal(readModelInvalidationKey(next, "bountyHall"), readModelInvalidationKey([task], "bountyHall"));
+  assert.notEqual(readModelInvalidationKey(next, "taskManagement"), readModelInvalidationKey(events, "taskManagement"));
+});
+
 function createAuthStateRecorder() {
   let state = loadEmptyOrfStateSnapshot();
   const authUserIds: Array<string | null> = [];
@@ -435,6 +461,38 @@ const activeUser: OrfUser = {
   role: "member",
   status: "active",
 };
+
+test("active directory members expose login linkage without management or presence fields", () => {
+  assert.deepEqual(activeDirectoryMembers([
+    { ...activeUser, authLinked: true, avatarUrl: "/avatar" },
+    { ...activeUser, id: "bot", authLinked: false },
+    { ...activeUser, id: "inactive", status: "disabled" },
+  ]), [
+    { id: activeUser.id, name: activeUser.name, avatarUrl: "/avatar", authLinked: true },
+    { id: "bot", name: activeUser.name, avatarUrl: undefined, authLinked: false },
+  ]);
+});
+
+test("opening and closing a live connection only changes presence", () => {
+  const teamId = "directory-test";
+  const events: OrfReadModelInvalidation[] = [];
+  const stop = subscribeRealtimeEvents({ teamId, userId: "observer", send(event) {
+    if (event.kind === "orf.read-model.invalidated" && event.invalidation.target?.id === "author") {
+      events.push(event.invalidation);
+    }
+  } });
+  try {
+    const disconnect = subscribeRealtimeEvents({ teamId, userId: "author", send: () => true });
+    disconnect();
+    assert.equal(events.length, 2);
+    for (const event of events) {
+      assert.equal(event.reason, "user.presence.changed");
+      assert.deepEqual(event.models, ["users"]);
+    }
+  } finally {
+    stop();
+  }
+});
 
 test("authentication expiry confirmation keeps the session when auth dependency is unavailable", async () => {
   const recorder = createAuthStateRecorder();

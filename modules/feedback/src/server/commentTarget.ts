@@ -12,6 +12,7 @@ export function createFeedbackCommentTargetAdapter(application: FeedbackServerAp
     protocolVersion: 1,
     type: "feedback",
     invalidationModel: "feedback",
+    attachmentMaxBytes: () => application.getReportAttachmentMaxBytes(),
     async resolve(targetId) {
       const target = await application.resolveCommentTarget(targetId);
       return target

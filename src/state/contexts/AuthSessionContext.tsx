@@ -95,6 +95,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     () => getActiveAuthSessionSnapshot().generation,
   );
   const authenticationExpiryConfirmationRef = useRef<Promise<void> | null>(null);
+  const accessRequest = useRef(0);
   const authSessionVersionRef = useRef(authSessionGeneration);
   const currentUserRef = useRef<OrfUser | null>(null);
   currentUserRef.current = currentUser;
@@ -204,20 +205,20 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshCurrentUserAccess = useCallback(async () => {
-    const sessionVersion = authSessionVersionRef.current;
+    const session = getAuthSessionSnapshot();
+    const request = ++accessRequest.current;
     const data = await getCurrentUserAccess();
-    if (authSessionVersionRef.current !== sessionVersion) return;
+    if (!isAuthSessionCurrent(session) || request !== accessRequest.current || data.user.id !== session.userId) return;
     applyAuthenticatedUser(data.user);
     setPermissionRules(data.permissionRules);
-  }, [applyAuthenticatedUser]);
+  }, [applyAuthenticatedUser, getAuthSessionSnapshot, isAuthSessionCurrent]);
 
   const refreshPermissionRules = useCallback(async () => {
     const sessionVersion = authSessionVersionRef.current;
     const expectedUserId = currentUserRef.current?.id ?? null;
+    const request = ++accessRequest.current;
     const data = await apiJson<PermissionRulesResponse>("/api/permissions");
-    if (authSessionVersionRef.current !== sessionVersion || currentUserRef.current?.id !== expectedUserId) {
-      return;
-    }
+    if (authSessionVersionRef.current !== sessionVersion || currentUserRef.current?.id !== expectedUserId || request !== accessRequest.current) return;
     setPermissionRules(data.permissionRules);
   }, []);
 
@@ -265,6 +266,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
     if (!expectedSession.userId || !isAuthSessionCurrent(expectedSession)) {
       return false;
     }
+    accessRequest.current++;
     setPermissionRules(rules);
     return true;
   }, [isAuthSessionCurrent]);
@@ -287,21 +289,9 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
       return undefined;
     }
 
-    let cancelled = false;
-    const sessionVersion = authSessionVersionRef.current;
-    void getCurrentUserAccess()
-      .then((data) => {
-        if (!cancelled && authSessionVersionRef.current === sessionVersion) {
-          applyAuthenticatedUser(data.user);
-          setPermissionRules(data.permissionRules);
-        }
-      })
-      .catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [applyAuthenticatedUser, authReady, authUserId, isApproved, isAuthenticated]);
+    void refreshCurrentUserAccess().catch(() => undefined);
+    return () => { accessRequest.current++; };
+  }, [authReady, authUserId, isApproved, isAuthenticated, refreshCurrentUserAccess]);
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved || !authUserId) {

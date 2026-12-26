@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { objectiveFlowStatuses } from "../src/domain/orfLifecycle";
+import { normalizeWorkLogEntryInput } from "../server/workLogs/workLogEntryInput";
 import {
   canAttachObjectiveToWorkLog,
   canSelectObjectiveForWorkLog,
@@ -14,6 +15,7 @@ import {
   isWorkLogSearchOnlyObjective,
   listBuiltInWorkLogCategoryOptions,
   requiresObjectiveProgressEstimate,
+  workLogEntryClassification,
   workLogObjectiveAlwaysSelectableFlowStatuses,
   workLogObjectiveCompletedSearchFlowStatuses,
   workLogObjectiveDefaultFlowStatuses,
@@ -471,6 +473,52 @@ test("work log sessions discard unpublished goal selections but preserve histori
   assert.equal(canonicalWorkLogEditorDraft(edited.draft).objectiveId, null);
   assert.equal(canonicalWorkLogEditorDraft(edited.draft).remainingEstimatePercent, 70);
   assert.equal(buildWorkLogClassificationChoices(restored.draft, { allowCategories: true, allowUncategorized: true }, []).some(choice => choice.value.startsWith("objective:")), false);
+});
+
+test("work log edits leave omitted history out of the write set, even when the category changes", () => {
+  const member = { name: "普通成员", role: "member", status: "active" } as const;
+  const historical = {
+    bodyMarkdown: "旧正文",
+    objectiveId: "obj-1",
+    objectiveIdSnapshot: "obj-1",
+    objectiveTitleSnapshot: "历史目标",
+    remainingEstimatePercent: 40,
+    durationMinutes: 60,
+  };
+  for (const input of [
+    {},
+    { preserveExistingClassification: true },
+    { preserveExistingClassification: true, objectiveId: null, remainingEstimatePercent: null },
+    { objectiveId: "obj-1" },
+    { categoryId: "builtin:leave" },
+    { categoryId: "builtin:leave", objectiveId: null, remainingEstimatePercent: null },
+  ]) {
+    const result = normalizeWorkLogEntryInput(member, { bodyMarkdown: "新正文", ...input }, historical);
+    assert.equal(result.status, "ok");
+    assert.deepEqual(result.patch, { bodyMarkdown: "新正文" });
+    assert.equal(result.newObjectiveId, null);
+    if ("categoryId" in input) assert.equal(result.categoryInput?.categoryId, input.categoryId);
+  }
+  for (const remainingEstimatePercent of [0, null]) {
+    const existing = { ...historical, remainingEstimatePercent };
+    const result = normalizeWorkLogEntryInput(member, { bodyMarkdown: "编辑", objectiveId: historical.objectiveId }, existing);
+    assert.equal(result.status, "ok");
+    assert.deepEqual({ ...existing, ...result.patch }, { ...existing, bodyMarkdown: "编辑" });
+  }
+
+  const reclassified = { ...historical, categoryIdSnapshot: "builtin:leave", categoryNameSnapshot: "请假" };
+  assert.equal(workLogEntryClassification(reclassified).title, "请假");
+  assert.equal(workLogEntryClassification(historical).title, "历史目标");
+});
+
+test("legacy work log clients still validate a new goal and can explicitly submit zero remaining", () => {
+  const member = { name: "普通成员", role: "member", status: "active" } as const;
+  const input = { bodyMarkdown: "新正文", objectiveId: "obj-2" };
+  assert.deepEqual(normalizeWorkLogEntryInput(member, input), { status: "invalid", reason: "estimateRequired" });
+  const result = normalizeWorkLogEntryInput(member, { ...input, remainingEstimatePercent: 0 });
+  assert.equal(result.status, "ok");
+  assert.equal(result.patch.remainingEstimatePercent, 0);
+  assert.equal(result.newObjectiveId, input.objectiveId);
 });
 
 test("work log AI classification correctness compares canonical user selection", () => {

@@ -3,7 +3,8 @@ import {
   isObjectiveAssignedChallenger,
   isObjectiveChallenger,
 } from "../domain/orfObjectiveParticipants";
-import { useOrfDomainData, useUiFeedback, useUiFeedbackActions } from "../state/contexts";
+import { useOrfDomainData } from "../state/contexts/DomainDataContext";
+import { useUiFeedback, useUiFeedbackActions } from "../state/contexts";
 import { Dialog } from "./primitives/Dialog";
 import { Button, Field } from "./ui";
 

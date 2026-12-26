@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, type SQL } from "drizzle-orm";
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
 import { attachmentNativeVideoContentType } from "@orf/contracts/domain/attachmentPreviewKind";
 import type {
@@ -8,14 +8,14 @@ import type {
   CommentStatus,
   CommentTargetType,
   CommentThread,
-  OrfState,
+  OrfUser,
 } from "@orf/contracts/types/orf";
 import {
   matchOrfAttachmentMarkdownTokens,
   matchOrfMentionMarkdownTokens,
 } from "@orf/rich-text";
 import { db } from "../../db/client";
-import { commentAttachments, commentMessages, commentThreads, objectives } from "../../db/schema";
+import { commentAttachments, commentMessages, commentThreads } from "../../db/schema";
 import { registerUnitOfWork, releaseUnitOfWork } from "../../db/unitOfWork";
 import { env } from "../../env";
 import {
@@ -29,20 +29,11 @@ import { buildCommentNotificationContent } from "../../notifications/notificatio
 import {
   publishOrfDataInvalidation,
   type OrfDataInvalidationReason,
-  type OrfInvalidationTarget,
 } from "../../realtime/orfReadModelInvalidations";
 import { getActiveMemberNotificationRecipientsByIds } from "../../repositories/notificationRepository";
 import { runtimeScope, runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { getScopedUsers } from "../../repositories/userRepository";
-import { readFeedbackSettings } from "../../settings/feedbackSettings";
 import { objectStorage } from "../../storage/objectStorage";
-import { resolveWorkLogAccess } from "../../workLogs/workLogAccess";
-import {
-  canMutateObjectiveComment,
-  canReadObjectiveComment,
-  resolveObjectiveWorkItemTarget,
-  type ObjectiveWorkItemMutationOutcome,
-} from "../objectives/authorization";
 import {
   bindPendingCommentAttachments,
   canPreviewCommentAttachment,
@@ -53,7 +44,7 @@ import {
   PendingCommentAttachmentUnavailable,
   prepareCommentAttachmentStream,
 } from "./attachments";
-import { mapCommentThreadRows } from "./mappers";
+import { isMissingCommentStorageError, mapCommentThreadRows, type CommentThreadRow } from "./mappers";
 import {
   getCommentTargetAdapter,
   type CommentTargetActor,
@@ -77,7 +68,7 @@ export type CommentMutationOutcome =
   | { status: "invalid" };
 
 export type CommentMentionableUsersOutcome =
-  | { status: "ok"; users: OrfState["users"] }
+  | { status: "ok"; users: OrfUser[] }
   | { status: "notFound" }
   | { status: "forbidden" };
 
@@ -118,11 +109,6 @@ export type CommentTargetMutationCommitInput = {
   readonly unitOfWork: OrfUnitOfWorkToken;
 };
 
-export type CommitTargetFollowUpOptions = {
-  readonly invalidationReason?: OrfDataInvalidationReason;
-  readonly invalidationTargetType?: OrfInvalidationTarget["type"];
-};
-
 export type UploadCommentAttachmentInput = {
   body: Readable;
   fileName: string;
@@ -153,17 +139,7 @@ export type CommentAttachmentContentOutcome =
   | { status: "notFound" }
   | { status: "forbidden" };
 
-type CommentTarget =
-  | {
-      kind: "workItem";
-      objectiveId: string;
-      storageScopeId: string;
-      title: string;
-    }
-  | (CommentTargetSnapshot & {
-      adapter: CommentTargetAdapter;
-      kind: "registered";
-    });
+type CommentTarget = CommentTargetSnapshot & { readonly adapter: CommentTargetAdapter };
 
 let lastNowMs = 0;
 function nowIso() {
@@ -206,25 +182,6 @@ function uniqueNotificationUserIds(userIds: Array<string | null | undefined>) {
   return Array.from(new Set(normalized));
 }
 
-function commentTargetHref(targetType: CommentTargetType, targetId: string, commentId?: string | null) {
-  const commentQuery = commentId?.trim() ? `?comment=${encodeURIComponent(commentId.trim())}` : "";
-  const adapter = getCommentTargetAdapter(targetType);
-  if (adapter) {
-    return adapter.href(targetId, commentId);
-  }
-
-  const challengeTargetTypeByCommentTarget: Partial<Record<CommentTargetType, "action" | "bounty" | "objective" | "subAction">> = {
-    objective: "objective",
-    result: "bounty",
-    subtask: "subAction",
-    task: "action",
-  };
-  const challengeTargetType = challengeTargetTypeByCommentTarget[targetType];
-  return challengeTargetType
-    ? `/tasks${commentQuery}#${challengeTargetType}:${encodeURIComponent(targetId)}`
-    : `/tasks${commentQuery}`;
-}
-
 async function notifyMentionedUsersOfComment(input: {
   actorName: string;
   actorUserId: string;
@@ -233,10 +190,7 @@ async function notifyMentionedUsersOfComment(input: {
   commentMessageId: string;
   commentThreadId: string;
   mentionedUserIds?: string[];
-  targetId: string;
-  targetTitle: string;
-  targetType: CommentTargetType;
-  teamId: string;
+  target: CommentTarget;
 }) {
   const mentionedUserIds = input.mentionedUserIds ?? extractCommentMentionUserIds(input.body);
   if (mentionedUserIds.length === 0) {
@@ -246,7 +200,7 @@ async function notifyMentionedUsersOfComment(input: {
   const content = buildCommentNotificationContent({
     attachments: input.attachments ?? [],
     commentBody: input.body,
-    summary: `${input.actorName} 在「${input.targetTitle}」的评论中提到了你：`,
+    summary: `${input.actorName} 在「${input.target.title}」的评论中提到了你：`,
   });
 
   await publishNotificationEvent({
@@ -259,15 +213,15 @@ async function notifyMentionedUsersOfComment(input: {
       commentThreadId: input.commentThreadId,
       ...content.metadata,
       mentionedUserIds: mentionedUserIds.join(","),
-      targetId: input.targetId,
-      targetTitle: input.targetTitle,
-      targetType: input.targetType,
+      targetId: input.target.targetId,
+      targetTitle: input.target.title,
+      targetType: input.target.targetType,
     },
-    recipientUserIds: await getActiveMemberNotificationRecipientsByIds(input.teamId, mentionedUserIds),
-    targetHref: commentTargetHref(input.targetType, input.targetId, input.commentMessageId),
+    recipientUserIds: await getActiveMemberNotificationRecipientsByIds(input.target.storageScopeId, mentionedUserIds),
+    targetHref: input.target.adapter.href(input.target.targetId, input.commentMessageId),
     targetId: input.commentMessageId,
     targetType: "comment",
-    teamId: input.teamId,
+    teamId: input.target.storageScopeId,
     title: "评论提到了你",
   });
 }
@@ -282,10 +236,7 @@ async function notifyCommentReplyRecipient(input: {
   excludedUserIds: string[];
   replyRecipientUserId?: string | null;
   replyToMessageId?: string | null;
-  targetId: string;
-  targetTitle: string;
-  targetType: CommentTargetType;
-  teamId: string;
+  target: CommentTarget;
 }) {
   const recipientUserId = input.replyRecipientUserId?.trim();
   if (!recipientUserId) {
@@ -297,7 +248,7 @@ async function notifyCommentReplyRecipient(input: {
     return;
   }
 
-  const recipientUserIds = await getActiveMemberNotificationRecipientsByIds(input.teamId, [recipientUserId]);
+  const recipientUserIds = await getActiveMemberNotificationRecipientsByIds(input.target.storageScopeId, [recipientUserId]);
   if (recipientUserIds.length === 0) {
     return;
   }
@@ -305,7 +256,7 @@ async function notifyCommentReplyRecipient(input: {
   const content = buildCommentNotificationContent({
     attachments: input.attachments ?? [],
     commentBody: input.body,
-    summary: `${input.actorName} 回复了你在「${input.targetTitle}」的评论：`,
+    summary: `${input.actorName} 回复了你在「${input.target.title}」的评论：`,
   });
 
   await publishNotificationEvent({
@@ -318,15 +269,15 @@ async function notifyCommentReplyRecipient(input: {
       commentThreadId: input.commentThreadId,
       ...content.metadata,
       replyToMessageId: input.replyToMessageId ?? "",
-      targetId: input.targetId,
-      targetTitle: input.targetTitle,
-      targetType: input.targetType,
+      targetId: input.target.targetId,
+      targetTitle: input.target.title,
+      targetType: input.target.targetType,
     },
     recipientUserIds,
-    targetHref: commentTargetHref(input.targetType, input.targetId, input.commentMessageId),
+    targetHref: input.target.adapter.href(input.target.targetId, input.commentMessageId),
     targetId: input.commentMessageId,
     targetType: "comment",
-    teamId: input.teamId,
+    teamId: input.target.storageScopeId,
     title: "评论有新回复",
   });
 }
@@ -341,55 +292,69 @@ function commentTargetActorFromHostActor(actor: CommentActor): CommentTargetActo
   };
 }
 
-async function canMutateCommentTarget(actor: CommentActor, target: CommentTarget): Promise<ObjectiveWorkItemMutationOutcome> {
-  if (target.kind === "workItem") {
-    return canMutateObjectiveComment(actor, target.objectiveId);
-  }
+type CommentTargetAccessResult =
+  | { status: "allowed"; target: CommentTarget }
+  | { status: "forbidden" }
+  | { status: "notFound" };
 
-  return target.adapter.canComment(commentTargetActorFromHostActor(actor), target);
+async function authorizeCommentTarget(
+  actor: CommentActor,
+  input: { targetType: CommentTargetType; targetId: string; teamId?: string },
+  operation: "canRead" | "canComment",
+): Promise<CommentTargetAccessResult> {
+  const adapter = getCommentTargetAdapter(input.targetType);
+  if (!adapter) return { status: "notFound" };
+
+  const snapshot = await adapter.resolve(input.targetId);
+  if (!snapshot || (input.teamId !== undefined && snapshot.storageScopeId !== input.teamId)) return { status: "notFound" };
+  const status = await adapter[operation](commentTargetActorFromHostActor(actor), snapshot);
+  return status === "allowed" ? { status, target: { ...snapshot, adapter } } : { status };
 }
 
-async function canReadCommentTarget(actor: CommentActor, target: CommentTarget): Promise<ObjectiveWorkItemMutationOutcome> {
-  if (target.kind === "workItem") {
-    return canReadObjectiveComment(actor, target.objectiveId);
-  }
-
-  return target.adapter.canRead(commentTargetActorFromHostActor(actor), target);
+async function loadCommentRows(threadRows: CommentThreadRow[]) {
+  if (threadRows.length === 0) return { attachmentRows: [], messageRows: [], threadRows };
+  const messageRows = await db.select().from(commentMessages)
+    .where(inArray(commentMessages.threadId, threadRows.map((row) => row.id)));
+  const attachmentRows = messageRows.length
+    ? await db.select().from(commentAttachments).where(inArray(commentAttachments.messageId, messageRows.map((row) => row.id)))
+    : [];
+  return { attachmentRows, messageRows, threadRows };
 }
 
-async function resolveCommentTarget(targetType: CommentTargetType, targetId: string): Promise<CommentTarget | null> {
-  if (targetType === "objective" || targetType === "result" || targetType === "task" || targetType === "subtask") {
-    const target = await resolveObjectiveWorkItemTarget({ type: targetType, id: targetId });
-    return target ? { kind: "workItem", ...target } : null;
+export async function listCommentThreads(input: {
+  teamId: string;
+  targetTypes: readonly CommentTargetType[];
+  targetIds?: readonly string[];
+  visible?: SQL;
+}): Promise<CommentThread[]> {
+  if (input.targetTypes.length === 0 || input.targetIds?.length === 0) return [];
+  try {
+    const rows = await db.select().from(commentThreads).where(and(
+      eq(commentThreads.teamId, input.teamId),
+      inArray(commentThreads.targetType, [...input.targetTypes]),
+      input.targetIds && inArray(commentThreads.targetId, [...input.targetIds]),
+      input.visible,
+    ));
+    return mapCommentThreadRows(await loadCommentRows(rows));
+  } catch (error) {
+    if (isMissingCommentStorageError(error)) return [];
+    throw error;
   }
-
-  const adapter = getCommentTargetAdapter(targetType);
-  if (!adapter) {
-    return null;
-  }
-
-  const target = await adapter.resolve(targetId);
-  return target ? { ...target, adapter, kind: "registered" } : null;
 }
 
 async function getCommentThread(threadId: string): Promise<CommentThread | null> {
-  const [thread] = await db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).limit(1);
-  if (!thread) {
-    return null;
-  }
+  const rows = await db.select().from(commentThreads).where(eq(commentThreads.id, threadId)).limit(1);
+  return (await mapCommentThreadRows(await loadCommentRows(rows)))[0] ?? null;
+}
 
-  const messages = await db.select().from(commentMessages).where(eq(commentMessages.threadId, thread.id));
-  const messageIds = messages.map((message) => message.id);
-  const attachmentRows =
-    messageIds.length > 0
-      ? await db.select().from(commentAttachments).where(inArray(commentAttachments.messageId, messageIds))
-      : [];
-  const mapped = await mapCommentThreadRows({
-    attachmentRows,
-    messageRows: messages,
-    threadRows: [thread],
+function publishCommentChanged(actor: CommentActor, target: CommentTarget, threadId: string) {
+  publishOrfDataInvalidation({
+    actorUserId: actor.id,
+    models: [target.adapter.invalidationModel],
+    reason: "comment.changed",
+    target: { id: threadId, type: "comment" },
+    teamId: target.storageScopeId,
   });
-  return mapped[0] ?? null;
 }
 
 function canManageComment(actor: CommentActor, ownerUserId: string) {
@@ -400,22 +365,17 @@ export async function listCommentMentionableUsers(
   input: Pick<UploadCommentAttachmentInput, "targetId" | "targetType">,
   actor: CommentActor,
 ): Promise<CommentMentionableUsersOutcome> {
-  const target = await resolveCommentTarget(input.targetType, input.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, input, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const scopedUsers = await getScopedUsers(runtimeScope(target.storageScopeId));
-  const audience = input.targetType === "workLog"
-    ? (await resolveWorkLogAccess(target.storageScopeId, input.targetId, actor.id))?.audience : null;
+  const allowedIds = await target.adapter.mentionableUserIds?.(commentTargetActorFromHostActor(actor), target);
   return {
     status: "ok",
-    users: scopedUsers.filter((user) => user.status === "active" && (!audience || audience.readerUserIds.includes(user.id))),
+    users: scopedUsers
+      .filter((user) => user.status === "active" && (!allowedIds || allowedIds.includes(user.id)))
+      .map(({ id, name, email, role, status, avatarUrl }) => ({ id, name, email, role, status, avatarUrl })),
   };
 }
 
@@ -427,19 +387,12 @@ export async function uploadCommentAttachment(
     console.error("Failed to clean up expired pending comment attachments", error);
   });
 
-  const target = await resolveCommentTarget(input.targetType, input.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, input, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const createdAt = nowIso();
-  const maxBytes = input.targetType === "feedback"
-    ? (await readFeedbackSettings()).attachmentMaxBytes
-    : env.OBJECT_STORAGE_UPLOAD_MAX_BYTES;
+  const maxBytes = await target.adapter.attachmentMaxBytes?.() ?? env.OBJECT_STORAGE_UPLOAD_MAX_BYTES;
   const prepared = await prepareCommentAttachmentStream({
     body: input.body,
     createdAt,
@@ -480,14 +433,9 @@ export async function getCommentAttachmentContent(
     return { status: "notFound" };
   }
 
-  const target = await resolveCommentTarget(attachment.targetType, attachment.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-  const access = await canReadCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, attachment, "canRead");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const totalContentLength = attachment.fileSize;
   const byteRange = resolveByteRangeSelection(options.byteRange ?? { status: "none" }, totalContentLength);
@@ -526,70 +474,30 @@ class CommentTargetMutationRejected extends Error {
   }
 }
 
-type CommitCommentTargetMutationOptions = {
-  readonly commit?: (input: CommentTargetMutationCommitInput) => Promise<CommentTargetMutationDecision>;
-  readonly invalidationReason?: OrfDataInvalidationReason;
-  readonly invalidationTargetType?: OrfInvalidationTarget["type"];
-  readonly requireBody: boolean;
-  readonly runTargetCallbacks: boolean;
+type CommentFollowUp = {
+  readonly commit: (input: CommentTargetMutationCommitInput) => Promise<CommentTargetMutationDecision>;
+  readonly invalidationReason: OrfDataInvalidationReason;
 };
 
 export async function createComment(input: CreateCommentInput, actor: CommentActor): Promise<CommentMutationOutcome> {
-  const result = await commitCommentTargetMutation(input, actor, { requireBody: true, runTargetCallbacks: true });
+  const result = await commitCommentTargetMutation(input, actor);
   if (result.status === "conflict" || result.status === "invalidAssignee" || result.status === "invalidProject") {
     throw new Error(`Unexpected comment mutation outcome: ${result.status}`);
   }
   return result;
 }
 
-export async function commitTargetFollowUp(
+export async function commitCommentTargetMutation(
   input: CreateCommentInput,
   actor: CommentActor,
-  commit: (input: CommentTargetMutationCommitInput) => Promise<CommentTargetMutationDecision>,
-  options: CommitTargetFollowUpOptions = {},
-): Promise<CommentTargetMutationOutcome> {
-  return commitCommentTargetMutation(input, actor, {
-    commit,
-    invalidationReason: options.invalidationReason,
-    invalidationTargetType: options.invalidationTargetType,
-    requireBody: false,
-    runTargetCallbacks: false,
-  });
-}
-
-function defaultTargetInvalidationReason(targetType: CommentTargetType): OrfDataInvalidationReason {
-  if (targetType === "feedback") return "feedback.changed";
-  if (targetType === "objective") return "objective.changed";
-  if (targetType === "result") return "result.changed";
-  if (targetType === "task" || targetType === "subtask") return "task.changed";
-  return "comment.changed";
-}
-
-function defaultInvalidationTargetType(targetType: CommentTargetType): OrfInvalidationTarget["type"] {
-  if (
-    targetType === "objective" ||
-    targetType === "result" ||
-    targetType === "task" ||
-    targetType === "subtask" ||
-    targetType === "feedback"
-  ) {
-    return targetType;
-  }
-  return "comment";
-}
-
-async function commitCommentTargetMutation(
-  input: CreateCommentInput,
-  actor: CommentActor,
-  options: CommitCommentTargetMutationOptions,
+  followUp?: CommentFollowUp,
 ): Promise<CommentTargetMutationOutcome> {
   const body = input.body.trim();
-  if (options.requireBody && !body) return { status: "invalid" };
+  if (!followUp && !body) return { status: "invalid" };
 
-  const target = await resolveCommentTarget(input.targetType, input.targetId);
-  if (!target) return { status: "notFound" };
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") return { status: access };
+  const access = await authorizeCommentTarget(actor, input, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const targetTitle = target.title;
   const createdAt = nowIso();
@@ -601,15 +509,7 @@ async function commitCommentTargetMutation(
     committed = await db.transaction(async (tx) => {
       const unitOfWork = registerUnitOfWork(tx);
       try {
-        if (target.kind === "workItem") {
-          const [lockedObjective] = await tx
-            .select({ id: objectives.id })
-            .from(objectives)
-            .where(eq(objectives.id, target.objectiveId))
-            .limit(1)
-            .for("update");
-          if (!lockedObjective) return null;
-        } else if (!(await target.adapter.lockForComment(unitOfWork, target))) {
+        if (!(await target.adapter.lockForComment(unitOfWork, target))) {
           return null;
         }
 
@@ -627,7 +527,7 @@ async function commitCommentTargetMutation(
             }),
           } : null;
           let targetCommitResult: CommentTargetCommitResult | undefined;
-          if (committedComment && options.runTargetCallbacks && target.kind === "registered") {
+          if (committedComment && !followUp) {
             const result = await target.adapter.onMessageCommitted?.({
               actor: commentTargetActorFromHostActor(actor),
               attachments: committedComment.attachments,
@@ -642,8 +542,8 @@ async function commitCommentTargetMutation(
             }, unitOfWork);
             if (result) targetCommitResult = result;
           }
-          if (options.commit) {
-            const decision = await options.commit({ comment: committedComment, unitOfWork });
+          if (followUp) {
+            const decision = await followUp.commit({ comment: committedComment, unitOfWork });
             if (decision.status !== "ok") throw new CommentTargetMutationRejected(decision);
           }
           return { comment: committedComment, targetCommitResult };
@@ -658,6 +558,7 @@ async function commitCommentTargetMutation(
             .innerJoin(commentThreads, eq(commentThreads.id, commentMessages.threadId))
             .where(and(
               eq(commentMessages.id, input.parentMessageId),
+              eq(commentThreads.teamId, target.storageScopeId),
               eq(commentThreads.targetType, input.targetType),
               eq(commentThreads.targetId, input.targetId),
             ))
@@ -708,7 +609,12 @@ async function commitCommentTargetMutation(
         const [openThread] = await tx
           .select({ id: commentThreads.id })
           .from(commentThreads)
-          .where(and(eq(commentThreads.targetType, input.targetType), eq(commentThreads.targetId, input.targetId), eq(commentThreads.status, "open")))
+          .where(and(
+            eq(commentThreads.teamId, target.storageScopeId),
+            eq(commentThreads.targetType, input.targetType),
+            eq(commentThreads.targetId, input.targetId),
+            eq(commentThreads.status, "open"),
+          ))
           .limit(1);
         const nextThreadId = openThread?.id ?? makeId("cthread");
         if (!openThread) {
@@ -762,9 +668,8 @@ async function commitCommentTargetMutation(
 
   if (!committed) return { status: "notFound" };
   const comment = committed.comment;
-  let notificationAttachments: readonly CommentAttachment[] = [];
   if (comment) {
-    notificationAttachments = comment.attachments;
+    const notificationAttachments = comment.attachments;
     await notifyMentionedUsersOfComment({
       actorName: actor.name,
       actorUserId: actor.id,
@@ -773,10 +678,7 @@ async function commitCommentTargetMutation(
       commentMessageId: comment.commentMessageId,
       commentThreadId: comment.commentThreadId,
       mentionedUserIds,
-      targetId: input.targetId,
-      targetTitle,
-      targetType: input.targetType,
-      teamId: target.storageScopeId,
+      target,
     });
     await notifyCommentReplyRecipient({
       actorName: actor.name,
@@ -788,12 +690,9 @@ async function commitCommentTargetMutation(
       excludedUserIds: mentionedUserIds,
       replyRecipientUserId: comment.replyRecipientUserId,
       replyToMessageId: comment.replyToMessageId,
-      targetId: input.targetId,
-      targetTitle,
-      targetType: input.targetType,
-      teamId: target.storageScopeId,
+      target,
     });
-    if (options.runTargetCallbacks && target.kind === "registered") {
+    if (!followUp) {
       await target.adapter.afterMessageCommitted?.({
         actor: commentTargetActorFromHostActor(actor),
         attachments: notificationAttachments,
@@ -807,17 +706,16 @@ async function commitCommentTargetMutation(
         target,
       }, committed.targetCommitResult);
     }
+    publishCommentChanged(actor, target, comment.commentThreadId);
+  } else if (followUp) {
+    publishOrfDataInvalidation({
+      actorUserId: actor.id,
+      models: [target.adapter.invalidationModel],
+      reason: followUp.invalidationReason,
+      target: { id: target.targetId, type: target.targetType },
+      teamId: target.storageScopeId,
+    });
   }
-
-  publishOrfDataInvalidation({
-    actorUserId: actor.id,
-    models: [target.kind === "registered" ? target.adapter.invalidationModel : "taskManagement"],
-    reason: comment ? "comment.changed" : (options.invalidationReason ?? defaultTargetInvalidationReason(input.targetType)),
-    target: comment
-      ? { id: comment.commentThreadId, type: "comment" }
-      : { id: input.targetId, type: options.invalidationTargetType ?? defaultInvalidationTargetType(input.targetType) },
-    teamId: target.storageScopeId,
-  });
 
   return { status: "ok", thread: comment ? (await getCommentThread(comment.commentThreadId)) ?? undefined : undefined };
 }
@@ -832,14 +730,9 @@ export async function updateCommentThreadStatus(
     return { status: "notFound" };
   }
 
-  const target = await resolveCommentTarget(thread.targetType, thread.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, thread, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   if (!canManageComment(actor, thread.createdBy)) {
     return { status: "forbidden" };
@@ -862,20 +755,14 @@ export async function updateCommentThreadStatus(
         targetType: thread.targetType,
       },
       recipientUserIds,
-      targetHref: commentTargetHref(thread.targetType, thread.targetId, threadId),
+      targetHref: target.adapter.href(thread.targetId, threadId),
       targetId: threadId,
       targetType: "comment",
       teamId: target.storageScopeId,
       title: status === "resolved" ? "评论已解决" : "评论已重新打开",
     });
   }
-  publishOrfDataInvalidation({
-    actorUserId: actor.id,
-    models: ["taskManagement"],
-    reason: "comment.changed",
-    target: { id: threadId, type: "comment" },
-    teamId: target.storageScopeId,
-  });
+  publishCommentChanged(actor, target, threadId);
   return { status: "ok", thread: (await getCommentThread(threadId)) ?? undefined };
 }
 
@@ -894,14 +781,9 @@ export async function updateCommentMessage(
   if (!thread) {
     return { status: "notFound" };
   }
-  const target = await resolveCommentTarget(thread.targetType, thread.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, thread, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const nextAttachmentIds = extractCommentAttachmentIds(nextBody);
   const update = await db.transaction(async (tx) => {
@@ -941,13 +823,7 @@ export async function updateCommentMessage(
   if (update.status !== "ok") return update;
   await deleteStoredCommentAttachmentObjects(update.removed);
 
-  publishOrfDataInvalidation({
-    actorUserId: actor.id,
-    models: ["taskManagement"],
-    reason: "comment.changed",
-    target: { id: threadId, type: "comment" },
-    teamId: target.storageScopeId,
-  });
+  publishCommentChanged(actor, target, threadId);
 
   return { status: "ok", thread: (await getCommentThread(threadId)) ?? undefined };
 }
@@ -961,14 +837,9 @@ export async function deleteCommentMessage(
   if (!thread) {
     return { status: "notFound" };
   }
-  const target = await resolveCommentTarget(thread.targetType, thread.targetId);
-  if (!target) {
-    return { status: "notFound" };
-  }
-  const access = await canMutateCommentTarget(actor, target);
-  if (access !== "allowed") {
-    return { status: access === "notFound" ? "notFound" : "forbidden" };
-  }
+  const access = await authorizeCommentTarget(actor, thread, "canComment");
+  if (access.status !== "allowed") return access;
+  const { target } = access;
 
   const [message] = await db
     .select({ authorUserId: commentMessages.authorUserId })
@@ -1023,13 +894,7 @@ export async function deleteCommentMessage(
   });
   await deleteStoredCommentAttachmentObjects(attachmentsToDelete);
 
-  publishOrfDataInvalidation({
-    actorUserId: actor.id,
-    models: ["taskManagement"],
-    reason: "comment.changed",
-    target: { id: threadId, type: "comment" },
-    teamId: target.storageScopeId,
-  });
+  publishCommentChanged(actor, target, threadId);
 
   return threadRemoved ? { status: "ok" } : { status: "ok", thread: (await getCommentThread(threadId)) ?? undefined };
 }

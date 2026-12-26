@@ -23,6 +23,7 @@ import {
   getDriveNodeDetails,
   listDriveTrash,
   listDriveChildren,
+  listLegacyDriveContextOptions,
   restoreDriveFileVersion,
   restoreDriveNode,
   searchDriveNodes,
@@ -48,7 +49,7 @@ const driveSearchQuerySchema = z.object({
   previewKind: z.enum(["all", "download", "docx", "image", "markdown", "pdf", "text"]).optional(),
   q: z.string().trim().max(200).optional(),
   scope: z.enum(["active", "trash"]).optional(),
-  source: z.enum(["all", "manual", "chat", "project", "objective", "result", "task", "feedback", "workLog"]).optional(),
+  source: z.enum(["all", "manual", "chat", "project", "legacy", "objective", "result", "task", "feedback", "workLog"]).optional(),
   status: z.enum(["active", "all", "trash"]).optional(),
   type: z.enum(["all", "file", "folder"]).optional(),
   updated: z.enum(["all", "7d", "30d"]).optional(),
@@ -82,6 +83,7 @@ const driveContextLinkBodySchema = z.object({
   contextType: z.enum(["project", "objective", "result", "task", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"]),
   label: z.string().trim().max(160).optional().nullable(),
 });
+const nodeDetailsQuerySchema = z.object({ contextFilter: driveContextLinkBodySchema.shape.contextType.optional() });
 
 async function chatActorFromRequest(request: FastifyRequest, reply: FastifyReply): Promise<ChatActor | null> {
   const context = await requireUserScopeContext(request, reply);
@@ -149,6 +151,12 @@ async function uploadDriveFromRequest(request: FastifyRequest, input: { actor: C
 }
 
 export function registerDriveRoutes(app: FastifyInstance) {
+  app.get("/api/drive/legacy-contexts", async (request, reply) => {
+    const actor = await chatActorFromRequest(request, reply);
+    if (!actor) return reply;
+    return sendDriveOutcome(reply, await listLegacyDriveContextOptions(actor));
+  });
+
   app.get("/api/drive", async (request, reply) => {
     const actor = await chatActorFromRequest(request, reply);
     if (!actor) return reply;
@@ -191,7 +199,7 @@ export function registerDriveRoutes(app: FastifyInstance) {
     const actor = await chatActorFromRequest(request, reply);
     if (!actor) return reply;
     const params = nodeParamsSchema.parse(request.params);
-    return sendDriveOutcome(reply, await getDriveNodeDetails({ nodeId: params.nodeId }, actor));
+    return sendDriveOutcome(reply, await getDriveNodeDetails({ ...params, ...nodeDetailsQuerySchema.parse(request.query) }, actor));
   });
 
   app.post("/api/drive/folders", async (request, reply) => {
@@ -232,6 +240,7 @@ export function registerDriveRoutes(app: FastifyInstance) {
     const params = nodeParamsSchema.parse(request.params);
     const body = driveContextLinkBodySchema.parse(request.body);
     return sendDriveOutcome(reply, await addDriveContextLink({
+      ...nodeDetailsQuerySchema.parse(request.query),
       contextId: body.contextId,
       contextType: body.contextType,
       label: body.label,
@@ -244,6 +253,7 @@ export function registerDriveRoutes(app: FastifyInstance) {
     if (!actor) return reply;
     const params = nodeContextLinkParamsSchema.parse(request.params);
     return sendDriveOutcome(reply, await deleteDriveContextLink({
+      ...nodeDetailsQuerySchema.parse(request.query),
       linkId: params.linkId,
       nodeId: params.nodeId,
     }, actor));

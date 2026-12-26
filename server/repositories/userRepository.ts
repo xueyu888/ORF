@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { OrfUser, UserRole } from "@orf/contracts/types/orf";
 import { canEnableUserAccount } from "@orf/contracts/domain/userAccountLifecycle";
 import { deleteOryIdentity, resetOryIdentityPassword, updateOryIdentityEmail } from "../auth/ory";
@@ -8,14 +8,6 @@ import {
   commentAttachments,
   commentMessages,
   commentThreads,
-  evidence,
-  objectiveAlignmentRequests,
-  objectiveLoot,
-  objectiveTrialReviews,
-  objectives,
-  pointLedger,
-  results,
-  tasks,
   teamMembers,
   users,
   workLogEntries,
@@ -131,79 +123,13 @@ async function assertUniqueUserNameInScope(scope: RuntimeScope, userId: string |
   }
 }
 
-async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: string) {
+export type HasUserReference = (storageScopeId: string, userId: string) => Promise<boolean>;
+
+async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: string, hasExternalReference: HasUserReference) {
   const storageScopeId = runtimeScopeStorageId(scope);
-  const [
-    objectiveRef,
-    resultRef,
-    taskRef,
-    feedbackRef,
-    evidenceRef,
-    lootRef,
-    ledgerRef,
-    trialReviewRef,
-    alignmentRequestRef,
-    threadRef,
-    messageRef,
-    attachmentRef,
-    workLogRef,
-  ] = await Promise.all([
-    db
-      .select({ id: objectives.id })
-      .from(objectives)
-      .where(
-        and(
-          eq(objectives.teamId, storageScopeId),
-          or(
-            eq(objectives.createdBy, userId),
-            eq(objectives.updatedBy, userId),
-            sql`${objectives.challengerUserIds} ? ${userId}`,
-            sql`${objectives.assignedChallengerUserIds} ? ${userId}`,
-            sql`exists (
-              select 1
-              from jsonb_array_elements(${objectives.challengeApplications}) as application(value)
-              where application.value->>'applicantUserId' = ${userId}
-            )`,
-          ),
-        ),
-      )
-      .limit(1),
-    db
-      .select({ id: results.id })
-      .from(results)
-      .where(and(eq(results.teamId, storageScopeId), or(eq(results.createdBy, userId), eq(results.updatedBy, userId), eq(results.definerUserId, userId))))
-      .limit(1),
-    db
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(and(eq(tasks.teamId, storageScopeId), or(eq(tasks.createdBy, userId), eq(tasks.updatedBy, userId), eq(tasks.assigneeUserId, userId))))
-      .limit(1),
+  const [externalRef, feedbackRef, ...records] = await Promise.all([
+    hasExternalReference(storageScopeId, userId),
     requireFeedbackReferenceProvider().hasUserReference(db, { storageScopeId, userId }),
-    db
-      .select({ id: evidence.id })
-      .from(evidence)
-      .where(and(eq(evidence.teamId, storageScopeId), or(eq(evidence.createdBy, userId), eq(evidence.updatedBy, userId), eq(evidence.ownerUserId, userId))))
-      .limit(1),
-    db
-      .select({ id: objectiveLoot.id })
-      .from(objectiveLoot)
-      .where(and(eq(objectiveLoot.teamId, storageScopeId), eq(objectiveLoot.submittedByUserId, userId)))
-      .limit(1),
-    db
-      .select({ id: pointLedger.id })
-      .from(pointLedger)
-      .where(and(eq(pointLedger.teamId, storageScopeId), eq(pointLedger.userId, userId)))
-      .limit(1),
-    db
-      .select({ id: objectiveTrialReviews.id })
-      .from(objectiveTrialReviews)
-      .where(and(eq(objectiveTrialReviews.teamId, storageScopeId), or(eq(objectiveTrialReviews.requestedByUserId, userId), eq(objectiveTrialReviews.reviewedByUserId, userId))))
-      .limit(1),
-    db
-      .select({ id: objectiveAlignmentRequests.id })
-      .from(objectiveAlignmentRequests)
-      .where(and(eq(objectiveAlignmentRequests.teamId, storageScopeId), or(eq(objectiveAlignmentRequests.requestedByUserId, userId), eq(objectiveAlignmentRequests.reviewedByUserId, userId))))
-      .limit(1),
     db
       .select({ id: commentThreads.id })
       .from(commentThreads)
@@ -227,20 +153,7 @@ async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: strin
       .limit(1),
   ]);
 
-  return feedbackRef || [
-    objectiveRef,
-    resultRef,
-    taskRef,
-    evidenceRef,
-    lootRef,
-    ledgerRef,
-    trialReviewRef,
-    alignmentRequestRef,
-    threadRef,
-    messageRef,
-    attachmentRef,
-    workLogRef,
-  ].some((rows) => rows.length > 0);
+  return externalRef || feedbackRef || records.some((rows) => rows.length > 0);
 }
 
 function assertCanChangeRole(actorUserId: string, userId: string, nextRole: UserRole) {
@@ -249,13 +162,13 @@ function assertCanChangeRole(actorUserId: string, userId: string, nextRole: User
   }
 }
 
-async function assertCanDeleteUser(scope: RuntimeScope, actorUserId: string, userId: string) {
+async function assertCanDeleteUser(scope: RuntimeScope, actorUserId: string, userId: string, hasExternalReference: HasUserReference) {
   if (actorUserId === userId) {
     throw Object.assign(new Error("Admin cannot delete self"), { statusCode: 409 });
   }
 
   const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
-  if (user && (await isUserIdReferencedByOrfRecords(scope, user.id))) {
+  if (user && (await isUserIdReferencedByOrfRecords(scope, user.id, hasExternalReference))) {
     throw Object.assign(new Error("User is referenced by ORF records"), { statusCode: 409 });
   }
 }
@@ -440,9 +353,9 @@ async function updateScopedUserRecord(scope: RuntimeScope, userId: string, norma
   return getScopedUsers(scope);
 }
 
-export async function deleteScopedUser(scope: RuntimeScope, actorUserId: string, userId: string): Promise<OrfUser[]> {
+export async function deleteScopedUser(scope: RuntimeScope, actorUserId: string, userId: string, hasExternalReference: HasUserReference): Promise<OrfUser[]> {
   const targetUser = await getScopedUserRecord(scope, userId);
-  await assertCanDeleteUser(scope, actorUserId, userId);
+  await assertCanDeleteUser(scope, actorUserId, userId, hasExternalReference);
   const pendingAttachments = await pendingCommentAttachmentsForUser(scope, userId);
 
   await deleteOryIdentity(targetUser.oryIdentityId);

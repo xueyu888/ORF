@@ -1,3 +1,4 @@
+import { workLogEntryClassification } from "../../../domain/orfWorkLogs";
 import { clsx } from "clsx";
 import {
   Activity,
@@ -18,7 +19,6 @@ import { workLogCommentCountForEntry } from "../workLogCommentModel";
 import {
   formatWorkLogDurationMinutes,
   formatWorkLogProgressEstimate,
-  workLogEntryClassification,
 } from "../workLogEditorModel";
 import { workLogActivityCollapsedLimit } from "../workLogReadModelConfig";
 import { WorkLogCommentButton, WorkLogMarkdown } from "./WorkLogEntryPrimitives";

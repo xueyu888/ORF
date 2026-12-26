@@ -4,10 +4,10 @@ import { PageScaffold } from "../components/PageScaffold";
 import { canShowFrontendPath } from "../config/frontendVisibility";
 import { systemManagementPages } from "../config/navigation";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { useOrf } from "../state/OrfProvider";
+import { useAuthSession } from "../state/OrfProvider";
 
 export function SystemManagementPage() {
-  const { currentUser } = useOrf();
+  const { currentUser } = useAuthSession();
   const visiblePages = systemManagementPages.filter((item) => canShowFrontendPath(currentUser, item.path));
 
   return (

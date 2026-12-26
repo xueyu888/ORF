@@ -13,6 +13,7 @@ import type {
   DriveSearchStatus,
   DriveSearchType,
   DriveSearchUpdatedRange,
+  LegacyDriveContextOption,
 } from "../../types/orf";
 import { apiJson, uploadFormDataJson, type ApiUploadProgress } from "./httpClient";
 
@@ -62,6 +63,11 @@ export async function getDriveBootstrap() {
   return apiJson<DriveBootstrapResponse>("/api/drive");
 }
 
+export async function getLegacyDriveContextOptions(signal: AbortSignal) {
+  const result = await apiJson<{ options: LegacyDriveContextOption[] }>("/api/drive/legacy-contexts", { signal });
+  return result.options;
+}
+
 export async function getChatDriveBootstrap(channelId: string) {
   return apiJson<ChatDriveBootstrapResponse>(`/api/chat/channels/${encodeURIComponent(channelId)}/drive`);
 }
@@ -79,6 +85,7 @@ export async function searchDriveRequest(input: {
   previewKind?: DrivePreviewKind | "all";
   query?: string;
   scope?: DriveSearchScope;
+  signal?: AbortSignal;
   source?: DriveSearchSource;
   status?: DriveSearchStatus;
   type?: DriveSearchType;
@@ -98,16 +105,20 @@ export async function searchDriveRequest(input: {
   if (input.contextType) query.set("contextType", input.contextType);
   if (input.limit) query.set("limit", String(input.limit));
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return apiJson<DriveSearchResponse>(`/api/drive/search${suffix}`);
+  return apiJson<DriveSearchResponse>(`/api/drive/search${suffix}`, { signal: input.signal });
 }
 
 export async function getDriveTrashRequest() {
   return apiJson<DriveSearchResponse>("/api/drive/trash");
 }
 
-export async function getDriveNodeDetailsRequest(input: { nodeId: string }) {
+function contextFilterQuery(type?: DriveContextType) {
+  return type ? `?contextFilter=${encodeURIComponent(type)}` : "";
+}
+
+export async function getDriveNodeDetailsRequest(input: { nodeId: string; contextFilter?: DriveContextType }) {
   return apiJson<DriveNodeDetailsResponse>(
-    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/details`,
+    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/details${contextFilterQuery(input.contextFilter)}`,
   );
 }
 
@@ -200,13 +211,14 @@ export async function restoreDriveFileVersionRequest(input: { fileId: string; ve
 }
 
 export async function addDriveContextLinkRequest(input: {
+  contextFilter?: DriveContextType;
   contextId: string;
   contextType: DriveContextType;
   label?: string | null;
   nodeId: string;
 }) {
   return apiJson<DriveNodeDetailsResponse>(
-    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/context-links`,
+    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/context-links${contextFilterQuery(input.contextFilter)}`,
     {
       method: "POST",
       body: JSON.stringify({
@@ -218,9 +230,9 @@ export async function addDriveContextLinkRequest(input: {
   );
 }
 
-export async function deleteDriveContextLinkRequest(input: { linkId: string; nodeId: string }) {
+export async function deleteDriveContextLinkRequest(input: { linkId: string; nodeId: string; contextFilter?: DriveContextType }) {
   return apiJson<DriveNodeDetailsResponse>(
-    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/context-links/${encodeURIComponent(input.linkId)}`,
+    `/api/drive/nodes/${encodeURIComponent(input.nodeId)}/context-links/${encodeURIComponent(input.linkId)}${contextFilterQuery(input.contextFilter)}`,
     { method: "DELETE" },
   );
 }

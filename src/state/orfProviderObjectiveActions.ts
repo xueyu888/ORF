@@ -1,5 +1,6 @@
 import type { AchievementPeriod } from "../domain/achievementPeriod";
 import { useMemo } from "react";
+import { commentMutationFailureMessage } from "../features/comments/commentMutationFailureMessage";
 import { hasPermission } from "../config/permissions";
 import { isObjectiveChallenger, objectiveChallengerCount } from "../domain/orfObjectiveParticipants";
 import type { SettlementMultiplierMode } from "../domain/orfSettlement";
@@ -14,7 +15,6 @@ import {
 import {
   bountyMutationFailureMessage,
   businessMutationFailureMessage,
-  commentMutationFailureMessage,
   localSettlementMutationFailureMessage,
 } from "./orfProviderMutationMessages";
 import type {
@@ -26,7 +26,6 @@ import type {
   ObjectiveAlignmentRequestKind,
   ObjectiveAlignmentRequestStatus,
   ObjectiveTrialReviewStatus,
-  OrfProject,
   OrfState,
   OrfUser,
   ResultAcceptedResult,
@@ -34,7 +33,6 @@ import type {
 
 export type CreateObjectiveInput = Pick<Objective, "title" | "whyItMatters" | "cycle" | "boundary"> &
   Partial<Pick<Objective, "finalDueAt" | "projectId">>;
-export type CreateProjectInput = Pick<OrfProject, "name">;
 export type SubmitLootInput = {
   objectiveId: string;
   body: string;
@@ -80,7 +78,6 @@ export type ReviewObjectiveAlignmentInput = {
 };
 
 type CreateObjectiveResponse = { objective: Objective };
-type CreateProjectResponse = { project: OrfProject };
 
 interface ObjectiveActionOptions {
   currentUser: OrfUser | null;
@@ -131,51 +128,6 @@ export function useOrfProviderObjectiveActions({
     };
 
     return {
-      createProject: async (input: CreateProjectInput) => {
-        if (currentUser?.role !== "admin") {
-          notify("只有指挥官可以创建项目");
-          return null;
-        }
-
-        const capturedSession = getActiveAuthSessionSnapshot();
-        try {
-          const data = await apiJson<CreateProjectResponse>("/api/projects", {
-            method: "POST",
-            body: JSON.stringify(input),
-          });
-          if (!isAuthSessionSnapshotCurrent(capturedSession)) {
-            return null;
-          }
-          notify("项目已创建");
-          await refreshIfSessionCurrent(capturedSession);
-          return isAuthSessionSnapshotCurrent(capturedSession) ? data.project : null;
-        } catch (error) {
-          recoverAfterFailureIfSessionCurrent(capturedSession, businessMutationFailureMessage(error, "项目创建失败"));
-          return null;
-        }
-      },
-      deleteProject: async (projectId: string) => {
-        if (currentUser?.role !== "admin") {
-          notify("只有指挥官可以删除项目");
-          return false;
-        }
-
-        const capturedSession = getActiveAuthSessionSnapshot();
-        try {
-          await apiRequest(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
-          if (!(await refreshIfSessionCurrent(capturedSession))) {
-            return false;
-          }
-          notifyIfSessionCurrent(capturedSession, "项目已删除，目标已移到未归属");
-          return true;
-        } catch (error) {
-          recoverAfterFailureIfSessionCurrent(
-            capturedSession,
-            businessMutationFailureMessage(error, "项目删除失败；若项目下有关联反馈，需要先移出反馈项目"),
-          );
-          return false;
-        }
-      },
       createObjective: async (input: CreateObjectiveInput) => {
         if (!hasPermission(currentUser, state.permissionRules, "objective.create")) {
           notify("没有新建目标权限");

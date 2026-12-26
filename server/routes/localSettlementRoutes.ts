@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { requireAdminContext, requireTargetInScope, requireUserScopeContext } from "../auth/accessPolicy";
+import { requireAdminContext, requireUserScopeContext } from "../auth/accessPolicy";
+import { requireTargetInScope } from "../modules/objectives/accessPolicy";
 import { localSettlementProxyBasePath } from "../localSettlement/localSettlementProxy";
 import {
   deleteLocalSettlementReviewDraft,

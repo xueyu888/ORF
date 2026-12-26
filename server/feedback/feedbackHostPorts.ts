@@ -1,5 +1,6 @@
+import { findProject, listProjects } from "../modules/projects";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text";
@@ -7,21 +8,15 @@ import { buildCommentNotificationContent } from "../notifications/notificationEv
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { db } from "../db/client";
 import {
-  commentAttachments,
   commentMessages,
   commentThreads,
-  projects,
 } from "../db/schema";
 import { env } from "../env";
 import {
-  commitTargetFollowUp,
+  commitCommentTargetMutation,
   deleteStoredCommentAttachmentObjects,
-  isMissingCommentStorageError,
-  mapCommentThreadRows,
+  listCommentThreads,
   prepareCommentAttachmentStream,
-  type CommentAttachmentRow,
-  type CommentMessageRow,
-  type CommentThreadRow,
   type PreparedCommentAttachment,
 } from "../modules/comments";
 import {
@@ -124,28 +119,8 @@ export function createOrfFeedbackPorts(input: {
       },
     },
     projectDirectory: {
-      async getById(scope, projectId) {
-        const normalizedProjectId = projectId.trim();
-        if (!normalizedProjectId) return null;
-        const [project] = await db
-          .select({ id: projects.id, name: projects.name })
-          .from(projects)
-          .where(and(eq(projects.id, normalizedProjectId), eq(projects.teamId, scope.storageScopeId)))
-          .limit(1);
-        return project ?? null;
-      },
-      async list(scope) {
-        return db
-          .select({
-            createdAt: projects.createdAt,
-            id: projects.id,
-            name: projects.name,
-            updatedAt: projects.updatedAt,
-          })
-          .from(projects)
-          .where(eq(projects.teamId, scope.storageScopeId))
-          .orderBy(desc(projects.createdAt), desc(projects.id));
-      },
+      getById: (scope, projectId) => findProject(runtimeScope(scope.storageScopeId), projectId),
+      list: (scope) => listProjects(runtimeScope(scope.storageScopeId)),
     },
     realtime: {
       publishFeedbackChanged(event) {
@@ -187,7 +162,7 @@ export function createOrfFeedbackPorts(input: {
 
 const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
   async commitFollowUp(input, commit) {
-    const result = await commitTargetFollowUp({
+    const result = await commitCommentTargetMutation({
       body: input.body ?? "",
       parentMessageId: input.parentMessageId,
       replyToMessageId: input.replyToMessageId,
@@ -199,10 +174,7 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       name: input.actor.name,
       role: input.actor.role,
       scope: runtimeScope(input.actor.scope.storageScopeId),
-    }, commit, {
-      invalidationReason: "feedback.changed",
-      invalidationTargetType: "feedback",
-    });
+    }, { commit, invalidationReason: "feedback.changed" });
     return result.status === "ok" ? { status: "ok", changed: true } : result;
   },
   async getCommentSummaries(scope, feedbackIds) {
@@ -224,13 +196,8 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       updatedAt: row.updatedAt ?? null,
     }));
   },
-  async getThreads(scope, feedbackIds) {
-    const [threadRows, messageRows, attachmentRows] = await getFeedbackCommentRows(scope.storageScopeId, feedbackIds);
-    return mapCommentThreadRows({
-      attachmentRows,
-      messageRows,
-      threadRows,
-    });
+  getThreads(scope, feedbackIds) {
+    return listCommentThreads({ teamId: scope.storageScopeId, targetTypes: ["feedback"], targetIds: feedbackIds });
   },
   async syncTargetTitle(input, database) {
     const client = database as Pick<NodePgDatabase<any>, "update">;
@@ -300,34 +267,6 @@ const feedbackReportAttachmentPort: FeedbackReportAttachmentPort = {
 
 function feedbackScopeFromRuntimeScope(scope: Parameters<typeof runtimeScopeStorageId>[0]): FeedbackScope {
   return { storageScopeId: runtimeScopeStorageId(scope) };
-}
-
-async function getFeedbackCommentRows(
-  storageScopeId: string,
-  feedbackIds: readonly string[],
-): Promise<[CommentThreadRow[], CommentMessageRow[], CommentAttachmentRow[]]> {
-  if (feedbackIds.length === 0) return [[], [], []];
-  try {
-    const threadRows = await db
-      .select()
-      .from(commentThreads)
-      .where(and(eq(commentThreads.teamId, storageScopeId), eq(commentThreads.targetType, "feedback"), inArray(commentThreads.targetId, [...feedbackIds])));
-    const threadIds = threadRows.map((thread) => thread.id);
-    const messageRows =
-      threadIds.length > 0
-        ? await db.select().from(commentMessages).where(inArray(commentMessages.threadId, threadIds))
-        : [];
-    const messageIds = messageRows.map((message) => message.id);
-    const attachmentRows =
-      messageIds.length > 0
-        ? await db.select().from(commentAttachments).where(inArray(commentAttachments.messageId, messageIds))
-        : [];
-
-    return [threadRows, messageRows, attachmentRows];
-  } catch (error) {
-    if (isMissingCommentStorageError(error)) return [[], [], []];
-    throw error;
-  }
 }
 
 function buildReportDescription(input: { description: string; uploads: Array<{ clientId: string; prepared: PreparedCommentAttachment }> }) {

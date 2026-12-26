@@ -10,8 +10,9 @@ import {
   preloadProductionReadModels,
   workLogActivity,
   workLogDay,
-  workLogObjectives,
+  workLogOptions,
 } from "../state/readModelQueries";
+import { isReportsReadModelPath } from "../state/orfDataLoading";
 import { prepareVisualBackground } from "../utils/visualBackgrounds";
 import { preloadProductionRouteModules, preloadRouteModule } from "./routeModules";
 
@@ -55,12 +56,12 @@ function preloadRouteReadModels(pathname: string): Promise<unknown> {
   }
   if (pathname === "/work-logs" || pathname.startsWith("/work-logs/")) {
     return Promise.allSettled([
-      workLogObjectives.load(),
+      workLogOptions.load(),
       workLogDay(localToday()).load(),
       workLogActivity(workLogActivityCollapsedLimit + 1).load(),
     ]);
   }
-  if (pathname === "/reports" || pathname.startsWith("/reports/")) {
+  if (isReportsReadModelPath(pathname)) {
     return loadReportsPage();
   }
   return Promise.resolve();

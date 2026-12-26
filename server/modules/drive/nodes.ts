@@ -13,6 +13,7 @@ import type {
 import { pool } from "../../db/client";
 import { withPgTransaction } from "../../db/unitOfWork";
 import { driveNodeVisibleSql } from "../../drive/driveAccess";
+import { driveContextProviderTypes, resolveDriveContextTitles, type DriveContextKey } from "../../drive/driveContextProviderRegistry";
 import { env } from "../../env";
 import {
   makeId,
@@ -41,8 +42,7 @@ import {
   driveBootstrap,
   driveNodeDto,
   driveResourcePreviewHref,
-  driveSearchNodeDto,
-  enrichDriveSearchRowsWithFeedbackTitles,
+  mapDriveSearchRows,
   escapeMarkdownLinkText,
   findFolderNode,
   findNode,
@@ -50,7 +50,6 @@ import {
   listChildren,
   sanitizeDriveName,
   sanitizeFolderName,
-  searchFeedbackContextIds,
   type DriveBootstrapOutcome,
   type DriveRow,
   type DriveSearchRow,
@@ -133,7 +132,16 @@ export async function searchDriveNodes(
   } else if (input.updated === "30d") {
     conditions.push("n.updated_at >= now() - interval '30 days'");
   }
-  if (input.source === "manual") {
+  const referenceTypes = driveContextProviderTypes(input);
+  if (input.source === "legacy") {
+    if (!referenceTypes.length) return ok({ nodes: [] });
+    params.push(referenceTypes);
+    conditions.push(`EXISTS (
+      SELECT 1 FROM drive_node_context_links link
+      WHERE link.team_id = n.team_id AND link.node_id = n.id
+        AND link.context_type = ANY($${params.length}::drive_context_type[])
+    )`);
+  } else if (input.source === "manual") {
     conditions.push("jsonb_array_length(search_meta.search_contexts) = 0");
   } else if (input.source === "chat") {
     conditions.push(`EXISTS (
@@ -168,30 +176,34 @@ export async function searchDriveNodes(
     )`);
   }
   const query = input.query?.trim().toLowerCase();
-  const feedbackContextIdsMatchingQuery = query ? await searchFeedbackContextIds(teamId, query) : [];
   if (query) {
     params.push(`%${query}%`);
     const queryParamIndex = params.length;
-    let feedbackContextMatchClause = "";
-    if (feedbackContextIdsMatchingQuery.length > 0) {
-      params.push(feedbackContextIdsMatchingQuery);
-      feedbackContextMatchClause = `
-      OR EXISTS (
-        SELECT 1
-        FROM drive_node_context_links feedback_context
-        WHERE feedback_context.team_id = n.team_id
-          AND feedback_context.node_id = n.id
-          AND feedback_context.context_type = 'feedback'
-          AND feedback_context.context_id = ANY($${params.length}::text[])
-      )`;
+    const matches = [
+      `lower(n.name) LIKE $${queryParamIndex}`,
+      `lower(COALESCE(f.file_name, '')) LIKE $${queryParamIndex}`,
+      `lower(COALESCE(f.mime_type, '')) LIKE $${queryParamIndex}`,
+      `lower(COALESCE(search_meta.search_text, '')) LIKE $${queryParamIndex}`,
+    ];
+    if (referenceTypes.length) {
+      const { rows: links } = await pool.query<DriveContextKey>(
+        `SELECT DISTINCT context_type AS "contextType", context_id AS "contextId"
+         FROM drive_node_context_links
+         WHERE team_id = $1 AND context_type = ANY($2::drive_context_type[])`,
+        [teamId, referenceTypes],
+      );
+      const titles = await resolveDriveContextTitles(teamId, links, referenceTypes, query);
+      for (const [type, references] of titles) {
+        params.push(type, [...references.keys()]);
+        matches.push(`EXISTS (
+          SELECT 1 FROM drive_node_context_links link
+          WHERE link.team_id = n.team_id AND link.node_id = n.id
+            AND link.context_type = $${params.length - 1}
+            AND link.context_id = ANY($${params.length}::text[])
+        )`);
+      }
     }
-    conditions.push(`(
-      lower(n.name) LIKE $${queryParamIndex}
-      OR lower(COALESCE(f.file_name, '')) LIKE $${queryParamIndex}
-      OR lower(COALESCE(f.mime_type, '')) LIKE $${queryParamIndex}
-      OR lower(COALESCE(search_meta.search_text, '')) LIKE $${queryParamIndex}
-      ${feedbackContextMatchClause}
-    )`);
+    conditions.push(`(${matches.join(" OR ")})`);
   }
   const limit = Math.max(1, Math.min(input.limit ?? 50, 100));
   params.push(limit);
@@ -235,24 +247,18 @@ export async function searchDriveNodes(
                      l.label,
                      CASE
                        WHEN l.context_type = 'project' THEN p.name
-                       WHEN l.context_type = 'objective' THEN o.title
-                       WHEN l.context_type = 'result' THEN r.title
-                       WHEN l.context_type = 'task' THEN t.title
                        WHEN l.context_type = 'workLog' THEN wl.work_date || ' · ' || wl.author_name_snapshot
                        WHEN l.context_type = 'chatChannel' THEN COALESCE(c.display_name, c.name)
                        WHEN l.context_type = 'chatMessage' THEN COALESCE(NULLIF(left(regexp_replace(cm.body, '\\s+', ' ', 'g'), 80), ''), '聊天消息')
                        WHEN l.context_type = 'chatThread' THEN COALESCE(NULLIF(left(regexp_replace(ct.body, '\\s+', ' ', 'g'), 80), ''), '聊天话题')
                        ELSE NULL
                      END,
-                     l.context_type::text
+                     l.context_id
                    ) AS context_title,
                    l.label,
                    1 AS sort_rank
             FROM drive_node_context_links l
             LEFT JOIN projects p ON p.id = l.context_id AND p.team_id = l.team_id AND l.context_type = 'project'
-            LEFT JOIN objectives o ON o.id = l.context_id AND o.team_id = l.team_id AND l.context_type = 'objective'
-            LEFT JOIN results r ON r.id = l.context_id AND r.team_id = l.team_id AND l.context_type = 'result'
-            LEFT JOIN tasks t ON t.id = l.context_id AND t.team_id = l.team_id AND l.context_type = 'task'
             LEFT JOIN work_log_entries wl ON wl.id = l.context_id AND wl.team_id = l.team_id AND l.context_type = 'workLog'
             LEFT JOIN chat_channels c ON c.id = l.context_id AND c.team_id = l.team_id AND l.context_type = 'chatChannel'
             LEFT JOIN chat_messages cm ON cm.id = l.context_id AND cm.team_id = l.team_id AND cm.deleted_at IS NULL AND l.context_type = 'chatMessage'
@@ -280,8 +286,7 @@ export async function searchDriveNodes(
     `,
     params,
   );
-  const enrichedRows = await enrichDriveSearchRowsWithFeedbackTitles(rows, teamId);
-  return ok({ nodes: enrichedRows.map((row) => driveSearchNodeDto(row, query)) });
+  return ok({ nodes: await mapDriveSearchRows(rows, teamId, referenceTypes, query) });
 }
 
 export async function listDriveTrash(actor: ChatActor): Promise<Outcome<{ nodes: DriveNode[] }>> {
