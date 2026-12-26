@@ -43,11 +43,17 @@ import { useFeedbackWebHost } from "../runtime";
 import { useFeedbackIssueListReadModel } from "../hooks";
 import type { FeedbackWebProjectChatChannel } from "../types";
 
+const workQueues = [
+  { key: "assigned", label: "待我处理", icon: UserCheck },
+  { key: "verification", label: "待我验证", icon: CheckCircle2 },
+  { key: "unread", label: "新动态", icon: Inbox },
+  { key: "triage", label: "待分诊", icon: Flag },
+] as const;
+
 export function FeedbackInboxPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const host = useFeedbackWebHost();
   const { currentUser, feedbackInvalidationKey, notify } = host.useSession();
-  const { UserAvatar } = host.components;
   const currentUserId = currentUser?.id ?? null;
   const suppressNextPreferenceRestoreRef = useRef(false);
   const searchParamSignature = searchParams.toString();
@@ -184,18 +190,7 @@ export function FeedbackInboxPage() {
 
   const filteredFeedback = issueList.items;
 
-  const hasActiveFilters =
-    query.trim().length > 0 ||
-    listState !== "open" ||
-    stage !== "All" ||
-    resolution !== "All" ||
-    cause !== "All" ||
-    impact !== "All" ||
-    priority !== "All" ||
-    assigneeUserId !== "All" ||
-    authorUserId !== "All" ||
-    projectId !== "All" ||
-    sort !== "updated-desc";
+  const selectedQueue = workQueues.find((queue) => queue.key === listState);
   const activeFilterCount = [
     query.trim().length > 0,
     listState !== "open",
@@ -209,6 +204,7 @@ export function FeedbackInboxPage() {
     projectId !== "All",
     sort !== "updated-desc",
   ].filter(Boolean).length;
+  const hasActiveFilters = activeFilterCount > 0;
   const setFilter = (key: string, value: string, defaultValue: string) => {
     const next = new URLSearchParams(searchParams);
     if (value === defaultValue || !value.trim()) {
@@ -253,8 +249,8 @@ export function FeedbackInboxPage() {
   return (
     <div className="orf-feedback-workbench feedback-issue-page">
       <header className="feedback-issue-header">
-        <div className="feedback-issue-title-block">
-          <h1>反馈</h1>
+        <div>
+          <h1 className="sr-only">反馈</h1>
           <div className="feedback-issue-header-counts">
             <span><CircleDot aria-hidden="true" /> {issueCounts.open} 未关闭</span>
             <span><CheckCircle2 aria-hidden="true" /> {issueCounts.closed} 已关闭</span>
@@ -301,94 +297,97 @@ export function FeedbackInboxPage() {
         </section>
       )}
 
-      <button
-        aria-controls="feedback-issue-query-panel"
-        aria-expanded={filtersExpanded}
-        className="feedback-mobile-filter-toggle"
-        data-active={activeFilterCount > 0 ? "true" : undefined}
-        type="button"
-        onClick={() => setFiltersExpanded((value) => !value)}
-      >
-        <span><SlidersHorizontal aria-hidden="true" /> 筛选条件</span>
-        {activeFilterCount > 0 && <strong>{activeFilterCount} 项启用</strong>}
-        <ChevronDown aria-hidden="true" className="feedback-mobile-filter-toggle-chevron" />
-      </button>
-
-      <div
-        id="feedback-issue-query-panel"
-        className="feedback-issue-query-panel"
-        data-expanded={filtersExpanded ? "true" : "false"}
-        aria-label="反馈筛选"
-      >
-        <FeedbackSelect label="项目" value={projectId} onChange={(value) => setFilter("project", value, "All")}>
-          <option value="All">全部项目</option>
-          <option value="unassigned">未归属项目</option>
-          {projectOptions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </FeedbackSelect>
-        <FeedbackTextInput ariaLabel="搜索反馈" value={query} onValueChange={(value) => setFilter("q", value, "")} placeholder="搜索标题、ID、正文，或 is:open label:技术问题" />
-        <FeedbackSelect label="处理人" value={assigneeUserId} onChange={(value) => setFilter("assignee", value, "All")}>
-          <option value="All">全部处理人</option>
-          {assigneeOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-        </FeedbackSelect>
-        <FeedbackSelect label="作者" value={authorUserId} onChange={(value) => setFilter("author", value, "All")}>
-          <option value="All">全部作者</option>
-          {authorOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-        </FeedbackSelect>
-        <FeedbackSelect label="分类" value={cause} onChange={(value) => setFilter("label", value, "All")}>
-          <option value="All">全部分类</option>
-          {labelOptions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-        </FeedbackSelect>
-        <FeedbackSelect label="影响" value={impact} onChange={(value) => setFilter("impact", value, "All")}>
-          <option value="All">全部影响</option>
-          <option value="critical">{feedbackImpactLabel.critical}</option>
-          <option value="high">{feedbackImpactLabel.high}</option>
-          <option value="medium">{feedbackImpactLabel.medium}</option>
-          <option value="low">{feedbackImpactLabel.low}</option>
-        </FeedbackSelect>
-        <FeedbackSelect label="排序" value={sort} onChange={(value) => setFilter("sort", value, "updated-desc")}>
-          <option value="updated-desc">最近更新</option>
-          <option value="created-desc">最近创建</option>
-          <option value="priority">优先级</option>
-        </FeedbackSelect>
-        <FeedbackButton className="feedback-reset-button" disabled={!hasActiveFilters} onClick={resetFilters} variant="secondary">
-          <RotateCcw aria-hidden="true" />
-          重置
-        </FeedbackButton>
-      </div>
-
-      <div className="feedback-issue-work-queue" aria-label="反馈工作队列">
-        <IssueStateButton active={listState === "assigned"} onClick={() => setFilter("state", "assigned", "open")}>
-          <UserCheck aria-hidden="true" />
-          待我处理 <strong>{issueCounts.assigned}</strong>
-        </IssueStateButton>
-        <IssueStateButton active={listState === "verification"} onClick={() => setFilter("state", "verification", "open")}>
-          <CheckCircle2 aria-hidden="true" />
-          待我验证 <strong>{issueCounts.verification}</strong>
-        </IssueStateButton>
-        <IssueStateButton active={listState === "unread"} onClick={() => setFilter("state", "unread", "open")}>
-          <Inbox aria-hidden="true" />
-          新动态 <strong>{issueCounts.unread}</strong>
-        </IssueStateButton>
-        <IssueStateButton active={listState === "triage"} onClick={() => setFilter("state", "triage", "open")}>
-          <Flag aria-hidden="true" />
-          待分诊 <strong>{issueCounts.triage}</strong>
-        </IssueStateButton>
+      <div className="feedback-query-bar" data-expanded={filtersExpanded}>
+        <button
+          aria-controls="feedback-issue-query-panel"
+          aria-expanded={filtersExpanded}
+          className="feedback-mobile-filter-toggle"
+          type="button"
+          onClick={() => setFiltersExpanded((value) => !value)}
+        >
+          <SlidersHorizontal aria-hidden="true" /> 筛选条件
+          {activeFilterCount > 0 && <strong>{activeFilterCount}</strong>}
+          <ChevronDown aria-hidden="true" />
+        </button>
+        <div id="feedback-issue-query-panel" className="feedback-issue-query-panel" role="search" aria-label="反馈筛选">
+          <FeedbackTextInput
+            ariaLabel="搜索反馈"
+            value={query}
+            onValueChange={(value) => setFilter("q", value, "")}
+            placeholder="搜索标题、ID 或正文"
+            title="支持 is:open label:技术问题 等筛选语法"
+          />
+          <FeedbackSelect
+            label="项目"
+            searchable
+            value={projectId}
+            onChange={(value) => setFilter("project", value, "All")}
+            options={[
+              { value: "All", label: "全部项目" },
+              { value: "unassigned", label: "未归属项目" },
+              ...projectOptions.map((item) => ({ value: item.id, label: item.name })),
+            ]}
+          />
+          <FeedbackSelect label="处理人" searchable value={assigneeUserId} onChange={(value) => setFilter("assignee", value, "All")}
+            options={[{ value: "All", label: "全部处理人" }, ...assigneeOptions]} />
+          <FeedbackSelect label="分类" searchable value={cause} onChange={(value) => setFilter("label", value, "All")}
+            options={[{ value: "All", label: "全部分类" }, ...labelOptions]} />
+          {filtersExpanded && (
+            <>
+              <FeedbackSelect label="作者" searchable value={authorUserId} onChange={(value) => setFilter("author", value, "All")}
+                options={[{ value: "All", label: "全部作者" }, ...authorOptions]} />
+              <FeedbackSelect label="影响" value={impact} onChange={(value) => setFilter("impact", value, "All")}
+                options={[
+                  { value: "All", label: "全部影响" },
+                  ...(["critical", "high", "medium", "low"] as const).map((value) => ({ value, label: feedbackImpactLabel[value] })),
+                ]} />
+              <FeedbackSelect label="排序" value={sort} onChange={(value) => setFilter("sort", value, "updated-desc")}
+                options={[
+                  { value: "updated-desc", label: "最近更新" },
+                  { value: "created-desc", label: "最近创建" },
+                  { value: "priority", label: "优先级" },
+                ]} />
+              <FeedbackButton disabled={!hasActiveFilters} onClick={resetFilters} variant="secondary">
+                <RotateCcw aria-hidden="true" />
+                重置
+              </FeedbackButton>
+            </>
+          )}
+        </div>
       </div>
 
       <section className="feedback-issue-list">
+        <div className="feedback-issue-work-queue" aria-label="反馈工作队列">
+          {workQueues.map(({ key, label, icon: Icon }) => (
+            <IssueStateButton key={key} active={listState === key} onClick={() => setFilter("state", key, "open")}>
+              <Icon aria-hidden="true" /> {label} <strong>{issueCounts[key]}</strong>
+            </IssueStateButton>
+          ))}
+        </div>
         <div className="feedback-issue-list-head">
           <div className="feedback-issue-state-tabs">
-            <IssueStateButton active={listState === "open"} onClick={() => setFilter("state", "open", "open")}>
-              <CircleDot aria-hidden="true" className="feedback-state-icon-open" />
-              未关闭 <strong>{issueCounts.open}</strong>
-            </IssueStateButton>
-            <IssueStateButton active={listState === "closed"} onClick={() => setFilter("state", "closed", "open")}>
-              <CheckCircle2 aria-hidden="true" className="feedback-state-icon-closed" />
-              已关闭 <strong>{issueCounts.closed}</strong>
-            </IssueStateButton>
-            <IssueStateButton active={listState === "all"} onClick={() => setFilter("state", "all", "open")}>
-              全部 <strong>{issueCounts.all}</strong>
-            </IssueStateButton>
+            {selectedQueue ? (
+              <>
+                <strong>{selectedQueue.label}</strong>
+                <FeedbackButton variant="ghost" size="sm" onClick={() => setFilter("state", "all", "open")}>
+                  <RotateCcw aria-hidden="true" /> 返回全部列表
+                </FeedbackButton>
+              </>
+            ) : (
+              <>
+                <IssueStateButton active={listState === "open"} onClick={() => setFilter("state", "open", "open")}>
+                  <CircleDot aria-hidden="true" />
+                  未关闭 <strong>{issueCounts.open}</strong>
+                </IssueStateButton>
+                <IssueStateButton active={listState === "closed"} onClick={() => setFilter("state", "closed", "open")}>
+                  <CheckCircle2 aria-hidden="true" />
+                  已关闭 <strong>{issueCounts.closed}</strong>
+                </IssueStateButton>
+                <IssueStateButton active={listState === "all"} onClick={() => setFilter("state", "all", "open")}>
+                  全部 <strong>{issueCounts.all}</strong>
+                </IssueStateButton>
+              </>
+            )}
           </div>
           <span className="feedback-issue-match-count">已加载 {filteredFeedback.length} / {issueList.matchedCount} 条匹配</span>
         </div>
@@ -431,7 +430,7 @@ export function FeedbackInboxPage() {
 
 function IssueStateButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
   return (
-    <button className="feedback-issue-state-button" data-active={active ? "true" : "false"} type="button" onClick={onClick}>
+    <button className="feedback-issue-state-button" aria-pressed={active} type="button" onClick={onClick}>
       {children}
     </button>
   );
@@ -450,7 +449,8 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
       </div>
       <div className="feedback-issue-row-main">
         <div className="feedback-issue-row-title-line">
-          <h2>{feedback.title}</h2>
+          <span className="feedback-issue-number" title={feedback.id}>#{item.issueNumber}</span>
+          <h2 title={feedback.title}>{feedback.title}</h2>
           <div className="feedback-issue-labels">
             {feedback.unread && <FeedbackBadge tone="accent">新动态</FeedbackBadge>}
             {feedback.requiresAction && <FeedbackBadge tone="warning">待处理</FeedbackBadge>}
@@ -465,10 +465,8 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
           </p>
         )}
         <div className="feedback-issue-meta">
-          <span title={feedback.id}>#{item.issueNumber}</span>
           <span>{item.authorName} 创建于 {formatFeedbackDate(feedback.createdAt)}</span>
           <span>{item.projectName ?? "未归属项目"}</span>
-          <span>更新于 {formatFeedbackDate(item.lastActivityAt)}</span>
           <span>{feedbackIssueStateLabel(feedback)}</span>
         </div>
       </div>
@@ -477,21 +475,25 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
           <UserAvatar avatarUrl={item.assigneeAvatarUrl} className="feedback-avatar-24" frame={false} name={item.assigneeName} />
           <span>{item.assigneeName}</span>
         </div>
-        <div className="feedback-issue-side-stat" title="项目">
-          <Flag aria-hidden="true" />
-          <span>{item.projectName ?? "未归属"}</span>
-        </div>
         <div className="feedback-issue-side-stat" title="评论">
           <MessageSquare aria-hidden="true" />
           <span>{item.commentCount}</span>
         </div>
         <div className="feedback-issue-side-stat" title="最近更新">
           <Clock3 aria-hidden="true" />
-          <span>{formatFeedbackDate(item.lastActivityAt)}</span>
+          <time dateTime={item.lastActivityAt} title={new Date(item.lastActivityAt).toLocaleString("zh-CN")}>{formatLastActivity(item.lastActivityAt)}</time>
         </div>
       </div>
     </Link>
   );
+}
+
+function formatLastActivity(value: string) {
+  const minutes = Math.floor((Date.now() - Date.parse(value)) / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  return formatFeedbackDate(value);
 }
 
 function formatFeedbackDate(value: string) {

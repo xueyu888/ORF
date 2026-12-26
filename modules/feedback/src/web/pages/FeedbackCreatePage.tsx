@@ -6,7 +6,7 @@ import { teamFeedbackCauseOptions, type FeedbackImpact } from "../../contracts";
 import { feedbackRootPath } from "../../contracts/links";
 import { feedbackImpactLabel } from "../../contracts/labels";
 import { createFeedback, feedbackMutationFailureMessage, getFeedbackAttachmentSettings } from "../api";
-import { FeedbackButton, FeedbackEmptyState } from "../components/controls";
+import { FeedbackButton, FeedbackEmptyState, FeedbackSelect } from "../components/controls";
 import { canCreateTeamFeedback } from "../model/capabilities";
 import {
   clearStoredFeedbackCreateDraft,
@@ -378,31 +378,25 @@ export function FeedbackCreatePage() {
         </section>
 
         <aside className="feedback-create-sidebar" aria-label="反馈属性">
-          <label className="feedback-create-sidebar-field">
-            <span>处理人</span>
-            <select required value={assigneeUserId} onChange={(event) => setAssigneeUserId(event.target.value)}>
-              {assigneeOptions.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
-            </select>
-          </label>
-          <label className="feedback-create-sidebar-field">
-            <span>项目</span>
-            <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-              <option value="">不归属项目</option>
-              {feedbackData.projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select>
-          </label>
-          <label className="feedback-create-sidebar-field">
-            <span>分类</span>
-            <select required value={cause} onChange={(event) => setCause(event.target.value)}>
-              {causeOptions.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select>
-          </label>
-          <label className="feedback-create-sidebar-field">
-            <span>影响</span>
-            <select value={impact} onChange={(event) => setImpact(event.target.value as FeedbackImpact)}>
-              {feedbackImpactOptions.map((item) => <option key={item} value={item}>{feedbackImpactLabel[item]}</option>)}
-            </select>
-          </label>
+          <FeedbackSelect
+            label="处理人"
+            searchable
+            value={assigneeUserId}
+            onChange={setAssigneeUserId}
+            options={assigneeOptions.map((user) => ({ value: user.id, label: user.name }))}
+          />
+          <FeedbackSelect
+            label="项目"
+            searchable
+            value={projectId}
+            onChange={setProjectId}
+            options={[
+              { value: "", label: "不归属项目" },
+              ...feedbackData.projects.map((project) => ({ value: project.id, label: project.name })),
+            ]}
+          />
+          <FeedbackSelect label="分类" searchable value={cause} onChange={setCause} options={causeOptions.map((item) => ({ value: item, label: item }))} />
+          <FeedbackSelect label="影响" value={impact} onChange={setImpact} options={feedbackImpactOptions.map((item) => ({ value: item, label: feedbackImpactLabel[item] }))} />
         </aside>
 
         <div className="feedback-create-submit-row">

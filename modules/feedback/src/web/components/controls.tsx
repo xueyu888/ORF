@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from "react";
+import type { ComponentPropsWithRef, InputHTMLAttributes, ReactNode } from "react";
 import { clsx } from "clsx";
+import { useFeedbackWebHost, type FeedbackSelectProps } from "../runtime";
 
 type ButtonVariant = "danger" | "ghost" | "primary" | "secondary";
 
@@ -11,7 +12,7 @@ export function FeedbackButton({
   size = "md",
   variant = "primary",
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<"button"> & {
   loading?: boolean;
   size?: "lg" | "md" | "sm";
   variant?: ButtonVariant;
@@ -59,22 +60,16 @@ export function FeedbackEmptyState({
   );
 }
 
-export function FeedbackSelect({
-  children,
+export function FeedbackSelect<Value extends string>({
   label,
-  onChange,
-  value,
   ...props
-}: Omit<SelectHTMLAttributes<HTMLSelectElement>, "onChange" | "value"> & {
-  label: string;
-  onChange: (value: string) => void;
-  value: string;
-}) {
+}: FeedbackSelectProps<Value> & { label: string }) {
+  const { SelectMenu } = useFeedbackWebHost().components;
   return (
-    <label className="feedback-select">
+    <div className="feedback-select">
       <span>{label}</span>
-      <select {...props} value={value} onChange={(event) => onChange(event.target.value)}>{children}</select>
-    </label>
+      <SelectMenu ariaLabel={label} {...props} />
+    </div>
   );
 }
 

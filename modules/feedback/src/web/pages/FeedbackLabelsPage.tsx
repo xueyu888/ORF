@@ -44,11 +44,16 @@ export function FeedbackLabelsPage() {
 
       <div className="feedback-index-toolbar">
         <FeedbackTextInput ariaLabel="搜索分类" value={query} onValueChange={setQuery} placeholder="搜索全部分类" />
-        <FeedbackSelect label="排序" value={sort} onChange={(value) => setSort(value as FeedbackIssueLabelIndexSortKey)}>
-          <option value="name-asc">名称</option>
-          <option value="feedback-desc">反馈数最多</option>
-          <option value="open-desc">未关闭数最多</option>
-        </FeedbackSelect>
+        <FeedbackSelect
+          label="排序"
+          value={sort}
+          onChange={setSort}
+          options={[
+            { value: "name-asc", label: "名称" },
+            { value: "feedback-desc", label: "反馈数最多" },
+            { value: "open-desc", label: "未关闭数最多" },
+          ]}
+        />
       </div>
 
       <section className="feedback-label-list">

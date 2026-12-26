@@ -16,6 +16,10 @@ import {
 import type { AnyChatReferenceCardRegistration } from "../features/chat/chatReferenceCardProvider";
 import type { FormEvent, ReactNode } from "react";
 import { ImagePreviewDialog, type ImagePreview } from "../components/ImagePreviewDialog";
+import { Dialog } from "../components/primitives/Dialog";
+import { Popover } from "../components/primitives/Popover";
+import { Sheet } from "../components/primitives/Sheet";
+import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
 import { hasPermission } from "../config/permissions";
 import {
@@ -41,8 +45,12 @@ const feedbackWebHost: FeedbackWebHost = {
     CommentComposer: FeedbackCommentComposer,
     CommentDraftFields: FeedbackCommentDraftFields,
     CommentInlineEditor: FeedbackCommentInlineEditor,
+    Dialog,
     ImagePreviewDialog,
+    Popover,
     RelatedResourcesPanel,
+    SelectMenu,
+    Sheet,
     UserAvatar,
   },
   commentDraft: {

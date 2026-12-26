@@ -12,14 +12,12 @@ import {
   Save,
   SlidersHorizontal,
   Trash2,
-  X,
 } from "lucide-react";
 import { teamFeedbackCauseOptions, type FeedbackImpact, type FeedbackPriority, type FeedbackRelationType } from "../../contracts";
 import { feedbackRootPath } from "../../contracts/links";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackRelationTypeLabel, feedbackResolutionLabel, feedbackStageLabel } from "../../contracts/labels";
 import type { FormEvent, MutableRefObject, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { addFeedbackRelation, feedbackMutationFailureMessage, getFeedbackSubscription, markFeedbackViewed, removeFeedbackRelation, submitFeedbackFollowUp, updateFeedbackMetadata, updateFeedbackReport, updateFeedbackSubscription } from "../api";
 import { FeedbackBadge, FeedbackButton, FeedbackEmptyState } from "../components/controls";
@@ -112,6 +110,7 @@ export function FeedbackIssuePage() {
   const [subscriptionMode, setSubscriptionMode] = useState<FeedbackSubscriptionMode>("none");
   const [subscriptionLoading, setSubscriptionLoading] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const composerRef = useRef<HTMLDivElement>(null);
   const commentElementRefs = useRef(new Map<string, HTMLElement>());
   const markedViewSequenceRef = useRef<string | null>(null);
   const loadMentionableUsersRef = useRef(loadCommentMentionableUsers);
@@ -336,6 +335,11 @@ export function FeedbackIssuePage() {
     }
   };
 
+  const focusComposer = () => {
+    composerRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
+    composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
   const startReply = (message: FeedbackWebCommentMessage) => {
     setEditState(null);
     setDraft(host.commentDraft.empty());
@@ -345,6 +349,7 @@ export function FeedbackIssuePage() {
       targetAuthor: message.author,
       targetMessageId: message.id,
     });
+    focusComposer();
   };
   const startEdit = (entry: FeedbackCommentEntry) => {
     setDraft(host.commentDraft.empty());
@@ -426,7 +431,7 @@ export function FeedbackIssuePage() {
             <LinkIcon aria-hidden="true" />
             复制链接
           </FeedbackButton>
-          <FeedbackButton onClick={() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" })} variant="ghost">
+          <FeedbackButton onClick={focusComposer} variant="ghost">
             <MessageSquare aria-hidden="true" />
             回复
           </FeedbackButton>
@@ -526,7 +531,7 @@ export function FeedbackIssuePage() {
             })}
           </div>
 
-          <div className="feedback-issue-composer" data-follow-up-command-active={hasFollowUpCommand ? "true" : "false"}>
+          <div ref={composerRef} className="feedback-issue-composer" data-follow-up-command-active={hasFollowUpCommand ? "true" : "false"}>
             <CommentComposer
               allowEmptySubmit={allowEmptyFollowUp}
               currentMember={currentUser?.name ?? "User"}
@@ -646,61 +651,45 @@ function FeedbackIssueInspector({
   onClose: () => void;
   open: boolean;
 }) {
+  const { Sheet } = useFeedbackWebHost().components;
   const mobileViewport = useFeedbackInspectorMobileViewport();
-
-  useEffect(() => {
-    if (!mobileViewport || !open) return undefined;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [mobileViewport, onClose, open]);
-
-  const inspector = (
-    <aside
-      aria-label="反馈属性"
-      className={mobileViewport ? "feedback-issue-inspector-dialog" : "feedback-issue-sidebar"}
-      id="feedback-issue-inspector"
-    >
-      <header className="feedback-issue-inspector-heading">
-        <span>
-          <small>反馈检查器</small>
-          <strong>属性与处理</strong>
-        </span>
-        <span className="feedback-issue-inspector-identity">
-          <IssueStateBadge feedback={feedback} />
-          <span>#{feedbackIssueDisplayId(feedback.id)}</span>
-        </span>
-        {mobileViewport ? (
-          <button aria-label="关闭反馈属性" onClick={onClose} type="button">
-            <X aria-hidden="true" />
-          </button>
-        ) : null}
-      </header>
-      <div className="feedback-issue-inspector-body">{children}</div>
-    </aside>
+  const identity = (
+    <span className="feedback-issue-inspector-identity">
+      <IssueStateBadge feedback={feedback} />
+      <span>#{feedbackIssueDisplayId(feedback.id)}</span>
+    </span>
   );
+  const body = <div className="feedback-issue-inspector-body" id="feedback-issue-inspector">{children}</div>;
 
-  if (!mobileViewport) return inspector;
-  if (!open) return null;
-  return createPortal(
-    <div className="feedback-issue-inspector-backdrop" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
-    }}>
-      {inspector}
-    </div>,
-    document.body,
+  if (mobileViewport) {
+    return (
+      <Sheet
+        open={open}
+        side="bottom"
+        title="属性与处理"
+        ariaLabel="反馈属性"
+        closeLabel="关闭反馈属性"
+        headerActions={identity}
+        initialFocus="panel"
+        onClose={onClose}
+      >
+        {body}
+      </Sheet>
+    );
+  }
+  return (
+    <aside className="feedback-issue-sidebar" aria-label="反馈属性">
+      <header className="feedback-issue-inspector-heading">
+        <strong>属性与处理</strong>
+        {identity}
+      </header>
+      {body}
+    </aside>
   );
 }
 
 function useFeedbackInspectorMobileViewport() {
-  const query = "(max-width: 720px)";
+  const query = "(max-width: 960px)";
   const [mobile, setMobile] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
 
   useEffect(() => {
@@ -875,7 +864,7 @@ function IssueSidebar({
   projects: readonly FeedbackWebProject[];
   users: readonly FeedbackWebUser[];
 }) {
-  const { UserAvatar } = useFeedbackWebHost().components;
+  const { SelectMenu, UserAvatar } = useFeedbackWebHost().components;
   const [metadataDraft, setMetadataDraft] = useState(() => feedbackMetadataDraftFromFeedback(feedback));
   const [metadataSaving, setMetadataSaving] = useState(false);
   const [relationDraft, setRelationDraft] = useState<{ targetFeedbackId: string; type: FeedbackRelationType }>({ targetFeedbackId: "", type: "related" });
@@ -988,6 +977,7 @@ function IssueSidebar({
         <span>标题</span>
         {canEdit ? (
           <input
+            aria-label="反馈标题"
             className="feedback-issue-sidebar-input"
             disabled={metadataSaving}
             value={metadataDraft.title}
@@ -1033,12 +1023,13 @@ function IssueSidebar({
       <div className="feedback-issue-sidebar-block">
         <span>影响</span>
         {canEdit ? (
-          <select className="feedback-issue-sidebar-input" disabled={metadataSaving} value={metadataDraft.impact} onChange={(event) => {
-            const value = event.target.value as FeedbackImpact;
-            void saveSelect("impact", value, value);
-          }}>
-            {feedbackImpactOptions.map((item) => <option key={item} value={item}>{feedbackImpactLabel[item]}</option>)}
-          </select>
+          <SelectMenu
+            ariaLabel="影响"
+            disabled={metadataSaving}
+            value={metadataDraft.impact}
+            options={feedbackImpactOptions.map((value) => ({ value, label: feedbackImpactLabel[value] }))}
+            onChange={(value) => void saveSelect("impact", value, value)}
+          />
         ) : (
           <strong>{feedbackImpactLabel[feedback.impact]}</strong>
         )}
@@ -1046,13 +1037,16 @@ function IssueSidebar({
       <div className="feedback-issue-sidebar-block">
         <span>优先级</span>
         {canEdit ? (
-          <select className="feedback-issue-sidebar-input" disabled={metadataSaving} value={metadataDraft.priority} onChange={(event) => {
-            const value = event.target.value as "" | FeedbackPriority;
-            void saveSelect("priority", value, value || null);
-          }}>
-            <option value="">未设定</option>
-            {feedbackPriorityOptions.map((item) => <option key={item} value={item}>{feedbackPriorityLabel[item]}</option>)}
-          </select>
+          <SelectMenu<FeedbackMetadataDraft["priority"]>
+            ariaLabel="优先级"
+            disabled={metadataSaving}
+            value={metadataDraft.priority}
+            options={[
+              { value: "", label: "未设定" },
+              ...feedbackPriorityOptions.map((value) => ({ value, label: feedbackPriorityLabel[value] })),
+            ]}
+            onChange={(value) => void saveSelect("priority", value, value || null)}
+          />
         ) : feedback.priority ? (
           <strong>{feedbackPriorityLabel[feedback.priority]}</strong>
         ) : (
@@ -1062,13 +1056,17 @@ function IssueSidebar({
       <div className="feedback-issue-sidebar-block">
         <span>项目</span>
         {canEdit ? (
-          <select className="feedback-issue-sidebar-input" disabled={metadataSaving} value={metadataDraft.projectId} onChange={(event) => {
-            const value = event.target.value;
-            void saveSelect("projectId", value, value || null);
-          }}>
-            <option value="">不归属项目</option>
-            {projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </select>
+          <SelectMenu
+            ariaLabel="项目"
+            searchable
+            disabled={metadataSaving}
+            value={metadataDraft.projectId}
+            options={[
+              { value: "", label: "不归属项目" },
+              ...projects.map((item) => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={(value) => void saveSelect("projectId", value, value || null)}
+          />
         ) : project ? (
           <strong>{project.name}</strong>
         ) : (
@@ -1098,19 +1096,28 @@ function IssueSidebar({
         )}
         {canEdit && (
           <div className="feedback-issue-relation-form">
-            <select className="feedback-issue-sidebar-input" value={relationDraft.type} onChange={(event) => setRelationDraft((current) => ({ ...current, type: event.target.value as FeedbackRelationType, targetFeedbackId: "" }))}>
-              {feedbackRelationOptions.map((item) => <option key={item} value={item}>{feedbackRelationTypeLabel[item]}</option>)}
-            </select>
+            <SelectMenu
+              ariaLabel="关系类型"
+              value={relationDraft.type}
+              options={feedbackRelationOptions.map((value) => ({ value, label: feedbackRelationTypeLabel[value] }))}
+              onChange={(type) => setRelationDraft({ type, targetFeedbackId: "" })}
+            />
             <input
               className="feedback-issue-sidebar-input"
+              aria-label="搜索反馈标题或编号"
               placeholder="搜索反馈标题或编号"
               value={relationSearch}
               onChange={(event) => setRelationSearch(event.target.value)}
             />
-            <select className="feedback-issue-sidebar-input" value={relationDraft.targetFeedbackId} onChange={(event) => setRelationDraft((current) => ({ ...current, targetFeedbackId: event.target.value }))}>
-              <option value="">{relationReferenceOptions.loading ? "正在读取反馈" : "选择反馈"}</option>
-              {relationTargets.map((item) => <option key={item.id} value={item.id}>#{feedbackIssueDisplayId(item.id)} {item.title}</option>)}
-            </select>
+            <SelectMenu
+              ariaLabel="关联反馈"
+              value={relationDraft.targetFeedbackId}
+              options={[
+                { value: "", label: relationReferenceOptions.loading ? "正在读取反馈" : "选择反馈" },
+                ...relationTargets.map((item) => ({ value: item.id, label: `#${feedbackIssueDisplayId(item.id)} ${item.title}` })),
+              ]}
+              onChange={(targetFeedbackId) => setRelationDraft((current) => ({ ...current, targetFeedbackId }))}
+            />
             {relationReferenceOptions.error && <p className="feedback-issue-sidebar-empty">反馈候选读取失败</p>}
             <FeedbackButton disabled={!relationDraft.targetFeedbackId} size="sm" type="button" onClick={addRelation}>
               <Plus aria-hidden="true" />

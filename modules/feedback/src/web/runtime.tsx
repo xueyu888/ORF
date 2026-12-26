@@ -1,4 +1,4 @@
-import { createContext, useContext, type ComponentType, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, type ComponentType, type FormEvent, type ReactNode, type RefObject } from "react";
 import type {
   FeedbackWebAttachment,
   FeedbackWebCommentMessage,
@@ -41,6 +41,20 @@ export type FeedbackWebSession = {
     attachment: FeedbackWebAttachment;
     markdown: string;
   } | null>;
+};
+
+type FeedbackOverlayProps = {
+  children: ReactNode;
+  open: boolean;
+  onClose: () => void;
+};
+
+export type FeedbackSelectProps<Value extends string> = {
+  disabled?: boolean;
+  onChange: (value: Value) => void;
+  options: Array<{ value: Value; label: string }>;
+  searchable?: boolean;
+  value: Value;
 };
 
 export type FeedbackWebHost = {
@@ -87,6 +101,29 @@ export type FeedbackWebHost = {
       onDraftChange: (draft: FeedbackCommentDraft) => void;
       onSubmit: (event: FormEvent) => void;
       onUploadAttachment: (file: File) => Promise<{ markdown: string; previewUrl?: string | null } | null>;
+    }>;
+    Dialog: ComponentType<FeedbackOverlayProps & {
+      bodyClassName?: string;
+      closeOnBackdropClick?: boolean;
+      footer?: ReactNode;
+      size: "lg";
+      subtitle: string;
+      title: string;
+    }>;
+    Popover: ComponentType<FeedbackOverlayProps & {
+      align: "end";
+      anchorRef: RefObject<HTMLElement | null>;
+      className: string;
+      role: "menu";
+    }>;
+    SelectMenu: <Value extends string>(props: FeedbackSelectProps<Value> & { ariaLabel: string }) => ReactNode;
+    Sheet: ComponentType<FeedbackOverlayProps & {
+      ariaLabel: string;
+      closeLabel: string;
+      headerActions: ReactNode;
+      initialFocus: "panel";
+      side: "bottom";
+      title: string;
     }>;
     ImagePreviewDialog: ComponentType<{
       navigation?: {

@@ -1,6 +1,6 @@
 import { ChevronDown, FileDown, FileUp, UploadCloud } from "lucide-react";
 import { useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useFeedbackWebHost } from "../runtime";
 import {
   commitFeedbackImport,
   preflightFeedbackImport,
@@ -26,13 +26,16 @@ export function FeedbackTransferMenu({
   onExportCurrentViewCsv,
   onImportCommitted,
 }: FeedbackTransferMenuProps) {
+  const { Popover } = useFeedbackWebHost().components;
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const unavailableReason = "当前账号没有导入导出权限";
 
   return (
-    <div className="feedback-transfer-menu">
+    <>
       <FeedbackButton
+        ref={triggerRef}
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         className="feedback-transfer-trigger"
@@ -44,39 +47,48 @@ export function FeedbackTransferMenu({
         <span>导入/导出</span>
         <ChevronDown aria-hidden="true" />
       </FeedbackButton>
-      {menuOpen && (
-        <div className="feedback-transfer-popover" role="menu">
-          {!canImportExport && (
-            <p className="feedback-transfer-unavailable" role="note">{unavailableReason}</p>
-          )}
-          <button
-            disabled={!canImportExport || csvDisabled}
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              if (!canImportExport) return;
-              setMenuOpen(false);
-              void onExportCurrentViewCsv();
-            }}
-          >
-            <FileDown aria-hidden="true" />
-            <span>导出当前视图 CSV</span>
-          </button>
-          <button
-            disabled={!canImportExport}
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              if (!canImportExport) return;
-              setMenuOpen(false);
-              setImportOpen(true);
-            }}
-          >
-            <FileUp aria-hidden="true" />
-            <span>导入反馈</span>
-          </button>
-        </div>
-      )}
+      <Popover
+        className="feedback-transfer-popover"
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        anchorRef={triggerRef}
+        role="menu"
+        align="end"
+      >
+        {!canImportExport && (
+          <p className="feedback-transfer-unavailable" role="note">{unavailableReason}</p>
+        )}
+        <button
+          data-autofocus={canImportExport && !csvDisabled}
+          disabled={!canImportExport || csvDisabled}
+          role="menuitem"
+          type="button"
+          onClick={() => {
+            if (!canImportExport) return;
+            triggerRef.current?.focus({ preventScroll: true });
+            setMenuOpen(false);
+            void onExportCurrentViewCsv();
+          }}
+        >
+          <FileDown aria-hidden="true" />
+          <span>导出当前视图 CSV</span>
+        </button>
+        <button
+          data-autofocus={canImportExport && csvDisabled}
+          disabled={!canImportExport}
+          role="menuitem"
+          type="button"
+          onClick={() => {
+            if (!canImportExport) return;
+            triggerRef.current?.focus({ preventScroll: true });
+            setMenuOpen(false);
+            setImportOpen(true);
+          }}
+        >
+          <FileUp aria-hidden="true" />
+          <span>导入反馈</span>
+        </button>
+      </Popover>
       {importOpen && (
         <FeedbackImportDialog
           notify={notify}
@@ -84,7 +96,7 @@ export function FeedbackTransferMenu({
           onCommitted={onImportCommitted}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -97,6 +109,7 @@ function FeedbackImportDialog({
   onClose: () => void;
   onCommitted: () => void | Promise<void>;
 }) {
+  const { Dialog } = useFeedbackWebHost().components;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preflight, setPreflight] = useState<FeedbackImportPreflight | null>(null);
@@ -144,67 +157,58 @@ function FeedbackImportDialog({
     }
   };
 
-  const dialog = (
-    <div className="feedback-transfer-dialog-backdrop" role="presentation">
-      <section className="feedback-transfer-dialog" role="dialog" aria-modal="true" aria-labelledby="feedback-import-title">
-        <header>
-          <div>
-            <h2 id="feedback-import-title">导入反馈</h2>
-            <p>上传反馈 CSV，先完成预检，再确认写入。</p>
-          </div>
-          <FeedbackButton variant="ghost" onClick={onClose}>关闭</FeedbackButton>
-        </header>
-
-        <div className="feedback-import-dropzone">
-          <input
-            ref={inputRef}
-            accept=".csv,text/csv"
-            type="file"
-            onChange={(event) => {
-              const selected = event.target.files?.[0] ?? null;
-              setFile(selected);
-              setPreflight(null);
-              setReferenceMappings({});
-            }}
-          />
-          <div>
-            <strong>{file?.name ?? "选择 CSV 文件"}</strong>
-            <span>{file ? `${Math.ceil(file.size / 1024)} KB` : "支持当前视图 CSV"}</span>
-          </div>
-          <FeedbackButton variant="secondary" onClick={() => inputRef.current?.click()}>
-            <FileUp aria-hidden="true" />
-            选择文件
-          </FeedbackButton>
-        </div>
-
-        {preflight && (
-          <FeedbackImportPreflightView
-            preflight={preflight}
-            referenceMappings={referenceMappings}
-            referenceOptions={referenceOptions}
-            onReferenceMappingsChange={setReferenceMappings}
-          />
-        )}
-
-        <footer>
+  return (
+    <Dialog
+      open
+      size="lg"
+      title="导入反馈"
+      subtitle="上传反馈 CSV，先完成预检，再确认写入。"
+      bodyClassName="feedback-transfer-dialog"
+      onClose={onClose}
+      closeOnBackdropClick={false}
+      footer={(
+        <>
           <FeedbackButton variant="secondary" onClick={runPreflight} disabled={!file || loading} loading={loading}>
             预检
           </FeedbackButton>
           <FeedbackButton onClick={commit} disabled={!canCommit || committing} loading={committing}>
             确认导入
           </FeedbackButton>
-        </footer>
-      </section>
-    </div>
+        </>
+      )}
+    >
+      <div className="feedback-import-dropzone">
+        <input
+          ref={inputRef}
+          accept=".csv,text/csv"
+          type="file"
+          onChange={(event) => {
+            const selected = event.target.files?.[0] ?? null;
+            setFile(selected);
+            setPreflight(null);
+            setReferenceMappings({});
+          }}
+        />
+        <div>
+          <strong>{file?.name ?? "选择 CSV 文件"}</strong>
+          <span>{file ? `${Math.ceil(file.size / 1024)} KB` : "支持当前视图 CSV"}</span>
+        </div>
+        <FeedbackButton variant="secondary" onClick={() => inputRef.current?.click()}>
+          <FileUp aria-hidden="true" />
+          选择文件
+        </FeedbackButton>
+      </div>
+
+      {preflight && (
+        <FeedbackImportPreflightView
+          preflight={preflight}
+          referenceMappings={referenceMappings}
+          referenceOptions={referenceOptions}
+          onReferenceMappingsChange={setReferenceMappings}
+        />
+      )}
+    </Dialog>
   );
-
-  const portalTarget = feedbackDialogPortalTarget();
-  return portalTarget ? createPortal(dialog, portalTarget) : dialog;
-}
-
-function feedbackDialogPortalTarget() {
-  if (typeof document === "undefined") return null;
-  return document.querySelector<HTMLElement>(".orf-app-shell") ?? document.body;
 }
 
 function FeedbackImportPreflightView({
@@ -307,6 +311,7 @@ function FeedbackImportReferenceMappingsView({
   onChange: (mappings: FeedbackImportReferenceMappings) => void;
   options: FeedbackImportReferenceOptions;
 }) {
+  const { SelectMenu } = useFeedbackWebHost().components;
   const changeMapping = (issue: NonNullable<FeedbackImportPreflight["referenceIssues"]>[number], value: string) => {
     const groupKey = issue.kind === "assignee" ? "assigneeUserIds" : "projectIds";
     const nextGroup = { ...(mappings[groupKey] ?? {}) };
@@ -327,23 +332,25 @@ function FeedbackImportReferenceMappingsView({
         const currentValue = hasMappedValue
           ? group?.[issue.sourceValue] ?? (issue.canClear ? "__clear__" : "__pending__")
           : "__pending__";
-        const optionItems = issue.kind === "assignee"
-          ? options.assignees.map((item) => ({ id: item.id, name: item.name }))
-          : options.projects.map((item) => ({ id: item.id, name: item.name }));
+        const optionItems = issue.kind === "assignee" ? options.assignees : options.projects;
         return (
-          <label key={`${issue.kind}:${issue.sourceValue}`}>
+          <div key={`${issue.kind}:${issue.sourceValue}`}>
             <span>
               <b>{issue.kind === "assignee" ? "处理人" : "项目"}</b>
               <em>{issue.sourceValue} · {referenceIssueLocation(issue)}</em>
             </span>
-            <select value={currentValue} onChange={(event) => changeMapping(issue, event.target.value)}>
-              <option value="__pending__">{issue.canClear ? "选择映射或置空" : "选择映射"}</option>
-              {issue.canClear && <option value="__clear__">置空</option>}
-              {optionItems.map((item) => (
-                <option key={item.id} value={item.id}>{item.name}</option>
-              ))}
-            </select>
-          </label>
+            <SelectMenu
+              ariaLabel={`映射 ${issue.sourceValue}`}
+              value={currentValue}
+              searchable
+              onChange={(value) => changeMapping(issue, value)}
+              options={[
+                { value: "__pending__", label: issue.canClear ? "选择映射或置空" : "选择映射" },
+                ...(issue.canClear ? [{ value: "__clear__", label: "置空" }] : []),
+                ...optionItems.map((item) => ({ value: item.id, label: item.name })),
+              ]}
+            />
+          </div>
         );
       })}
     </div>
