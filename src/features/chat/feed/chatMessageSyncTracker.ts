@@ -29,17 +29,13 @@ type TrackedContentEntry = {
   protectUntilSeq: number;
 };
 
-type TrackedAuthoritativeEntry = {
-  message: ChatMessage;
-  seq: number;
-};
-
 type TrackedThreadFollowEntry = {
   following: boolean;
   seq: number;
 };
 
 type TrackedConfirmedThreadReplyEntry = {
+  authoritativeSeq: number;
   message: ChatMessage;
   seq: number;
 };
@@ -52,8 +48,9 @@ type PendingFieldOptimistic = {
 type InFlightFieldMutationState = {
   confirmedBaseline: ChatMessage;
   inFlightCount: number;
+  latestConfirmedAckSeq: number;
   latestConfirmedPatchSeq: number;
-  latestConfirmedSeq: number;
+  latestConfirmedReadSeq: number;
   pendingOptimistic: PendingFieldOptimistic[];
 };
 
@@ -99,7 +96,6 @@ let syncSeq = 0;
 const inFlightSyncRequests = new Set<number>();
 const latestPageCommittedSeqByChannel = new Map<string, number>();
 const trackedContentByMessageId = new Map<string, TrackedContentEntry>();
-const trackedAuthoritativeByMessageId = new Map<string, TrackedAuthoritativeEntry>();
 const trackedFieldsByMessageId = new Map<string, Map<string, TrackedFieldEntry>>();
 const trackedThreadFollowByRootId = new Map<string, TrackedThreadFollowEntry>();
 const trackedConfirmedThreadRepliesByRootId = new Map<string, Map<string, TrackedConfirmedThreadReplyEntry>>();
@@ -130,7 +126,6 @@ function maxInFlightSyncSeqExcluding(excludeSeq?: number) {
 function pruneCompletedTrackedState() {
   if (inFlightSyncRequests.size === 0) {
     trackedContentByMessageId.clear();
-    trackedAuthoritativeByMessageId.clear();
     trackedFieldsByMessageId.clear();
     trackedThreadFollowByRootId.clear();
     trackedConfirmedThreadRepliesByRootId.clear();
@@ -139,9 +134,6 @@ function pruneCompletedTrackedState() {
   const minSeq = minInFlightSyncSeq();
   for (const [messageId, entry] of trackedContentByMessageId) {
     if (entry.protectUntilSeq < minSeq) trackedContentByMessageId.delete(messageId);
-  }
-  for (const [messageId, entry] of trackedAuthoritativeByMessageId) {
-    if (entry.seq <= minSeq) trackedAuthoritativeByMessageId.delete(messageId);
   }
   for (const [messageId, fieldMap] of trackedFieldsByMessageId) {
     for (const [key, entry] of fieldMap) {
@@ -206,7 +198,6 @@ export function resetChatMessageSyncTracker() {
   inFlightSyncRequests.clear();
   latestPageCommittedSeqByChannel.clear();
   trackedContentByMessageId.clear();
-  trackedAuthoritativeByMessageId.clear();
   trackedFieldsByMessageId.clear();
   trackedThreadFollowByRootId.clear();
   trackedConfirmedThreadRepliesByRootId.clear();
@@ -264,9 +255,10 @@ export function recordChatMessageMutation(
   message: ChatMessage,
   fields: readonly ChatMessageMutationField[],
   reactionEmojiName?: string,
+  explicitSeq?: number,
 ) {
   if (chatMessagePendingSend(message) || fields.length === 0) return;
-  const nextSeq = ++syncSeq;
+  const nextSeq = explicitSeq ?? ++syncSeq;
   if (inFlightSyncRequests.size === 0) return;
   if (message.deletedAt || message.editedAt) {
     recordMonotonicContent(message);
@@ -281,7 +273,10 @@ export function recordChatMessageMutation(
   for (const field of reversibleFields) {
     const emojiName = field === "selfReaction" ? reactionEmojiName : undefined;
     const key = fieldKey(field, emojiName);
-    fieldMap.set(key, { emojiName, field, message, seq: nextSeq });
+    const existing = fieldMap.get(key);
+    if (!existing || existing.seq <= nextSeq) {
+      fieldMap.set(key, { emojiName, field, message, seq: nextSeq });
+    }
   }
 }
 
@@ -293,6 +288,36 @@ export type ChatFieldSettlementDecision =
       kind: "applyResponse";
     }
   | { kind: "ignore" };
+
+export type ChatFieldRevertDecision =
+  | {
+      kind: "apply";
+      message: ChatMessage;
+      sourceView: "mutation" | "rollback";
+    }
+  | { kind: "none" };
+
+function latestActiveFieldOptimistic(state: InFlightFieldMutationState): PendingFieldOptimistic | null {
+  for (let index = state.pendingOptimistic.length - 1; index >= 0; index -= 1) {
+    const remaining = state.pendingOptimistic[index]!;
+    if (
+      remaining.mutationSeq > state.latestConfirmedPatchSeq &&
+      remaining.mutationSeq > state.latestConfirmedReadSeq
+    ) {
+      return remaining;
+    }
+  }
+  return null;
+}
+
+export function hasPendingChatFieldCollectionRetention(messageId: string, field: "pin" | "save"): boolean {
+  const state = inFlightFieldMutationByKey.get(`${messageId}:${field}`);
+  if (!state || state.pendingOptimistic.length === 0) return false;
+  if (latestActiveFieldOptimistic(state) !== null) return true;
+  return state.pendingOptimistic.some((entry) => (
+    field === "save" ? Boolean(entry.valueMessage.savedByCurrentUser) : Boolean(entry.valueMessage.pinnedAt)
+  ));
+}
 
 export function beginChatFieldMutation(
   message: ChatMessage,
@@ -306,8 +331,9 @@ export function beginChatFieldMutation(
     state = {
       confirmedBaseline: message,
       inFlightCount: 0,
+      latestConfirmedAckSeq: 0,
       latestConfirmedPatchSeq: 0,
-      latestConfirmedSeq: 0,
+      latestConfirmedReadSeq: 0,
       pendingOptimistic: [],
     };
     inFlightFieldMutationByKey.set(key, state);
@@ -318,15 +344,6 @@ export function beginChatFieldMutation(
   const removePending = () => {
     const index = ownedState.pendingOptimistic.findIndex((entry) => entry.mutationSeq === mutationSeq);
     if (index >= 0) ownedState.pendingOptimistic.splice(index, 1);
-  };
-  const latestActiveOptimistic = (): PendingFieldOptimistic | null => {
-    for (let index = ownedState.pendingOptimistic.length - 1; index >= 0; index -= 1) {
-      const remaining = ownedState.pendingOptimistic[index]!;
-      if (remaining.mutationSeq > ownedState.latestConfirmedSeq) {
-        return remaining;
-      }
-    }
-    return null;
   };
   let released = false;
   return {
@@ -344,6 +361,7 @@ export function beginChatFieldMutation(
     resolveConfirm(responseMessage: ChatMessage): ChatFieldSettlementDecision {
       const current = inFlightFieldMutationByKey.get(key);
       if (current !== ownedState) {
+        recordChatMessageMutation(responseMessage, [field]);
         return {
           confirmedMessage: responseMessage,
           displayMessage: responseMessage,
@@ -355,10 +373,12 @@ export function beginChatFieldMutation(
       if (mutationSeq < ownedState.latestConfirmedPatchSeq) {
         return { kind: "ignore" };
       }
+      const confirmSeq = ++syncSeq;
       ownedState.latestConfirmedPatchSeq = mutationSeq;
-      ownedState.latestConfirmedSeq = Math.max(ownedState.latestConfirmedSeq, mutationSeq);
+      ownedState.latestConfirmedAckSeq = Math.max(ownedState.latestConfirmedAckSeq, confirmSeq);
       ownedState.confirmedBaseline = mergeConfirmedChatMessage(ownedState.confirmedBaseline, responseMessage, [field]);
-      const activeOptimistic = latestActiveOptimistic();
+      recordChatMessageMutation(responseMessage, [field], undefined, confirmSeq);
+      const activeOptimistic = latestActiveFieldOptimistic(ownedState);
       if (activeOptimistic) {
         return {
           confirmedMessage: responseMessage,
@@ -374,24 +394,46 @@ export function beginChatFieldMutation(
         kind: "applyResponse",
       };
     },
-    resolveRevert(): { isConfirmedBaseline: boolean; message: ChatMessage } | null {
+    resolveRevert(): ChatFieldRevertDecision {
       const current = inFlightFieldMutationByKey.get(key);
-      if (current !== ownedState) return null;
+      if (current !== ownedState) return { kind: "none" };
       removePending();
-      if (ownedState.latestConfirmedSeq >= mutationSeq) return null;
-      const activeOptimistic = latestActiveOptimistic();
+      const superseded =
+        ownedState.latestConfirmedPatchSeq >= mutationSeq ||
+        ownedState.latestConfirmedReadSeq >= mutationSeq;
+      if (superseded) {
+        if (ownedState.pendingOptimistic.length > 0) return { kind: "none" };
+        return {
+          kind: "apply",
+          message: ownedState.confirmedBaseline,
+          sourceView: "mutation",
+        };
+      }
+      const activeOptimistic = latestActiveFieldOptimistic(ownedState);
       if (activeOptimistic) {
-        return { isConfirmedBaseline: false, message: activeOptimistic.valueMessage };
+        return {
+          kind: "apply",
+          message: activeOptimistic.valueMessage,
+          sourceView: "rollback",
+        };
       }
       return {
-        isConfirmedBaseline: ownedState.latestConfirmedPatchSeq > 0,
+        kind: "apply",
         message: ownedState.confirmedBaseline,
+        sourceView:
+          ownedState.latestConfirmedPatchSeq > 0 || ownedState.latestConfirmedReadSeq > 0
+            ? "mutation"
+            : "rollback",
       };
     },
   };
 }
 
-export function acknowledgeConfirmedSessionMessages(messages: readonly ChatMessage[]) {
+export function acknowledgeConfirmedSessionMessages(
+  messages: readonly ChatMessage[],
+  requestSeq?: number,
+  options: { actorUserId?: string; fields?: readonly ChatMessageMutationField[] } = {},
+) {
   if (messages.length === 0) return;
   const confirmedMessages = messages.filter((message) => !chatMessagePendingSend(message));
   if (confirmedMessages.length === 0) return;
@@ -413,14 +455,52 @@ export function acknowledgeConfirmedSessionMessages(messages: readonly ChatMessa
     }
   }
   const acknowledgedReplies = acknowledgeSessionPendingThreadReplies(confirmedMessages);
+  const acknowledgedReplyIds = new Set<string>();
   for (const reply of acknowledgedReplies) {
-    recordConfirmedThreadReply(reply);
+    acknowledgedReplyIds.add(reply.id);
+    recordConfirmedThreadReply(reply, {
+      authoritativeSeq: options.fields ? undefined : requestSeq,
+    });
+  }
+  if (trackedConfirmedThreadRepliesByRootId.size === 0) return;
+  const effectiveFields = options.fields ?? allChatMessageMutationFields;
+  for (const message of confirmedMessages) {
+    if (!message.rootMessageId || acknowledgedReplyIds.has(message.id)) continue;
+    const replyMap = trackedConfirmedThreadRepliesByRootId.get(message.rootMessageId);
+    const existing = replyMap?.get(message.id);
+    if (!existing) continue;
+    if (requestSeq !== undefined && requestSeq <= existing.authoritativeSeq) {
+      if (message.deletedAt || message.editedAt) {
+        existing.message = mergeConfirmedChatMessage(existing.message, message, ["content"], options.actorUserId);
+      }
+      continue;
+    }
+    const { protectedFieldsByMessageId } =
+      requestSeq !== undefined
+        ? collectChatMessageProtectedFields([message], requestSeq, {
+            actorUserId: options.actorUserId,
+            includeInFlightOptimistic: false,
+          })
+        : { protectedFieldsByMessageId: undefined };
+    const protectedEntries = protectedFieldsByMessageId?.get(message.id);
+    const safeIncoming = protectedEntries?.length
+      ? applyProtectedFieldEntries(message, protectedEntries, options.actorUserId)
+      : message;
+    existing.message = mergeConfirmedChatMessage(
+      existing.message,
+      safeIncoming,
+      effectiveFields,
+      options.actorUserId,
+    );
+    if (requestSeq !== undefined && !options.fields) {
+      existing.authoritativeSeq = Math.max(existing.authoritativeSeq, requestSeq);
+    }
   }
 }
 
 export function recordConfirmedThreadReply(
   message: ChatMessage,
-  options: { confirmedSeq?: number; contentOnly?: boolean } = {},
+  options: { authoritativeSeq?: number; confirmedSeq?: number; contentOnly?: boolean } = {},
 ) {
   if (!message.rootMessageId || chatMessagePendingSend(message)) return;
   const seq = options.confirmedSeq ?? ++syncSeq;
@@ -431,7 +511,9 @@ export function recordConfirmedThreadReply(
     trackedConfirmedThreadRepliesByRootId.set(message.rootMessageId, replyMap);
   }
   const existing = replyMap.get(message.id);
+  const incomingAuthoritativeSeq = options.authoritativeSeq ?? 0;
   replyMap.set(message.id, {
+    authoritativeSeq: existing ? Math.max(existing.authoritativeSeq, incomingAuthoritativeSeq) : incomingAuthoritativeSeq,
     message: existing
       ? mergeConfirmedChatMessage(
           existing.message,
@@ -850,20 +932,27 @@ export function resolveChatReactionRevert({
 export function observeChatAuthoritativeMessages(
   authoritativeMessages: ChatMessage[],
   requestSeq?: number,
-  options: { fields?: readonly ChatMessageMutationField[] } = {},
+  options: { actorUserId?: string; fields?: readonly ChatMessageMutationField[] } = {},
 ) {
   if (requestSeq === undefined || authoritativeMessages.length === 0) return;
   const confirmedMessages = authoritativeMessages.filter((message) => !chatMessagePendingSend(message));
   if (confirmedMessages.length === 0) return;
   const hasOlderInFlight = minInFlightSyncSeq() < requestSeq;
-  acknowledgeConfirmedSessionMessages(confirmedMessages);
-  const observedFields = options.fields;
+  const observedFields = options.fields ?? allChatMessageMutationFields;
+  const observedNonContentFields = observedFields.filter((field) => field !== "content");
+  const observedReaction = observedNonContentFields.includes("reaction");
+  const observedAck = observedNonContentFields.includes("acknowledgement");
+  acknowledgeConfirmedSessionMessages(confirmedMessages, requestSeq, options);
   for (const message of confirmedMessages) {
     for (const field of ["pin", "save"] as const) {
-      if (observedFields && !observedFields.includes(field)) continue;
+      if (!observedNonContentFields.includes(field)) continue;
       const inFlightField = inFlightFieldMutationByKey.get(`${message.id}:${field}`);
-      if (inFlightField && requestSeq > inFlightField.latestConfirmedSeq) {
-        inFlightField.latestConfirmedSeq = requestSeq;
+      if (
+        inFlightField &&
+        requestSeq > inFlightField.latestConfirmedAckSeq &&
+        requestSeq > inFlightField.latestConfirmedReadSeq
+      ) {
+        inFlightField.latestConfirmedReadSeq = requestSeq;
         inFlightField.confirmedBaseline = mergeConfirmedChatMessage(inFlightField.confirmedBaseline, message, [field]);
       }
     }
@@ -871,7 +960,7 @@ export function observeChatAuthoritativeMessages(
       recordMonotonicContent(message, requestSeq);
     }
     const reactionState = inFlightReactionStateByMessageId.get(message.id);
-    if (reactionState) {
+    if (reactionState && (observedReaction || observedAck)) {
       if (requestSeq > reactionState.latestAuthoritativeSeq) {
         let nextConfirmed = mergeConfirmedChatMessage(
           reactionState.confirmedMessage,
@@ -912,17 +1001,28 @@ export function observeChatAuthoritativeMessages(
         );
       }
     }
-    if (!hasOlderInFlight) continue;
-    const existingAuth = trackedAuthoritativeByMessageId.get(message.id);
-    if (!existingAuth || existingAuth.seq < requestSeq) {
-      trackedAuthoritativeByMessageId.set(message.id, { message, seq: requestSeq });
+    if (!hasOlderInFlight || observedNonContentFields.length === 0) continue;
+    let fieldMap = trackedFieldsByMessageId.get(message.id);
+    if (!fieldMap) {
+      fieldMap = new Map();
+      trackedFieldsByMessageId.set(message.id, fieldMap);
     }
-    const fieldMap = trackedFieldsByMessageId.get(message.id);
-    if (fieldMap) {
-      for (const [key, entry] of fieldMap) {
-        if (entry.seq < requestSeq) fieldMap.delete(key);
+    for (const field of observedNonContentFields) {
+      const key = fieldKey(field);
+      const existing = fieldMap.get(key);
+      if (!existing || existing.seq < requestSeq) {
+        fieldMap.set(key, { field, message, seq: requestSeq });
       }
-      if (fieldMap.size === 0) trackedFieldsByMessageId.delete(message.id);
+    }
+    if (observedReaction || observedAck) {
+      for (const [key, entry] of fieldMap) {
+        if (entry.seq >= requestSeq) continue;
+        if (observedReaction && entry.field === "selfReaction") {
+          fieldMap.delete(key);
+        } else if (observedAck && entry.field === "selfAcknowledgement") {
+          fieldMap.delete(key);
+        }
+      }
     }
   }
 }
@@ -933,6 +1033,7 @@ export function collectChatMessageProtectedFields(
   options: {
     actorUserId?: string;
     channelId?: string;
+    includeInFlightOptimistic?: boolean;
   } = {},
 ): {
   actorUserId?: string;
@@ -940,6 +1041,7 @@ export function collectChatMessageProtectedFields(
   protectedFieldsByMessageId?: Map<string, ChatMessageProtectedFieldSources>;
 } {
   if (requestSeq === undefined) return { actorUserId: options.actorUserId };
+  const includeInFlightOptimistic = options.includeInFlightOptimistic ?? true;
   const channelCommittedSeq = options.channelId ? (latestPageCommittedSeqByChannel.get(options.channelId) ?? 0) : 0;
   const isStaleRequest = Boolean(options.channelId && requestSeq < channelCommittedSeq);
   let protectedFieldsByMessageId: Map<string, ChatMessageProtectedFieldSources> | undefined;
@@ -955,49 +1057,51 @@ export function collectChatMessageProtectedFields(
     if (trackedContent) {
       setFieldEntry("content", { field: "content", source: trackedContent.message });
     }
-    const authoritative = trackedAuthoritativeByMessageId.get(message.id);
-    const hasNewerAuthoritative = Boolean(authoritative && authoritative.seq > requestSeq);
-    if (hasNewerAuthoritative && authoritative) {
-      for (const field of allChatMessageMutationFields) {
-        if (field === "content") continue;
-        setFieldEntry(field, { field, source: authoritative.message });
-      }
-    }
-    const sourceSeq = hasNewerAuthoritative && authoritative ? authoritative.seq : requestSeq;
     const fieldSeqs = trackedFieldsByMessageId.get(message.id);
     if (fieldSeqs) {
       const ordered = Array.from(fieldSeqs.entries())
-        .filter(([, entry]) => entry.seq > sourceSeq)
+        .filter(([, entry]) => entry.seq > requestSeq)
         .sort(([, left], [, right]) => left.seq - right.seq);
       for (const [key, entry] of ordered) {
         setFieldEntry(key, { emojiName: entry.emojiName, field: entry.field, source: entry.message });
       }
     }
-    const reactionState = inFlightReactionStateByMessageId.get(message.id);
-    if (reactionState) {
-      const newerPending = activePendingOptimisticReactions(reactionState).filter(
-        (pending) => pending.mutationSeq > sourceSeq,
-      );
-      if (newerPending.length > 0) {
-        const effectiveActorUserId = options.actorUserId ?? reactionState.actorUserId;
-        const projected = projectPendingOptimisticReactions(
-          reactionState.confirmedMessage,
-          reactionState.confirmedSelfAck,
-          newerPending,
-          effectiveActorUserId,
-        );
-        for (const pending of newerPending) {
-          setFieldEntry(fieldKey("selfReaction", pending.emojiName), {
-            emojiName: pending.emojiName,
-            field: "selfReaction",
-            source: projected,
-          });
+    if (includeInFlightOptimistic) {
+      for (const field of ["pin", "save"] as const) {
+        const inFlightField = inFlightFieldMutationByKey.get(`${message.id}:${field}`);
+        if (!inFlightField) continue;
+        const activeOptimistic = latestActiveFieldOptimistic(inFlightField);
+        if (activeOptimistic && activeOptimistic.mutationSeq > requestSeq) {
+          setFieldEntry(field, { field, source: activeOptimistic.valueMessage });
         }
-        if (effectiveActorUserId && projected.acknowledgement?.recipientUserIds.includes(effectiveActorUserId)) {
-          setFieldEntry("selfAcknowledgement", {
-            field: "selfAcknowledgement",
-            source: projected,
-          });
+      }
+      const reactionState = inFlightReactionStateByMessageId.get(message.id);
+      if (reactionState) {
+        const reactionSourceSeq = Math.max(requestSeq, fieldSeqs?.get("reaction")?.seq ?? 0);
+        const newerPending = activePendingOptimisticReactions(reactionState).filter(
+          (pending) => pending.mutationSeq > reactionSourceSeq,
+        );
+        if (newerPending.length > 0) {
+          const effectiveActorUserId = options.actorUserId ?? reactionState.actorUserId;
+          const projected = projectPendingOptimisticReactions(
+            reactionState.confirmedMessage,
+            reactionState.confirmedSelfAck,
+            newerPending,
+            effectiveActorUserId,
+          );
+          for (const pending of newerPending) {
+            setFieldEntry(fieldKey("selfReaction", pending.emojiName), {
+              emojiName: pending.emojiName,
+              field: "selfReaction",
+              source: projected,
+            });
+          }
+          if (effectiveActorUserId && projected.acknowledgement?.recipientUserIds.includes(effectiveActorUserId)) {
+            setFieldEntry("selfAcknowledgement", {
+              field: "selfAcknowledgement",
+              source: projected,
+            });
+          }
         }
       }
     }

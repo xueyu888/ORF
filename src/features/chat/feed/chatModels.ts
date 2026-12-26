@@ -1712,6 +1712,7 @@ export function resolveUnreadJumpTarget(input: {
 
 export type ChatSearchResultMembershipOptions = {
   excludeDeleted?: boolean;
+  isFieldUnconfirmed?: (messageId: string, field: "pin" | "save") => boolean;
   requirePinned?: boolean;
   requireSaved?: boolean;
 };
@@ -1721,8 +1722,12 @@ export function matchesChatSearchResultMembership(
   options: ChatSearchResultMembershipOptions = {},
 ) {
   if (options.excludeDeleted && message.deletedAt) return false;
-  if (options.requireSaved && !message.savedByCurrentUser) return false;
-  if (options.requirePinned && !message.pinnedAt) return false;
+  if (options.requireSaved && !message.savedByCurrentUser && !options.isFieldUnconfirmed?.(message.id, "save")) {
+    return false;
+  }
+  if (options.requirePinned && !message.pinnedAt && !options.isFieldUnconfirmed?.(message.id, "pin")) {
+    return false;
+  }
   return true;
 }
 

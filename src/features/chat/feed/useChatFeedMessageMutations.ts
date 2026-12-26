@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { getActiveAuthSessionSnapshot } from "../../../state/authSessionGuard";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import { getChatMessages } from "../../../state/apiClient";
 import type { ChatMessage } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
 import { notifyChatFeedSnapshotChanged } from "./chatFeedSessionCache";
 import {
+  acknowledgeConfirmedSessionMessages,
   broadcastChatAuthoritativeMessages,
   recordChatMessageMutation,
 } from "./chatMessageSyncTracker";
@@ -318,8 +319,11 @@ export function useChatFeedMessageMutations({
     const existingRequest = prefetchRequestsRef.current.get(channelId);
     if (existingRequest) return existingRequest;
 
+    const authSession = getActiveAuthSessionSnapshot();
     const request = getChatMessages({ channelId, limit: chatMessagePageSize })
       .then((response) => {
+        if (!isAuthSessionSnapshotCurrent(authSession)) return false;
+        acknowledgeConfirmedSessionMessages(response.messages);
         if (activeChannelIdRef.current === channelId || feedCacheRef.current.has(channelId)) {
           return false;
         }

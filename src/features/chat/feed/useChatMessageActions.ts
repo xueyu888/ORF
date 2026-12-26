@@ -79,8 +79,6 @@ type UseChatMessageActionsInput = {
     responseChannel?: ChatChannel | null,
   ) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
-  reconcilePinnedCollection?: (message: ChatMessage) => void;
-  reconcileSavedCollection?: (message: ChatMessage) => void;
   refreshChatUnreadSummary: () => Promise<unknown>;
   removePendingMessageFromFeed: (channelId: string, pendingMessageId: string) => void;
   removeThreadPendingMessage: (pendingMessageId: string) => void;
@@ -483,13 +481,17 @@ export function useChatMessageActions({
         messageId: message.id,
       });
       if (!confirmed || !isAuthSessionSnapshotCurrent(authSession)) return;
-      acknowledgeConfirmedSessionMessages([confirmed]);
+      acknowledgeConfirmedSessionMessages([confirmed], requestSeq, {
+        actorUserId,
+        fields: ["reaction", "acknowledgement"],
+      });
       if (!confirmScope.isActive(requestSeq)) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields([confirmed], requestSeq, {
         actorUserId,
         channelId: message.channelId,
       });
       observeChatAuthoritativeMessages([confirmed], requestSeq, {
+        actorUserId,
         fields: ["reaction", "acknowledgement"],
       });
       const protectedEntries = protectedFieldsByMessageId?.get(confirmed.id);
@@ -684,122 +686,90 @@ export function useChatMessageActions({
     [applyChannel, applyMessage, notify, refreshChatUnreadSummary],
   );
 
-  const handlePinMessage = useCallback(
-    async (message: ChatMessage) => {
+  const executeFieldMutation = useCallback(
+    async (
+      message: ChatMessage,
+      field: "pin" | "save",
+      optimistic: ChatMessage,
+      request: () => Promise<{ message: ChatMessage }>,
+      errorFallback: string,
+    ) => {
       const authSession = getActiveAuthSessionSnapshot();
-      const pinned = !message.pinnedAt;
-      const optimistic = optimisticSetChatMessagePinned(message, pinned, currentUser?.id);
-      const pinLease = beginChatFieldMutation(message, "pin", optimistic);
+      const fieldLease = beginChatFieldMutation(message, field, optimistic);
       applyMessage(optimistic, {
-        mutationFields: ["pin"],
+        mutationFields: [field],
         source: "sync",
         updateOnly: true,
       });
       try {
-        const response = await setChatMessagePinRequest({
-          channelId: message.channelId,
-          messageId: message.id,
-          pinned,
-        });
+        const response = await request();
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const decision = pinLease.resolveConfirm(response.message);
+        const decision = fieldLease.resolveConfirm(response.message);
         if (decision.kind === "applyResponse") {
+          applyMessage(decision.displayMessage, {
+            mutationFields: [field],
+            source: "sync",
+            updateOnly: true,
+          });
           if (decision.hasPendingOverlay) {
-            applyMessage(decision.displayMessage, {
-              mutationFields: ["pin"],
-              source: "sync",
-              updateOnly: true,
-            });
             if (response.message.deletedAt || response.message.editedAt) {
               applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
             }
           } else {
-            applyMessage(decision.confirmedMessage, { mutationFields: ["pin"], updateOnly: true });
+            broadcastChatAuthoritativeMessages([decision.confirmedMessage], "mutation", {
+              actorUserId: currentUser?.id,
+              mutationFields: [field],
+            });
           }
         } else if (response.message.deletedAt || response.message.editedAt) {
           applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
         }
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const revert = pinLease.resolveRevert();
-        if (revert) {
-          if (revert.isConfirmedBaseline) {
-            applyMessage(revert.message, { mutationFields: ["pin"], updateOnly: true });
-          } else {
-            applyMessage(revert.message, { mutationFields: ["pin"], source: "sync", updateOnly: true });
-            broadcastChatAuthoritativeMessages([revert.message], "rollback", {
-              actorUserId: currentUser?.id,
-              mutationFields: ["pin"],
-            });
-          }
+        const revert = fieldLease.resolveRevert();
+        if (revert.kind === "apply") {
+          applyMessage(revert.message, { mutationFields: [field], source: "sync", updateOnly: true });
+          broadcastChatAuthoritativeMessages([revert.message], revert.sourceView, {
+            actorUserId: currentUser?.id,
+            mutationFields: [field],
+          });
         }
         if (isMountedRef.current) {
-          notify(error instanceof Error ? error.message : "更新固定消息失败");
+          notify(error instanceof Error ? error.message : errorFallback);
         }
       } finally {
-        pinLease.release();
+        fieldLease.release();
       }
     },
     [applyMessage, currentUser?.id, notify],
   );
 
-  const handleSaveMessage = useCallback(
-    async (message: ChatMessage) => {
-      const authSession = getActiveAuthSessionSnapshot();
-      const saved = !message.savedByCurrentUser;
-      const optimistic = optimisticSetChatMessageSaved(message, saved);
-      const saveLease = beginChatFieldMutation(message, "save", optimistic);
-      applyMessage(optimistic, {
-        mutationFields: ["save"],
-        source: "sync",
-        updateOnly: true,
-      });
-      try {
-        const response = await setChatMessageSavedRequest({
-          channelId: message.channelId,
-          messageId: message.id,
-          saved,
-        });
-        if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const decision = saveLease.resolveConfirm(response.message);
-        if (decision.kind === "applyResponse") {
-          if (decision.hasPendingOverlay) {
-            applyMessage(decision.displayMessage, {
-              mutationFields: ["save"],
-              source: "sync",
-              updateOnly: true,
-            });
-            if (response.message.deletedAt || response.message.editedAt) {
-              applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
-            }
-          } else {
-            applyMessage(decision.confirmedMessage, { mutationFields: ["save"], updateOnly: true });
-          }
-        } else if (response.message.deletedAt || response.message.editedAt) {
-          applyMessage(response.message, { mutationFields: ["content"], updateOnly: true });
-        }
-      } catch (error) {
-        if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const revert = saveLease.resolveRevert();
-        if (revert) {
-          if (revert.isConfirmedBaseline) {
-            applyMessage(revert.message, { mutationFields: ["save"], updateOnly: true });
-          } else {
-            applyMessage(revert.message, { mutationFields: ["save"], source: "sync", updateOnly: true });
-            broadcastChatAuthoritativeMessages([revert.message], "rollback", {
-              actorUserId: currentUser?.id,
-              mutationFields: ["save"],
-            });
-          }
-        }
-        if (isMountedRef.current) {
-          notify(error instanceof Error ? error.message : "更新保存消息失败");
-        }
-      } finally {
-        saveLease.release();
-      }
+  const handlePinMessage = useCallback(
+    (message: ChatMessage) => {
+      const pinned = !message.pinnedAt;
+      return executeFieldMutation(
+        message,
+        "pin",
+        optimisticSetChatMessagePinned(message, pinned, currentUser?.id),
+        () => setChatMessagePinRequest({ channelId: message.channelId, messageId: message.id, pinned }),
+        "更新固定消息失败",
+      );
     },
-    [applyMessage, currentUser?.id, notify],
+    [currentUser?.id, executeFieldMutation],
+  );
+
+  const handleSaveMessage = useCallback(
+    (message: ChatMessage) => {
+      const saved = !message.savedByCurrentUser;
+      return executeFieldMutation(
+        message,
+        "save",
+        optimisticSetChatMessageSaved(message, saved),
+        () => setChatMessageSavedRequest({ channelId: message.channelId, messageId: message.id, saved }),
+        "更新保存消息失败",
+      );
+    },
+    [executeFieldMutation],
   );
 
   return {

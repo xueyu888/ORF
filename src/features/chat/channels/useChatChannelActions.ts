@@ -155,7 +155,7 @@ export function useChatChannelActions({
       const response = await setChatThreadFollowRequest(targetRootMessageId, following);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      acknowledgeConfirmedSessionMessages(threadMessages);
+      acknowledgeConfirmedSessionMessages(threadMessages, requestSeq, { actorUserId: currentUserId });
       if (threadFollowRequestIdRef.current.get(targetRootMessageId) !== requestId) {
         return;
       }

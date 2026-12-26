@@ -208,7 +208,7 @@ export function useChatThreadState({
         const response = await getChatThread(rootMessageId);
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
         const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-        acknowledgeConfirmedSessionMessages(threadMessages);
+        acknowledgeConfirmedSessionMessages(threadMessages, requestSeq, { actorUserId: authSession.userId ?? undefined });
         if (threadRequestIdRef.current !== requestId) return;
         const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
         const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
@@ -323,7 +323,7 @@ export function useChatThreadState({
       const response = await getChatThread(rootMessageId);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
       const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      acknowledgeConfirmedSessionMessages(threadMessages);
+      acknowledgeConfirmedSessionMessages(threadMessages, requestSeq, { actorUserId: authSession.userId ?? undefined });
       if (
         !isThreadPanelActiveRef.current ||
         threadRequestIdRef.current !== requestId ||
