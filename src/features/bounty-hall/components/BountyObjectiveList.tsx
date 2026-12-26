@@ -1,19 +1,14 @@
-import { ChevronDown, ChevronUp, ShieldAlert, X } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { registerOverlayEscape } from "../../../components/primitives/overlayUtils";
-import { IconButton } from "../../../components/ui";
+import { ChevronDown, ChevronUp, ShieldAlert } from "lucide-react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, useState } from "react";
 import { canApplyForObjectiveChallenge } from "../../../domain/orfLifecycle";
-import { resultDetailText } from "../../../domain/orfResultDetails";
-import { useDraggableFloating } from "../../../hooks/useDraggableFloating";
-import type { Result } from "../../../types/orf";
 import { remainingTime } from "../../challenge/model/challengeDates";
 import { BountyBadge } from "../BountyHallSkin";
-import { bountyPointsLabel, currentUserApplication, publishedDateLabel, resultCountLabel } from "../model/bountyHallItems";
+import { bountyOptionalText, bountyPointsLabel, currentUserApplication, publishedDateLabel, resultCountLabel } from "../model/bountyHallItems";
 import type { BountyItem, ChallengeAction } from "../model/bountyHallTypes";
 import { BountyRowActions } from "./BountyRowActions";
 import { ParticipationPreview } from "./ParticipationPreview";
 
-const EMPTY_OBJECTIVE_DESCRIPTION_LABEL = "待补充";
+type OpenBounty = (objectiveId: string, resultId?: string) => void;
 
 export function BountyObjectiveList({
   activeObjectiveId,
@@ -34,62 +29,36 @@ export function BountyObjectiveList({
   now: Date;
   onOpenChallengeWork: (objectiveId: string) => void;
   onOpenObjective?: (objectiveId: string) => void;
-  onPeekBounty?: (objectiveId: string) => void;
+  onPeekBounty: OpenBounty;
   peekObjectiveId?: string | null;
   processingBountyId: string | null;
   showDeclinedApplicationState?: boolean;
   onAction: (item: BountyItem, action: ChallengeAction) => void;
 }) {
-  const [metricDetailTarget, setMetricDetailTarget] = useState<{ objectiveId: string; resultId: string } | null>(null);
-  const selectedMetricDetail = useMemo(() => {
-    if (!metricDetailTarget) return null;
-    const item = items.find((candidate) => candidate.objective.id === metricDetailTarget.objectiveId);
-    const result = item?.results.find((candidate) => candidate.id === metricDetailTarget.resultId);
-    return item && result ? { item, result } : null;
-  }, [items, metricDetailTarget]);
-
-  useEffect(() => {
-    if (metricDetailTarget && !selectedMetricDetail) setMetricDetailTarget(null);
-  }, [metricDetailTarget, selectedMetricDetail]);
-
   return (
-    <>
-      <div className="bounty-list-table" role="table" aria-label="悬赏目标">
-        <div className="bounty-list-head" role="row">
-          <span>奖励</span>
-          <span>悬赏目标</span>
-          <span>参与状态</span>
-          <span>指标</span>
-          <span>发布时间</span>
-          <span>剩余时间</span>
-          <span>操作</span>
-        </div>
-        {items.map((item) => (
-          <BountyListRow
-            key={item.objective.id}
-            active={item.objective.id === activeObjectiveId}
-            currentUserId={currentUserId}
-            item={item}
-            now={now}
-            onOpenChallengeWork={onOpenChallengeWork}
-            onOpenMetricDetail={(result) => setMetricDetailTarget({ objectiveId: item.objective.id, resultId: result.id })}
-            onOpenObjective={onOpenObjective}
-            onPeekBounty={onPeekBounty}
-            peekSelected={item.objective.id === peekObjectiveId}
-            processing={processingBountyId === item.objective.id}
-            showDeclinedApplicationState={showDeclinedApplicationState}
-            onAction={(action) => onAction(item, action)}
-          />
+    <div className="bounty-list-table" role="table" aria-label="悬赏目标">
+      <div className="bounty-list-head" role="row">
+        {["奖励", "悬赏目标", "参与状态", "指标", "发布时间", "剩余时间", "操作"].map((label) => (
+          <span key={label} role="columnheader">{label}</span>
         ))}
       </div>
-      {selectedMetricDetail ? (
-        <BountyMetricDetailPanel
-          item={selectedMetricDetail.item}
-          result={selectedMetricDetail.result}
-          onClose={() => setMetricDetailTarget(null)}
+      {items.map((item) => (
+        <BountyListRow
+          key={item.objective.id}
+          active={item.objective.id === activeObjectiveId}
+          currentUserId={currentUserId}
+          item={item}
+          now={now}
+          onOpenChallengeWork={onOpenChallengeWork}
+          onOpenObjective={onOpenObjective}
+          onPeekBounty={onPeekBounty}
+          peekSelected={item.objective.id === peekObjectiveId}
+          processing={processingBountyId === item.objective.id}
+          showDeclinedApplicationState={showDeclinedApplicationState}
+          onAction={(action) => onAction(item, action)}
         />
-      ) : null}
-    </>
+      ))}
+    </div>
   );
 }
 
@@ -98,7 +67,6 @@ function BountyListRow({
   currentUserId,
   now,
   onOpenChallengeWork,
-  onOpenMetricDetail,
   onOpenObjective,
   onPeekBounty,
   peekSelected,
@@ -112,9 +80,8 @@ function BountyListRow({
   item: BountyItem;
   now: Date;
   onOpenChallengeWork: (objectiveId: string) => void;
-  onOpenMetricDetail: (result: Result) => void;
   onOpenObjective?: (objectiveId: string) => void;
-  onPeekBounty?: (objectiveId: string) => void;
+  onPeekBounty: OpenBounty;
   peekSelected: boolean;
   processing: boolean;
   showDeclinedApplicationState: boolean;
@@ -123,21 +90,13 @@ function BountyListRow({
   const currentApplication = currentUserApplication(item, currentUserId, { includeDeclined: showDeclinedApplicationState });
   const canApply = item.isRecruitment || canApplyForObjectiveChallenge(item.objective);
   const openable = Boolean(onOpenObjective);
-  const peekable = Boolean(onPeekBounty);
-  const visibleObjectiveDescription = objectiveDescriptionText(item.objective.description);
-  const showObjectiveDefiner = item.source === "memberProposed" && Boolean(item.definer);
-  const hasRevealedObjectiveInfo = Boolean(visibleObjectiveDescription || showObjectiveDefiner);
-  const rowAriaLabel = [
-    item.objective.title,
-    peekable ? "点击查看详情抽屉" : openable ? "按回车打开挑战页目标" : null,
-  ]
-    .filter(Boolean)
-    .join("，");
+  const preview = [
+    item.source === "memberProposed" && item.definer ? `提出人：${item.definer}` : "",
+    bountyOptionalText(item.objective.description),
+  ].filter(Boolean).join(" · ");
   const openObjective = () => onOpenObjective?.(item.objective.id);
   const openChallengeWork = () => onOpenChallengeWork(item.objective.id);
   const handleRowClick = (event: ReactMouseEvent<HTMLElement>) => {
-    event.currentTarget.focus();
-    if (!peekable) return;
     if (window.getSelection()?.toString().trim()) return;
     if (
       event.target instanceof Element &&
@@ -145,69 +104,55 @@ function BountyListRow({
     ) {
       return;
     }
-    onPeekBounty?.(item.objective.id);
+    event.currentTarget.focus({ preventScroll: true });
+    onPeekBounty(item.objective.id);
   };
   const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.target !== event.currentTarget) return;
     if (event.key !== "Enter" && event.key !== " ") return;
 
     event.preventDefault();
-    if (peekable) {
-      onPeekBounty?.(item.objective.id);
-    } else if (openable) {
-      openObjective();
-    }
+    onPeekBounty(item.objective.id);
   };
 
   return (
     <article
-      className={`bounty-list-row${item.isRecruitment ? " bounty-list-row-priority" : ""}`}
+      role="row"
+      className="bounty-list-row"
       data-bounty-objective-id={item.objective.id}
       data-linked-target={active ? "true" : undefined}
       data-peek-selected={peekSelected ? "true" : undefined}
-      data-peekable={peekable ? "true" : undefined}
       tabIndex={0}
-      aria-label={rowAriaLabel}
+      aria-label={`${item.objective.title}，点击查看详情抽屉`}
       onClick={handleRowClick}
       onKeyDown={handleRowKeyDown}
     >
-      <div className="bounty-row-reward" data-label="奖励">
+      <div className="bounty-row-reward" role="cell" data-label="奖励">
         {item.isRecruitment && (
-          <Chip tone="warning">
+          <BountyBadge tone="warning">
             <ShieldAlert className="h-3.5 w-3.5" />
             征召令
-          </Chip>
+          </BountyBadge>
         )}
-        <Chip tone="gold">{bountyPointsLabel(item)}</Chip>
+        <BountyBadge tone="gold">{bountyPointsLabel(item)}</BountyBadge>
       </div>
-      <div className="bounty-row-main" data-label="悬赏目标">
-        <div className="bounty-row-title">
-          <h3>{item.objective.title}</h3>
-          {hasRevealedObjectiveInfo ? (
-            <div className="bounty-row-revealed">
-              {visibleObjectiveDescription ? <p>{visibleObjectiveDescription}</p> : null}
-              {showObjectiveDefiner ? <span className="bounty-row-definer">提出人：{item.definer}</span> : null}
-            </div>
-          ) : null}
-        </div>
+      <div className="bounty-row-main" role="cell" data-label="悬赏目标">
+        <h3>{item.objective.title}</h3>
+        {preview && <p className="bounty-row-revealed">{preview}</p>}
       </div>
-      <div className="bounty-row-participants" data-label="参与状态">
+      <div className="bounty-row-participants" role="cell" data-label="参与状态">
         <ParticipationPreview currentUserId={currentUserId} item={item} />
       </div>
-      <div className="bounty-row-results" data-label="指标">
-        <ResultPreview item={item} onOpenMetricDetail={onOpenMetricDetail} />
+      <div className="bounty-row-results" role="cell" data-label="指标">
+        <ResultPreview item={item} onPeekBounty={onPeekBounty} />
       </div>
-      <div className="bounty-row-published" data-label="发布时间">
-        <span className="bounty-date-value">{publishedDateLabel(item)}</span>
+      <div className="bounty-row-published" role="cell" data-label="发布时间">
+        {publishedDateLabel(item)}
       </div>
-      <div className="bounty-row-time" data-label="剩余时间">
+      <div className="bounty-row-time" role="cell" data-label="剩余时间">
         <strong>{item.deadline ? remainingTime(item.deadline, now) : "未设置"}</strong>
       </div>
-      <div
-        className="bounty-row-actions"
-        data-label="操作"
-        onClick={(event) => event.stopPropagation()}
-      >
+      <div className="bounty-row-actions" role="cell" data-label="操作">
         <BountyRowActions
           canApply={canApply}
           currentApplicationStatus={currentApplication?.status ?? null}
@@ -217,7 +162,6 @@ function BountyListRow({
           processing={processing}
           onAccept={() => onAction("accept")}
           onApply={() => onAction("apply")}
-          applyLabel={currentApplication?.status === "declined" ? "再次申请" : undefined}
           onOpenChallengeWork={openChallengeWork}
           onOpenObjective={openObjective}
         />
@@ -226,109 +170,38 @@ function BountyListRow({
   );
 }
 
-function objectiveDescriptionText(description: string) {
-  const normalizedDescription = description.trim();
-  return normalizedDescription === EMPTY_OBJECTIVE_DESCRIPTION_LABEL ? "" : normalizedDescription;
-}
-
-function ResultPreview({ item, onOpenMetricDetail }: { item: BountyItem; onOpenMetricDetail: (result: Result) => void }) {
+function ResultPreview({ item, onPeekBounty }: { item: BountyItem; onPeekBounty: OpenBounty }) {
   const [expanded, setExpanded] = useState(false);
-  const hiddenResultCount = Math.max(0, item.results.length - 2);
   const visibleResults = expanded ? item.results : item.results.slice(0, 2);
-
-  useEffect(() => {
-    if (expanded && hiddenResultCount === 0) setExpanded(false);
-  }, [expanded, hiddenResultCount]);
 
   return (
     <>
-      {hiddenResultCount > 0 ? (
+      {item.results.length > 2 ? (
         <button
           type="button"
-          className="bounty-result-summary bounty-result-summary-toggle"
+          className="bounty-result-summary"
           aria-expanded={expanded}
           aria-label={expanded ? `收起${resultCountLabel(item)}` : `展开全部${resultCountLabel(item)}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            setExpanded((current) => !current);
-          }}
+          onClick={() => setExpanded(!expanded)}
         >
-          <span>{resultCountLabel(item)}</span>
+          {resultCountLabel(item)}
           {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
         </button>
       ) : (
         <span className="bounty-result-summary">{resultCountLabel(item)}</span>
       )}
-      <div className="bounty-result-preview" aria-label="指标预览" data-expanded={expanded ? "true" : undefined}>
-        {item.results.length > 0 ? (
-          <>
-            {visibleResults.map((result) => (
-              <button
-                key={result.id}
-                type="button"
-                className="bounty-result-preview-item"
-                aria-label={`查看指标详情：${result.title}`}
-                title={result.title}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onOpenMetricDetail(result);
-                }}
-              >
-                <strong>{result.title}</strong>
-              </button>
-            ))}
-          </>
-        ) : (
-          <div className="bounty-result-preview-empty">待定义指标</div>
-        )}
-      </div>
+      {visibleResults.map((result) => (
+        <button
+          key={result.id}
+          type="button"
+          className="bounty-result-preview-item"
+          aria-label={`查看指标详情：${result.title}`}
+          title={result.title}
+          onClick={() => onPeekBounty(item.objective.id, result.id)}
+        >
+          <span>{result.title}</span>
+        </button>
+      ))}
     </>
   );
-}
-
-function BountyMetricDetailPanel({ item, onClose, result }: { item: BountyItem; onClose: () => void; result: Result }) {
-  const panelDrag = useDraggableFloating<HTMLElement>({ resetKey: result.id });
-  const detailText = resultDetailText(result);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => registerOverlayEscape(() => onCloseRef.current()), []);
-
-  return (
-    <aside
-      ref={panelDrag.ref}
-      className="orf-metric-inspector-panel orf-draggable-floating bounty-metric-detail-panel"
-      data-no-row-edit="true"
-      style={panelDrag.style}
-    >
-      <header className="orf-metric-inspector-header orf-drag-handle" {...panelDrag.handleProps}>
-        <div className="min-w-0">
-          <div className="orf-metric-inspector-kicker">指标详情</div>
-          <h2 className="orf-metric-inspector-title" title={result.title}>{result.title}</h2>
-          <div className="orf-metric-inspector-objective" title={item.objective.title}>{item.objective.title}</div>
-        </div>
-        <IconButton
-          icon={X}
-          label="收起指标详情"
-          onClick={onClose}
-          size="sm"
-          type="button"
-          variant="ghost"
-        />
-      </header>
-
-      <section className="orf-metric-inspector-section orf-metric-inspector-detail-section">
-        <div className="orf-metric-inspector-section-head">
-          <div className="orf-metric-inspector-label">指标说明</div>
-        </div>
-        <div className={detailText ? "orf-metric-inspector-detail" : "orf-metric-inspector-detail orf-metric-inspector-detail-empty"}>
-          {detailText || "未填写指标说明。"}
-        </div>
-      </section>
-    </aside>
-  );
-}
-
-function Chip({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "accent" | "gold" | "warning" | "success" }) {
-  return <BountyBadge tone={tone}>{children}</BountyBadge>;
 }

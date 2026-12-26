@@ -1,7 +1,6 @@
-import { ArrowRight, Check, Loader2, Send } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowRight, Check, Send } from "lucide-react";
 import type { ChallengeApplicationStatus } from "../../../types/orf";
-import { BountyButton } from "../BountyHallSkin";
+import { Button } from "../../../components/ui";
 
 export function BountyRowActions({
   canApply,
@@ -12,7 +11,6 @@ export function BountyRowActions({
   processing,
   onAccept,
   onApply,
-  applyLabel = "申请挑战",
   onOpenChallengeWork,
   onOpenObjective,
 }: {
@@ -24,72 +22,46 @@ export function BountyRowActions({
   processing: boolean;
   onAccept: () => void;
   onApply: () => void;
-  applyLabel?: string;
   onOpenChallengeWork: () => void;
   onOpenObjective: () => void;
 }) {
   if (isRecruitment) {
     return (
-      <BountyButton onClick={onAccept} disabled={processing || !canApply}>
-        {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+      <Button onClick={onAccept} loading={processing} disabled={!canApply}>
+        <Check aria-hidden="true" />
         接受挑战
-      </BountyButton>
+      </Button>
     );
   }
 
   if (isCurrentChallenger || currentApplicationStatus === "approved") {
     return (
-      <BountyButton variant="primary" onClick={onOpenChallengeWork} disabled={processing}>
-        <ArrowRight className="h-4 w-4" />
+      <Button variant="primary" onClick={onOpenChallengeWork} disabled={processing}>
+        <ArrowRight aria-hidden="true" />
         进入目标
-      </BountyButton>
+      </Button>
     );
   }
 
   if (currentApplicationStatus === "pending") {
-    return <BountyActionNote>申请中</BountyActionNote>;
+    return <span className="bounty-action-note">申请中</span>;
   }
 
-  if (currentApplicationStatus === "declined") {
-    return (
-      <>
-        <BountyActionNote>未通过</BountyActionNote>
-        {canApply ? (
-          <BountyButton variant="primary" onClick={onApply} disabled={processing}>
-            {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            {applyLabel}
-          </BountyButton>
-        ) : openable ? (
-          <BountyButton variant="secondary" onClick={onOpenObjective} disabled={processing}>
-            <ArrowRight className="h-4 w-4" />
-            查看目标
-          </BountyButton>
-        ) : null}
-      </>
-    );
-  }
-
-  if (canApply) {
-    return (
-      <BountyButton variant="primary" onClick={onApply} disabled={processing}>
-        {processing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-        {applyLabel}
-      </BountyButton>
-    );
-  }
-
-  if (openable) {
-    return (
-      <BountyButton variant="secondary" onClick={onOpenObjective} disabled={processing}>
-        <ArrowRight className="h-4 w-4" />
-        查看目标
-      </BountyButton>
-    );
-  }
-
-  return <BountyActionNote>暂无操作</BountyActionNote>;
-}
-
-function BountyActionNote({ children }: { children: ReactNode }) {
-  return <span className="bounty-action-note">{children}</span>;
+  const declined = currentApplicationStatus === "declined";
+  return (
+    <>
+      {declined && <span className="bounty-action-note">未通过</span>}
+      {canApply ? (
+        <Button onClick={onApply} loading={processing}>
+          <Send aria-hidden="true" />
+          {declined ? "再次申请" : "申请挑战"}
+        </Button>
+      ) : openable ? (
+        <Button variant="secondary" onClick={onOpenObjective} disabled={processing}>
+          <ArrowRight aria-hidden="true" />
+          查看目标
+        </Button>
+      ) : !declined && <span className="bounty-action-note">暂无操作</span>}
+    </>
+  );
 }

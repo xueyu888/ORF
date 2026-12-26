@@ -5,13 +5,14 @@ import {
   ClipboardCheck,
   Coins,
   ExternalLink,
-  Loader2,
   MessageSquare,
   Send,
   ShieldAlert,
   Target,
   UserRound,
 } from "lucide-react";
+import { useLayoutEffect, useRef } from "react";
+import { Button } from "../../../components/ui";
 import { ObjectiveLifecycleStepper } from "../../../components/ObjectiveLifecycleStepper";
 import { Sheet } from "../../../components/primitives";
 import {
@@ -28,8 +29,9 @@ import type {
 import { localDateString } from "../../../utils/date";
 import { remainingTime } from "../../challenge/model/challengeDates";
 import { challengePathForTarget } from "../../challenge/model/challengeLinks";
-import { BountyBadge, BountyButton } from "../BountyHallSkin";
+import { BountyBadge } from "../BountyHallSkin";
 import {
+  bountyOptionalText,
   bountyPointsLabel,
   currentUserApplication,
   publishedDateLabel,
@@ -38,8 +40,6 @@ import {
 import type { BountyItem, ChallengeAction } from "../model/bountyHallTypes";
 import { resolveBountyPeekPrimaryAction } from "../model/bountyHallViews";
 import { ParticipationPreview } from "./ParticipationPreview";
-
-const EMPTY_PLACEHOLDER_TEXT = "待补充";
 
 export type BountyPeekDrawerProps = {
   canOpenChallengeTarget: boolean;
@@ -52,6 +52,7 @@ export type BountyPeekDrawerProps = {
   onClose: () => void;
   onNavigate: (path: string) => void;
   processing: boolean;
+  selectedResultId?: string;
   settlementEvents?: readonly Pick<ObjectiveSettlementEvent, "kind">[];
   settlementFactsReady?: boolean;
   showDeclinedApplicationState: boolean;
@@ -68,23 +69,17 @@ export function BountyPeekDrawer({
   onClose,
   onNavigate,
   processing,
+  selectedResultId,
   settlementEvents = [],
   settlementFactsReady = true,
   showDeclinedApplicationState,
 }: BountyPeekDrawerProps) {
-  if (!item) {
-    return (
-      <Sheet
-        open={false}
-        onClose={onClose}
-        side="right"
-        responsiveBottomOnMobile
-        ariaLabel="悬赏目标预览"
-      >
-        {null}
-      </Sheet>
-    );
-  }
+  const selectedMetric = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    selectedMetric.current?.scrollIntoView({ block: "center" });
+  }, [selectedResultId]);
+
+  if (!item) return null;
 
   const currentUserId = currentUser?.id ?? "";
   const currentApplication = currentUserApplication(item, currentUserId, {
@@ -113,8 +108,8 @@ export function BountyPeekDrawer({
   const commentsPath = `/tasks?comment=open#objective:${encodeURIComponent(item.objective.id)}`;
   const challengerCount =
     objectiveChallengerTargets(item.objective).length || item.challengers.length;
-  const description = normalizedOptionalCopy(item.objective.description);
-  const successDefinition = normalizedOptionalCopy(
+  const description = bountyOptionalText(item.objective.description);
+  const successDefinition = bountyOptionalText(
     item.objective.successDefinition,
   );
   const flowLabel = objectiveFlowLabel(item.objective);
@@ -140,8 +135,8 @@ export function BountyPeekDrawer({
       onClose={onClose}
       side="right"
       responsiveBottomOnMobile
+      initialFocus="panel"
       className="bounty-peek-drawer"
-      bodyClassName="bounty-peek-body"
       title={item.objective.title}
       subtitle={subtitleParts.join(" · ")}
       headerActions={
@@ -154,54 +149,35 @@ export function BountyPeekDrawer({
       }
       footer={
         <div className="bounty-peek-footer">
-          <BountyButton variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             关闭
-          </BountyButton>
+          </Button>
           {canNavigateToObjective &&
           primaryAction?.kind !== "navigateChallenge" ? (
-            <BountyButton
+            <Button
               variant="secondary"
               onClick={() => navigateAndClose(challengePath)}
             >
-              <ExternalLink className="bounty-peek-btn-icon" aria-hidden="true" />
+              <ExternalLink aria-hidden="true" />
               查看目标
-            </BountyButton>
+            </Button>
           ) : null}
           {primaryAction ? (
             primaryAction.kind === "pendingNote" ? (
               <span className="bounty-action-note">{primaryAction.label}</span>
-            ) : primaryAction.kind === "accept" ? (
-              <BountyButton
-                disabled={processing}
-                onClick={() => triggerActionAndClose("accept")}
-              >
-                {processing ? (
-                  <Loader2 className="bounty-peek-btn-icon bounty-peek-spin" aria-hidden="true" />
-                ) : (
-                  <Check className="bounty-peek-btn-icon" aria-hidden="true" />
-                )}
+            ) : primaryAction.kind === "accept" || primaryAction.kind === "apply" ? (
+              <Button loading={processing} onClick={() => triggerActionAndClose(primaryAction.kind)}>
+                {primaryAction.kind === "accept" ? <Check aria-hidden="true" /> : <Send aria-hidden="true" />}
                 {primaryAction.label}
-              </BountyButton>
-            ) : primaryAction.kind === "apply" ? (
-              <BountyButton
-                disabled={processing}
-                onClick={() => triggerActionAndClose("apply")}
-              >
-                {processing ? (
-                  <Loader2 className="bounty-peek-btn-icon bounty-peek-spin" aria-hidden="true" />
-                ) : (
-                  <Send className="bounty-peek-btn-icon" aria-hidden="true" />
-                )}
-                {primaryAction.label}
-              </BountyButton>
+              </Button>
             ) : (
-              <BountyButton
+              <Button
                 variant={primaryAction.tone}
                 onClick={() => navigateAndClose(primaryAction.to)}
               >
-                <ArrowRight className="bounty-peek-btn-icon" aria-hidden="true" />
+                <ArrowRight aria-hidden="true" />
                 {primaryAction.label}
-              </BountyButton>
+              </Button>
             )
           ) : null}
         </div>
@@ -266,7 +242,7 @@ export function BountyPeekDrawer({
         <section className="bounty-peek-section" aria-label="验收指标摘要">
           <div className="bounty-peek-section-head">
             <h3 className="bounty-peek-section-title">
-              <Target className="bounty-peek-section-icon" aria-hidden="true" />
+              <Target aria-hidden="true" />
               验收指标
             </h3>
             <span className="bounty-peek-section-count">
@@ -278,16 +254,21 @@ export function BountyPeekDrawer({
               {item.results.map((result) => {
                 const detail = resultDetailText(result);
                 return (
-                  <li key={result.id} className="bounty-peek-metric-item">
-                    <div className="bounty-peek-metric-title-row">
+                  <li
+                    key={result.id}
+                    className="bounty-peek-metric-item"
+                    aria-current={result.id === selectedResultId || undefined}
+                  >
+                    <div
+                      className="bounty-peek-metric-title-row"
+                      ref={result.id === selectedResultId ? selectedMetric : undefined}
+                    >
                       <strong>{result.title}</strong>
                       {result.executionCompleted ? (
                         <BountyBadge tone="success">已标记完成</BountyBadge>
                       ) : null}
                     </div>
-                    {detail ? (
-                      <p className="bounty-peek-metric-detail">{detail}</p>
-                    ) : null}
+                    <p className="bounty-peek-metric-detail">{detail || "未填写指标说明。"}</p>
                   </li>
                 );
               })}
@@ -309,21 +290,13 @@ export function BountyPeekDrawer({
           <section className="bounty-peek-section" aria-label="快速跳转">
             <h3 className="bounty-peek-section-title">快速跳转</h3>
             <div className="bounty-peek-links">
-              <button
-                type="button"
-                className="bounty-peek-link"
-                onClick={() => navigateAndClose(challengePath)}
-              >
-                <ExternalLink className="bounty-peek-link-icon" aria-hidden="true" />
-                <span>前往挑战页</span>
-              </button>
-              {canViewLoot ? (
+              {canViewLoot && primaryAction?.kind !== "navigateLoot" ? (
                 <button
                   type="button"
                   className="bounty-peek-link"
                   onClick={() => navigateAndClose(lootPath)}
                 >
-                  <ClipboardCheck className="bounty-peek-link-icon" aria-hidden="true" />
+                  <ClipboardCheck aria-hidden="true" />
                   <span>战利品与验收</span>
                 </button>
               ) : null}
@@ -332,7 +305,7 @@ export function BountyPeekDrawer({
                 className="bounty-peek-link"
                 onClick={() => navigateAndClose(commentsPath)}
               >
-                <MessageSquare className="bounty-peek-link-icon" aria-hidden="true" />
+                <MessageSquare aria-hidden="true" />
                 <span>目标评论</span>
               </button>
             </div>
@@ -341,9 +314,4 @@ export function BountyPeekDrawer({
       </div>
     </Sheet>
   );
-}
-
-function normalizedOptionalCopy(value: string | null | undefined): string {
-  const trimmed = value?.trim() ?? "";
-  return trimmed && trimmed !== EMPTY_PLACEHOLDER_TEXT ? trimmed : "";
 }

@@ -45,10 +45,10 @@ export function ParticipationPreview({ currentUserId, item }: { currentUserId: s
           </div>
         </div>
       ) : null}
-      {!hasParticipationState && <span className="bounty-participants-empty">等待申请</span>}
+      {!hasParticipationState && <span>等待申请</span>}
       {applicationReasons.length > 0 && (
         <div className="bounty-application-reasons" aria-label="申请理由">
-          {applicationReasons.slice(0, 3).map((application) => (
+          {applicationReasons.map((application) => (
             <div key={application.id} className="bounty-application-reason">
               <strong>{application.applicant}</strong>
               <span>{application.reason}</span>

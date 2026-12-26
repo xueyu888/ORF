@@ -110,6 +110,11 @@ export function currentUserApplication(
   return [...applications].sort(compareChallengeApplicationsByRecency)[0] ?? null;
 }
 
+export function bountyOptionalText(value: string | null | undefined) {
+  const text = value?.trim() ?? "";
+  return text === "待补充" ? "" : text;
+}
+
 export function publishedDateLabel(item: BountyItem) {
   return item.objective.publishedAt || "未记录";
 }
