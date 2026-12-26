@@ -18,6 +18,8 @@ export type CommandPaletteIconKind =
   | "sun";
 
 type CommandPaletteItemBase = {
+  readonly content?: RegisteredWebModuleCommandItem["content"];
+  readonly serverMatch?: boolean;
   readonly badge?: string;
   readonly groupId: CommandPaletteGroupId;
   readonly icon?: LucideIcon;
@@ -67,7 +69,7 @@ export type BuildCommandPaletteInput = {
 };
 
 const defaultRecentLimit = 5;
-const searchQueryEntitiesLimit = 16;
+
 
 const groupTitles: Record<CommandPaletteGroupId, string> = {
   recent: "最近访问",
@@ -132,7 +134,7 @@ export function buildCommandPaletteSections(input: BuildCommandPaletteInput): Co
   const recentItems = filterAndRankItems(recentCandidates, normalizedQuery, defaultRecentLimit);
   const pageItems = filterAndRankItems(pageCandidates, normalizedQuery);
   const actionItems = filterAndRankItems(actionCandidates, normalizedQuery);
-  const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery, searchQueryEntitiesLimit);
+  const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery);
 
   const groupEntries: Array<{ id: CommandPaletteGroupId; items: readonly CommandPaletteItem[] }> = [
     { id: "feedback", items: feedbackItems },
@@ -298,6 +300,7 @@ function buildPageCommandItems(currentUser: OrfUser | null): CommandPaletteNavig
     })
     .map((page) => ({
       groupId: "pages",
+      badge: page.chord ? "G " + page.chord.toUpperCase() : undefined,
       icon: page.icon,
       iconKind: "page",
       id: `page:${page.path}`,
@@ -370,6 +373,7 @@ function buildActionCommandItems({
 
     return {
       action: item.action,
+      badge: item.shortcut?.toUpperCase(),
       groupId: "actions",
       icon: item.icon,
       iconKind: "page",
@@ -388,6 +392,7 @@ function buildFeedbackCommandItems(
   webModuleCommandItems: readonly RegisteredWebModuleCommandItem[],
 ): CommandPaletteNavigateItem[] {
   return webModuleCommandItems.map((item, index) => ({
+    content: item.content, serverMatch: item.serverMatch,
     groupId: "feedback",
     iconKind: "feedback",
     id: `feedback:${item.path}:${index}`,
@@ -414,7 +419,7 @@ function filterAndRankItems<T extends CommandPaletteItem>(
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index];
     const score = matchCommandScore(item, normalizedQuery, tokens);
-    if (score > 0) {
+    if (item.serverMatch || score > 0) {
       scored.push({ index, item, score });
     }
   }

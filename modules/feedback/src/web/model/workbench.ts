@@ -83,7 +83,7 @@ export function issueGroups(items: FeedbackIssueListItem[], group: Grouping, boa
   const groups = new Map<string, IssueGroup>();
   if (board || group === "stage") {
     for (const stage of ["triage", ...feedbackBaseStageValues] as const) {
-      const name = board && stage === "closed" ? "已完成" : feedbackStageLabel[stage];
+      const name = feedbackStageLabel[stage];
       groups.set(stage, { key: stage, stage, name, items: [] });
     }
   } else if (group === "priority") {

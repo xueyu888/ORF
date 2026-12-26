@@ -1,6 +1,6 @@
 import {
   ArrowLeft, ArrowUpRight, Ban, Bell, BellOff, Calendar, Check, ChevronRight, CircleUserRound, Copy,
-  Folder, Play, SlidersHorizontal, Tag, Undo2, X,
+  Layers, Link2, Play, SlidersHorizontal, Tag, Undo2, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -14,14 +14,16 @@ import {
 } from "./api";
 import { useFeedbackIssueDetailReadModel } from "./hooks";
 import { IssueDiscussion } from "./IssueDiscussion";
-import { IssuePriorityGlyph, IssueStageGlyph } from "./IssueGlyphs";
+import { IssueChildren } from "./IssueChildren";
+import { copyIssue } from "./IssueQuickMenu";
+import { IssuePriorityGlyph, IssueStageGlyph, IssueSkeleton, LabelDot } from "./IssueGlyphs";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
 import { canEditIssueField, IssuePropertyMenu, type IssueField } from "./IssueProperties";
 import { feedbackIssueAssignee, feedbackIssueAuthor, feedbackIssueParticipants } from "./model/issueMetadata";
 import { issueActions, type IssueAction } from "./model/issueActions";
 import { feedbackTransitionNote } from "./model/timeline";
 import { useFeedbackWebHost } from "./runtime";
-import { issueShortcut } from "./shortcuts";
+import { issueShortcut, shortcutField } from "./shortcuts";
 
 type PanelProps = { idOrKey?: string; onClose?: () => void };
 
@@ -81,7 +83,7 @@ function IssueDetail({ target, onClose }: Pick<PanelProps, "onClose"> & { target
   return <div className="issue-detail" data-preview={Boolean(onClose)}>
     {!issue ? <div className="issue-blank-detail">
       {error ? <><span role="alert">问题不可见，或加载失败</span><button className="issue-control" onClick={reload}>重试</button></> :
-        <span role="status">正在加载问题…</span>}
+        <IssueSkeleton />}
       <button className="issue-control" onClick={back}>返回</button>
     </div> : <IssueCanvas data={data} issue={issue} back={back} preview={Boolean(onClose)} />}
   </div>;
@@ -92,7 +94,7 @@ type EditTarget = { field: IssueField; anchor: HTMLElement; action?: IssueAction
 
 function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
   const host = useFeedbackWebHost();
-  const { Sheet, UserAvatar } = host.components;
+  const { Sheet, UserAvatar, ProjectMark } = host.components;
   const { currentUser, notify } = host.useSession();
   const location = useLocation();
   const [edit, setEdit] = useState<EditTarget>();
@@ -127,8 +129,7 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     const onKey = (event: KeyboardEvent) => {
       const key = issueShortcut(event);
       if (!key) return;
-      const fields: Record<string, IssueField> = { s: "stage", a: "assignee", p: "priority", l: "labels" };
-      const field = fields[key];
+      const field = shortcutField(key);
       if (!field) return;
       const row = inspector.current?.querySelector<HTMLElement>(`[data-property="${field}"]`);
       const anchor = row?.offsetWidth ? row : popupTrigger.current;
@@ -139,15 +140,6 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [preview]);
-
-  async function copyKey() {
-    try {
-      await navigator.clipboard.writeText(issue.issueKey);
-      notify(`已复制 ${issue.issueKey}`);
-    } catch {
-      notify("复制失败，请手动复制编号");
-    }
-  }
 
   const row = (field: IssueField, name: string, icon: ReactNode, content: string) => (
     <button type="button" className="issue-property" data-property={field} disabled={!canEditIssueField(issue, field)}
@@ -166,8 +158,8 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     {row("assignee", "负责人", assignee.id ? <UserAvatar className="issue-avatar" name={assignee.name} avatarUrl={assignee.avatarUrl} frame={false} /> :
       <CircleUserRound size={16} />, assignee.name)}
     {row("dueDate", "截止日期", <Calendar size={15} />, value.dueDate ?? "未设置")}
-    {row("project", "项目", <Folder size={15} />, project?.name ?? "无项目")}
-    {row("labels", "标签", <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
+    {row("project", "项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
+    {row("labels", "标签", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
     <IssueNotifications issue={issue} />
     <div className="issue-property-meta">
       <span>创建人</span>
@@ -188,10 +180,13 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
         <ArrowLeft size={16} />
       </button>
       <Link className="issue-breadcrumb" to={project ? `/projects/${encodeURIComponent(project.id)}` : "/issues"}>
-        {project?.name ?? "全部问题"}
+        {project && <ProjectMark id={project.id} size={12} />}<span>{project?.name ?? "全部问题"}</span>
       </Link>
       <ChevronRight size={13} />
-      <button type="button" className="issue-control issue-number" onClick={copyKey} title="复制问题编号">{issue.issueKey}<Copy size={12} /></button>
+      {issue.parent && <><Link className="issue-parent" title={issue.parent.title} state={{ issueReturn: location.pathname }}
+        to={`/issues/${issue.parent.issueKey}`}>{issue.parent.issueKey}</Link><ChevronRight size={13} /></>}
+      <button type="button" className="issue-control issue-number" onClick={() => void copyIssue(issue, false, notify)} title="复制问题编号">{issue.issueKey}<Copy size={12} /></button>
+      <button className="issue-control" aria-label="复制链接" title="复制链接" onClick={() => void copyIssue(issue, true, notify)}><Link2 size={15} /></button>
       {preview && <Link className="issue-control issue-full-link" aria-label="完整页面打开" title="完整页面打开"
         state={{ issueReturn: location.pathname + location.search }} to={`/issues/${issue.issueKey}`}><span>完整页面打开</span><ArrowUpRight size={15} /></Link>}
       <button type="button" className="issue-control issue-show-properties" ref={popupTrigger} aria-label="问题属性"
@@ -214,6 +209,7 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
           <button className="issue-inline-state issue-control" onClick={() => setShowInspector(true)}>{stageGlyph}{stageLabel}
             <IssuePriorityGlyph priority={value.priority} />{assignee.name}<ChevronRight size={13} /></button>
           <IssueDescription issue={issue} users={data.users} />
+          <IssueChildren issue={issue} />
           <IssueLinks issue={issue} relations={relations} />
           <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
         </section>
@@ -222,7 +218,10 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     </div>
     {showInspector && <Sheet open side="bottom" title="问题属性" ariaLabel="问题属性" closeLabel="关闭问题属性"
       initialFocus="panel" headerActions={stageGlyph} onClose={() => setShowInspector(false)}>{properties}</Sheet>}
-    {edit && <IssuePropertyMenu key={edit.field} {...edit} issues={[issue]} onOptimistic={([item]) => setOptimistic(item)} onClose={() => setEdit(undefined)} />}
+    {edit && <IssuePropertyMenu key={edit.field} {...edit} issues={[issue]} onOptimistic={([item]) => setOptimistic(item)} onClose={(saved) => {
+      setEdit(undefined);
+      if (saved) setShowInspector(false);
+    }} />}
   </>;
 }
 

@@ -39,6 +39,7 @@
   --orf-layer-dropdown: 50;
   --orf-layer-navigation: 70;
   --orf-layer-transient: 80;
+  --orf-toast-offset: 0px;
   --orf-layer-dialog: 90;
   --orf-layer-popover: 150;
   --orf-layer-floating: 180;

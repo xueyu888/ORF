@@ -24,6 +24,7 @@ export type PopoverProps = {
   offset?: number;
   onClose: () => void;
   open: boolean;
+  point?: { x: number; y: number };
   preferredPlacement?: "bottom" | "top";
   role?: string;
   viewportPadding?: number;
@@ -50,6 +51,7 @@ export function Popover({
   offset = 8,
   onClose,
   open,
+  point,
   preferredPlacement = "bottom",
   role = "dialog",
   viewportPadding = 12,
@@ -63,7 +65,7 @@ export function Popover({
     const anchor = anchorRef.current;
     if (!anchor || typeof window === "undefined") return;
 
-    const anchorRect = anchor.getBoundingClientRect();
+    const anchorRect = point ? new DOMRect(point.x, point.y) : anchor.getBoundingClientRect();
     const effectiveMinWidth = Math.min(minWidth ?? Math.max(anchorRect.width, 180), window.innerWidth - 2 * viewportPadding);
     const popoverWidth = Math.max(popoverRef.current?.offsetWidth ?? 0, effectiveMinWidth);
     const popoverHeight = Math.min(maxHeight, popoverRef.current?.offsetHeight ?? 240);
@@ -109,7 +111,7 @@ export function Popover({
         ? current
         : next
     ));
-  }, [align, anchorRef, maxHeight, minWidth, offset, preferredPlacement, viewportPadding]);
+  }, [align, anchorRef, point, maxHeight, minWidth, offset, preferredPlacement, viewportPadding]);
 
   useLayoutEffect(() => {
     if (!open) {

@@ -94,9 +94,10 @@ export const feedbackParentInputSchema = z.object({
 }).strict();
 export type FeedbackParentInput = Readonly<z.infer<typeof feedbackParentInputSchema>>;
 
+export const bulkLimit = 50;
 export const feedbackBulkInputSchema = z.object({
   items: z.array(z.object({ id: feedbackIdSchema, expectedVersion: feedbackVersionSchema }).strict())
-    .min(1).max(50).refine((items) => new Set(items.map(({ id }) => id)).size === items.length, "问题 ID 重复"),
+    .min(1).max(bulkLimit).refine((items) => new Set(items.map(({ id }) => id)).size === items.length, "问题 ID 重复"),
   action: z.discriminatedUnion("type", [
     z.object({ type: z.literal("setPriority"), priority: feedbackPrioritySchema.nullable() }).strict(),
     z.object({ type: z.literal("setAssignee"), assigneeUserId: feedbackUserIdSchema.nullable() }).strict(),

@@ -23,7 +23,7 @@ export function newRequestId() {
 }
 
 export function feedbackCreateDraftStorageKey(userId: string, input: IssueComposerInput) {
-  const context = input.chatMessageId ? `chat:${input.chatMessageId}` : input.projectId || "default";
+  const context = input.parent ? `parent:${input.parent.id}` : input.chatMessageId ? `chat:${input.chatMessageId}` : input.projectId || "default";
   return `orf.feedback.createDraft.v1.${encodeURIComponent(userId)}.${encodeURIComponent(context)}`;
 }
 

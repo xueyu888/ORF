@@ -116,11 +116,10 @@ export function SaveIssueView({ state, user, saved, onClose, notify }: {
       <label>视图名称<input aria-label="视图名称" data-autofocus="true" value={name} required
         placeholder="例如，本周待验证" onChange={(event) => setName(event.target.value)} /></label>
       {user.role === "admin" && !editable && (
-        <label>谁可以查看
-          <select aria-label="谁可以查看" value={scope} onChange={(event) => setScope(event.target.value === "team" ? "team" : "personal")}>
-            <option value="personal">仅自己</option><option value="team">全团队</option>
-          </select>
-        </label>
+        <section className="iw-options"><strong>谁可以查看</strong><div>
+          <button type="button" className="iw-control" aria-pressed={scope === "personal"} onClick={() => setScope("personal")}>仅自己</button>
+          <button type="button" className="iw-control" aria-pressed={scope === "team"} onClick={() => setScope("team")}>全团队</button>
+        </div></section>
       )}
       <p>{scope === "team" ? "全团队可读，管理员可编辑" : "仅自己可读写"} · 保存查询条件和排序</p>
       {error && <p role="alert">{error}</p>}

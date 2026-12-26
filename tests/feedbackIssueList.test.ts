@@ -6,8 +6,8 @@ import pg from "pg";
 import { matchRoutes } from "react-router-dom";
 import {
   buildFeedbackIssueCurrentViewCsv,
-  createFeedbackWebContribution,
-  issueShortcut,
+  createFeedbackWebContribution, createFeedbackMultipartFieldsSchema,
+  issueShortcut, activeFilters, changeFilter, clearFilters, workbenchLocation, withChanges, undoInput, undoMetadata,
   deriveFeedbackCapabilities,
   feedbackActorFixture,
   feedbackEntityFixture,
@@ -102,7 +102,7 @@ function issueQueryApp(t: TestContext) {
       return { rows: [["primary", "fb-1", "c1", 12], ["old", "fb-1", "c0", 7]] };
     }
     if (text.includes('left join "feedback_subscriptions"') && text.includes('= any(')) {
-      return { rows: [["fb-1", "标题", "open", null, 123, 8, "muted"]] };
+      return { rows: [["fb-1", "project-1", "标题", "open", null, 123, 8, "muted"]] };
     }
     if (text.startsWith('insert into "feedback" ')) return { rows: [[124]] };
     if (text.includes('"feedback_saved_views"')) {
@@ -297,6 +297,7 @@ test("收件箱按问题合并直接通知，过滤本人和静音动态，已�
   assert.equal(unread.items[0].unreadCount, 2);
   assert.equal(unread.items[0].actor.name, "处理人");
   assert.equal(unread.items[0].resolution, null);
+  assert.equal(unread.items[0].projectId, "project-1");
   assert.deepEqual(unread.items[0].reasons, ["mention", "assignee"]);
   assert.equal((await get("/api/inbox?filter=all")).items[0].count, 3);
   for (const url of ["/api/inbox/ORF-123/read", "/api/inbox/read-all"]) {
@@ -1231,10 +1232,84 @@ test("全局快捷键避开输入、富文本、弹层和输入法组合态，�
     }
     assert.equal(shortcut(key, {}, "", true), null);
   }
+  assert.equal(shortcut("?", { shiftKey: true }), "?");
+  assert.equal(shortcut("?", { shiftKey: true }, "input"), null);
+  assert.equal(shortcut("?", { shiftKey: true }, "", true), null);
+  assert.equal(shortcut("p", { shiftKey: true }), null);
   assert.equal(shortcut("k", { metaKey: true }), "mod+k");
   assert.equal(shortcut("k", { ctrlKey: true }), "mod+k");
   assert.equal(shortcut("k", { ctrlKey: true }, "input"), null);
   assert.equal(shortcut("c", { ctrlKey: true }), null);
   assert.equal(shortcut("c", { repeat: true }), null);
   assert.equal(shortcut("j", { repeat: true }), "j");
+});
+
+test("普通子问题表单不要求聊天来源，传入时仍校验来源字段", () => {
+  const fields = { parentId: "parent", title: "子项", description: "描述", priority: "", causeCategories: '["体验"]' };
+  const input = createFeedbackMultipartFieldsSchema.parse(fields);
+  assert.equal(input.parentId, "parent");
+  assert.equal(input.projectId, undefined);
+  assert.equal(input.sourceRef, undefined);
+  assert.equal(createFeedbackMultipartFieldsSchema.safeParse({ ...fields, sourceRef: "{}" }).success, false);
+});
+
+test("筛选胶囊替换同维度查询语句，保留限定项目、其他条件和排序", () => {
+  const state = workbenchLocation("/issues", new URLSearchParams({
+    q: 'assignee:me due:soon label:"Mobile UI" 体验 sort:updated-desc', priority: "p1",
+  }), "project-a");
+  assert.deepEqual(activeFilters(state).map(c => c.key), ["priority", "assignee", "label", "due", "q"]);
+  const replace = (changes: Record<string, string | null>) =>
+    workbenchLocation("/issues", withChanges(state.params, changes), state.projectId);
+  const next = replace(changeFilter(state, "assignee", "user-b"));
+  assert.equal(next.save.filtersJson.assignee, "user-b");
+  assert.equal(next.save.queryText, 'due:soon label:"Mobile UI" 体验 sort:updated-desc');
+  assert.equal(changeFilter(next, "q", "owner:me").assignee, null);
+  assert.equal(replace(changeFilter(state, "due", null)).query.includes("due"), false);
+  const cleared = replace(clearFilters(state));
+  assert.deepEqual(activeFilters(cleared), []);
+  assert.equal(cleared.filters.projectId, "project-a");
+  assert.equal(cleared.filters.query, "sort:updated-desc");
+});
+
+test("只允许回执版本撤销，冲突后不再发起写入", async t => {
+  const issue = feedback({ id: "a", title: "撤销", version: 12, priority: "p2" });
+  const receipt = { version: 13, changed: true, stage: issue.stage };
+  const edit = { type: "setPriority", priority: "p0" } as const;
+  const reverse = undoInput(issue, edit, receipt);
+  assert.deepEqual(reverse, { expectedVersion: 13, priority: "p2" });
+  assert.equal(undoInput(issue, edit, { ...receipt, changed: false }), undefined);
+  assert.equal(undoInput(issue, { type: "setProject", projectId: null }, receipt), undefined);
+  assert.deepEqual(undoInput(issue, { type: "addLabel", label: "体验" }, receipt),
+    { expectedVersion: 13, causeCategories: issue.causeCategories });
+  assert.deepEqual(undoInput(issue, { type: "setDueDate", dueDate: "2026-12-01" }, receipt),
+    { expectedVersion: 13, dueDate: null });
+  const request = t.mock.method(globalThis, "fetch", async () => new Response("{}", { status: 409 }));
+  assert.equal(await undoMetadata(issue.id, reverse!), "问题已被更新，无法撤销，已刷新最新内容");
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), reverse);
+});
+
+test("G 导航只消费窗口内的已定义目标，命令面板保留服务端正文命中", async t => {
+  // The shell imports the version constant supplied by Vite in production.
+  const version = "__ORF_CLIENT_VERSION__";
+  Object.assign(globalThis, { [version]: "test" });
+  t.after(() => { Reflect.deleteProperty(globalThis, version); });
+  const { navigationChord } = await import("../src/config/navigation");
+  for (const [key, path] of Object.entries({ p: "/projects", a: "/issues", c: "/chat", m: "/my-issues", t: "/triage", i: "/inbox", w: "/work-logs" })) {
+    assert.equal(navigationChord(key, 100, 900)?.path, path);
+    assert.equal(navigationChord(key, 100, 901), undefined);
+    assert.equal(navigationChord(key, null, 200), undefined);
+  }
+  const { buildCommandPaletteSections } = await import("../src/components/commandMenuModel");
+  const { emptyWorkbenchNavigationStack } = await import("../src/features/workbench-navigation/workbenchNavigationModel");
+  const stack = emptyWorkbenchNavigationStack();
+  const result = buildCommandPaletteSections({
+    query: "正文特有词", currentUser: null, currentHref: null, lastLocation: null, attentionCount: 0,
+    appearanceMode: "light", workbenchStack: stack, storedStack: stack,
+    webModuleCommandItems: [
+      { type: "问题", path: "/issues/ORF-1", label: "欢迎", searchText: "ORF-1 欢迎", serverMatch: true },
+      { type: "项目", path: "/projects/a", label: "导航", searchText: "导航" },
+    ],
+  });
+  assert.deepEqual(result.flatItems.map(item => item.label), ["欢迎"]);
 });

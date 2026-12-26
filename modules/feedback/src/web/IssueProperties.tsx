@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Search } from "lucide-react";
 import {
+  isPersonalHandoff, type FeedbackBulkResult, type FeedbackEditReceipt, feedbackPrioritySchema,
   feedbackCommandResolutionValues, feedbackPriorityValues, feedbackResolutionLabel, teamFeedbackCauseOptions,
   type FeedbackCommandResolution, type FeedbackFollowUpTransition, type FeedbackWebIssue,
 } from "../contracts";
 import {
   addFeedbackRelation, feedbackMutationFailureMessage, getFeedbackIssueDetailReadModel, submitFeedbackFollowUp,
-  updateFeedbackMetadata,
+  bulkEditIssues, updateFeedbackMetadata,
 } from "./api";
 import { useFeedbackWebHost } from "./runtime";
 import { useFeedbackAssigneeOptions, useFeedbackReferenceOptions } from "./hooks";
-import { IssuePriorityGlyph, IssueStageGlyph } from "./IssueGlyphs";
+import { bulkSummary, metadataPatch, undoInput, undoMetadata, type IssueEdit } from "./model/issueEdits";
+import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import { claimOnly, issueActions, type IssueAction } from "./model/issueActions";
 import { emptyFeedbackFollowUpDraft, feedbackFollowUpTransition, requiresFeedbackTakeover } from "./model/followUp";
 
@@ -18,7 +20,7 @@ const fieldLabels = {
   stage: "状态", priority: "优先级", assignee: "负责人", dueDate: "截止日期", project: "项目", labels: "标签",
 };
 export type IssueField = keyof typeof fieldLabels;
-const priorityNames = { p0: "紧急", p1: "高", p2: "中", p3: "低" };
+export const priorityNames = { p0: "紧急", p1: "高", p2: "中", p3: "低" };
 
 export function useIssueMobile() {
   const query = "(max-width: 960px)";
@@ -33,7 +35,8 @@ export function useIssueMobile() {
   return mobile;
 }
 
-export function IssuePicker({ title, anchor, onClose, children }: {
+export function IssuePicker({ title, anchor, point, onClose, children }: {
+  point?: { x: number; y: number };
   title: string; anchor: HTMLElement; onClose: () => void; children: ReactNode;
 }) {
   const { Popover, Sheet } = useFeedbackWebHost().components;
@@ -47,15 +50,16 @@ export function IssuePicker({ title, anchor, onClose, children }: {
       {content}
     </Sheet>
   ) : (
-    <Popover open role="menu" className="issue-picker-popover" align="end" minWidth={200} anchorRef={{ current: anchor }} onClose={onClose}>
+    <Popover open role="menu" className="issue-picker-popover" align={point ? "start" : "end"} point={point} maxHeight={500} minWidth={200} anchorRef={{ current: anchor }} onClose={onClose}>
       {content}
     </Popover>
   );
 }
 
-type Choice = { value: string; label: string; icon?: ReactNode; selected?: boolean };
+export type Choice = { value: string; label: string; icon?: ReactNode; selected?: boolean; hint?: string };
 
-export function IssueChoices({ options, searchable, onPick }: {
+export function IssueChoices({ options, searchable, onPick, freeSearch }: {
+  freeSearch?: (text: string) => void;
   options: readonly Choice[]; searchable?: boolean; onPick: (value: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -71,16 +75,17 @@ export function IssueChoices({ options, searchable, onPick }: {
     event.preventDefault();
     const index = buttons.findIndex((el) => el === event.target);
     const offset = event.key === "ArrowDown" ? 1 : -1;
-    buttons[(Math.max(-1, index) + offset + buttons.length) % buttons.length]?.focus();
+    buttons[index < 0 ? (offset > 0 ? 0 : buttons.length - 1) : (index + offset + buttons.length) % buttons.length]?.focus();
   }}>
     {searchable && <label><Search size={14} />
-      <input data-autofocus="true" aria-label="搜索选项" placeholder="搜索…" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input autoFocus data-autofocus="true" aria-label={freeSearch ? "搜索维度或问题" : "搜索选项"} placeholder={freeSearch ? "搜索筛选条件、问题或输入 DSL…" : "搜索…"} value={query} onChange={(e) => setQuery(e.target.value)} />
     </label>}
-    {choices.map(({ value, label, icon, selected }, i) => <button type="button" key={value}
-      aria-pressed={selected} data-autofocus={!searchable && i === 0} onClick={() => onPick(value)}>
-      {icon}<span>{label}</span>{selected && <Check size={14} />}
+    {choices.map(({ value, label, icon, selected, hint }, i) => <button type="button" key={value}
+      aria-label={label} aria-pressed={selected} data-autofocus={!searchable && i === 0} onClick={() => onPick(value)}>
+      {icon}<span>{label}</span>{hint && <kbd>{hint}</kbd>}{selected && <Check size={14} />}
     </button>)}
-    {!choices.length && <small>没有匹配项</small>}
+    {freeSearch && query.trim() && <button type="button" onClick={() => freeSearch(query.trim())}><Search size={14} /><span>搜索「{query.trim()}」</span></button>}
+    {!choices.length && !freeSearch && <small>没有匹配项</small>}
   </div>;
 }
 
@@ -88,9 +93,11 @@ type MenuProps = {
   issues: FeedbackWebIssue[];
   field: IssueField;
   anchor: HTMLElement;
-  onClose: () => void;
+  onClose: (saved?: boolean) => void;
   onOptimistic?: (issues: FeedbackWebIssue[]) => void;
-  onSaved?: () => void;
+  point?: { x: number; y: number };
+  bulk?: boolean;
+  onBulkSaved?: (failed: string[]) => void;
   action?: IssueAction;
   labels?: readonly string[];
 };
@@ -102,112 +109,133 @@ export function canEditIssueField(issue: FeedbackWebIssue, field: IssueField) {
   return issue.capabilities.canEditReport;
 }
 
-export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClose, onOptimistic, onSaved }: MenuProps) {
+export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClose, onOptimistic, bulk, point, onBulkSaved }: MenuProps) {
   const host = useFeedbackWebHost();
   const { currentUser, notify, projects } = host.useSession();
   const [issue] = issues;
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
   const [error, setError] = useState("");
-  const multiple = issues.length > 1;
-  const allowed = !(multiple && field === "stage") && issues.every((item) => canEditIssueField(item, field));
+  const multiple = Boolean(bulk);
+  const editableCount = issues.filter(item => canEditIssueField(item, field)).length;
+  const [handoff, setHandoff] = useState<{ id: string; count: number }>();
   if (!issue) return null;
 
   async function apply(
-    operation: (item: FeedbackWebIssue) => Promise<void>,
+    operation: (item: FeedbackWebIssue) => Promise<void | FeedbackEditReceipt | FeedbackBulkResult>,
     optimistic?: (item: FeedbackWebIssue) => FeedbackWebIssue,
     message = fieldLabels[field] + "已更新",
+    edit?: IssueEdit,
   ) {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
     setError("");
-    if (optimistic) onOptimistic?.(issues.map(optimistic));
-    const results = await Promise.allSettled(issues.map(operation));
-    const failed = results.filter((item) => item.status === "rejected");
-    busy.current = false;
-    setPending(false);
-    if (failed.length) {
-      if (optimistic) onOptimistic?.(issues.filter((_, index) => results[index].status === "rejected"));
-      const reason = feedbackMutationFailureMessage(failed[0].reason, "更新失败，请重试");
-      const detail = multiple ? `${issues.length - failed.length} 项成功，${failed.length} 项失败。去掉已完成的项目再试。 ${reason}` : reason;
-      setError(detail);
-      notify(detail);
-      if (multiple) onClose();
-    } else {
-      notify(multiple ? `已更新 ${issues.length} 个问题` : message);
-      onSaved?.();
-      onClose();
+    if (optimistic) onOptimistic?.([optimistic(issue)]);
+    try {
+      const result = await operation(issue);
+      if (result && "results" in result) {
+        onBulkSaved?.(result.failed.map(item => item.id));
+        notify(bulkSummary(result));
+      } else {
+        const reverse = result && edit && undoInput(issue, edit, result);
+        notify(result && !result.changed ? "无需修改" : message, reverse ? {
+          label: "撤销",
+          run: async () => {
+            const outcome = await undoMetadata(issue.id, reverse);
+            window.dispatchEvent(new Event("orf:issues-changed"));
+            notify(outcome);
+          },
+        } : undefined);
+      }
+      onClose(true);
+    } catch (reason) {
+      if (optimistic) onOptimistic?.([]);
+      setError(feedbackMutationFailureMessage(reason, "更新失败，请重试"));
+    } finally {
+      busy.current = false;
+      setPending(false);
+      window.dispatchEvent(new Event("orf:issues-changed"));
     }
-    window.dispatchEvent(new Event("orf:issues-changed"));
   }
 
-  function setMetadata(key: "priority" | "projectId" | "dueDate", value: string) {
-    const normalized = value || null;
-    void apply(
-      (item) => updateFeedbackMetadata(item.id, { expectedVersion: item.version, [key]: normalized }),
-      key === "priority" ? (item) => ({ ...item, priority: normalized as FeedbackWebIssue["priority"] }) : undefined,
-    );
-  }
-
-  function toggleLabel(label: string, remove: boolean) {
-    const next = ({ causeCategories }: FeedbackWebIssue) => remove ? causeCategories.filter((name) => name !== label) :
-      Array.from(new Set([...causeCategories, label]));
-    if (issues.some((item) => !next(item).length)) {
-      setError("每个问题至少保留一个标签");
-      return;
+  function change(edit: IssueEdit) {
+    if (multiple) {
+      const items = issues.map(({ id, version }) => ({ id, expectedVersion: version }));
+      return void apply(() => bulkEditIssues({ items, action: edit }));
     }
-    void apply(
-      (item) => updateFeedbackMetadata(item.id, { expectedVersion: item.version, causeCategories: next(item) }),
-      (item) => ({ ...item, causeCategories: next(item) }),
-    );
+    const expectedVersion = issue.version;
+    if (edit.type === "setAssignee") {
+      const { assigneeUserId } = edit;
+      return void apply(item => submitFeedbackFollowUp(item.id, { expectedVersion, assigneeUserId }),
+        item => ({ ...item, assigneeUserId }), assigneeUserId === currentUser?.id ? "已接手" : "负责人已更新");
+    }
+    const patch = metadataPatch(issue, edit);
+    if (patch.causeCategories?.length === 0) return setError("每个问题至少保留一个标签");
+    void apply(item => updateFeedbackMetadata(item.id, { expectedVersion, ...patch }),
+      item => ({ ...item, ...patch }), undefined, edit);
   }
 
-  const everyHas = (label: string) => issues.every((item) => item.causeCategories.includes(label));
-  const title = fieldLabels[field] + (multiple ? ` · ${issues.length} 项` : "");
-  const blocked = multiple && field === "stage" ? "请逐个确认状态变更" :
-    field === "assignee" && issue.stage === "pending_verification" ? "待验证期间负责人已冻结" :
-    multiple ? "选中项包含不可编辑的问题" : "当前没有可用操作";
+  function assign(id: string) {
+    const count = multiple && currentUser?.role === "member" && id ? issues.filter(item =>
+      item.capabilities.canChangeAssignee && item.assigneeUserId !== id && (item.assigneeUserId || id === currentUser.id) &&
+      isPersonalHandoff(item.teamAdopted, item.createdBy, currentUser.id, id)).length : 0;
+    if (count) return setHandoff({ id, count });
+    change({ type: "setAssignee", assigneeUserId: id || null });
+  }
 
-  return <IssuePicker title={title} anchor={anchor} onClose={() => !pending && onClose()}>
-    {!allowed ? <small>{blocked}</small> :
+  const { ProjectMark } = host.components;
+  const title = fieldLabels[field] + (multiple ? ` · ${editableCount}/${issues.length} 项可编辑` : "");
+  const blocked = field === "assignee" && issue.stage === "pending_verification" ? "待验证期间负责人已冻结" : "当前没有可用操作";
+  const labelsAvailable = [...new Set([...teamFeedbackCauseOptions(), ...(labels ?? []), ...issues.flatMap(item => item.causeCategories)])];
+  const labelChoices = labelsAvailable.flatMap(label => {
+    const present = issues.filter(item => item.causeCategories.includes(label)).length;
+    const icon = <LabelDot name={label} />;
+    if (!multiple) return [{ value: label, label, icon, selected: Boolean(present) }];
+    return [
+      ...(present < issues.length ? [{ value: "+" + label, label: "添加 · " + label, icon }] : []),
+      ...(present ? [{ value: "-" + label, label: "移除 · " + label, icon }] : []),
+    ];
+  });
+  return <IssuePicker title={title} anchor={anchor} point={point} onClose={() => !pending && onClose()}>
+    {!multiple && !editableCount ? <small>{blocked}</small> :
       <fieldset disabled={pending}>
         {field === "stage" && <IssueTransitions issue={issue} action={action} apply={apply} />}
         {field === "priority" && <IssueChoices options={[...feedbackPriorityValues, null].map((priority) => ({
           value: priority ?? "", selected: !multiple && issue.priority === priority,
           label: priority ? `${priority.toUpperCase()} · ${priorityNames[priority]}` : "无优先级",
           icon: <IssuePriorityGlyph priority={priority} />,
-        }))} onPick={(value) => setMetadata("priority", value)} />}
+        }))} onPick={(value) => change({ type: "setPriority", priority: value ? feedbackPrioritySchema.parse(value) : null })} />}
         {field === "project" && <IssueChoices searchable options={[
           { value: "", label: "无项目", selected: !multiple && !issue.projectId },
-          ...projects.map(({ id, name }) => ({ value: id, label: name, selected: !multiple && issue.projectId === id })),
-        ]} onPick={(value) => setMetadata("projectId", value)} />}
-        {field === "assignee" && <AssigneeChoices issues={issues} onPick={(id) => {
-          const assigneeUserId = id || null;
-          void apply((item) => submitFeedbackFollowUp(item.id, { expectedVersion: item.version, assigneeUserId }),
-            (item) => ({ ...item, assigneeUserId }), id === currentUser?.id ? "已接手" : "负责人已更新");
-        }} />}
+          ...projects.map(({ id, name }) => ({ value: id, label: name, icon: <ProjectMark id={id} size={12} />, selected: !multiple && issue.projectId === id })),
+        ]} onPick={(value) => change({ type: "setProject", projectId: value || null })} />}
+        {field === "assignee" && (handoff ? <>
+          <small>将指派 {issues.length} 个问题，其中 {handoff.count} 个个人问题将进入待分诊</small>
+          <button type="button" className="issue-primary" onClick={() => change({ type: "setAssignee", assigneeUserId: handoff.id })}>确认指派</button>
+          <button type="button" onClick={() => setHandoff(undefined)}>返回</button>
+        </> : <AssigneeChoices issues={issues} onPick={assign} bulk={multiple} />)}
         {field === "dueDate" && <>
           <input aria-label="截止日期" type="date" defaultValue={multiple ? "" : issue.dueDate ?? ""}
-            onChange={(event) => setMetadata("dueDate", event.target.value)} />
-          <button type="button" onClick={() => setMetadata("dueDate", "")}>清除日期</button>
+            onChange={(event) => change({ type: "setDueDate", dueDate: event.target.value || null })} />
+          <button type="button" onClick={() => change({ type: "setDueDate", dueDate: null })}>清除日期</button>
         </>}
-        {field === "labels" && <IssueChoices searchable options={Array.from(new Set([
-          ...teamFeedbackCauseOptions(), ...(labels ?? []), ...issues.flatMap((item) => item.causeCategories),
-        ])).map((label) => ({ value: label, label, selected: everyHas(label) }))}
-          onPick={(label) => toggleLabel(label, everyHas(label))} />}
+        {field === "labels" && <IssueChoices searchable options={labelChoices} onPick={value => {
+          const remove = multiple ? value.startsWith("-") : issue.causeCategories.includes(value);
+          change({ type: remove ? "removeLabel" : "addLabel", label: multiple ? value.slice(1) : value });
+        }} />}
       </fieldset>}
     {pending && <small role="status">正在保存…</small>}
     {error && <small role="alert">{error}</small>}
   </IssuePicker>;
 }
 
-function AssigneeChoices({ issues, onPick }: { issues: FeedbackWebIssue[]; onPick: (id: string) => void }) {
+function AssigneeChoices({ issues, onPick, bulk }: { bulk: boolean; issues: FeedbackWebIssue[]; onPick: (id: string) => void }) {
   const host = useFeedbackWebHost();
   const { currentUser } = host.useSession();
   const users = useFeedbackAssigneeOptions([], currentUser);
   const { UserAvatar } = host.components;
-  const claim = claimOnly(issues, currentUser?.role);
+  const claim = !bulk && claimOnly(issues, currentUser?.role);
   const options = users.filter((user) => !claim || user.id === currentUser?.id).map((user) => ({
     value: user.id, label: claim ? `我来认领 · ${user.name}` : user.name,
     icon: <UserAvatar avatarUrl={user.avatarUrl} name={user.name} frame={false} className="issue-avatar" />,
@@ -238,7 +266,9 @@ function IssueTransitions({ issue, action, apply }: TransitionProps) {
     ["reopen", "withdraw", "accept_verification", "reject_verification"].includes(legal.id);
   const needsNote = legal && ["submit_verification", "withdraw", "reopen", "reject_verification"].includes(legal.id);
   const duplicate = legal?.id === "duplicate" || (legal?.id === "submit_verification" && draft.resolution === "duplicate");
-  const confirm = needsNote || takeover || duplicate || legal?.id === "reject_triage";
+  const openChildren = issue.subIssueStats?.open ?? 0;
+  const closing = legal?.stage === "closed" && openChildren > 0;
+  const confirm = closing || needsNote || takeover || duplicate || legal?.id === "reject_triage";
   const duplicateId = duplicate ? draft.duplicateTargetFeedbackId : "";
   const linked = issue.relations.some((r) => r.type === "duplicates" && r.sourceFeedbackId === issue.id && r.targetFeedbackId === duplicateId);
 
@@ -292,11 +322,14 @@ function IssueTransitions({ issue, action, apply }: TransitionProps) {
     <button type="button" onClick={() => setSelected(undefined)}>重新选择操作</button></>;
   if (!confirm) return <button type="button" onClick={() => run(legal)}>{legal.label}</button>;
   return <>
-    {legal.id === "submit_verification" && <label>建议结论
-      <select value={draft.resolution} onChange={(event) => setDraft({ ...draft, resolution: event.target.value as FeedbackCommandResolution })}>
-        {feedbackCommandResolutionValues.map((value) => <option key={value} value={value}>{feedbackResolutionLabel[value]}</option>)}
-      </select>
-    </label>}
+    {closing && <small role="status">还有 {openChildren} 个子问题未关闭。关闭当前问题不会同时关闭子问题。</small>}
+    {legal.id === "submit_verification" && <>
+      <small>建议结论</small>
+      <IssueChoices options={feedbackCommandResolutionValues.map(value => ({
+        value, label: feedbackResolutionLabel[value], selected: draft.resolution === value,
+        icon: <IssueStageGlyph stage="closed" resolution={value} />,
+      }))} onPick={value => setDraft({ ...draft, resolution: value as FeedbackCommandResolution })} />
+    </>}
     {duplicate && <DuplicateTarget issue={issue} value={duplicateId} onChange={(id) => setDraft({ ...draft, duplicateTargetFeedbackId: id })} />}
     {duplicateId && !linked && <small>先添加重复关系，再提交状态。</small>}
     {(needsNote || legal.id === "reject_triage") && <textarea autoFocus aria-label="处理说明" rows={3} placeholder={needsNote ? "填写处理说明…" : "拒绝原因（选填）"}
@@ -314,12 +347,17 @@ function DuplicateTarget({ issue, value, onChange }: { issue: FeedbackWebIssue; 
   const { references, loading, error } = useFeedbackReferenceOptions(true, "", [
     ...issue.relations.filter((r) => r.type === "duplicates").map((r) => r.targetFeedbackId), value,
   ], 30, query);
+  const selected = references.find(item => item.id === value);
+  if (selected) return <button type="button" onClick={() => onChange("")}>
+    <Check size={14} /><span>{selected.issueKey} {selected.title}</span>更换
+  </button>;
   return <>
     <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索重复问题…" aria-label="搜索重复问题" />
-    <select value={value} aria-label="重复问题" onChange={(e) => onChange(e.target.value)}>
-      <option value="">{loading ? "搜索中…" : "选择重复问题"}</option>
-      {references.filter((item) => item.id !== issue.id).map((item) => <option key={item.id} value={item.id}>{item.issueKey} {item.title}</option>)}
-    </select>
+    {loading ? <small>搜索中…</small> : <div className="issue-duplicate-targets" aria-label="重复问题">
+      <IssueChoices options={references.filter(item => item.id !== issue.id).map(item => ({
+        value: item.id, label: item.issueKey + " " + item.title, selected: item.id === value,
+      }))} onPick={onChange} />
+    </div>}
     {error && <small role="alert">无法读取问题列表</small>}
   </>;
 }

@@ -1,4 +1,5 @@
 import type {
+  FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackParentInput,
   FeedbackCreateInput,
   FeedbackFollowUpInput,
   FeedbackUpdateMetadataInput,
@@ -142,6 +143,7 @@ export async function getFeedbackAttachmentSettings() {
 export async function createFeedback(input: CreateFeedbackInput, signal?: AbortSignal) {
   const formData = new FormData();
   formData.set("title", input.title);
+  if (input.parentId) formData.set("parentId", input.parentId);
   if (input.requestId) formData.set("requestId", input.requestId);
   if (input.sourceRef) formData.set("sourceRef", JSON.stringify(input.sourceRef));
   if (input.postBackToChannel) formData.set("postBackToChannel", "true");
@@ -152,7 +154,7 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   formData.set("description", input.description);
   formData.set("priority", input.priority ?? "");
   formData.set("assigneeUserId", input.assigneeUserId ?? "");
-  formData.set("projectId", input.projectId ?? "");
+  if (input.projectId !== undefined) formData.set("projectId", input.projectId ?? "");
   for (const attachment of input.attachments ?? []) {
     formData.set(`attachment:${attachment.id}`, attachment.file);
   }
@@ -171,8 +173,18 @@ export async function submitFeedbackFollowUp(feedbackId: string, input: Feedback
   });
 }
 
-export async function updateFeedbackMetadata(feedbackId: string, input: UpdateFeedbackMetadataInput): Promise<void> {
-  await apiRequest(`/api/feedback/${encodeURIComponent(feedbackId)}/metadata`, {
+export function updateIssueParent(feedbackId: string, input: FeedbackParentInput) {
+  return apiJson<FeedbackEditReceipt>(`/api/issues/${encodeURIComponent(feedbackId)}/parent`, {
+    method: "PATCH", body: JSON.stringify(input),
+  });
+}
+
+export function bulkEditIssues(input: FeedbackBulkInput) {
+  return apiJson<FeedbackBulkResult>("/api/issues/bulk", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateFeedbackMetadata(feedbackId: string, input: UpdateFeedbackMetadataInput) {
+  return apiJson<FeedbackEditReceipt>(`/api/feedback/${encodeURIComponent(feedbackId)}/metadata`, {
     method: "PATCH",
     body: JSON.stringify(input),
   });

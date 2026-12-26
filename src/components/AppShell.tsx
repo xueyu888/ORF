@@ -1,6 +1,9 @@
 import { BellRing, Plus, Search } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { type CSSProperties, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { ShortcutHelp } from "./ShortcutHelp";
+import { navigationChord, quickActions } from "../config/navigation";
+import { canShowFrontendPath } from "../config/frontendVisibility";
 import { Sidebar } from "./Sidebar";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Button } from "./ui";
@@ -37,7 +40,7 @@ import {
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
 import type { MaterialViewportSize } from "../features/appearance/material/backgroundViewport";
 import { useAdaptiveMaterial } from "../features/appearance/material/useAdaptiveMaterial";
-import { WorkbenchNavigationControls, WorkbenchNavigationProvider } from "../features/workbench-navigation";
+import { useWorkbenchNavigation, WorkbenchNavigationControls, WorkbenchNavigationProvider } from "../features/workbench-navigation";
 import { useHorizontalPanelResize } from "../hooks/useHorizontalPanelResize";
 import { useVisualBackground } from "../hooks/useVisualBackground";
 import {
@@ -155,6 +158,8 @@ function AppShellFrame() {
   const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
   const projectId = location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
   const createIssue = useCallback(() => openIssueComposer({ projectId }), [projectId]);
+  const { open: navigate } = useWorkbenchNavigation();
+  const [help, setHelp] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileAttentionOpen, setMobileAttentionOpen] = useState(false);
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
@@ -327,12 +332,45 @@ function AppShellFrame() {
   }, [currentUser, displayPreferences, saveDisplayPreferences]);
 
   useEffect(() => {
+    let started: number | null = null;
+    const reset = () => { started = null; };
+    const chord = (event: KeyboardEvent) => {
+      const key = issueShortcut(event);
+      const now = performance.now();
+      const page = navigationChord(key, started, now);
+      started = key === "g" ? now : null;
+      if (!page || !canShowFrontendPath(currentUser, page.path)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      navigate(page.path, { source: "command" });
+    };
+    window.addEventListener("keydown", chord, true);
+    window.addEventListener("blur", reset);
+    window.addEventListener("compositionstart", reset, true);
+    window.addEventListener("focusin", reset);
+    window.addEventListener("pointerdown", reset, true);
+    return () => {
+      window.removeEventListener("keydown", chord, true);
+      window.removeEventListener("blur", reset);
+      window.removeEventListener("compositionstart", reset, true);
+      window.removeEventListener("focusin", reset);
+      window.removeEventListener("pointerdown", reset, true);
+    };
+  }, [location.key, currentUser, navigate, commandOpen, help]);
+
+  useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingEvent(event)) {
         return;
       }
       const shortcut = issueShortcut(event);
-      if (shortcut === "c" && canCreateFeedback) {
+      const action = quickActions.find(item => item.shortcut === shortcut)?.action;
+      if (action === "showShortcuts") {
+        event.preventDefault();
+        setHelp(true);
+        return;
+      }
+      if (action === "createIssue" && canCreateFeedback) {
         event.preventDefault();
         createIssue();
         return;
@@ -546,7 +584,10 @@ function AppShellFrame() {
             </main>
           </div>
           <IssueComposer key={currentUserId} />
+          {help && <ShortcutHelp close={() => setHelp(false)} />}
           <CommandMenu
+            onCreateIssue={createIssue}
+            onShowShortcuts={() => setHelp(true)}
             open={commandOpen}
             onClose={() => setCommandOpen(false)}
             onToggleAppearanceMode={handleToggleAppearanceMode}

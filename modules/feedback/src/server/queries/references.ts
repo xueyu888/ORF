@@ -95,7 +95,7 @@ export async function searchFeedbackReferences(
   const pattern = likePatternForSearch(normalizedQuery);
   const number = feedbackNumberFromKey(normalizedQuery);
   return database
-    .select(referenceFields)
+    .select({ ...referenceFields, priority: feedback.priority, projectId: feedback.projectId, assigneeUserId: feedback.assigneeUserId })
     .from(feedback)
     .where(and(
       eq(feedback.teamId, teamId),

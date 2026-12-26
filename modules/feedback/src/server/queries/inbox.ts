@@ -23,7 +23,7 @@ async function inboxEvents(ports: FeedbackServerApplicationPorts, teamId: string
     sql`${events.feedbackId} = any(${sql.param(ids)}::text[])`)).as("grouped_events");
   const [issues, activity] = await Promise.all([
     ports.database.select({
-      id: feedback.id, title: feedback.title, stage: feedback.stage, resolution: feedback.resolution, issueNumber: feedback.issueNumber,
+      id: feedback.id, projectId: feedback.projectId, title: feedback.title, stage: feedback.stage, resolution: feedback.resolution, issueNumber: feedback.issueNumber,
       seen: feedbackUserViews.lastSeenSequence, mode: feedbackSubscriptions.mode,
     }).from(feedback)
       .leftJoin(feedbackUserViews, and(eq(feedbackUserViews.feedbackId, feedback.id),
@@ -59,7 +59,7 @@ export async function listInbox(ports: FeedbackServerApplicationPorts, teamId: s
     let item = groups.get(issue.id);
     if (!item) {
       item = {
-        id: issue.id, title: issue.title, issueKey: feedbackIssueKey(issue.issueNumber), issueNumber: issue.issueNumber,
+        id: issue.id, projectId: issue.projectId, title: issue.title, issueKey: feedbackIssueKey(issue.issueNumber), issueNumber: issue.issueNumber,
         stage: issue.stage, resolution: issue.resolution, latestAt: receipt.deliveredAt.toISOString(), actorUserId: receipt.actorUserId,
         count: 0, unreadCount: 0, unread: false, kinds: [], reasons: [],
       };

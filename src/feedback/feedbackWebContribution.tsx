@@ -21,6 +21,7 @@ import { Dialog } from "../components/primitives/Dialog";
 import { Popover } from "../components/primitives/Popover";
 import { Sheet } from "../components/primitives/Sheet";
 import { SelectMenu } from "../components/SelectMenu";
+import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { UserAvatar } from "../components/UserAvatar";
 import { hasPermission } from "../config/permissions";
 import {
@@ -51,6 +52,7 @@ const feedbackWebHost: FeedbackWebHost = {
     Dialog,
     ImagePreviewDialog,
     Popover,
+    ProjectMark,
     RelatedResourcesPanel,
     SelectMenu,
     Sheet,
@@ -65,6 +67,7 @@ const feedbackWebHost: FeedbackWebHost = {
         .flatMap((attachment) => attachment.kind === "pending" ? [attachment.pendingAttachmentId] : []);
     },
   },
+  useMembers: () => useDirectory().members,
   useSession() {
     const { currentUser, permissionRules } = useAuthSession();
     const { notify } = useUiFeedbackActions();

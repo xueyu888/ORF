@@ -3,6 +3,7 @@ import type { FeedbackChatSourceRef, FeedbackPriority } from "../contracts";
 import { apiJson, apiRequest, createFeedback, type CreateFeedbackInput } from "./api";
 
 export type IssueComposerInput = {
+  parent?: { id: string; issueKey: string };
   projectId?: string | null;
   priority?: FeedbackPriority | null;
   assigneeUserId?: string | null;

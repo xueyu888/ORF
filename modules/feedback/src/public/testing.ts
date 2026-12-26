@@ -27,5 +27,9 @@ export {
   feedbackIssueTimelineEntries,
 } from "../web/model/timeline";
 
+export { workbenchLocation, withChanges } from "../web/model/workbench";
+export { activeFilters, changeFilter, clearFilters } from "../web/model/filters";
+export { undoInput, undoMetadata } from "../web/model/issueEdits";
+export { createFeedbackMultipartFieldsSchema } from "../server/http/schemas";
 export { issueShortcut } from "../web/shortcuts";
 export { issueActions } from "../web/model/issueActions";

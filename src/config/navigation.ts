@@ -1,4 +1,5 @@
 import {
+  Keyboard,
   BellRing,
   Plus,
   FolderKanban,
@@ -22,6 +23,7 @@ import type { FrontendVisibilityKey } from "./frontendVisibility";
 import { registeredWebModules } from "./webModuleRegistry";
 
 export type NavigationPageItem = {
+  readonly chord?: string;
   readonly description?: string;
   readonly icon: LucideIcon;
   readonly keywords?: readonly string[];
@@ -33,10 +35,12 @@ export type NavigationPageItem = {
 export type QuickActionId =
   | "toggleAppearance"
   | "openAttention"
+  | "showShortcuts"
   | "createIssue"
   | "logout";
 
 export type QuickActionItem = {
+  readonly shortcut?: string;
   readonly action: QuickActionId;
   readonly description: string;
   readonly icon: LucideIcon;
@@ -63,22 +67,22 @@ function webModuleNavigationItems(): NavigationPageItem[] {
 }
 
 export const navItems: readonly NavigationPageItem[] = [
-  { label: "收件箱", path: "/inbox", icon: Inbox, keywords: ["通知", "未读", "inbox"] },
-  { label: "我的工作", path: "/my-issues", icon: CircleDot, keywords: ["我负责的", "待我验证", "我的问题"] },
-  { label: "待分诊", path: "/triage", icon: ScanLine, keywords: ["采纳", "分诊", "triage"] },
-  { label: "全部问题", path: "/issues", icon: Layers, keywords: ["反馈", "issue", "问题"] },
+  { label: "收件箱", path: "/inbox", chord: "i", icon: Inbox, keywords: ["通知", "未读", "inbox"] },
+  { label: "我的工作", path: "/my-issues", chord: "m", icon: CircleDot, keywords: ["我负责的", "待我验证", "我的问题"] },
+  { label: "待分诊", path: "/triage", chord: "t", icon: ScanLine, keywords: ["采纳", "分诊", "triage"] },
+  { label: "全部问题", path: "/issues", chord: "a", icon: Layers, keywords: ["反馈", "issue", "问题"] },
   { label: "已保存视图", path: "/issues?saved=1", icon: Bookmark },
-  { label: "全部项目", path: "/projects", icon: FolderKanban, keywords: ["项目", "projects"] },
+  { label: "全部项目", path: "/projects", chord: "p", icon: FolderKanban, keywords: ["项目", "projects"] },
   {
     label: "工作日志",
-    path: "/work-logs",
+    path: "/work-logs", chord: "w",
     icon: NotebookPen,
     description: "记录与回顾每日工作进展",
     keywords: ["日志", "日报", "工作记录", "work-logs", "log"],
   },
   {
     label: "聊天",
-    path: "/chat",
+    path: "/chat", chord: "c",
     icon: MessagesSquare,
     description: "团队频道、私聊与系统通知",
     keywords: ["聊天", "消息", "频道", "沟通", "私聊", "chat"],
@@ -161,7 +165,12 @@ export const quickActions: readonly QuickActionItem[] = [
     label: "打开待我处理",
   },
   {
-    action: "createIssue",
+    action: "showShortcuts", shortcut: "?",
+    description: "查看全局导航与问题操作快捷键",
+    icon: Keyboard, keywords: ["快捷键", "帮助", "shortcuts", "?"], label: "查看全部快捷键",
+  },
+  {
+    action: "createIssue", shortcut: "c",
     description: "提交给团队或记给自己",
     icon: Plus,
     keywords: ["新建问题", "创建问题", "issue", "create"],
@@ -176,3 +185,8 @@ export const quickActions: readonly QuickActionItem[] = [
     tone: "danger",
   },
 ];
+
+export function navigationChord(key: string | null, started: number | null, now: number) {
+  if (!key || started === null || now - started > 800) return;
+  return navItems.find(page => page.chord === key);
+}

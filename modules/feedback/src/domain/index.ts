@@ -1,4 +1,4 @@
-import { isActiveFeedbackHuman } from "../contracts";
+import { isPersonalHandoff, isActiveFeedbackHuman } from "../contracts";
 import { feedbackVerificationRecipients, feedbackVerificationRole } from "./verification";
 import type {
   FeedbackActivityType,
@@ -204,8 +204,7 @@ export function applyFeedbackAssignment(
   if (feedback.assigneeUserId === assigneeUserId) return success(feedback);
 
   // Clearing an owner and letting a third party claim the item is also a handoff.
-  const handoff = !feedback.teamAdopted && assigneeUserId !== null &&
-    (assigneeUserId !== feedback.createdByUserId || assigneeUserId !== actor.id);
+  const handoff = isPersonalHandoff(feedback.teamAdopted, feedback.createdByUserId, actor.id, assigneeUserId);
   const needsTriage = handoff && actor.role !== "admin";
   return success({
     ...feedback,

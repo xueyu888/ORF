@@ -52,6 +52,9 @@ export type FeedbackProjectStats = {
 };
 
 export type FeedbackReferenceSummary = {
+  priority?: FeedbackPriority | null;
+  assigneeUserId?: string | null;
+  projectId?: string | null;
   stage?: FeedbackStage;
   resolution?: FeedbackResolution | null;
   issueNumber: number;

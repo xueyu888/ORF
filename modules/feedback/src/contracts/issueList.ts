@@ -453,6 +453,13 @@ function filterFeedbackIssueListMatches(
     .filter((item) => textMatches(item, parsedQuery.text));
 }
 
+export function issueQueryQualifiers(query: string) {
+  return Array.from(query.matchAll(queryQualifierPattern), (match) => ({
+    qualifier: match[1].toLowerCase(), value: unquoteQueryValue(match[2]),
+    start: match.index, end: match.index + match[0].length, raw: match[0].trim(),
+  }));
+}
+
 export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueListQuery {
   const parsed: ParsedFeedbackIssueListQuery = {
     assigneeTerms: [],
@@ -473,14 +480,9 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
   const textParts: string[] = [];
   let lastIndex = 0;
 
-  queryQualifierPattern.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = queryQualifierPattern.exec(query)) !== null) {
-    textParts.push(query.slice(lastIndex, match.index));
-    lastIndex = match.index + match[0].length;
-
-    const qualifier = (match[1] ?? "").toLowerCase();
-    const value = unquoteQueryValue(match[2] ?? "");
+  for (const { qualifier, value, start, end } of issueQueryQualifiers(query)) {
+    textParts.push(query.slice(lastIndex, start));
+    lastIndex = end;
     if (!value) continue;
 
     if (qualifier === "due") {

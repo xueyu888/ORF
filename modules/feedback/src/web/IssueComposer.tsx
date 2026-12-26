@@ -11,7 +11,7 @@ import {
 import { FeedbackWebApiError } from "./api";
 import { createComposedIssue, getChatDraft, onIssueComposerOpen, type IssueChatDraft, type IssueComposerInput } from "./compose";
 import { useFeedbackAssigneeOptions } from "./hooks";
-import { IssuePriorityGlyph, IssueStageGlyph } from "./IssueGlyphs";
+import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import { IssueChoices, IssuePicker } from "./IssueProperties";
 import {
   clearStoredFeedbackCreateDraft, feedbackCreateDraftStorageKey, newRequestId,
@@ -59,7 +59,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   storageKey: string;
 }) {
   const { currentUser, notify, projects, projectsLoaded } = session;
-  const { Dialog, CommentDraftFields, UserAvatar } = useFeedbackWebHost().components;
+  const { Dialog, CommentDraftFields, UserAvatar, ProjectMark } = useFeedbackWebHost().components;
   const user = currentUser!;
   const assignees = useFeedbackAssigneeOptions([], user);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -157,7 +157,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
     setError("");
     try {
       const result = await createComposedIssue({
-        requestId, title: title.trim(), createIntent: intent, priority, projectId: projectId || null,
+        requestId, title: title.trim(), createIntent: intent, priority, parentId: input.parent?.id,
+        projectId: input.parent && projectId === (input.projectId ?? "") ? undefined : projectId || null,
         dueDate: dueDate || null, description: editor.body.trim(), assigneeUserId: assigneeUserId || null,
         causeCategories: causes, attachments: editor.attachments,
       }, controller.signal, source ? { source, copyText, copyFiles, postBack } : undefined);
@@ -204,7 +205,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
 
   if (!open) return null;
   return (
-    <Dialog open size="lg" title="新建问题" subtitle="" bodyClassName="issue-compose" onClose={dismiss}
+    <Dialog open size="lg" title={input.parent ? input.parent.issueKey + " · 新建子问题" : "新建问题"} subtitle="" bodyClassName="issue-compose" onClose={dismiss}
       footer={<div className="issue-compose-actions">
         <label><input type="checkbox" role="switch" checked={continuous} disabled={saving}
           onChange={(event) => setContinuous(event.target.checked)} />连续创建</label>
@@ -259,8 +260,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
           {property("优先级", <IssuePriorityGlyph priority={priority} size={14} />, priority ? feedbackPriorityLabel[priority] : "")}
           {property("负责人", assignee ? <UserAvatar name={assignee.name} frame={false} avatarUrl={assignee.avatarUrl}
             className="issue-compose-avatar" /> : <CircleUserRound size={14} />, assignee?.name, intent === "personal")}
-          {property("项目", <Layers3 size={14} />, project?.name)}
-          {property("标签", <Tag size={14} />, causes.length > 1 ? `${causes[0]} +${causes.length - 1}` : causes[0])}
+          {property("项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers3 size={14} />, project?.name)}
+          {property("标签", causes.length ? <LabelDot name={causes[0]} /> : <Tag size={14} />, causes.length > 1 ? `${causes[0]} +${causes.length - 1}` : causes[0])}
           {property("截止日期", <CalendarDays size={14} />, dueDate)}
         </div>
         {picker && <IssuePicker {...picker} onClose={() => setPicker(undefined)}>
@@ -271,10 +272,10 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
             </div>
           ) : <IssueChoices searchable={picker.title !== "优先级"} onPick={picked}
             options={picker.title === "项目" ? [{ label: "不归属项目", value: "", selected: !projectId },
-              ...projects.map((item) => ({ value: item.id, label: item.name, selected: item.id === projectId }))]
+              ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectMark id={item.id} size={12} />, selected: item.id === projectId }))]
               : picker.title === "负责人" ? [{ label: "未指派", value: "", selected: !assigneeUserId },
                 ...assignees.map((item) => ({ value: item.id, label: item.name, selected: item.id === assigneeUserId }))]
-              : picker.title === "标签" ? labels.map((label) => ({ value: label, label, selected: causes.includes(label) }))
+              : picker.title === "标签" ? labels.map((label) => ({ value: label, label, icon: <LabelDot name={label} />, selected: causes.includes(label) }))
               : [null, ...feedbackPriorityValues].map((value) => ({
                 value: value ?? "", label: value ? feedbackPriorityLabel[value] : "无优先级",
                 icon: <IssuePriorityGlyph priority={value} />, selected: value === priority,

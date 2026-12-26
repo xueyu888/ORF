@@ -6,6 +6,8 @@ import { feedbackIssueHref } from "../contracts/links";
 import type { FeedbackIssueReadModelData, FeedbackWebIssue, IssueSavedView } from "../contracts";
 import { apiJson } from "./api";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
+import { IssueSkeleton } from "./IssueGlyphs";
+import { useIssueColumns } from "./model/columns";
 import { IssueToolbar } from "./IssueToolbar";
 import { IssueRows, IssueSelection, type EditSelection } from "./IssueRows";
 import { IssuePropertyMenu, useIssueMobile, type IssueField } from "./IssueProperties";
@@ -15,10 +17,14 @@ import { SavedViews, useSavedViews } from "./IssueViews";
 import {
   issueGroups, optimisticItems, withChanges, workbenchLocation, type QueryChanges, type WorkbenchLocation,
 } from "./model/workbench";
-import { issueShortcut } from "./shortcuts";
+import { IssueQuickMenu, type QuickTarget } from "./IssueQuickMenu";
+import { bulkLimit } from "../contracts";
+import { issueShortcut, shortcutField } from "./shortcuts";
 
 function useWorkbenchList(query: string, invalidationKey: string) {
-  const [data, setData] = useState<FeedbackIssueReadModelData>();
+  const [snapshot, setSnapshot] = useState<{ query: string; data: FeedbackIssueReadModelData }>();
+  const data = snapshot?.data;
+  const switching = Boolean(snapshot && snapshot.query !== query);
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const [optimistic, setOptimistic] = useState<FeedbackWebIssue[]>([]);
@@ -38,7 +44,7 @@ function useWorkbenchList(query: string, invalidationKey: string) {
       .then((result) => {
         if (controller.signal.aborted) return;
         if (!result.list) throw new Error("Missing list projection");
-        setData(result);
+        setSnapshot({ query, data: result });
         setOptimistic([]);
       })
       .catch(() => {
@@ -50,7 +56,7 @@ function useWorkbenchList(query: string, invalidationKey: string) {
   }, [query, revision]);
 
   const items = useMemo(() => data ? optimisticItems(data, optimistic) : [], [data, optimistic]);
-  return { data, error, items, refresh, revision, setOptimistic };
+  return { data, error, items, refresh, revision, setOptimistic, switching };
 }
 
 function toggleMembership(ids: Set<string>, id: string) {
@@ -59,8 +65,6 @@ function toggleMembership(ids: Set<string>, id: string) {
   else next.add(id);
   return next;
 }
-
-const shortcutFields: Record<string, IssueField> = { s: "stage", a: "assignee", p: "priority", l: "labels" };
 
 // Values are keyed by the router's unique history entry. Returning from a detail
 // restores the exact scroll coordinates without serializing issue data to disk.
@@ -90,7 +94,7 @@ function WorkbenchRoute({ session, projectId }: { session: FeedbackWebSession; p
   return (
     <div className="issue-workbench">
       {showViews ? <SavedViews savedId={savedId} data={views} /> : (
-        <WorkbenchContent key={state.query} state={state} session={session} update={update}
+        <WorkbenchContent state={state} session={session} update={update}
           saved={views.views?.find((view) => view.id === savedId)} />
       )}
     </div>
@@ -106,14 +110,16 @@ function WorkbenchContent({ state, session, update, saved }: {
   const navigate = useNavigate();
   const location = useLocation();
   const { board, group, insights, projectId, query, triage } = state;
-  const { data, error, items, refresh, revision, setOptimistic } = useWorkbenchList(query, session.feedbackInvalidationKey);
+  const { data, error, items, refresh, revision, setOptimistic, switching } = useWorkbenchList(query, session.feedbackInvalidationKey);
   const list = data?.list ?? emptyFeedbackIssueListProjection;
+  const columns = useIssueColumns(session.currentUser!.id);
   const mobile = useIssueMobile();
   const split = state.split && !mobile;
   const positionKey = `${session.currentUser?.id}/${location.key}`;
   const [collapsed, setCollapsed] = useState(() => positions.get(positionKey)?.collapsed ?? new Set<string>());
   const [cursor, setCursor] = useState(() => positions.get(positionKey)?.active);
   const [selected, setSelected] = useState(new Set<string>());
+  const [quick, setQuick] = useState<QuickTarget>();
   const [menu, setMenu] = useState<EditSelection>();
   const [now, setNow] = useState(Date.now);
   const container = useRef<HTMLDivElement>(null);
@@ -131,17 +137,24 @@ function WorkbenchContent({ state, session, update, saved }: {
     return () => window.clearInterval(timer);
   }, []);
 
-  const ready = Boolean(data);
+  const ready = Boolean(data && !(switching && error));
+  useLayoutEffect(() => {
+    setMenu(undefined);
+    setQuick(undefined);
+    setSelected(new Set());
+    setCursor(positions.get(positionKey)?.active);
+    container.current?.scrollTo(0, 0);
+  }, [query]);
   useLayoutEffect(() => {
     const node = container.current;
     const position = positions.get(positionKey);
-    if (!node || !position || !ready) return;
+    if (!node || !position || !ready || switching) return;
     node.scrollTop = position.top;
     node.scrollLeft = position.left;
     node.querySelectorAll(".iw-items").forEach((column, i) => { column.scrollTop = position.columns[i] ?? 0; });
-  }, [positionKey, ready]);
+  }, [positionKey, ready, switching]);
 
-  const open = useCallback((issue: FeedbackWebIssue, fullPage = false) => {
+  const open = useCallback((issue: FeedbackWebIssue, fullPage = false, hash = "") => {
     if (split && !fullPage) {
       setCursor(issue.id);
       return;
@@ -154,10 +167,13 @@ function WorkbenchContent({ state, session, update, saved }: {
         columns: Array.from(node.querySelectorAll(".iw-items"), (column) => column.scrollTop),
       });
     }
-    navigate(feedbackIssueHref(issue.issueKey), { state: { issueReturn: location.pathname + location.search } });
+    navigate(feedbackIssueHref(issue.issueKey) + hash, { state: { issueReturn: location.pathname + location.search } });
   }, [collapsed, location.pathname, location.search, navigate, positionKey, split]);
 
-  const toggle = useCallback((id: string) => setSelected((current) => toggleMembership(current, id)), []);
+  const toggle = useCallback((id: string) => {
+    if (selected.size >= bulkLimit && !selected.has(id)) return session.notify(`每次最多选择 ${bulkLimit} 个问题`);
+    setSelected(current => toggleMembership(current, id));
+  }, [selected, session.notify]);
   const edit = useCallback((next: EditSelection) => {
     if (next.issues.length === 1) setCursor(next.issues[0].id);
     setMenu(next);
@@ -177,7 +193,7 @@ function WorkbenchContent({ state, session, update, saved }: {
       else setCursor(undefined);
       return;
     }
-    if (!rows.length) return;
+    if (switching || !rows.length) return;
     if (key === "j" || key === "k") {
       event.preventDefault();
       const index = active ? rows.findIndex((row) => row.feedback.id === active.id) : -1;
@@ -195,14 +211,15 @@ function WorkbenchContent({ state, session, update, saved }: {
       open(current, true);
       return;
     }
-    const field = shortcutFields[key];
+    const field = shortcutField(key);
     if (!field) return;
     event.preventDefault();
     const bulk = selectedIssues.length && field !== "stage";
+    const row = container.current?.querySelectorAll<HTMLElement>(".iw-row")[Math.max(activeIndex, 0)];
     const anchor = bulk
       ? container.current?.parentElement?.querySelector<HTMLElement>(`.iw-selection [data-field="${field}"]`)
-      : container.current?.querySelectorAll<HTMLElement>(".iw-row")[Math.max(activeIndex, 0)]?.querySelector<HTMLElement>(`[data-field="${field}"]`);
-    if (anchor) edit({ field, anchor: anchor.offsetWidth ? anchor : anchor.parentElement!, issues: bulk ? selectedIssues : [current] });
+      : row?.querySelector<HTMLElement>(`[data-field="${field}"]`) ?? row;
+    if (anchor) edit({ field, bulk: Boolean(bulk), anchor: anchor.offsetWidth ? anchor : anchor.parentElement!, issues: bulk ? selectedIssues : [current] });
   });
   useEffect(() => {
     window.addEventListener("keydown", onKey);
@@ -211,7 +228,7 @@ function WorkbenchContent({ state, session, update, saved }: {
 
   return (
     <>
-      <IssueToolbar state={state} session={session} list={list} data={data ?? {
+      <IssueToolbar columns={columns} state={state} session={session} list={list} data={data ?? {
         comments: [], feedback: [], projects: [...session.projects], users: [],
       }} mobile={mobile} saved={saved} update={update} filterButton={filter} />
       {insights && <IssueInsightsPanel query={query} revision={revision} users={data?.users ?? []} />}
@@ -219,28 +236,31 @@ function WorkbenchContent({ state, session, update, saved }: {
         <CircleAlert size={16} /> {error}
         <button type="button" className="iw-control" onClick={refresh}><RotateCcw size={14} />重试</button>
       </div>}
-      <div className="iw-panes" data-split={split && Boolean(active)} data-selecting={Boolean(selectedIssues.length)}>
+      <div className="iw-panes" inert={switching} aria-busy={switching && !error} data-split={split && Boolean(active)} data-selecting={Boolean(selectedIssues.length)}>
         <div className={board ? "iw-board" : "iw-list"} ref={container} tabIndex={-1} aria-label={state.title}>
-          {!ready && !error && <div className="iw-quiet" role="status">正在加载问题…</div>}
+          {!ready && !error && <IssueSkeleton />}
           {ready && !items.length && !board && (
             <div className="iw-quiet"><ListChecks size={28} />
               {triage && !list.counts.triage && state.view === "triage" ? "待分诊已清空" : "没有符合条件的问题"}
             </div>
           )}
           {ready && (items.length > 0 || board) && <IssueRows
-            groups={groups} activeId={active?.id} selectedIds={selected} collapsed={collapsed}
+            quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} collapsed={collapsed}
             collapse={(key) => setCollapsed((current) => toggleMembership(current, key))}
             projectId={projectId} board={board} now={now} due={due} notify={session.notify}
             toggle={toggle}
             open={open} edit={edit} />}
         </div>
-        {split && active && <div className="iw-preview">
+        {ready && split && active && <div className="iw-preview">
           <IssueDetailPanel key={active.id} idOrKey={active.issueKey} onClose={() => update({ split: "0" })} />
         </div>}
         {selectedIssues.length > 0 && <IssueSelection issues={selectedIssues} edit={edit} clear={() => setSelected(new Set())} />}
       </div>
+      {quick && <IssueQuickMenu target={quick} selected={selected.has(quick.issue.id)} select={() => toggle(quick.issue.id)}
+        close={() => setQuick(undefined)}
+        edit={field => edit({ field, issues: [quick.issue], anchor: quick.anchor, point: quick.point })} />}
       {menu && <IssuePropertyMenu {...menu} labels={list.labelOptions.map(({ value }) => value)}
-        onOptimistic={setOptimistic} onSaved={() => setSelected(new Set())} onClose={() => {
+        onOptimistic={setOptimistic} onBulkSaved={failed => setSelected(new Set(failed))} onClose={() => {
           if (document.activeElement === menu.anchor) {
             menu.anchor.closest<HTMLElement>(".iw-row")?.focus({ preventScroll: true });
           }

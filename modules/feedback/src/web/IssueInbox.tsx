@@ -35,7 +35,7 @@ function InboxZero({ unread }: { unread: boolean }) {
 export function IssueInbox() {
   const host = useFeedbackWebHost();
   const { currentUser, feedbackInvalidationKey, notify } = host.useSession();
-  const { UserAvatar } = host.components;
+  const { UserAvatar, ProjectMark } = host.components;
   const mobile = useIssueMobile();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
@@ -167,7 +167,7 @@ export function IssueInbox() {
                 <span className="issue-unread-dot" />
                 <IssueStageGlyph stage={item.stage} resolution={item.resolution} />
                 <span className="issue-inbox-copy">
-                  <span><b>{item.issueKey}</b><time dateTime={item.latestAt}>{issueTime(item.latestAt)}</time></span>
+                  <span>{item.projectId && <ProjectMark id={item.projectId} size={12} />}<b>{item.issueKey}</b><time dateTime={item.latestAt}>{issueTime(item.latestAt)}</time></span>
                   <strong>{item.title}</strong>
                   <span><UserAvatar name={actor} avatarUrl={item.actor?.avatarUrl} frame={false} className="issue-avatar" />
                     <span>{actor} {reasons[item.kinds[0]] ?? "更新了问题"}</span>

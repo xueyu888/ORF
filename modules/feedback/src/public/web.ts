@@ -15,12 +15,12 @@ import {
 import { FeedbackWebHostProvider, type FeedbackWebHost } from "../web/runtime";
 import { getFeedbackReferences } from "../web/api";
 import { IssueComposer } from "../web/IssueComposer";
-import { IssueStageGlyph } from "../web/IssueGlyphs";
+import { IssueCommandResult, IssueStageGlyph } from "../web/IssueGlyphs";
 import { IssueInbox } from "../web/IssueInbox";
 import { personalViews, viewNames } from "../web/model/workbench";
 import { IssueWorkbench } from "../web/IssueWorkbench";
 import { openIssueComposer } from "../web/compose";
-import { issueShortcut } from "../web/shortcuts";
+import { fieldShortcuts, issueShortcut } from "../web/shortcuts";
 import { FeedbackInboxPage } from "../web/pages/FeedbackInboxPage";
 import { IssueDetailPanel } from "../web/IssueDetailPanel";
 import { FeedbackLabelsPage } from "../web/pages/FeedbackLabelsPage";
@@ -35,6 +35,7 @@ interface FeedbackWebContribution extends OrfWebModuleContribution<FeedbackWebCo
   readonly IssueStageGlyph: typeof IssueStageGlyph;
   readonly ProjectIssues: ComponentType<{ projectId: string }>;
   readonly openIssueComposer: typeof openIssueComposer;
+  readonly fieldShortcuts: typeof fieldShortcuts;
   readonly issueShortcut: typeof issueShortcut;
   readonly navigation: { readonly label: "反馈"; readonly path: typeof feedbackRootPath };
   readonly commands: readonly OrfWebModuleCommandSearch<FeedbackWebCommandUser>[];
@@ -72,35 +73,14 @@ const feedbackPages = [
   ]),
 ];
 
-const feedbackWebContribution: Omit<FeedbackWebContribution, "routes" | "IssueComposer" | "ProjectIssues"> = {
+const feedbackWebContribution: Omit<FeedbackWebContribution, "routes" | "IssueComposer" | "ProjectIssues" | "commands"> = {
   id: "feedback",
-  openIssueComposer, issueShortcut, IssueStageGlyph,
+  openIssueComposer, issueShortcut, fieldShortcuts, IssueStageGlyph,
   personalViews: personalViews.map((key) => ({ key, label: viewNames[key] })),
   navigation: {
     label: "反馈",
     path: feedbackRootPath,
   },
-  commands: [
-    {
-      minQueryLength: 2,
-      canSearch({ currentUser }) {
-        return isActiveFeedbackHuman(currentUser);
-      },
-      async search(query, options) {
-        const feedback = await getFeedbackReferences({
-          limit: options.limit,
-          query,
-          signal: options.signal,
-        });
-        return feedback.map((item) => ({
-          label: `${item.issueKey}  ${item.title}`,
-          path: `/issues/${item.issueKey}`,
-          searchText: `${item.issueKey} ${item.id} ${item.title}`,
-          type: "问题",
-        }));
-      },
-    },
-  ],
   actions: {
     createPath: feedbackCreateBasePath,
   },
@@ -135,6 +115,28 @@ export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWe
 
   return {
     ...feedbackWebContribution,
+    commands: [
+      {
+        minQueryLength: 2,
+        canSearch({ currentUser }) {
+          return isActiveFeedbackHuman(currentUser);
+        },
+        async search(query, options) {
+          const feedback = await getFeedbackReferences({
+            limit: options.limit,
+            query,
+            signal: options.signal,
+          });
+          return feedback.map((item) => ({
+            label: `${item.issueKey}  ${item.title}`,
+            path: `/issues/${item.issueKey}`,
+            searchText: `${item.issueKey} ${item.id} ${item.title}`,
+            type: "问题", serverMatch: true,
+            content: createElement(IssueCommandResult, { item, host }),
+          }));
+        },
+      },
+    ],
     IssueComposer: withHost(IssueComposer),
     ProjectIssues: ({ projectId }) => createElement(FeedbackWebHostProvider, { host, children: createElement(IssueWorkbench, { projectId }) }),
     routes: feedbackPages.map((page) => ({

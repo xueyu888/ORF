@@ -28,7 +28,7 @@ export type FeedbackWebSession = {
   feedbackInvalidationKey: string;
   projects: readonly FeedbackWebProject[];
   projectsLoaded: boolean;
-  notify: (message: string) => void;
+  notify: (message: string, action?: { label: string; run: () => void }) => void;
   addComment(input: {
     body: string;
     parentMessageId?: string;
@@ -63,6 +63,7 @@ export type FeedbackSelectProps<Value extends string> = {
 export type FeedbackWebHost = {
   chatMessageTargetPath: (target: { channelId: string; messageId: string; threadRootMessageId?: string | null }) => string;
   components: {
+    ProjectMark: ComponentType<{ id: string; size?: number }>;
     CommentBodyText: ComponentType<{
       attachments?: FeedbackWebAttachment[];
       body: string;
@@ -115,7 +116,9 @@ export type FeedbackWebHost = {
       title: string;
     }>;
     Popover: ComponentType<FeedbackOverlayProps & {
-      align: "end";
+      align: "end" | "start";
+      point?: { x: number; y: number };
+      maxHeight?: number;
       anchorRef: RefObject<HTMLElement | null>;
       className: string;
       minWidth?: number;
@@ -160,6 +163,7 @@ export type FeedbackWebHost = {
     serialize(draft: FeedbackCommentDraft): string;
     validPendingAttachmentIds(draft: FeedbackCommentDraft): string[];
   };
+  useMembers(): readonly Pick<FeedbackWebUser, "id" | "name" | "avatarUrl">[];
   useSession(): FeedbackWebSession;
 };
 

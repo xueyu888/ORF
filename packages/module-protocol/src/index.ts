@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 declare const orfUnitOfWorkTokenBrand: unique symbol;
 
@@ -299,6 +299,8 @@ export interface ServerModuleHandle<TModuleId extends string = string, TQueries 
 }
 
 export type OrfWebModuleCommandItem = {
+  readonly content?: ReactNode;
+  readonly serverMatch?: boolean;
   readonly label: string;
   readonly path: string;
   readonly searchText: string;

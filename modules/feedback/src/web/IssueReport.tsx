@@ -11,7 +11,7 @@ import { useFeedbackReferenceOptions } from "./hooks";
 import { feedbackIssueRelationSummaries } from "./model/issueMetadata";
 import { useFeedbackWebHost, type FeedbackImagePreview } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
-import { IssuePicker } from "./IssueProperties";
+import { IssueChoices, IssuePicker } from "./IssueProperties";
 
 export function IssueDescription({ issue, users }: { issue: FeedbackWebIssue; users: FeedbackWebUser[] }) {
   const { CommentBodyText, ImagePreviewDialog } = useFeedbackWebHost().components;
@@ -127,9 +127,9 @@ export function IssueLinks({ issue, relations }: { issue: FeedbackWebIssue; rela
     </div>)}
     {anchor && <IssuePicker anchor={anchor} title="添加关联" onClose={close}>
       <fieldset disabled={pending}>
-        <select aria-label="关联类型" value={type} onChange={(e) => setType(e.target.value as FeedbackRelationType)}>
-          {feedbackRelationTypeValues.map((value) => <option key={value} value={value}>{feedbackRelationTypeLabel[value]}</option>)}
-        </select>
+        <IssueChoices options={feedbackRelationTypeValues.map(value => ({
+          value, label: feedbackRelationTypeLabel[value], selected: type === value,
+        }))} onPick={value => setType(value as FeedbackRelationType)} />
         <input data-autofocus="true" placeholder="搜索问题或编号…" aria-label="搜索问题或编号" value={query} onChange={(e) => setQuery(e.target.value)} />
         {options.error ? <small role="alert">问题加载失败</small> : options.loading ? <small>查询中…</small> :
           candidates.length ? candidates.map((item) => <button type="button" key={item.id} title={item.title}

@@ -650,7 +650,7 @@
 .orf-toast-stack {
   position: fixed;
   right: 20px;
-  bottom: 20px;
+  bottom: calc(var(--orf-space-5) + var(--orf-toast-offset));
   z-index: var(--orf-layer-transient);
   display: grid;
   width: min(360px, calc(100vw - 32px));
@@ -690,6 +690,14 @@
   background: var(--orf-success-text);
 }
 
+.orf-toast-action {
+  color: var(--orf-accent-text);
+  font-weight: var(--orf-weight-semibold);
+  min-height: 32px;
+  padding-inline: 8px;
+  border-radius: var(--orf-radius-sm);
+}
+.orf-toast-action:hover { background: var(--orf-accent-soft); }
 .orf-toast-card-message {
   flex: 1 1 0%;
   min-width: 0;
@@ -1746,10 +1754,10 @@
     white-space: nowrap;
   }
 
-  .orf-app-shell[data-desktop-chrome="false"] .orf-toast-stack {
+  body:has(.orf-app-shell[data-desktop-chrome="false"]) .orf-toast-stack {
     right: max(12px, var(--orf-safe-right));
     left: max(12px, var(--orf-safe-left));
-    bottom: calc(var(--orf-mobile-bottom-nav-height) + 12px);
+    bottom: calc(var(--orf-mobile-bottom-nav-height) + var(--orf-space-3) + var(--orf-toast-offset));
     width: auto;
     max-height: min(42dvh, calc(100dvh - var(--orf-mobile-bottom-nav-height) - 24px));
     overflow-y: auto;

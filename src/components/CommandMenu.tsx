@@ -1,4 +1,4 @@
-import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
+import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { clsx } from "clsx";
 import {
   BellRing,
@@ -122,7 +122,11 @@ export function CommandMenu({
   open,
   onClose,
   onToggleAppearanceMode,
+  onShowShortcuts,
+  onCreateIssue,
 }: {
+  onShowShortcuts: () => void;
+  onCreateIssue: () => void;
   open: boolean;
   onClose: () => void;
   onToggleAppearanceMode?: () => void;
@@ -171,6 +175,7 @@ export function CommandMenu({
         minQueryLength: 1,
         async search() {
           return projects.map(({ id, name, summary }) => ({
+            content: <span className="orf-project-match"><ProjectMark id={id} size={12} />{name}</span>,
             type: "项目", label: name, path: `/projects/${id}`, searchText: `${name} ${summary}`,
           }));
         },
@@ -188,7 +193,7 @@ export function CommandMenu({
         minQueryLength: 2,
         async search(query: string, { signal }: { signal: AbortSignal }) {
           const { nodes } = await searchDriveRequest({ query, limit: 6, signal });
-          return nodes.map(({ id, name }) => ({ type: "资源", label: name, path: `/resources/${id}`, searchText: name }));
+          return nodes.map(({ id, name }) => ({ serverMatch: true, type: "资源", label: name, path: `/resources/${id}`, searchText: name }));
         },
       },
     ],
@@ -224,6 +229,7 @@ export function CommandMenu({
     }
 
     const controller = new AbortController();
+    setWebModuleCommandItems([]);
     setSearchingWebModules(true);
     const timer = window.setTimeout(() => {
       void Promise.allSettled(
@@ -359,7 +365,11 @@ export function CommandMenu({
           return;
         case "createIssue":
           onClose();
-          feedbackWebContribution.openIssueComposer();
+          onCreateIssue();
+          return;
+        case "showShortcuts":
+          onClose();
+          onShowShortcuts();
           return;
         case "logout":
           onClose();
@@ -367,7 +377,7 @@ export function CommandMenu({
           return;
       }
     },
-    [handleToggleAppearance, logout, onClose, workbenchNavigation],
+    [handleToggleAppearance, logout, onClose, onCreateIssue, onShowShortcuts, workbenchNavigation],
   );
 
   const moveHighlight = useCallback(
@@ -529,7 +539,6 @@ export function CommandMenu({
                 <X className="orf-command-palette-clear-icon" aria-hidden="true" />
               </button>
             )}
-            <kbd className="orf-command-palette-shortcut-pill" aria-hidden="true">Esc</kbd>
             <button
               type="button"
               aria-label="关闭搜索"
@@ -537,7 +546,7 @@ export function CommandMenu({
               onClick={onClose}
               className="orf-text-muted orf-hover-text orf-command-menu-close"
             >
-              <X className="orf-command-palette-close-icon" aria-hidden="true" />
+              关闭
             </button>
           </div>
 
@@ -583,6 +592,7 @@ export function CommandMenu({
                           onClick={() => executeItem(item)}
                           className="orf-command-menu-item orf-command-palette-item"
                         >
+                          {item.content ?? <>
                           <span className="orf-command-palette-item-main">
                             <span className="orf-command-palette-item-icon" aria-hidden="true">
                               {renderItemIcon(item)}
@@ -609,6 +619,7 @@ export function CommandMenu({
                               <CornerDownLeft className="orf-command-palette-enter-icon" />
                             </span>
                           </span>
+                          </>}
                         </button>
                       );
                     })}

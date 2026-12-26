@@ -3,10 +3,11 @@ import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef
 export interface ToastMessage {
   id: string;
   message: string;
+  action?: { label: string; run: () => void };
 }
 
 export interface UiFeedbackActionsValue {
-  notify: (message: string) => void;
+  notify: (message: string, action?: ToastMessage["action"]) => void;
   dismissToast: (id: string) => void;
   removeToast: (id: string) => void;
 }
@@ -30,13 +31,13 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
     toastEnabledRef.current = enabled;
   }, []);
 
-  const notify = useCallback((message: string) => {
+  const notify = useCallback((message: string, action?: ToastMessage["action"]) => {
     if (!toastEnabledRef.current) {
       return;
     }
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    setToasts((items) => [...items, { id, message }]);
-    window.setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), 3600);
+    setToasts((items) => [...items, { id, message, action }]);
+    window.setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), action ? 5000 : 3600);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
