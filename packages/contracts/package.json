@@ -24,6 +24,7 @@
     "./domain/chatSync": "./src/domain/chatSync.ts",
     "./domain/chatWebLinkTitle": "./src/domain/chatWebLinkTitle.ts",
     "./domain/orfWorkLogs": "./src/domain/orfWorkLogs/index.ts",
+    "./domain/pointsLeaderboard": "./src/domain/pointsLeaderboard.ts",
     "./domain/settings/filterPreferences": "./src/domain/settings/filterPreferences.ts",
     "./domain/settings/personalPreferences": "./src/domain/settings/personalPreferences.ts",
     "./domain/settings/visualBackgrounds": "./src/domain/settings/visualBackgrounds.ts",

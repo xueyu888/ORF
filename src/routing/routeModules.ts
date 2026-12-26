@@ -28,6 +28,7 @@ const archive = createRouteModule(() => import("../pages/LegacyArchivePage"), "L
 const system = createRouteModule(() => import("../pages/SystemManagementPage"), "SystemManagementPage");
 const systemSettings = createRouteModule(() => import("../pages/SettingsPage"), "SystemSettingsPage");
 const workLogs = createRouteModule(() => import("../pages/WorkLogsPage"), "WorkLogsPage");
+const points = createRouteModule(() => import("../pages/PointsPage"), "PointsPage");
 
 export const AuthPage = auth.Component;
 export const ChatPage = chat.Component;
@@ -39,12 +40,14 @@ export const LegacyArchivePage = archive.Component;
 export const SystemManagementPage = system.Component;
 export const SystemSettingsPage = systemSettings.Component;
 export const WorkLogsPage = workLogs.Component;
+export const PointsPage = points.Component;
 
 export function preloadRouteModule(pathname: string): Promise<unknown> {
   const cleanPath = pathname.split(/[?#]/, 1)[0]?.replace(/\/+$/, "") || "/";
 
   if (cleanPath === "/auth" || cleanPath.startsWith("/auth/")) return auth.preload();
   if (cleanPath === "/work-logs" || cleanPath.startsWith("/work-logs/")) return workLogs.preload();
+  if (cleanPath === "/points") return points.preload();
   if (cleanPath === "/chat" || cleanPath.startsWith("/chat/")) return chat.preload();
   if (cleanPath === "/resources" || cleanPath.startsWith("/resources/") || cleanPath === "/drive" || cleanPath.startsWith("/drive/")) {
     return drive.preload();
@@ -72,6 +75,7 @@ export function preloadRouteModule(pathname: string): Promise<unknown> {
 export function preloadProductionRouteModules() {
   return Promise.allSettled([
     workLogs.preload(),
+    points.preload(),
     chat.preload(),
     drive.preload(),
     personalSettings.preload(),

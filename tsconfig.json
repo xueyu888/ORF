@@ -73,6 +73,9 @@
       "@orf/contracts/domain/orfWorkLogs": [
         "packages/contracts/src/domain/orfWorkLogs/index.ts"
       ],
+      "@orf/contracts/domain/pointsLeaderboard": [
+        "packages/contracts/src/domain/pointsLeaderboard.ts"
+      ],
       "@orf/contracts/domain/settings/filterPreferences": [
         "packages/contracts/src/domain/settings/filterPreferences.ts"
       ],

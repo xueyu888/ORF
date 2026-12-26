@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { OrfUser, UserRole } from "@orf/contracts/types/orf";
 import { canEnableUserAccount } from "@orf/contracts/domain/userAccountLifecycle";
 import { deleteOryIdentity, resetOryIdentityPassword, updateOryIdentityEmail } from "../auth/ory";
@@ -8,6 +8,7 @@ import {
   commentAttachments,
   commentMessages,
   commentThreads,
+  pointRecords,
   teamMembers,
   users,
   workLogEntries,
@@ -129,6 +130,9 @@ async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: strin
   const [archivedRef, feedbackRef, ...records] = await Promise.all([
     hasArchivedUserReference(userId),
     requireFeedbackReferenceProvider().hasUserReference(db, { storageScopeId, userId }),
+    db.select({ id: pointRecords.id }).from(pointRecords)
+      .where(or(eq(pointRecords.userId, userId), eq(pointRecords.createdBy, userId), eq(pointRecords.updatedBy, userId)))
+      .limit(1),
     db
       .select({ id: commentThreads.id })
       .from(commentThreads)

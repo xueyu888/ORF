@@ -4,5 +4,6 @@ export * from "./chatApi";
 export * from "./commentApi";
 export * from "./driveApi";
 export * from "./workLogApi";
+export * from "./pointsApi";
 export * from "./settingsApi";
 export * from "./integrationsAndUpdatesApi";

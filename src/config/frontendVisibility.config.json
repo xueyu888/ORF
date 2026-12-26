@@ -3,6 +3,14 @@
     "label": "侧边栏工作日志入口",
     "audience": "all"
   },
+  "nav.points": {
+    "label": "积分统计入口",
+    "audience": "all"
+  },
+  "points.manage": {
+    "label": "核分、特殊分与积分明细导出",
+    "audience": ["admin"]
+  },
   "nav.drive": {
     "label": "侧边栏资源入口",
     "audience": "all"

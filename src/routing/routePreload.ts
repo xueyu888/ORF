@@ -6,6 +6,7 @@ import {
   loadDriveBootstrap,
   loadPersonalBackground,
   preloadProductionReadModels,
+  pointsReportQuery,
   workLogActivity,
   workLogDay,
   workLogOptions,
@@ -42,6 +43,7 @@ function localToday() {
 }
 
 function preloadRouteReadModels(pathname: string): Promise<unknown> {
+  if (pathname === "/points") return pointsReportQuery.load();
   if (pathname === "/chat" || pathname.startsWith("/chat/")) {
     return Promise.allSettled([loadChatBootstrap(), loadChatUsers()]);
   }

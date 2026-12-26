@@ -13,6 +13,7 @@ export function LegacyArchivePage() {
       <h1 id="legacy-heading">旧目标与结算体系已退役</h1>
       <p>历史记录已封存，无法继续提交或修改。请前往「我的工作」查看和跟进问题。</p>
       <Link to="/my-issues"><ArrowLeft size={15} aria-hidden="true" />返回我的工作</Link>
+      <Link to="/points">前往积分统计<ChevronRight size={15} aria-hidden="true" /></Link>
       <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
         <summary><ChevronRight aria-hidden="true" size={16} />核对历史积分流水</summary>
         {expanded && <Ledger />}

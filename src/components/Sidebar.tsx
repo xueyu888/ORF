@@ -26,7 +26,7 @@ const sidebarGroups = [
   { title: "个人焦点", paths: ["/inbox", "/my-issues"] },
   { title: "团队问题", paths: ["/triage", "/issues", "/issues?saved=1"] },
   { title: "项目", paths: ["/projects"] },
-  { title: "团队协作", paths: ["/chat", "/work-logs", "/resources"] },
+  { title: "团队协作", paths: ["/chat", "/work-logs", "/points", "/resources"] },
 ];
 export function Sidebar({
   counts,

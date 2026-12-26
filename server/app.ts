@@ -17,6 +17,7 @@ import { deliverChatPushDelivery, hasChatProjectReference } from "./modules/chat
 import { registerSettingsRoutes } from "./routes/settingsRoutes";
 import { registerNotificationRoutes } from "./routes/notificationRoutes";
 import { registerArchiveRoutes } from "./routes/archiveRoutes";
+import { registerPointsRoutes } from "./routes/pointsRoutes";
 import { registerCommentRoutes } from "./routes/commentRoutes";
 import { registerChatRoutes } from "./routes/chatRoutes";
 import { registerGitLabOrfChatRoutes } from "./routes/gitLabOrfChatRoutes";
@@ -124,6 +125,7 @@ export async function buildServer(options: {
   registerNotificationRoutes(app);
   registerCurrentUserAccessRoutes(app);
   registerArchiveRoutes(app);
+  registerPointsRoutes(app);
   registerSettingsRoutes(app);
   registerCommentRoutes(app);
   registerChatRoutes(app);

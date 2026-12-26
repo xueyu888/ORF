@@ -11,6 +11,7 @@ function webModuleTitleMap() {
 const titleMap: Record<string, string> = {
   dashboard: "ORF 仪表盘",
   "work-logs": "工作日志",
+  points: "积分统计",
   drive: "资源",
   resources: "资源",
   chat: "聊天",

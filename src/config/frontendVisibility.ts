@@ -31,6 +31,7 @@ function webModuleVisibilityByPath() {
 
 export const frontendVisibilityByPath: Record<string, FrontendVisibilityKey> = {
   "/work-logs": "nav.workLogs",
+  "/points": "nav.points",
   "/drive": "nav.drive",
   "/resources": "nav.drive",
   "/chat": "nav.chat",

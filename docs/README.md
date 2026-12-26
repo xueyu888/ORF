@@ -29,6 +29,7 @@ docs/
 | 待我处理、任务栏/托盘闪烁、系统 Toast 注意力派生 | [注意力系统方案.md](./architecture/注意力系统方案.md) |
 | S3/MinIO 对象存储适配、Range 分段与 Object Key | [对象存储.md](./architecture/对象存储.md) |
 | 前端导航/页面显隐配置（`frontendVisibility.config.json`） | [前端显隐配置.md](./architecture/前端显隐配置.md) |
+| 积分排行榜、Issue 核分、特殊分和月度明细 | [积分统计](./domains/积分统计/积分统计-规范.md) |
 | 封存表、历史通知和旧网址、受限积分查询与离线导出 | [旧目标与结算归档](./domains/旧目标与结算归档.md) |
 | 问题分诊、处理与独立验收，队列、跟进、CSV 导入导出与模块边界 | [项目里程碑-规范.md](./domains/项目管理/项目里程碑-规范.md) | 项目里程碑管理、归属、批量移动与解决率 |
 | [反馈中心-规范.md](./domains/反馈中心/反馈中心-规范.md) · [modules/feedback/README.md](../modules/feedback/README.md) |
@@ -68,6 +69,7 @@ docs/
 | 文档 | 说明 |
 | --- | --- |
 | [反馈中心-规范.md](./domains/反馈中心/反馈中心-规范.md) | `@orf/feedback-module` 问题状态机、数据模型、模块协议、API（含 CSV 导入导出）与桌面/移动端 UI 契约 |
+| [积分统计-规范.md](./domains/积分统计/积分统计-规范.md) | 团队记分、周期统计与历史积分合并口径 |
 | [旧目标与结算归档](./domains/旧目标与结算归档.md) | 历史数据、链接与受限核对接口，离线导出和逐项转问题 |
 
 ### 聊天与消息（`docs/domains/聊天与消息/`）

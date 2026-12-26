@@ -85,6 +85,12 @@ export function getRegisteredModuleSchemaGuards(): readonly ModuleSchemaGuard<Ru
   return [...registeredModuleSchemaGuards.values()];
 }
 
+const pointRecordManifest: TableColumnManifest = {
+  table: "point_records",
+  notNull: ["id", "team_id", "billing_month", "source_kind", "user_id", "points", "note", "created_by", "updated_by", "created_at", "updated_at"],
+  nullable: ["issue_id", "issue_key_snapshot", "issue_title_snapshot", "special_category", "grade"],
+};
+
 const projectManifest: TableColumnManifest = {
   table: "projects",
   notNull: ["id", "team_id", "name", "created_at", "updated_at", "summary", "status"],
@@ -244,6 +250,7 @@ const enumManifests = {
 
 const hostValidatedTableNames = Array.from(new Set([
   projectManifest,
+  pointRecordManifest,
   ...projectUpdateAndLogManifests,
   ...notificationConversationManifests,
   ...systemChatNotificationManifests,
@@ -259,6 +266,7 @@ const hostValidatedTableNames = Array.from(new Set([
 ].map((manifest) => manifest.table)));
 
 const hostConstraintTableNames = [
+  pointRecordManifest.table,
   "chat_push_deliveries",
   "chat_sync_events",
   "chat_polls",
@@ -520,8 +528,15 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
       );
     };
     const enumsByName = groupRuntimeEnumRows(enumsResult.rows);
+    const pointConstraints = constraintsFor([pointRecordManifest.table]);
+    for (const suffix of ["billing_month_check", "source_kind_check", "grade_check", "points_check", "shape_check",
+      "pkey", "team_id_fkey", "issue_id_fkey", "user_id_fkey", "created_by_fkey", "updated_by_fkey"]) {
+      const name = `point_records_${suffix}`;
+      if (!pointConstraints.some(c => c.constraintName === name)) errors.push(`${name} is missing.`);
+    }
 
     errors.push(
+      ...validateTableManifestGroup(columnsResult.rows, [pointRecordManifest]),
       ...validateProjectSchema({ columns: columnsFor("projects") }),
       ...validateTableManifestGroup(columnsResult.rows, projectUpdateAndLogManifests),
       ...validateCommentTargetSchema(enumsByName.comment_target_type ?? { labels: [] }),

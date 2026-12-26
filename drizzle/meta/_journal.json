@@ -757,6 +757,13 @@
       "when": 1798243200107,
       "tag": "0107_linear_challenges_234",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1798243200108,
+      "tag": "0108_point_records",
+      "breakpoints": true
     }
   ]
 }

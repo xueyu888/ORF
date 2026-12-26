@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   SunMoon,
+  Trophy,
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
@@ -80,6 +81,13 @@ export const navItems: readonly NavigationPageItem[] = [
     icon: NotebookPen,
     description: "记录与回顾每日工作进展",
     keywords: ["日志", "日报", "工作记录", "work-logs", "log"],
+  },
+  {
+    label: "积分统计",
+    path: "/points", chord: "r",
+    icon: Trophy,
+    description: "月度积分排行榜、Issue 核分与专项积分统计",
+    keywords: ["积分", "排行", "排行榜", "统计", "月度", "薪资", "points", "reports", "leaderboard"],
   },
   {
     label: "聊天",

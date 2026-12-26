@@ -22,6 +22,7 @@ import {
   SystemManagementPage,
   SystemSettingsPage,
   WorkLogsPage,
+  PointsPage,
 } from "./routing/routeModules";
 
 const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
@@ -35,6 +36,7 @@ export function App() {
         <Route path="projects" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
         <Route path="projects/:projectId" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
         <Route path="work-logs" element={<LazyRoute><WorkLogsPage /></LazyRoute>} />
+        <Route path="points" element={<LazyRoute><PointsPage /></LazyRoute>} />
         <Route path="drive" element={<Navigate to="/resources" replace />} />
         <Route path="resources" element={<LazyRoute><DrivePage /></LazyRoute>} />
         <Route path="resources/:nodeId" element={<LazyRoute><DrivePage /></LazyRoute>} />

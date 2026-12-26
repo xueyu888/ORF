@@ -4,6 +4,7 @@ import {
   getDriveBootstrap,
   getMyWorkLogDay,
   getPersonalBackgrounds,
+  getPointsReport,
   getWorkLogActivity,
   getWorkLogOptions,
   getWorkLogReport,
@@ -114,6 +115,7 @@ function anonymousWorkLogDayQuery(date: string): ReadModelQuery<WorkLogDayRespon
   };
 }
 
+export const pointsReportQuery = cachedQuery("points.report", getPointsReport, 30_000);
 export const workLogOptions = cachedQuery(keys.workLogOptions, getWorkLogOptions, 120_000);
 export const workLogDay = (date: string, userId?: string | null): ReadModelQuery<WorkLogDayResponse> => {
   const scopedUserId = normalizeWorkLogUserId(userId);

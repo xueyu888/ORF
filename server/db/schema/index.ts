@@ -1,6 +1,7 @@
 export * from "./enums";
 export * from "./usersAndTeams";
 export * from "./objectives";
+export * from "./points";
 export * from "./comments";
 export * from "./drive";
 export * from "./chat";

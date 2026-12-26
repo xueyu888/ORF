@@ -10,8 +10,9 @@ export type RealtimeEventKind =
   | "worklog.reminder.resolved";
 
 export type SystemBroadcastTone = "clientUpdate";
-export type OrfReadModel = "feedback" | "projects" | "users" | "permissions" | "notifications" | "settings" | "workLogs";
+export type OrfReadModel = "feedback" | "projects" | "users" | "permissions" | "notifications" | "settings" | "workLogs" | "points";
 export type OrfReadModelInvalidationReason =
+  | "points.changed"
   | "feedback.changed"
   | "comment.changed"
   | "workLog.changed"
@@ -22,6 +23,7 @@ export type OrfReadModelInvalidationReason =
   | "notification.changed"
   | "setting.changed";
 export type OrfReadModelInvalidationTargetType =
+  | "points"
   | "feedback"
   | "comment"
   | "workLog"

@@ -10,6 +10,7 @@ export type WorkbenchRouteKey =
   | "chat"
   | "feedback"
   | "projects"
+  | "points"
   | "resources"
   | "settings"
   | "system"
@@ -85,6 +86,7 @@ export function workbenchRouteKeyFromHref(href: string): WorkbenchRouteKey | nul
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
   if (pathname === "/system" || pathname.startsWith("/system/")) return "system";
   if (pathname === "/work-logs" || pathname.startsWith("/work-logs/")) return "workLogs";
+  if (pathname === "/points" || pathname === "/points/") return "points";
   return null;
 }
 

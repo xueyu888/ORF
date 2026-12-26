@@ -17,6 +17,7 @@ export const visualSkinSlots = [
   { scene: "topbar_background", label: "顶部栏", group: "外壳", kind: "chrome", previewShape: "topbar" },
   { scene: "sidebar_background", label: "侧边栏", group: "外壳", kind: "chrome", previewShape: "sidebar" },
   { scene: "page_work_logs_background", label: "工作日志", group: "页面", kind: "page", previewShape: "page" },
+  { scene: "page_reports_background", label: "积分统计", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_chat_background", label: "聊天", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_resources_background", label: "资源", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_settings_background", label: "个人设置", group: "页面", kind: "page", previewShape: "page" },
@@ -35,6 +36,7 @@ export function pageVisualBackgroundSceneForPath(pathname: string): PageVisualBa
   if (pathname.startsWith("/projects")) return "page_feedback_background";
   if (pathname.startsWith("/chat")) return "page_chat_background";
   if (pathname.startsWith("/work-logs")) return "page_work_logs_background";
+  if (pathname === "/points" || pathname === "/points/") return "page_reports_background";
   if (pathname.startsWith("/resources")) return "page_resources_background";
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "page_settings_background";
   const webModuleScene = webModulePageBackgroundScene(pathname);
