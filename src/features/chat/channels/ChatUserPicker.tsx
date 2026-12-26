@@ -37,22 +37,23 @@ export function ChatUserPicker({
 
   useEffect(() => {
     if (focusSignal === undefined) return;
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [focusSignal]);
 
   return (
     <div className={clsx("orf-chat-user-picker", className)}>
       <label className="orf-chat-user-picker-search">
         <Search className="h-4 w-4" />
-        <input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} />
+        <input aria-label={placeholder} ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={placeholder} />
       </label>
       <div className="orf-chat-user-picker-list">
         {filteredUsers.map((user) => (
           <button
-            className={selectedIds.has(user.id) ? "selected" : ""}
+            aria-pressed={selectedIds.has(user.id)}
             key={user.id}
             type="button"
             onClick={() => onToggleUser(user.id)}

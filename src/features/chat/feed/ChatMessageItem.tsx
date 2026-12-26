@@ -1,19 +1,21 @@
 import { clsx } from "clsx";
-import { Bookmark, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, Link as LinkIcon, type LucideIcon, MoreHorizontal, Pin, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Button, IconButton } from "../../../components/ui";
+import { Bookmark, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, Link as LinkIcon, type LucideIcon, MessagesSquare, MoreHorizontal, Pin, Quote, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
+import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Popover } from "../../../components/primitives/Popover";
+import { Sheet } from "../../../components/primitives/Sheet";
+import { actionButtonClassName, Button, IconButton } from "../../../components/ui";
 import type { ChatAttachment, ChatMessage, ChatUser } from "../../../types/orf";
 import { formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
 import type { ChatAttachmentPreviewHandler } from "../preview/chatAttachmentPreview";
 import type { ChatDriveResourceLinkTarget } from "../references/chatDriveResourceLinks";
-import { chatFloatingLayerRoot } from "./chatFloatingLayer";
+import { orfRichTextMarkdownToPortableMarkdown } from "../../rich-text/orfRichTextMarkdown";
 import { formatDateTime, formatFileSize, formatTime } from "./chatFormat";
 import { ChatMarkdown, commentImageAttachmentIdsFromChatSystemMetadata } from "../references/chatMarkdown";
+import { navigateChatMenu } from "../channels/ChatActionMenu";
 import { ChatPresenceAvatar } from "../channels/ChatPresenceAvatar";
 import { ChatReactionEmoji } from "./ChatReactionEmoji";
 import { ChatReactionPicker } from "./ChatReactionPicker";
-import { chatMobileViewportQuery } from "../channels/useChatMobileViewport";
+import { useChatMobileViewport } from "../channels/useChatMobileViewport";
 import { canonicalChatReactionName, isVisibleChatReactionEmoji, labelChatReactionEmoji, preferredReactionName, quickChatReactionOptions } from "./chatReactions";
 import { ChatDraftEditor } from "../composer/ChatDraftEditor";
 import { ChatWebLinkTitle } from "../references/ChatWebLinkTitle";
@@ -44,6 +46,7 @@ type ChatMessageItemProps = {
   onPin?: (message: ChatMessage) => void;
   onPollClose?: (message: ChatMessage) => Promise<void>;
   onPollVote?: (message: ChatMessage, optionIds: string[]) => Promise<void>;
+  onQuote?: (text: string) => void;
   onReaction: (message: ChatMessage, emojiName: string, options?: { mode?: "add" | "toggle" }) => void;
   onRemovePending?: (message: ChatMessage) => void;
   onRequestAcknowledgement?: (message: ChatMessage) => void;
@@ -68,13 +71,10 @@ type ChatMessageMoreAction = {
   onSelect: () => void;
 };
 
-type PopoverPosition = {
-  left: number;
-  top: number;
-};
-
 function isInteractiveMessageTarget(target: EventTarget | null) {
   return target instanceof Element && Boolean(target.closest([
+    "[aria-modal=true]",
+    "[role=menu]",
     "button",
     "a",
     "input",
@@ -267,6 +267,7 @@ function AttachmentGrid({
       {attachments.map((attachment) => {
         const isImage = attachment.previewKind === "image";
         const isVideo = attachment.previewKind === "video";
+        const extension = attachment.fileName.match(/\.([a-z0-9]{1,8})$/i)?.[1];
         return isImage ? (
           <button type="button" className="orf-chat-image-attachment" key={attachment.id} onClick={() => onAttachmentPreview(attachment, attachments)}>
             <img
@@ -300,8 +301,11 @@ function AttachmentGrid({
         ) : (
           <button type="button" className="orf-chat-file-attachment" key={attachment.id} onClick={() => onAttachmentPreview(attachment, attachments)}>
             <FileText className="h-5 w-5" />
-            <span>{attachment.fileName}</span>
-            <small>{formatFileSize(attachment.fileSize)}</small>
+            <span title={attachment.fileName}>{attachment.fileName}</span>
+            <small>
+              {formatFileSize(attachment.fileSize)}
+              {extension && ` · ${extension.toUpperCase()}`}
+            </small>
           </button>
         );
       })}
@@ -315,158 +319,25 @@ function ChatMessageMoreMenu({
   id,
   initialFocus,
   onClose,
-  onInitialFocusHandled,
+  quickReactions,
 }: {
   actions: ChatMessageMoreAction[];
-  anchorRef: RefObject<HTMLElement | null>;
+  anchorRef: RefObject<HTMLButtonElement | null>;
   id: string;
-  initialFocus: "first" | "last" | null;
-  onClose: (restoreFocus?: boolean) => void;
-  onInitialFocusHandled: () => void;
+  initialFocus: "first" | "last";
+  onClose: () => void;
+  quickReactions: ReactNode;
 }) {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [position, setPosition] = useState<PopoverPosition | null>(null);
-
-  const menuItems = () => (
-    Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>("[role='menuitem']") ?? [])
-      .filter((item) => !item.disabled)
-  );
-
-  const focusMenuItem = (index: number) => {
-    const items = menuItems();
-    if (items.length === 0) return;
-    const nextIndex = (index + items.length) % items.length;
-    items[nextIndex]?.focus();
-  };
-
-  const updatePosition = useCallback(() => {
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    const viewportPadding = 8;
-    const gap = 6;
-    const anchorRect = anchor.getBoundingClientRect();
-    const panelRect = panelRef.current?.getBoundingClientRect();
-    const panelWidth = panelRect?.width ?? 180;
-    const panelHeight = panelRect?.height ?? Math.min(320, actions.length * 32 + 8);
-    const topbarBottom = document.querySelector<HTMLElement>(".orf-topbar")?.getBoundingClientRect().bottom ?? 0;
-    const bottomNavigation = document.querySelector<HTMLElement>(".orf-mobile-bottom-nav");
-    const bottomNavigationRect = bottomNavigation?.getBoundingClientRect();
-    const bottomNavigationTop = bottomNavigationRect && bottomNavigationRect.height > 0
-      ? bottomNavigationRect.top
-      : window.innerHeight;
-    const messageSurface = anchor.closest<HTMLElement>(".orf-chat-main, .orf-chat-thread-panel");
-    const composerRect = messageSurface?.querySelector<HTMLElement>(":scope > .orf-chat-composer")?.getBoundingClientRect();
-    const composerTop = composerRect && composerRect.height > 0 ? composerRect.top : window.innerHeight;
-    const safeTop = Math.max(viewportPadding, topbarBottom + viewportPadding);
-    const safeBottom = Math.min(
-      window.innerHeight - viewportPadding,
-      bottomNavigationTop - viewportPadding,
-      composerTop - viewportPadding,
-    );
-    const belowTop = anchorRect.bottom + gap;
-    const aboveTop = anchorRect.top - panelHeight - gap;
-    const hasEnoughBelow = belowTop + panelHeight <= safeBottom;
-    const mobileViewport = window.matchMedia(chatMobileViewportQuery).matches;
-    const hasEnoughAbove = aboveTop >= safeTop;
-    const preferredTop = mobileViewport && hasEnoughAbove ? aboveTop : hasEnoughBelow ? belowTop : aboveTop;
-    const maxTop = Math.max(safeTop, safeBottom - panelHeight);
-    const top = Math.max(safeTop, Math.min(preferredTop, maxTop));
-    const maxLeft = Math.max(viewportPadding, window.innerWidth - panelWidth - viewportPadding);
-    const left = Math.max(viewportPadding, Math.min(anchorRect.right - panelWidth, maxLeft));
-    setPosition({ left, top });
-  }, [actions.length, anchorRef]);
-
-  useLayoutEffect(() => {
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [updatePosition]);
-
-  useLayoutEffect(() => {
-    updatePosition();
-  }, [actions.length, updatePosition]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const items = menuItems();
-      const targetIndex = initialFocus === "last" ? items.length - 1 : 0;
-      onInitialFocusHandled();
-      items[targetIndex]?.focus();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [actions.length, initialFocus, onInitialFocusHandled]);
-
-  useEffect(() => {
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
-      onClose();
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    return () => document.removeEventListener("pointerdown", closeOnOutsidePointer);
-  }, [anchorRef, onClose]);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    const target = event.target instanceof HTMLElement ? event.target : null;
-    const items = menuItems();
-    const currentIndex = items.findIndex((item) => item === target);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose(true);
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      focusMenuItem(currentIndex >= 0 ? currentIndex + 1 : 0);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      focusMenuItem(currentIndex >= 0 ? currentIndex - 1 : items.length - 1);
-      return;
-    }
-    if (event.key === "Home") {
-      event.preventDefault();
-      event.stopPropagation();
-      focusMenuItem(0);
-      return;
-    }
-    if (event.key === "End") {
-      event.preventDefault();
-      event.stopPropagation();
-      focusMenuItem(items.length - 1);
-      return;
-    }
-    if (target?.getAttribute("role") === "menuitem" && (event.key === "Enter" || event.key === " ")) {
-      event.preventDefault();
-      event.stopPropagation();
-      target.click();
-    }
-  };
-
-  const style: CSSProperties = {
-    left: position?.left ?? 0,
-    top: position?.top ?? 0,
-    visibility: position ? "visible" : "hidden",
-  };
-  const portalRoot = chatFloatingLayerRoot();
-  if (!portalRoot) return null;
-
-  return createPortal(
-    <div className="orf-chat-message-more-menu" id={id} ref={panelRef} role="menu" style={style} onKeyDown={handleKeyDown}>
-      {actions.map((action) => {
+  const mobile = useChatMobileViewport();
+  const menu = (
+    <div className="orf-chat-message-more-list" role="menu" aria-label="消息操作" id={id} onKeyDown={navigateChatMenu}>
+      {actions.map((action, index) => {
         const Icon = action.icon;
         return (
           <button
             type="button"
             className={clsx(action.active && "orf-chat-message-more-active", action.danger && "orf-chat-message-more-danger")}
+            data-autofocus={!mobile && index === (initialFocus === "last" ? actions.length - 1 : 0)}
             key={action.id}
             role="menuitem"
             onClick={() => {
@@ -474,13 +345,22 @@ function ChatMessageMoreMenu({
               action.onSelect();
             }}
           >
-            <Icon className="h-3.5 w-3.5" />
+            <Icon className="h-4 w-4" />
             {action.label}
           </button>
         );
       })}
-    </div>,
-    portalRoot,
+    </div>
+  );
+  return mobile ? (
+    <Sheet open side="bottom" title="消息操作" initialFocus="panel" onClose={onClose}>
+      <div className="orf-chat-sheet-reactions">{quickReactions}</div>
+      {menu}
+    </Sheet>
+  ) : (
+    <Popover open anchorRef={anchorRef} align="end" className="orf-chat-message-more-menu" role="presentation" onClose={onClose}>
+      {menu}
+    </Popover>
   );
 }
 
@@ -506,6 +386,7 @@ export function ChatMessageItem({
   onPin,
   onPollClose,
   onPollVote,
+  onQuote,
   onReaction,
   onRemovePending,
   onRequestAcknowledgement,
@@ -518,14 +399,14 @@ export function ChatMessageItem({
   renderReferenceCard,
   usersById,
 }: ChatMessageItemProps) {
-  const [emojiOpen, setEmojiOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [overlay, setOverlay] = useState<"first" | "last" | "emoji" | null>(null);
+  const moreOpen = overlay === "first" || overlay === "last";
+  const emojiOpen = overlay === "emoji";
   const [editDraft, setEditDraft] = useState<ChatDraft>(() => draftFromStoredBody(message.body, usersById));
   const [editSaving, setEditSaving] = useState(false);
   const moreMenuId = useId();
-  const emojiAnchorRef = useRef<HTMLDivElement | null>(null);
-  const moreMenuRef = useRef<HTMLDivElement | null>(null);
-  const moreMenuInitialFocusRef = useRef<"first" | "last" | null>(null);
+  const emojiAnchorRef = useRef<HTMLButtonElement | null>(null);
+  const moreMenuRef = useRef<HTMLButtonElement | null>(null);
   const sendStatus = chatMessageSendStatus(message);
   const isSystemMessage = message.source === "system";
   const canMutate = !isSystemMessage && !sendStatus && message.authorUserId === currentUserId && !message.deletedAt;
@@ -551,20 +432,18 @@ export function ChatMessageItem({
 
   useEffect(() => {
     if (!reactionPickerSignal || !canUseServerActions || editing) return;
-    setMoreOpen(false);
-    setEmojiOpen(true);
+    setOverlay("emoji");
   }, [canUseServerActions, editing, reactionPickerSignal]);
 
   useEffect(() => {
     if (editing || !canUseServerActions) {
-      setEmojiOpen(false);
-      setMoreOpen(false);
+      setOverlay(null);
     }
   }, [canUseServerActions, editing]);
 
   const selectReaction = (emojiName: string) => {
     const reactionName = preferredReactionName(visibleReactions.map((reaction) => reaction.emojiName), emojiName);
-    setEmojiOpen(false);
+    setOverlay(null);
     onReaction(message, reactionName);
   };
   const saveEdit = async (draft: ChatDraft) => {
@@ -600,135 +479,70 @@ export function ChatMessageItem({
     event.preventDefault();
     onThread(message.rootMessageId ?? message.id);
   };
-  const clearMoreInitialFocus = useCallback(() => {
-    moreMenuInitialFocusRef.current = null;
-  }, []);
-  const focusMoreButton = useCallback(() => {
-    const button = moreMenuRef.current?.querySelector<HTMLButtonElement>(".orf-chat-message-more-trigger");
-    window.setTimeout(() => button?.focus(), 0);
-  }, []);
-  const closeMoreMenu = useCallback((restoreButtonFocus = false) => {
-    moreMenuInitialFocusRef.current = null;
-    setMoreOpen(false);
-    if (restoreButtonFocus) focusMoreButton();
-  }, [focusMoreButton]);
-  const openMoreMenu = useCallback((initialFocus: "first" | "last" = "first") => {
-    moreMenuInitialFocusRef.current = initialFocus;
-    setEmojiOpen(false);
-    setMoreOpen(true);
-  }, []);
-  const toggleEmojiPicker = useCallback(() => {
-    setMoreOpen(false);
-    setEmojiOpen((open) => !open);
-  }, []);
-  const openEmojiPicker = useCallback(() => {
-    setMoreOpen(false);
-    setEmojiOpen(true);
-  }, []);
-  const toggleMoreMenu = (event: MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    if (moreOpen) {
-      closeMoreMenu();
-      return;
-    }
-    openMoreMenu("first");
-  };
-  const handleMorePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    event.stopPropagation();
-    if (event.pointerType === "touch") event.preventDefault();
-  };
-  const handleMoreTriggerKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.key === "Escape") {
-      if (!moreOpen) return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeMoreMenu(true);
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      openMoreMenu("first");
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      openMoreMenu("last");
-    }
-  };
-  const copyMessageAction: ChatMessageMoreAction = {
-    icon: Copy,
-    id: "copyMessage",
-    label: "复制消息",
-    onSelect: () => onCopyMessage(message),
-  };
-  const saveAction: ChatMessageMoreAction | null = onSave ? {
-    active: message.savedByCurrentUser,
-    icon: Bookmark,
-    id: "save",
-    label: message.savedByCurrentUser ? "取消保存" : "保存消息",
-    onSelect: () => onSave(message),
-  } : null;
-  const editAction: ChatMessageMoreAction | null = canMutate ? {
-    icon: Edit3,
-    id: "edit",
-    label: "编辑消息",
-    onSelect: () => onEdit(message),
-  } : null;
-  const deleteAction: ChatMessageMoreAction | null = canDeleteMessage ? {
-    danger: true,
-    icon: Trash2,
-    id: "delete",
-    label: "删除消息",
-    onSelect: () => onDelete(message),
-  } : null;
-  const acknowledgementAction: ChatMessageMoreAction | null = (
-    canMutate && !message.rootMessageId && !message.poll && !acknowledgement && onRequestAcknowledgement
-  ) ? {
-      icon: CheckCheck,
-      id: "requestAcknowledgement",
-      label: "要求回执",
-      onSelect: () => onRequestAcknowledgement(message),
-    } : null;
-  const moreActions: ChatMessageMoreAction[] = [
-    {
-      icon: Smile,
-      id: "reaction",
-      label: "添加反应",
-      onSelect: openEmojiPicker,
-    },
-    ...(acknowledgementAction ? [acknowledgementAction] : []),
-    copyMessageAction,
-    {
-      icon: LinkIcon,
-      id: "copyLink",
-      label: "复制消息链接",
-      onSelect: () => onCopyLink(message),
-    },
-    ...(saveAction ? [saveAction] : []),
-    ...(canPin && onPin ? [{
-      active: Boolean(message.pinnedAt),
-      icon: Pin,
-      id: "pin",
-      label: message.pinnedAt ? "取消固定" : "固定消息",
-      onSelect: () => onPin(message),
-    }] : []),
-    ...(editAction ? [editAction] : []),
-    ...(onMarkUnread ? [{
-      icon: EyeOff,
-      id: "markUnread",
-      label: "从这里标记未读",
-      onSelect: () => onMarkUnread(message),
-    }] : []),
-    ...(deleteAction ? [deleteAction] : []),
-  ];
-  const hasMoreActions = moreActions.length > 0;
   const referenceCard = !message.deletedAt && !editing ? renderReferenceCard?.(message) : null;
   const visibleMessageBody = !message.deletedAt && !editing
     ? chatMessageDisplayBody(message, renderMessageBody)
     : message.body;
   const displayAuthor = chatMessageDisplayAuthor(message, usersById);
+
+  const quickReactions = quickChatReactionOptions.map((option) => (
+    <button
+      type="button"
+      className={clsx("orf-chat-quick-reaction", reactedByCurrentUser.has(option.emojiName) && "orf-chat-message-action-active")}
+      key={option.emojiName}
+      title={option.label}
+      aria-label={option.label}
+      onClick={() => selectReaction(option.emojiName)}
+    >
+      <ChatReactionEmoji decorative emojiName={option.emojiName} size="quick" />
+    </button>
+  ));
+
+  const messageActions = (): ChatMessageMoreAction[] => {
+    const actions: ChatMessageMoreAction[] = [];
+    if (onThread && !message.rootMessageId) {
+      actions.push(
+        { id: "reply", icon: Reply, label: "回复", onSelect: () => onThread(message.id, { focusComposer: true }) },
+        { id: "thread", icon: MessagesSquare, label: "查看话题", onSelect: () => onThread(message.id) },
+      );
+    }
+    if (onQuote && visibleMessageBody?.trim()) {
+      actions.push({
+        id: "quote", icon: Quote, label: "引用消息",
+        onSelect: () => onQuote(`${displayAuthor.name}：${orfRichTextMarkdownToPortableMarkdown(visibleMessageBody)}`),
+      });
+    }
+    actions.push(
+      { id: "reaction", icon: Smile, label: "添加反应", onSelect: () => setOverlay("emoji") },
+      { id: "copyMessage", icon: Copy, label: "复制消息", onSelect: () => onCopyMessage(message) },
+      { id: "copyLink", icon: LinkIcon, label: "复制消息链接", onSelect: () => onCopyLink(message) },
+    );
+    if (onSave) {
+      actions.push({
+        id: "save", icon: Bookmark, label: message.savedByCurrentUser ? "取消保存" : "保存消息",
+        active: message.savedByCurrentUser, onSelect: () => onSave(message),
+      });
+    }
+    if (canPin && onPin) {
+      actions.push({
+        id: "pin", icon: Pin, label: message.pinnedAt ? "取消固定" : "固定消息",
+        active: Boolean(message.pinnedAt), onSelect: () => onPin(message),
+      });
+    }
+    if (canMutate && !message.rootMessageId && !message.poll && !acknowledgement && onRequestAcknowledgement) {
+      actions.push({ id: "requestAcknowledgement", icon: CheckCheck, label: "要求回执", onSelect: () => onRequestAcknowledgement(message) });
+    }
+    if (onMarkUnread) {
+      actions.push({ id: "markUnread", icon: EyeOff, label: "从这里标记未读", onSelect: () => onMarkUnread(message) });
+    }
+    if (canMutate) {
+      actions.push({ id: "edit", icon: Edit3, label: "编辑消息", onSelect: () => onEdit(message) });
+    }
+    if (canDeleteMessage) {
+      actions.push({ id: "delete", icon: Trash2, label: "删除消息", danger: true, onSelect: () => onDelete(message) });
+    }
+    return actions;
+  };
 
   return (
     <article
@@ -738,8 +552,7 @@ export function ChatMessageItem({
         onThread && "orf-chat-message-threadable",
         message.pinnedAt && "orf-chat-message-pinned",
         focused && "orf-chat-message-focused",
-        emojiOpen && "orf-chat-message-actions-open orf-chat-message-emoji-open",
-        moreOpen && "orf-chat-message-actions-open orf-chat-message-more-open",
+        overlay && "orf-chat-message-actions-open",
         (sendStatus === "failed" || sendStatus === "unconfirmed") && "orf-chat-message-failed",
       )}
       data-chat-message-id={message.id}
@@ -764,7 +577,7 @@ export function ChatMessageItem({
                 {displayAuthor.isAttributedSystemEvent && (
                   <span className="orf-chat-message-system-event">系统事件</span>
                 )}
-                <span title={formatDateTime(message.createdAt)}>{formatTime(message.createdAt)}</span>
+                <span className="orf-chat-message-time" title={formatDateTime(message.createdAt)}>{formatTime(message.createdAt)}</span>
               </>
             )}
             {message.pinnedAt && (
@@ -867,18 +680,20 @@ export function ChatMessageItem({
                     aria-label={summaryLabel}
                     onClick={() => onReaction(message, reaction.emojiName)}
                   >
-                    <span className="orf-chat-reaction-symbol" aria-hidden="true">
+                    <span className="orf-chat-reaction-pill" aria-hidden="true">
                       <ChatReactionEmoji decorative emojiName={reaction.emojiName} size="reaction" />
+                      {reaction.count}
                     </span>
-                    <span>{reaction.count}</span>
                   </button>
                 );
               })}
               {onThread && !message.rootMessageId && message.replyCount > 0 && (
                 <button type="button" className="orf-chat-thread-summary" onClick={() => onThread(message.id)}>
-                  <Reply className="h-3.5 w-3.5" />
-                  {message.replyCount} 条回复
-                  {message.lastReplyAt && <span title={formatDateTime(message.lastReplyAt)}>最后回复 {formatTime(message.lastReplyAt)}</span>}
+                  <span className="orf-chat-thread-pill">
+                    <Reply className="h-3.5 w-3.5" />
+                    {message.replyCount} 条回复
+                    {message.lastReplyAt && <span title={formatDateTime(message.lastReplyAt)}>最后回复 {formatTime(message.lastReplyAt)}</span>}
+                  </span>
                 </button>
               )}
             </div>
@@ -886,53 +701,62 @@ export function ChatMessageItem({
         )}
       </div>
       {canUseServerActions && !editing && (
-        <div className="orf-chat-message-actions">
-          {quickChatReactionOptions.map((option) => (
-            <button
-              type="button"
-              className={clsx(
-                "orf-chat-quick-reaction",
-                reactedByCurrentUser.has(option.emojiName) && "orf-chat-message-action-active",
-              )}
-              key={option.emojiName}
-              title={option.label}
-              aria-label={option.label}
-              onClick={() => selectReaction(option.emojiName)}
-            >
-              <ChatReactionEmoji decorative emojiName={option.emojiName} size="quick" />
-            </button>
-          ))}
-          <div className="orf-chat-message-action-anchor" ref={emojiAnchorRef}>
-            <IconButton icon={Smile} label="添加反应" onClick={toggleEmojiPicker} />
-            {emojiOpen && <ChatReactionPicker anchorRef={emojiAnchorRef} onClose={() => setEmojiOpen(false)} onSelect={selectReaction} />}
-          </div>
-          {onThread && !message.rootMessageId && (
-            <IconButton icon={Reply} label={message.replyCount > 0 ? "打开回复" : "回复"} onClick={() => onThread(message.id, { focusComposer: true })} />
-          )}
-          {hasMoreActions && (
-            <div className="orf-chat-message-more-anchor" ref={moreMenuRef} onKeyDown={handleMoreTriggerKeyDown}>
-              <IconButton
+        <div className="orf-chat-action-rail">
+          <div className="orf-chat-message-actions">
+            {quickReactions}
+            <div className="orf-chat-message-action-anchor">
+              <button
+                type="button"
+                className={actionButtonClassName({ iconOnly: true, variant: "ghost" })}
+                aria-label="添加反应"
+                title="添加反应"
+                aria-haspopup="dialog"
+                aria-expanded={emojiOpen}
+                ref={emojiAnchorRef}
+                onClick={() => setOverlay(emojiOpen ? null : "emoji")}
+              >
+                <Smile className="h-4 w-4" />
+              </button>
+              {emojiOpen && <ChatReactionPicker anchorRef={emojiAnchorRef} onClose={() => setOverlay(null)} onSelect={selectReaction} />}
+            </div>
+            {onThread && !message.rootMessageId && (
+              <IconButton icon={Reply} label={message.replyCount > 0 ? "打开回复" : "回复"} onClick={() => onThread(message.id, { focusComposer: true })} />
+            )}
+            <div className="orf-chat-message-more-anchor">
+              <button
+                type="button"
+                ref={moreMenuRef}
                 aria-controls={moreOpen ? moreMenuId : undefined}
                 aria-expanded={moreOpen}
                 aria-haspopup="menu"
-                className="orf-chat-message-more-trigger"
-                icon={MoreHorizontal}
-                label="更多操作"
-                onClick={toggleMoreMenu}
-                onPointerDown={handleMorePointerDown}
-              />
+                className={actionButtonClassName({ className: "orf-chat-message-more-trigger", iconOnly: true, variant: "ghost" })}
+                aria-label="更多操作"
+                title="更多操作"
+                onClick={() => setOverlay(moreOpen ? null : "first")}
+                onPointerDown={(event) => {
+                  event.stopPropagation();
+                  if (event.pointerType === "touch") event.preventDefault();
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  event.preventDefault();
+                  setOverlay(event.key === "ArrowDown" ? "first" : "last");
+                }}
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
               {moreOpen && (
                 <ChatMessageMoreMenu
-                  actions={moreActions}
+                  actions={messageActions()}
                   anchorRef={moreMenuRef}
                   id={moreMenuId}
-                  initialFocus={moreMenuInitialFocusRef.current}
-                  onClose={closeMoreMenu}
-                  onInitialFocusHandled={clearMoreInitialFocus}
+                  initialFocus={overlay}
+                  onClose={() => setOverlay(null)}
+                  quickReactions={quickReactions}
                 />
               )}
             </div>
-          )}
+          </div>
         </div>
       )}
     </article>

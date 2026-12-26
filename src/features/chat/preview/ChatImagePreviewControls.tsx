@@ -77,7 +77,8 @@ export function ChatImagePreviewHeader({
               <button
                 aria-label="上一张聊天图片"
                 disabled={!canGoPrevious}
-                title="上一张图片"
+                title="上一张图片（←）"
+                aria-keyshortcuts="ArrowLeft"
                 type="button"
                 onClick={() => onNavigateImage(-1)}
               >
@@ -86,7 +87,8 @@ export function ChatImagePreviewHeader({
               <button
                 aria-label="下一张聊天图片"
                 disabled={!canGoNext}
-                title="下一张图片"
+                title="下一张图片（→）"
+                aria-keyshortcuts="ArrowRight"
                 type="button"
                 onClick={() => onNavigateImage(1)}
               >
@@ -163,7 +165,7 @@ export function ChatImagePreviewHeader({
           >
             {maximized ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </button>
-          <button aria-label="关闭图片窗口" title="关闭" type="button" onClick={onClose}>
+          <button aria-label="关闭图片窗口" title="关闭（Esc）" aria-keyshortcuts="Escape" type="button" onClick={onClose}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -220,7 +222,8 @@ export function ChatImagePreviewSideNavigation({
         className="orf-chat-floating-image-preview-side-button"
         onClick={() => onNavigateImage(-1)}
         disabled={!canGoPrevious}
-        title="上一张图片"
+        title="上一张图片（←）"
+        aria-keyshortcuts="ArrowLeft"
         aria-label="上一张图片"
       >
         <ChevronLeft className="h-5 w-5" />
@@ -230,7 +233,8 @@ export function ChatImagePreviewSideNavigation({
         className="orf-chat-floating-image-preview-side-button"
         onClick={() => onNavigateImage(1)}
         disabled={!canGoNext}
-        title="下一张图片"
+        title="下一张图片（→）"
+        aria-keyshortcuts="ArrowRight"
         aria-label="下一张图片"
       >
         <ChevronRight className="h-5 w-5" />

@@ -17,7 +17,7 @@ import { useChatChannelActions } from "../features/chat/channels/useChatChannelA
 import { useChatChannelDrafts } from "../features/chat/channels/useChatChannelDrafts";
 import { useChatLayoutResize } from "../features/chat/channels/useChatLayoutResize";
 import { useChatMobileBackGesture } from "../features/chat/channels/useChatMobileBackGesture";
-import { useChatMobileViewport } from "../features/chat/channels/useChatMobileViewport";
+import { useChatKeyboardInset, useChatMobileViewport } from "../features/chat/channels/useChatMobileViewport";
 import { useChatPageShortcuts } from "../features/chat/channels/useChatPageShortcuts";
 import { useChatPanelState } from "../features/chat/channels/useChatPanelState";
 import { readChatLastChannelId } from "../features/chat/feed/chatFeedReadingPosition";
@@ -137,6 +137,7 @@ export function ChatPage() {
   }, [openImagePreview]);
 
   const mobileViewport = useChatMobileViewport();
+  useChatKeyboardInset(chatPageRef, mobileViewport && !loading && Boolean(bootstrap));
   const routeSystemChannel = routeSystemConversationId
     ? channels.find((channel) => channel.systemKind === SYSTEM_CONVERSATION_DEFINITIONS[routeSystemConversationId].stream) ?? null
     : null;
@@ -610,17 +611,8 @@ export function ChatPage() {
   });
 
   useChatPageShortcuts({
-    activeChannelId: activeChannel?.id,
-    activePanel,
-    closeAttachmentPreview: () => setAttachmentPreview(null),
-    closeDeletingMessage: () => setDeletingMessage(null),
-    closeEditingMessage: () => setEditingMessage(null),
-    closeModal: () => setModal(null),
-    closePanel,
-    hasAttachmentPreview: Boolean(attachmentPreview),
-    hasDeletingMessage: Boolean(deletingMessage),
-    hasEditingMessage: Boolean(editingMessage),
-    hasModal: Boolean(modal),
+    canSearch: Boolean(activeChannel && !modal && !deletingMessage && !editingMessage && !attachmentPreview),
+    onEscape: editingMessage ? () => setEditingMessage(null) : activePanel ? closePanel : undefined,
     openSearchPanel,
   });
 
@@ -828,14 +820,23 @@ export function ChatPage() {
         usersById={usersById}
       />
       {activeChannel && activePanel && (
-        <button
-          type="button"
-          className="orf-panel-resize-handle orf-chat-right-panel-resize-handle"
-          aria-label="拖动调整右侧面板宽度"
-          aria-orientation="vertical"
-          title="拖动调整右侧面板宽度"
-          {...rightPanelResize.handleProps}
-        />
+        <>
+          <button
+            type="button"
+            className="orf-panel-resize-handle orf-chat-right-panel-resize-handle"
+            aria-label="拖动调整右侧面板宽度"
+            aria-orientation="vertical"
+            title="拖动调整右侧面板宽度"
+            {...rightPanelResize.handleProps}
+          />
+          <button
+            type="button"
+            className="orf-chat-panel-scrim"
+            tabIndex={-1}
+            aria-label="关闭右侧面板"
+            onClick={closePanel}
+          />
+        </>
       )}
       {activeChannel && activePanel && (
         <ChatRightPanel

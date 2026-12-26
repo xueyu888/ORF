@@ -37,7 +37,6 @@ export * from "./feed/chatFeedOpenIntent";
 export * from "./feed/chatFeedReadingPosition";
 export * from "./feed/chatFeedScroll";
 export * from "./feed/chatFeedSessionCache";
-export * from "./feed/chatFloatingLayer";
 export * from "./feed/chatFormat";
 export * from "./feed/chatMessagePresentation";
 export * from "./feed/chatModels";

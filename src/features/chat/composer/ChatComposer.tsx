@@ -4,7 +4,6 @@ import {
   CheckCheck,
   FileVideo,
   FileText,
-  Image as ImageIcon,
   LockKeyhole,
   Loader2,
   Paperclip,
@@ -12,13 +11,13 @@ import {
   Send,
   X,
 } from "lucide-react";
-import { type ChangeEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
 import { IconButton } from "../../../components/ui";
 import { attachmentPreviewKind } from "../../../domain/attachmentPreviewKind";
 import { uploadChatAttachment } from "../../../state/apiClient";
 import { useAuthSession } from "../../../state/contexts";
-import type { ChatAttachment, ChatUser } from "../../../types/orf";
+import type { ChatUser } from "../../../types/orf";
 import { readStorage, removeStorage, writeJsonStorage } from "../../../utils/clientStorage";
 import { formatFileSize } from "../feed/chatFormat";
 import {
@@ -66,8 +65,33 @@ type ChatComposerProps = {
   onSend: ChatSendHandler;
   onTyping?: (channelId: string) => void;
   parentMessageId?: string | null;
+  quoteRef?: Ref<(text: string) => void>;
   rootMessageId?: string | null;
 };
+
+function PendingThumbnail({ source }: { source: File | string }) {
+  // Keep the local preview during upload. Reopened drafts may only have a server URL.
+  const [initialSource] = useState(source);
+  const imageRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const image = imageRef.current;
+    const file = initialSource;
+    if (!image || typeof file === "string") return;
+    const url = URL.createObjectURL(file);
+    image.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [initialSource]);
+  return (
+    <img
+      ref={imageRef}
+      className="orf-chat-pending-thumbnail"
+      src={typeof initialSource === "string" ? initialSource : undefined}
+      alt=""
+      width={56}
+      height={56}
+    />
+  );
+}
 
 export function ChatComposer({
   attachmentMaxBytes,
@@ -87,6 +111,7 @@ export function ChatComposer({
   onReplyToLatest,
   onSend,
   onTyping,
+  quoteRef,
   rootMessageId,
   parentMessageId,
 }: ChatComposerProps) {
@@ -175,15 +200,6 @@ export function ChatComposer({
     if (item.status === "uploading") return uploadProgressLabel(item);
     if (item.status === "failed") return "失败";
     return "已上传";
-  };
-  const attachmentIcon = (item: ChatAttachmentDraftItem) => {
-    if (item.status === "uploading") return <Loader2 className="h-4 w-4 animate-spin" />;
-    const previewKind = item.status === "uploaded"
-      ? item.attachment.previewKind
-      : attachmentPreviewKind({ fileName: item.fileName, mimeType: item.mimeType });
-    if (previewKind === "image") return <ImageIcon className="h-4 w-4" />;
-    if (previewKind === "video") return <FileVideo className="h-4 w-4" />;
-    return <FileText className="h-4 w-4" />;
   };
   const uploadProgressTitle = (item: ChatAttachmentDraftItem) => {
     if (item.status !== "uploading") return "";
@@ -390,47 +406,53 @@ export function ChatComposer({
     >
       {attachmentItems.length > 0 && (
         <div className="orf-chat-pending-attachments">
-          {attachmentItems.map((item) => (
-            <span
-              className={clsx(
-                "orf-chat-pending-attachment",
-                item.status === "failed" && "orf-chat-pending-attachment-failed",
-                item.status === "uploading" && "orf-chat-pending-attachment-uploading",
-              )}
-              key={item.clientId}
-              title={item.status === "uploading" ? uploadProgressTitle(item) : item.fileName}
-            >
-              <span className="orf-chat-pending-attachment-main">
-                {attachmentIcon(item)}
-                <span className="orf-chat-pending-attachment-name">{item.fileName}</span>
-                <small>{attachmentStatusLabel(item)}</small>
-              </span>
-              <span className="orf-chat-pending-attachment-actions">
-                {item.status === "failed" && (
-                  <button type="button" onClick={() => retryUpload(item)} title="重试上传" aria-label="重试上传">
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
+          {attachmentItems.map((item) => {
+            const kind = item.status === "uploaded" ? item.attachment.previewKind : attachmentPreviewKind(item);
+            const FileIcon = kind === "video" ? FileVideo : FileText;
+            return (
+              <span
+                className={clsx(
+                  "orf-chat-pending-attachment",
+                  item.status === "failed" && "orf-chat-pending-attachment-failed",
                 )}
-                <button type="button" onClick={() => removeAttachment(item.clientId)} title="移除附件" aria-label="移除附件">
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </span>
-              <span className="orf-chat-pending-attachment-meta">{attachmentMetaLabel(item)}</span>
-              {item.status === "uploading" && (
-                <span
-                  className="orf-chat-pending-attachment-progress"
-                  data-indeterminate={item.progress.percent === null ? "true" : "false"}
-                  role="progressbar"
-                  aria-label={`${item.fileName} 上传进度`}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={item.progress.percent === null ? undefined : Math.round(item.progress.percent)}
-                >
-                  <span style={{ width: item.progress.percent === null ? undefined : `${Math.max(2, Math.min(100, item.progress.percent))}%` }} />
+                key={item.clientId}
+                title={item.status === "uploading" ? uploadProgressTitle(item) : item.fileName}
+              >
+                {kind === "image" && (
+                  <PendingThumbnail source={item.status === "uploaded" ? item.attachment.contentUrl : item.file} />
+                )}
+                <span className="orf-chat-pending-attachment-main">
+                  {kind !== "image" && <FileIcon className="h-4 w-4" />}
+                  <span className="orf-chat-pending-attachment-name">{item.fileName}</span>
+                  <small>{attachmentStatusLabel(item)}</small>
                 </span>
-              )}
-            </span>
-          ))}
+                <span className="orf-chat-pending-attachment-actions">
+                  {item.status === "failed" && (
+                    <button type="button" onClick={() => retryUpload(item)} title="重试上传" aria-label="重试上传">
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  <button type="button" onClick={() => removeAttachment(item.clientId)} title="移除附件" aria-label="移除附件">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </span>
+                <span className="orf-chat-pending-attachment-meta">{attachmentMetaLabel(item)}</span>
+                {item.status === "uploading" && (
+                  <span
+                    className="orf-chat-pending-attachment-progress"
+                    data-indeterminate={item.progress.percent === null ? "true" : "false"}
+                    role="progressbar"
+                    aria-label={`${item.fileName} 上传进度`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={item.progress.percent === null ? undefined : Math.round(item.progress.percent)}
+                  >
+                    <span style={{ width: item.progress.percent === null ? undefined : `${Math.max(2, Math.min(100, item.progress.percent))}%` }} />
+                  </span>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
       {error && <div className="orf-chat-composer-error">{error}</div>}
@@ -454,12 +476,23 @@ export function ChatComposer({
         onSubmit={submit}
         onTyping={() => onTyping?.(channelId)}
         placeholder={disabled ? "当前没有发送权限" : rootMessageId ? "回复该话题..." : "发送消息..."}
+        quoteRef={quoteRef}
         recordHistoryOnSubmit
         resetKey={draftStorageKey}
         submitDisabled={uploading || failedUploads > 0 || !hasSendableDraft}
         transformPastedText={transformPastedText}
         toolbarControls={(
           <>
+            <button
+              type="button"
+              className="orf-rich-text-tool-button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => fileRef.current?.click()}
+              title="附件"
+              aria-label="附件"
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
             {!rootMessageId && (
               <button
                 type="button"
@@ -486,21 +519,11 @@ export function ChatComposer({
                 <BarChart3 className="h-4 w-4" />
               </button>
             )}
-            <button
-              type="button"
-              className="orf-rich-text-tool-button"
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => fileRef.current?.click()}
-              title="附件"
-              aria-label="附件"
-            >
-              <Paperclip className="h-4 w-4" />
-            </button>
           </>
         )}
         toolbarEnd={({ submit: submitDraft, submitting }) => (
           <>
-            {uploading && <Loader2 className="h-4 w-4 animate-spin" />}
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <span className="orf-chat-send-hint">Enter 发送</span>}
             <IconButton
               className="orf-chat-send-button"
               type="button"

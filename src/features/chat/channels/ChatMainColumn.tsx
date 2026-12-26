@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useRef, type RefObject } from "react";
 import type { ChatChannel, ChatMessage, ChatUser } from "../../../types/orf";
 import { ChatComposer } from "../composer/ChatComposer";
 import { ChatMessageFeed } from "../feed/ChatMessageFeed";
@@ -90,12 +90,15 @@ type ChatMainColumnProps = {
 
 export function ChatMainColumn(props: ChatMainColumnProps) {
   const { activeChannel } = props;
+  const quoteRef = useRef<((text: string) => void) | null>(null);
+  const canCompose = props.canWrite && !activeChannel?.systemKind;
 
   return (
     <section className="orf-chat-main">
       {activeChannel ? (
         <>
           <ChatHeader
+            key={`header:${activeChannel.id}`}
             activePanel={props.activePanel}
             canManage={props.canManageActiveChannel}
             channel={activeChannel}
@@ -116,7 +119,9 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             onToggleMuted={props.onToggleMuted}
             usersById={props.usersById}
           />
+          {/* Keep scroll events from the outgoing DOM viewport in their own channel. */}
           <ChatMessageFeed
+            key={activeChannel.id}
             canDeleteAnyMessage={props.canManageActiveChannel}
             canPin={props.canManageActiveChannel}
             currentUserId={props.currentUserId}
@@ -145,6 +150,7 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             onPin={props.onPin}
             onPollClose={props.onPollClose}
             onPollVote={props.onPollVote}
+            onQuote={canCompose ? (text) => quoteRef.current?.(text) : undefined}
             onReaction={props.onReaction}
             onRemovePending={props.onRemovePending}
             onRequestAcknowledgement={props.onRequestAcknowledgement}
@@ -167,7 +173,8 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             channelId={activeChannel.id}
             currentUserId={props.currentUserId}
             draftClearSignal={props.draftClearSignal}
-            disabled={!props.canWrite || Boolean(activeChannel.systemKind)}
+            disabled={!canCompose}
+            quoteRef={quoteRef}
             textReferences={props.textReferences}
             mentionableUsers={props.activeMentionableUsers}
             onDraftStateChange={props.onDraftStateChange}

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { GitBranch, Loader2, Plus, Power, Trash2 } from "lucide-react";
-import { Button } from "../../../components/ui";
+import { Check, GitBranch, Loader2, Plus, Power, Trash2 } from "lucide-react";
+import { Input, Textarea } from "../../../components/primitives";
+import { SelectMenu } from "../../../components/SelectMenu";
+import { Button, IconButton } from "../../../components/ui";
 import { chatChannelAllowsIntegrationProvider } from "../../../domain/chatIntegrationProvider";
 import { isChatConversation } from "../../../domain/chatConversation";
 import {
@@ -148,15 +150,20 @@ export function ChatChannelInfoPanel({
         <div className="orf-chat-info-section">
           <label>频道设置</label>
           <div className="orf-chat-info-fields">
-            <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="频道名" />
-            <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-              <option value="">不绑定项目</option>
-              {projectOptions.map((project) => (
-                <option key={project.id} value={project.id}>{project.name}</option>
-              ))}
-            </select>
-            <textarea value={purpose} onChange={(event) => setPurpose(event.target.value)} placeholder="频道说明" rows={3} />
-            <textarea value={header} onChange={(event) => setHeader(event.target.value)} placeholder="频道标题" rows={3} />
+            <Input aria-label="频道名" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="频道名" />
+            <SelectMenu
+              ariaLabel="绑定项目"
+              value={projectId}
+              searchable
+              searchPlaceholder="搜索项目"
+              options={[
+                { value: "", label: "不绑定项目", alwaysVisible: true },
+                ...projectOptions.map((project) => ({ value: project.id, label: project.name })),
+              ]}
+              onChange={setProjectId}
+            />
+            <Textarea aria-label="频道说明" value={purpose} onChange={(event) => setPurpose(event.target.value)} placeholder="频道说明" rows={3} />
+            <Textarea aria-label="频道标题" value={header} onChange={(event) => setHeader(event.target.value)} placeholder="频道标题" rows={3} />
           </div>
           <Button disabled={!detailsChanged || !displayName.trim() || savingDetails} onClick={() => void saveDetails()} variant="secondary">
             {savingDetails ? "保存中" : "保存频道设置"}
@@ -166,7 +173,7 @@ export function ChatChannelInfoPanel({
         <div className="orf-chat-info-section">
           <label>{conversationLabel}标题</label>
           <div className="orf-chat-info-fields">
-            <textarea value={header} onChange={(event) => setHeader(event.target.value)} placeholder={`${conversationLabel}标题`} rows={3} />
+            <Textarea aria-label={`${conversationLabel}标题`} value={header} onChange={(event) => setHeader(event.target.value)} placeholder={`${conversationLabel}标题`} rows={3} />
           </div>
           <Button disabled={!conversationHeaderChanged || savingDetails} onClick={() => void saveConversationHeader()} variant="secondary">
             {savingDetails ? "保存中" : `保存${conversationLabel}标题`}
@@ -363,32 +370,44 @@ function GitLabChannelSubscriptionPanel({ canManage, channelId }: { canManage: b
             <span>Group: {settings.config.groupPath}</span>
           </div>
           {canManage && <div className="orf-chat-gitlab-create">
-            <select value={draftScope} disabled={saving} onChange={(event) => setDraftScope(event.target.value as "group" | "project")}>
-              <option value="group">整个 group</option>
-              <option value="project">单个 project</option>
-            </select>
+            <SelectMenu<"group" | "project">
+              ariaLabel="GitLab 订阅范围"
+              value={draftScope}
+              disabled={saving}
+              options={[
+                { value: "group", label: "整个 group" },
+                { value: "project", label: "单个 project" },
+              ]}
+              onChange={setDraftScope}
+            />
             {draftScope === "project" && (
-              <select value={draftProjectId} disabled={saving || settings.projects.length === 0} onChange={(event) => setDraftProjectId(event.target.value)}>
-                {settings.projects.length === 0 ? <option value="">暂无 project</option> : null}
-                {settings.projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.path}
-                  </option>
-                ))}
-              </select>
+              <SelectMenu
+                ariaLabel="GitLab 项目"
+                value={draftProjectId}
+                disabled={saving || settings.projects.length === 0}
+                placeholder="暂无 project"
+                searchable
+                searchPlaceholder="搜索项目"
+                options={settings.projects.map((project) => ({ value: project.id, label: project.path }))}
+                onChange={setDraftProjectId}
+              />
             )}
-            <div className="orf-chat-gitlab-events">
-              {settings.eventTypes.map((eventType) => (
-                <label key={eventType}>
-                  <input
-                    type="checkbox"
-                    checked={draftEventTypes.includes(eventType)}
+            <div className="orf-chat-gitlab-events" role="group" aria-label="订阅事件">
+              {settings.eventTypes.map((eventType) => {
+                const selected = draftEventTypes.includes(eventType);
+                return (
+                  <button
+                    key={eventType}
+                    type="button"
+                    aria-pressed={selected}
                     disabled={saving}
-                    onChange={() => toggleDraftEventType(eventType)}
-                  />
-                  <span>{gitLabEventTypeLabel(eventType)}</span>
-                </label>
-              ))}
+                    onClick={() => toggleDraftEventType(eventType)}
+                  >
+                    <Check aria-hidden="true" size={14} visibility={selected ? "visible" : "hidden"} />
+                    {gitLabEventTypeLabel(eventType)}
+                  </button>
+                );
+              })}
             </div>
             <Button disabled={!canCreate || saving} onClick={() => void createSubscription()} variant="secondary">
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
@@ -409,12 +428,18 @@ function GitLabChannelSubscriptionPanel({ canManage, channelId }: { canManage: b
                   </div>
                   {canManage && (
                     <>
-                      <Button disabled={mutatingId === subscription.id} onClick={() => void toggleSubscription(subscription)} variant="ghost">
-                        {mutatingId === subscription.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
-                      </Button>
-                      <Button disabled={mutatingId === subscription.id} onClick={() => void deleteSubscription(subscription)} variant="ghost">
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      <IconButton
+                        icon={Power}
+                        label={subscription.enabled ? "停用订阅" : "启用订阅"}
+                        loading={mutatingId === subscription.id}
+                        onClick={() => void toggleSubscription(subscription)}
+                      />
+                      <IconButton
+                        icon={Trash2}
+                        label="删除订阅"
+                        disabled={mutatingId === subscription.id}
+                        onClick={() => void deleteSubscription(subscription)}
+                      />
                     </>
                   )}
                 </div>

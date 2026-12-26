@@ -99,19 +99,17 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
   return (
     <section className={clsx("orf-chat-poll-card", closed && "is-closed")} aria-label={`投票：${message.body}`}>
       <header className="orf-chat-poll-card-header">
-        <div>
-          <span className="orf-chat-poll-card-kicker">
-            {closed ? <LockKeyhole className="h-3.5 w-3.5" /> : <BarChart3 className="h-3.5 w-3.5" />}
-            <strong>{closed ? "投票已结束" : "投票进行中"}</strong>
-            <span aria-hidden="true">·</span>
-            <span>{chatPollSelectionModeLabel(poll.selectionMode)}</span>
-            <span aria-hidden="true">·</span>
-            <span>{chatPollVisibilityLabel(poll.visibility)}</span>
-            <span aria-hidden="true">·</span>
-            <span>{poll.options.length} 项</span>
-          </span>
-          <h3>{message.body}</h3>
-        </div>
+        <span className="orf-chat-poll-card-kicker">
+          {closed ? <LockKeyhole className="h-3.5 w-3.5" /> : <BarChart3 className="h-3.5 w-3.5" />}
+          <strong>{closed ? "投票已结束" : "投票进行中"}</strong>
+          <span aria-hidden="true">·</span>
+          <span>{chatPollSelectionModeLabel(poll.selectionMode)}</span>
+          <span aria-hidden="true">·</span>
+          <span>{chatPollVisibilityLabel(poll.visibility)}</span>
+          <span aria-hidden="true">·</span>
+          <span>{poll.options.length} 项</span>
+        </span>
+        <h3>{message.body}</h3>
       </header>
 
       <div
@@ -121,18 +119,16 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
       >
         {resultRows.map((option) => {
           const selected = pendingSelection.has(option.id);
-          const committed = committedSelection.has(option.id);
           const resultStyle: PollResultStyle = { "--orf-chat-poll-result-width": poll.resultsVisible ? `${option.percentage}%` : "0%" };
           return (
             <button
               type="button"
-              className={clsx("orf-chat-poll-option", selected && "is-selected", committed && "is-committed")}
+              className={clsx("orf-chat-poll-option", selected && "is-selected")}
               disabled={closed || submitting}
               key={option.id}
               onClick={() => selectOption(option.id)}
               role={poll.selectionMode === "single" ? "radio" : "checkbox"}
               aria-checked={selected}
-              data-results-visible={poll.resultsVisible ? "true" : "false"}
               style={resultStyle}
             >
               <span className="orf-chat-poll-option-result" aria-hidden="true" />
@@ -160,33 +156,33 @@ export function ChatPollCard({ currentUserId, message, onClose, onVote }: ChatPo
         </div>
       )}
 
-      {error && <div className="orf-chat-poll-card-error" role="alert">{error}</div>}
+      {error && <div className="orf-chat-poll-error" role="alert">{error}</div>}
 
       <footer className="orf-chat-poll-card-footer">
-        <div className="orf-chat-poll-card-meta">
-          {poll.resultsVisible ? (
-            poll.visibility === "named" ? (
-              <button
-                type="button"
-                className="orf-chat-poll-details-trigger"
-                aria-expanded={detailsOpen}
-                aria-haspopup="dialog"
-                onClick={() => setDetailsOpen(true)}
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>{poll.participantCount ?? 0} 人参与</span>
-                <span className="orf-chat-poll-details-trigger-label">查看明细</span>
-                <ChevronRight className="h-3 w-3" />
-              </button>
-            ) : <span><ShieldCheck className="h-3.5 w-3.5" />匿名投票 · {poll.participantCount ?? 0} 人参与</span>
-          ) : <span><LockKeyhole className="h-3.5 w-3.5" />提交选择后即可查看实时结果</span>}
-          <span className="orf-chat-poll-vote-state">
-            {closed ? "最终结果" : hasVoted ? "已投票，可修改" : "尚未投票"}
-          </span>
-        </div>
+        {poll.resultsVisible ? (
+          poll.visibility === "named" ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="orf-chat-poll-details-trigger"
+              aria-expanded={detailsOpen}
+              aria-haspopup="dialog"
+              onClick={() => setDetailsOpen(true)}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>{poll.participantCount ?? 0} 人参与</span>
+              <span>查看明细</span>
+              <ChevronRight className="h-3 w-3" />
+            </Button>
+          ) : <span><ShieldCheck className="h-3.5 w-3.5" />匿名投票 · {poll.participantCount ?? 0} 人参与</span>
+        ) : <span><LockKeyhole className="h-3.5 w-3.5" />提交选择后即可查看实时结果</span>}
+        <span>
+          {closed ? "最终结果" : hasVoted ? "已投票，可修改" : "尚未投票"}
+        </span>
         {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="正在提交" />}
         {poll.canClose && !closeConfirmationOpen && (
-          <button type="button" className="orf-chat-poll-close-button" onClick={() => setCloseConfirmationOpen(true)}>结束投票</button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setCloseConfirmationOpen(true)}>结束投票</Button>
         )}
       </footer>
 

@@ -2,6 +2,7 @@ import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } fro
 import { clsx } from "clsx";
 import { Download, ExternalLink, File as FileIcon, FileText, Folder, Image, Link2, Loader2, Maximize2, MoreHorizontal, Plus, Search, Unlink, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
+import { ChatActionMenu } from "./ChatActionMenu";
 import { ImageCopyButton } from "../../../components/ImageCopyButton";
 import { Button, IconButton } from "../../../components/ui";
 import {
@@ -548,73 +549,40 @@ function ChatResourceCommandMenu({
   onBindExisting: () => void;
   onUpload: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof Node && menuRef.current?.contains(target)) return;
-      setMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [menuOpen]);
-
   return (
-    <div className="orf-chat-resource-command-menu" ref={menuRef}>
-      <button
-        type="button"
-        className="orf-chat-resource-action-button"
-        aria-expanded={menuOpen}
-        aria-haspopup="menu"
-        aria-label="添加或打开资源"
-        title="添加或打开资源"
-        onClick={() => setMenuOpen((value) => !value)}
-      >
-        {uploadTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-      </button>
-      {menuOpen && (
-        <div className="orf-chat-resource-more-menu orf-chat-resource-command-popover" role="menu">
-          {canManage && (
-            <button
-              type="button"
-              disabled={bindingMode}
-              role="menuitem"
-              onClick={() => {
-                if (bindingMode) return;
-                setMenuOpen(false);
-                onBindExisting();
-              }}
-            >
-              <Link2 className="h-4 w-4" />
-              绑定现有资源
-            </button>
-          )}
-          {canWrite && (
-            <button
-              type="button"
-              disabled={uploadDisabled}
-              role="menuitem"
-              title={uploadTask ? "正在上传资源" : uploadTitle}
-              onClick={() => {
-                if (uploadDisabled) return;
-                setMenuOpen(false);
-                onUpload();
-              }}
-            >
-              <Upload className="h-4 w-4" />
-              上传到频道
-            </button>
-          )}
-          <Link to="/resources" role="menuitem" onClick={() => setMenuOpen(false)}>
-            <ExternalLink className="h-4 w-4" />
-            打开完整云盘
-          </Link>
-        </div>
+    <ChatActionMenu
+      className="orf-chat-resource-more-menu"
+      label="添加或打开资源"
+      icon={uploadTask ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+    >
+      {canManage && (
+        <button
+          type="button"
+          disabled={bindingMode}
+          role="menuitem"
+          onClick={onBindExisting}
+        >
+          <Link2 className="h-4 w-4" />
+          绑定现有资源
+        </button>
       )}
-    </div>
+      {canWrite && (
+        <button
+          type="button"
+          disabled={uploadDisabled}
+          role="menuitem"
+          title={uploadTask ? "正在上传资源" : uploadTitle}
+          onClick={onUpload}
+        >
+          <Upload className="h-4 w-4" />
+          上传到频道
+        </button>
+      )}
+      <Link to="/resources" role="menuitem">
+        <ExternalLink className="h-4 w-4" />
+        打开完整云盘
+      </Link>
+    </ChatActionMenu>
   );
 }
 
@@ -662,6 +630,7 @@ function ChatResourceSpotlight({
             />
           ) : null}
           <ChatResourceItemMenu
+            key={item.node.id}
             canManage={canManage}
             linked={linked}
             link={link}
@@ -739,88 +708,51 @@ function ChatResourceItemMenu({
   onOpenLargePreview: (file: Drive) => void;
   onRemoveFromChannel: (link: ChatDriveLink) => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setMenuOpen(false);
-  }, [node?.id]);
-
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target;
-      if (target instanceof Node && menuRef.current?.contains(target)) return;
-      setMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [menuOpen]);
-
   const file = node.file ?? null;
   const detailHref = `/resources/${encodeURIComponent(node.id)}/preview`;
   return (
-    <div className="orf-chat-resource-more" ref={menuRef}>
-      <IconButton
-        icon={MoreHorizontal}
-        label="更多资源操作"
-        size="sm"
-        variant="ghost"
-        aria-expanded={menuOpen}
-        aria-haspopup="menu"
-        onClick={() => setMenuOpen((value) => !value)}
-      />
-      {menuOpen && (
-        <div className="orf-chat-resource-more-menu" role="menu">
-          <Link to={detailHref} role="menuitem" onClick={() => setMenuOpen(false)}>
-            <ExternalLink className="h-4 w-4" />
-            打开详情
-          </Link>
-          {file && canOpenDriveFilePreview(file) && (
-            <button type="button" role="menuitem" onClick={() => {
-              setMenuOpen(false);
-              onOpenLargePreview(file);
-            }}>
-              <Maximize2 className="h-4 w-4" />
-              大窗口预览
-            </button>
-          )}
-          {file?.previewKind === "image" && file.previewUrl && (
-            <ImageCopyButton
-              fallbackMimeType={file.mimeType}
-              role="menuitem"
-              showLabel
-              sourceUrl={drivePreviewUrl(file)}
-              onBeforeCopy={() => setMenuOpen(false)}
-            />
-          )}
-          {canManage && !linked && !node.deletedAt && (
-            <button type="button" role="menuitem" onClick={() => {
-              setMenuOpen(false);
-              onAddToChannel();
-            }}>
-              <Link2 className="h-4 w-4" />
-              固定到频道
-            </button>
-          )}
-          {file && (
-            <a href={file.downloadUrl} role="menuitem" onClick={() => setMenuOpen(false)}>
-              <Download className="h-4 w-4" />
-              下载文件
-            </a>
-          )}
-          {canManage && link && (
-            <button type="button" className="is-danger" role="menuitem" onClick={() => {
-              setMenuOpen(false);
-              onRemoveFromChannel(link);
-            }}>
-              <Unlink className="h-4 w-4" />
-              移出频道
-            </button>
-          )}
-        </div>
+    <ChatActionMenu
+      className="orf-chat-resource-more-menu"
+      label="更多资源操作"
+      icon={<MoreHorizontal className="h-4 w-4" />}
+    >
+      <Link to={detailHref} role="menuitem">
+        <ExternalLink className="h-4 w-4" />
+        打开详情
+      </Link>
+      {file && canOpenDriveFilePreview(file) && (
+        <button type="button" role="menuitem" onClick={() => onOpenLargePreview(file)}>
+          <Maximize2 className="h-4 w-4" />
+          大窗口预览
+        </button>
       )}
-    </div>
+      {file?.previewKind === "image" && file.previewUrl && (
+        <ImageCopyButton
+          fallbackMimeType={file.mimeType}
+          role="menuitem"
+          showLabel
+          sourceUrl={drivePreviewUrl(file)}
+        />
+      )}
+      {canManage && !linked && !node.deletedAt && (
+        <button type="button" role="menuitem" onClick={onAddToChannel}>
+          <Link2 className="h-4 w-4" />
+          固定到频道
+        </button>
+      )}
+      {file && (
+        <a href={file.downloadUrl} role="menuitem">
+          <Download className="h-4 w-4" />
+          下载文件
+        </a>
+      )}
+      {canManage && link && (
+        <button type="button" className="is-danger" role="menuitem" onClick={() => onRemoveFromChannel(link)}>
+          <Unlink className="h-4 w-4" />
+          移出频道
+        </button>
+      )}
+    </ChatActionMenu>
   );
 }
 

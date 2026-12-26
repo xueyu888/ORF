@@ -1,6 +1,8 @@
-import { Download, FileText, FileVideo, Loader2, Trash2, X } from "lucide-react";
+import { Download, FileText, FileVideo, Loader2, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, IconButton } from "../../../components/ui";
+import { Dialog, Input } from "../../../components/primitives";
+import { SelectMenu } from "../../../components/SelectMenu";
+import { Button, actionButtonClassName } from "../../../components/ui";
 import { attachmentNativeVideoContentType } from "../../../domain/attachmentPreviewKind";
 import type { ChatMessage, ChatUser, OrfProject } from "../../../types/orf";
 import { OrfRichTextMarkdownViewer } from "../../rich-text/OrfRichTextMarkdownViewer";
@@ -56,41 +58,52 @@ export function ChannelModal({
     }
   };
   return (
-    <div className="orf-chat-modal-backdrop" onMouseDown={onClose}>
-      <div className="orf-chat-modal orf-chat-channel-modal" onMouseDown={(event) => event.stopPropagation()}>
-        <header><h2>新建频道</h2><IconButton icon={X} label="关闭" onClick={onClose} /></header>
-        <div className="orf-chat-modal-body">
-          <div className="orf-chat-segmented">
-            <button className={type === "private" ? "active" : ""} disabled={!canCreatePrivate} type="button" onClick={() => setType("private")}>私有</button>
-            <button className={type === "public" ? "active" : ""} disabled={!canCreatePublic} type="button" onClick={() => setType("public")}>公开</button>
-          </div>
-          <label>频道名<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
-          <label>
-            绑定项目
-            <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
-              <option value="">不绑定项目</option>
-              {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select>
-          </label>
-          <label>说明<input value={purpose} onChange={(event) => setPurpose(event.target.value)} /></label>
-          <label>标题<input value={header} onChange={(event) => setHeader(event.target.value)} /></label>
-          {type === "private" && (
-            <ChatUserPicker
-              currentUserId={currentUserId}
-              emptyLabel="没有可添加成员"
-              onToggleUser={toggleSelected}
-              placeholder="查找成员"
-              selectedUserIds={selected}
-              users={selectableUsers}
-            />
-          )}
-        </div>
-        <footer>
+    <Dialog
+      open
+      title="新建频道"
+      bodyClassName="orf-chat-channel-form"
+      onClose={onClose}
+      footer={(
+        <>
           <Button onClick={onClose} variant="secondary">取消</Button>
-          <Button disabled={!canCreateSelectedType || !displayName.trim() || saving} onClick={() => void submit()}>{saving ? "创建中" : "创建"}</Button>
-        </footer>
+          <Button disabled={!canCreateSelectedType || !displayName.trim()} loading={saving} onClick={() => void submit()}>
+            {saving ? "创建中" : "创建"}
+          </Button>
+        </>
+      )}
+    >
+      <div className="orf-segmented-control" role="group" aria-label="频道类型">
+        <button className="orf-segmented-option" aria-pressed={type === "private"} disabled={!canCreatePrivate} type="button" onClick={() => setType("private")}>私有</button>
+        <button className="orf-segmented-option" aria-pressed={type === "public"} disabled={!canCreatePublic} type="button" onClick={() => setType("public")}>公开</button>
       </div>
-    </div>
+      <label>频道名<Input data-autofocus="true" value={displayName} onChange={(event) => setDisplayName(event.target.value)} /></label>
+      <div className="orf-chat-project-field">
+        绑定项目
+        <SelectMenu
+          ariaLabel="绑定项目"
+          value={projectId}
+          searchable
+          searchPlaceholder="搜索项目"
+          options={[
+            { value: "", label: "不绑定项目", alwaysVisible: true },
+            ...projects.map((project) => ({ value: project.id, label: project.name })),
+          ]}
+          onChange={setProjectId}
+        />
+      </div>
+      <label>说明<Input value={purpose} onChange={(event) => setPurpose(event.target.value)} /></label>
+      <label>标题<Input value={header} onChange={(event) => setHeader(event.target.value)} /></label>
+      {type === "private" && (
+        <ChatUserPicker
+          currentUserId={currentUserId}
+          emptyLabel="没有可添加成员"
+          onToggleUser={toggleSelected}
+          placeholder="查找成员"
+          selectedUserIds={selected}
+          users={selectableUsers}
+        />
+      )}
+    </Dialog>
   );
 }
 
@@ -121,25 +134,28 @@ export function ConversationModal({
     }
   };
   return (
-    <div className="orf-chat-modal-backdrop" onMouseDown={onClose}>
-      <div className="orf-chat-modal orf-chat-conversation-modal" onMouseDown={(event) => event.stopPropagation()}>
-        <header><h2>新建私聊</h2><IconButton icon={X} label="关闭" onClick={onClose} /></header>
-        <div className="orf-chat-modal-body">
-          <ChatUserPicker
-            currentUserId={currentUserId}
-            emptyLabel="没有可私聊成员"
-            onToggleUser={toggleSelected}
-            placeholder="查找成员"
-            selectedUserIds={selected}
-            users={candidates}
-          />
-        </div>
-        <footer>
+    <Dialog
+      open
+      title="新建私聊"
+      onClose={onClose}
+      footer={(
+        <>
           <Button onClick={onClose} variant="secondary">取消</Button>
-          <Button disabled={selected.length !== 1 || saving} onClick={() => void submit()}>{saving ? "打开中" : "打开"}</Button>
-        </footer>
-      </div>
-    </div>
+          <Button disabled={selected.length !== 1} loading={saving} onClick={() => void submit()}>
+            {saving ? "打开中" : "打开"}
+          </Button>
+        </>
+      )}
+    >
+      <ChatUserPicker
+        currentUserId={currentUserId}
+        emptyLabel="没有可私聊成员"
+        onToggleUser={toggleSelected}
+        placeholder="查找成员"
+        selectedUserIds={selected}
+        users={candidates}
+      />
+    </Dialog>
   );
 }
 
@@ -156,31 +172,26 @@ export function DeleteMessageDialog({
 }) {
   const isReply = Boolean(message.rootMessageId);
   return (
-    <div className="orf-chat-modal-backdrop" role="presentation" onMouseDown={onCancel}>
-      <div
-        aria-labelledby="orf-chat-delete-title"
-        aria-modal="true"
-        className="orf-chat-modal orf-chat-delete-modal"
-        role="dialog"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header>
-          <h2 id="orf-chat-delete-title">{isReply ? "删除回复" : "删除消息"}</h2>
-          <IconButton icon={X} label="关闭" onClick={onCancel} />
-        </header>
-        <div className="orf-chat-delete-body">
-          <div className="orf-chat-delete-icon"><Trash2 className="h-5 w-5" /></div>
-          <div>
-            <p>{isReply ? "确认删除这条回复？" : "确认删除这条消息？"}</p>
-            {!isReply && message.replyCount > 0 && <small>这条消息下已有 {message.replyCount} 条回复，删除后主消息正文将不再展示。</small>}
-          </div>
-        </div>
-        <footer>
+    <Dialog
+      open
+      role="alertdialog"
+      size="sm"
+      title={isReply ? "删除回复" : "删除消息"}
+      onClose={onCancel}
+      bodyClassName="orf-chat-delete-body"
+      footer={(
+        <>
           <Button disabled={submitting} onClick={onCancel} variant="secondary">取消</Button>
-          <Button disabled={submitting} onClick={onConfirm} variant="danger">{submitting ? "删除中" : "确认删除"}</Button>
-        </footer>
+          <Button loading={submitting} onClick={onConfirm} variant="danger">{submitting ? "删除中" : "确认删除"}</Button>
+        </>
+      )}
+    >
+      <div className="orf-chat-delete-icon"><Trash2 className="h-5 w-5" /></div>
+      <div>
+        <p>{isReply ? "确认删除这条回复？" : "确认删除这条消息？"}</p>
+        {!isReply && message.replyCount > 0 && <small>这条消息下已有 {message.replyCount} 条回复，删除后主消息正文将不再展示。</small>}
       </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -196,49 +207,62 @@ export function AttachmentPreview({
   const videoContentType = attachmentNativeVideoContentType(attachment);
 
   return (
-    <div className="orf-chat-attachment-preview" onMouseDown={onClose}>
-      <div className="orf-chat-attachment-preview-panel" onMouseDown={(event) => event.stopPropagation()}>
-        <header>
-          <span>{attachment.fileName}</span>
-          <a href={attachment.contentUrl} download={attachment.fileName} title="下载附件">
+    <Dialog
+      open
+      size="lg"
+      ariaLabel={attachment.fileName}
+      className="orf-chat-attachment-preview-panel"
+      bodyClassName="orf-chat-attachment-preview"
+      onClose={onClose}
+      closeLabel="关闭预览"
+      title={(
+        <>
+          <span className="truncate" title={attachment.fileName}>{attachment.fileName}</span>
+          <a
+            className={actionButtonClassName({ iconOnly: true, variant: "ghost" })}
+            href={attachment.contentUrl}
+            download={attachment.fileName}
+            aria-label="下载附件"
+            title="下载附件"
+          >
             <Download className="h-4 w-4" />
           </a>
-          <button type="button" onClick={onClose} title="关闭预览"><X className="h-5 w-5" /></button>
-        </header>
-        {attachment.previewKind === "video" ? (
-          <div className="orf-chat-attachment-preview-body orf-chat-attachment-video-preview">
-            <video aria-label={attachment.fileName} controls playsInline preload="metadata">
-              <source src={attachment.contentUrl} type={videoContentType ?? undefined} />
-              <a href={attachment.contentUrl} download={attachment.fileName}>下载附件</a>
-            </video>
-          </div>
-        ) : attachment.previewKind === "pdf" ? (
-          <iframe src={attachment.contentUrl} title={attachment.fileName} />
-        ) : attachment.previewKind === "markdown" ? (
-          <div className="orf-chat-attachment-preview-body orf-chat-attachment-markdown-preview">
-            {textPreview.status === "loading" ? (
-              <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
-            ) : textPreview.status === "ready" ? (
-              <OrfRichTextMarkdownViewer body={textPreview.text} />
-            ) : (
-              <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
-            )}
-          </div>
-        ) : attachment.previewKind === "text" ? (
-          <div className="orf-chat-attachment-preview-body orf-chat-attachment-text-preview">
-            {textPreview.status === "loading" ? (
-              <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
-            ) : textPreview.status === "ready" ? (
-              <pre>{textPreview.text}</pre>
-            ) : (
-              <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
-            )}
-          </div>
-        ) : (
-          <AttachmentDownloadFallback attachment={attachment} />
-        )}
-      </div>
-    </div>
+        </>
+      )}
+    >
+      {attachment.previewKind === "video" ? (
+        <div className="orf-chat-attachment-preview-body orf-chat-attachment-video-preview">
+          <video aria-label={attachment.fileName} controls playsInline preload="metadata">
+            <source src={attachment.contentUrl} type={videoContentType ?? undefined} />
+            <a href={attachment.contentUrl} download={attachment.fileName}>下载附件</a>
+          </video>
+        </div>
+      ) : attachment.previewKind === "pdf" ? (
+        <iframe src={attachment.contentUrl} title={attachment.fileName} />
+      ) : attachment.previewKind === "markdown" ? (
+        <div className="orf-chat-attachment-preview-body orf-chat-attachment-markdown-preview">
+          {textPreview.status === "loading" ? (
+            <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
+          ) : textPreview.status === "ready" ? (
+            <OrfRichTextMarkdownViewer body={textPreview.text} />
+          ) : (
+            <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
+          )}
+        </div>
+      ) : attachment.previewKind === "text" ? (
+        <div className="orf-chat-attachment-preview-body orf-chat-attachment-text-preview">
+          {textPreview.status === "loading" ? (
+            <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
+          ) : textPreview.status === "ready" ? (
+            <pre>{textPreview.text}</pre>
+          ) : (
+            <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
+          )}
+        </div>
+      ) : (
+        <AttachmentDownloadFallback attachment={attachment} />
+      )}
+    </Dialog>
   );
 }
 

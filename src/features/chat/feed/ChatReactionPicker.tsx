@@ -1,8 +1,9 @@
 import { Search } from "lucide-react";
-import { type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type KeyboardEvent, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Popover } from "../../../components/primitives/Popover";
+import { Sheet } from "../../../components/primitives/Sheet";
+import { useChatMobileViewport } from "../channels/useChatMobileViewport";
 import { ChatReactionEmoji } from "./ChatReactionEmoji";
-import { chatFloatingLayerRoot } from "./chatFloatingLayer";
 import { searchChatReactionOptions } from "./chatReactions";
 
 type ChatReactionPickerProps = {
@@ -14,11 +15,6 @@ type ChatReactionPickerProps = {
   searchPlaceholder?: string;
 };
 
-type PopoverPosition = {
-  left: number;
-  top: number;
-};
-
 export function ChatReactionPicker({
   anchorRef,
   emptyLabel = "没有匹配反应",
@@ -27,149 +23,59 @@ export function ChatReactionPicker({
   onSelect,
   searchPlaceholder = "搜索反应",
 }: ChatReactionPickerProps) {
+  const mobile = useChatMobileViewport();
+  const gridId = useId();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [position, setPosition] = useState<PopoverPosition | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const selectedRef = useRef<HTMLButtonElement | null>(null);
   const options = useMemo(() => searchChatReactionOptions(query), [query]);
 
-  const updatePosition = useCallback(() => {
-    const anchor = anchorRef.current;
-    if (!anchor) return;
-    const viewportPadding = 8;
-    const gap = 6;
-    const anchorRect = anchor.getBoundingClientRect();
-    const panelRect = panelRef.current?.getBoundingClientRect();
-    const panelWidth = panelRect?.width ?? Math.min(280, window.innerWidth - viewportPadding * 2);
-    const panelHeight = panelRect?.height ?? 270;
-    const rawTopbarHeight = window.getComputedStyle(document.documentElement).getPropertyValue("--orf-topbar-height");
-    const topbarHeight = Number.parseFloat(rawTopbarHeight);
-    const safeTop = Number.isFinite(topbarHeight) ? topbarHeight + viewportPadding : viewportPadding;
-    const aboveTop = anchorRect.top - panelHeight - gap;
-    const belowTop = anchorRect.bottom + gap;
-    const hasEnoughAbove = aboveTop >= safeTop;
-    const hasEnoughBelow = belowTop + panelHeight <= window.innerHeight - viewportPadding;
-    const preferredTop = hasEnoughAbove || !hasEnoughBelow ? aboveTop : belowTop;
-    const top = Math.max(safeTop, Math.min(preferredTop, window.innerHeight - panelHeight - viewportPadding));
-    const left = Math.max(viewportPadding, Math.min(anchorRect.left, window.innerWidth - panelWidth - viewportPadding));
-    setPosition({ left, top });
-  }, [anchorRef]);
-
   useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+    selectedRef.current?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex, query]);
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
-  useEffect(() => {
-    setSelectedIndex((index) => Math.min(index, Math.max(0, options.length - 1)));
-  }, [options.length]);
-
-  const moveSelection = (delta: number) => {
-    if (options.length === 0) return;
-    setSelectedIndex((index) => (index + delta + options.length) % options.length);
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || options.length === 0) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onSelect(options[selectedIndex].emojiName);
+      return;
+    }
+    const delta = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 6, ArrowUp: -6 }[event.key];
+    if (!delta) return;
+    event.preventDefault();
+    setSelectedIndex((index) => ((index + delta) % options.length + options.length) % options.length);
   };
 
-  const handlePickerKeyDown = (event: ReactKeyboardEvent) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-      return;
-    }
-    if (event.key === "ArrowRight") {
-      event.preventDefault();
-      event.stopPropagation();
-      moveSelection(1);
-      return;
-    }
-    if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      event.stopPropagation();
-      moveSelection(-1);
-      return;
-    }
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      moveSelection(6);
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      moveSelection(-6);
-      return;
-    }
-    if (event.key === "Enter" && options.length > 0) {
-      event.preventDefault();
-      event.stopPropagation();
-      onSelect(options[selectedIndex]?.emojiName ?? options[0].emojiName);
-    }
-  };
-
-  useLayoutEffect(() => {
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
-    return () => {
-      window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
-    };
-  }, [updatePosition]);
-
-  useLayoutEffect(() => {
-    updatePosition();
-  }, [options.length, query, updatePosition]);
-
-  useEffect(() => {
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!panelRef.current?.contains(target) && !anchorRef.current?.contains(target)) {
-        onClose();
-      }
-    };
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    };
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [anchorRef, onClose]);
-
-  const style: CSSProperties = {
-    left: position?.left ?? 0,
-    top: position?.top ?? 0,
-    visibility: position ? "visible" : "hidden",
-  };
-
-  const portalRoot = chatFloatingLayerRoot();
-  if (!portalRoot) return null;
-
-  return createPortal(
-    <div className="orf-chat-emoji-popover" ref={panelRef} role="dialog" aria-label={label} style={style} onKeyDown={handlePickerKeyDown}>
+  const picker = (
+    <div className="orf-chat-emoji-picker">
       <label className="orf-chat-emoji-search">
         <Search className="h-3.5 w-3.5" />
         <input
-          ref={inputRef}
+          role="combobox"
+          aria-label={searchPlaceholder}
+          aria-controls={gridId}
+          aria-expanded
+          aria-activedescendant={options.length ? `${gridId}-${selectedIndex}` : undefined}
+          data-autofocus={!mobile}
           value={query}
           placeholder={searchPlaceholder}
-          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={handleSearchKeyDown}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setSelectedIndex(0);
+          }}
         />
       </label>
-      <div className="orf-chat-emoji-grid">
+      <div className="orf-chat-emoji-grid" id={gridId} role="listbox" aria-label={label}>
         {options.length > 0 ? (
           options.map((option, index) => (
             <button
               type="button"
+              role="option"
+              tabIndex={-1}
+              ref={selectedIndex === index ? selectedRef : undefined}
+              id={`${gridId}-${index}`}
               className={selectedIndex === index ? "orf-chat-emoji-option orf-chat-emoji-option-active" : "orf-chat-emoji-option"}
               key={option.emojiName}
               title={option.label}
@@ -185,7 +91,14 @@ export function ChatReactionPicker({
           <div className="orf-chat-emoji-empty">{emptyLabel}</div>
         )}
       </div>
-    </div>,
-    portalRoot,
+    </div>
+  );
+
+  return mobile ? (
+    <Sheet open side="bottom" title={label} onClose={onClose}>{picker}</Sheet>
+  ) : (
+    <Popover open anchorRef={anchorRef} ariaLabel={label} className="orf-chat-emoji-popover" preferredPlacement="top" onClose={onClose}>
+      {picker}
+    </Popover>
   );
 }

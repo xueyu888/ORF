@@ -1,6 +1,7 @@
 import { clsx } from "clsx";
 import { AtSign, Edit3, Eye, Smile } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "../../../components/primitives/overlayUtils";
 import type { ChatUser } from "../../../types/orf";
 import {
   OrfRichTextEditor,
@@ -43,6 +44,7 @@ type ChatDraftEditorProps = {
   onSubmit?: (draft: ChatDraft) => Promise<boolean | void> | boolean | void;
   onTyping?: () => void;
   placeholder?: string;
+  quoteRef?: Ref<(text: string) => void>;
   recordHistoryOnSubmit?: boolean;
   resetKey?: string;
   submitDisabled?: boolean;
@@ -113,6 +115,7 @@ export function ChatDraftEditor({
   onSubmit,
   onTyping,
   placeholder,
+  quoteRef,
   recordHistoryOnSubmit,
   resetKey,
   submitDisabled,
@@ -121,11 +124,12 @@ export function ChatDraftEditor({
   transformPastedText,
 }: ChatDraftEditorProps) {
   const actionsRef = useRef<OrfRichTextEditorActions | null>(null);
-  const emojiAnchorRef = useRef<HTMLSpanElement | null>(null);
+  const emojiAnchorRef = useRef<HTMLButtonElement | null>(null);
   const previewRef = useRef<HTMLDivElement | null>(null);
   const draftRef = useRef(draft);
   const submittingRef = useRef(false);
   const [emojiOpen, setEmojiOpen] = useState(false);
+  const [formatting, setFormatting] = useState(false);
   const [history, setHistory] = useState(emptyComposerHistory);
   const [previewing, setPreviewing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -143,6 +147,7 @@ export function ChatDraftEditor({
 
   useEffect(() => {
     setEmojiOpen(false);
+    setFormatting(false);
     setHistory(emptyComposerHistory);
     setPreviewing(false);
     setSubmitting(false);
@@ -182,6 +187,14 @@ export function ChatDraftEditor({
       });
     }
   }, [onChange]);
+
+  useImperativeHandle(quoteRef, () => (text) => {
+    const current = currentEditorDraft(actionsRef.current, draftRef.current);
+    // Quoted mentions, including plain-text broadcasts, must not notify anyone again.
+    const quote = text.replace(/(^|[^\w@.])@/g, "$1＠").replace(/^/gm, "> ");
+    setPreviewing(false);
+    applyDraftToEditor({ ...current, text: `${current.text}${current.text ? "\n\n" : ""}${quote}\n\n` }, "end");
+  }, [applyDraftToEditor]);
 
   const handleEditorTextChange = useCallback((nextText: string) => {
     const nextDraft = draftForEditorText(draftRef.current, nextText);
@@ -352,59 +365,37 @@ export function ChatDraftEditor({
   ]);
 
   const handlePreviewKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingEvent(event)) return;
     if (matchesPreviewShortcut(event.nativeEvent) || event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       if (previewing) togglePreview();
       return;
     }
-    if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();
       void submit();
     }
   };
 
-  const extraToolbarControls = (
-    <>
+  const tools = (
+    <span className="orf-chat-composer-tools">
       <button
-        className={clsx("orf-rich-text-tool-button", previewing && "orf-rich-text-tool-button-active")}
-        disabled={!orfRichTextHasMeaningfulContent(editorTextValue)}
+        className={clsx("orf-rich-text-tool-button", formatting && "orf-rich-text-tool-button-active")}
         type="button"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={togglePreview}
-        title="预览 Markdown"
-        aria-label="预览 Markdown"
+        onClick={() => setFormatting((open) => !open)}
+        title="文本格式"
+        aria-label="文本格式"
+        aria-expanded={formatting}
       >
-        {previewing ? <Edit3 className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+        Aa
       </button>
-      <span className="orf-chat-composer-emoji-anchor" ref={emojiAnchorRef}>
-        <button
-          className="orf-rich-text-tool-button"
-          disabled={disabled || previewing}
-          type="button"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setEmojiOpen((open) => !open)}
-          title="表情"
-          aria-label="表情"
-        >
-          <Smile className="h-4 w-4" />
-        </button>
-        {emojiOpen && (
-          <ChatReactionPicker
-            anchorRef={emojiAnchorRef}
-            emptyLabel="没有匹配表情"
-            label="插入表情"
-            onClose={() => setEmojiOpen(false)}
-            onSelect={insertEmoji}
-            searchPlaceholder="搜索表情"
-          />
-        )}
-      </span>
       {toolbarControls}
       <button
         className="orf-rich-text-tool-button"
-        disabled={disabled || previewing}
+        disabled={disabled}
         type="button"
         onMouseDown={(event) => event.preventDefault()}
         onClick={insertAtSign}
@@ -413,7 +404,31 @@ export function ChatDraftEditor({
       >
         <AtSign className="h-4 w-4" />
       </button>
-    </>
+      <button
+        className="orf-rich-text-tool-button"
+        disabled={disabled}
+        type="button"
+        ref={emojiAnchorRef}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setEmojiOpen((open) => !open)}
+        title="表情"
+        aria-label="表情"
+        aria-haspopup="dialog"
+        aria-expanded={emojiOpen}
+      >
+        <Smile className="h-4 w-4" />
+      </button>
+      {emojiOpen && (
+        <ChatReactionPicker
+          anchorRef={emojiAnchorRef}
+          emptyLabel="没有匹配表情"
+          label="插入表情"
+          onClose={() => setEmojiOpen(false)}
+          onSelect={insertEmoji}
+          searchPlaceholder="搜索表情"
+        />
+      )}
+    </span>
   );
 
   if (previewing) {
@@ -433,7 +448,7 @@ export function ChatDraftEditor({
             <span className="orf-chat-draft-preview-empty">{placeholder}</span>
           )}
         </div>
-        <div className="orf-rich-text-footer orf-chat-rich-text-preview-footer">
+        <div className="orf-rich-text-footer">
           <button
             type="button"
             className="orf-rich-text-tool-button"
@@ -456,14 +471,19 @@ export function ChatDraftEditor({
     <OrfRichTextEditor
       actionsRef={actionsRef}
       autoGrow={autoGrow}
-      className={clsx("orf-chat-draft-editor", className)}
+      className={clsx("orf-chat-draft-editor", formatting && "is-formatting", className)}
       currentUserId=""
       disabled={disabled}
       excludeCurrentUserFromMentions={false}
       footer={(
-        <span className="orf-chat-composer-end-actions">
-          {toolbarEnd?.({ submit: () => void submit(), submitting })}
-        </span>
+        <>
+          {tools}
+          {toolbarEnd && (
+            <span className="orf-chat-composer-end-actions">
+              {toolbarEnd({ submit: () => void submit(), submitting })}
+            </span>
+          )}
+        </>
       )}
       idleHint=""
       formatMentionText={(_user, label) => `@${label}`}
@@ -476,7 +496,19 @@ export function ChatDraftEditor({
       onMentionInsert={handleMentionInsert}
       onSubmitRequest={() => void submit()}
       placeholder={placeholder ?? ""}
-      toolbarControls={extraToolbarControls}
+      toolbarControls={(
+        <button
+          className="orf-rich-text-tool-button"
+          disabled={!orfRichTextHasMeaningfulContent(editorTextValue)}
+          type="button"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={togglePreview}
+          title="预览 Markdown"
+          aria-label="预览 Markdown"
+        >
+          <Eye className="h-4 w-4" />
+        </button>
+      )}
       transformPastedText={transformPastedText}
       value={editorTextValue}
     />

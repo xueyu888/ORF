@@ -1,5 +1,6 @@
 import { FileText, FileVideo, Image as ImageIcon, Loader2, Search } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { EmptyState } from "../../../components/primitives/EmptyState";
 import type { ChatMessage, ChatSearchResult, ChatUser } from "../../../types/orf";
 import { chatChannelDisplayLabel } from "./chatChannelPresentation";
 import { formatDateTime, formatDay, formatTime } from "../feed/chatFormat";
@@ -49,10 +50,11 @@ export function ChatSearchPanel({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     });
+    return () => window.cancelAnimationFrame(frame);
   }, [focusSignal]);
 
   const applyScope = (scope: ChatSearchScope) => {
@@ -68,25 +70,26 @@ export function ChatSearchPanel({
     <div className="orf-chat-search-panel">
       <form onSubmit={(event) => { event.preventDefault(); void onSearch({ query }); }}>
         <Search className="h-4 w-4" />
-        <input ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={chatSearchInputPlaceholder} />
+        <input aria-label="搜索消息" ref={searchInputRef} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={chatSearchInputPlaceholder} />
       </form>
       <div className="orf-chat-search-filters">
-        <div className="orf-chat-segmented">
-          <button type="button" className={searchScope === "all" ? "active" : ""} onClick={() => applyScope("all")}>全部可见</button>
-          <button type="button" className={searchScope === "current" ? "active" : ""} onClick={() => applyScope("current")}>当前频道</button>
+        <div className="orf-segmented-control" role="group" aria-label="搜索范围">
+          <button type="button" className="orf-segmented-option" aria-pressed={searchScope === "all"} onClick={() => applyScope("all")}>全部可见</button>
+          <button type="button" className="orf-segmented-option" aria-pressed={searchScope === "current"} onClick={() => applyScope("current")}>当前频道</button>
         </div>
-        <div className="orf-chat-segmented">
-          {[
+        <div className="orf-segmented-control" role="group" aria-label="频道类型">
+          {([
             ["all", "全部"],
             ["public", "公开"],
             ["private", "私有"],
             ["direct", "私信"],
-          ].map(([value, label]) => (
+          ] as const).map(([value, label]) => (
             <button
               type="button"
-              className={searchType === value ? "active" : ""}
+              className="orf-segmented-option"
+              aria-pressed={searchType === value}
               key={value}
-              onClick={() => applyType(value as ChatSearchTypeFilter)}
+              onClick={() => applyType(value)}
             >
               {label}
             </button>
@@ -114,9 +117,7 @@ export function ChatSearchPanel({
           </button>
         ))}
         {!loading && results.length === 0 && (
-          <div className="orf-chat-search-empty">
-            {!query.trim() ? "输入关键词后搜索。" : searched ? "没有匹配消息。" : "按 Enter 搜索。"}
-          </div>
+          <EmptyState compact title={!query.trim() ? "输入关键词后搜索。" : searched ? "没有匹配消息。" : "按 Enter 搜索。"} />
         )}
       </div>
     </div>

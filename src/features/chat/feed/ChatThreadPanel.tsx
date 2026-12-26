@@ -90,6 +90,8 @@ export function ChatThreadPanel({
   usersById,
 }: ChatThreadPanelProps) {
   const threadPanelRef = useRef<HTMLDivElement | null>(null);
+  const quoteRef = useRef<((text: string) => void) | null>(null);
+  const quoteMessage = (text: string) => quoteRef.current?.(text);
   const locatedThreadMessageIdRef = useRef<string | null>(null);
   const previousThreadIdRef = useRef<string | null>(null);
   const previousReplyCountRef = useRef(0);
@@ -244,6 +246,7 @@ export function ChatThreadPanel({
           onPin={onPin}
           onPollClose={onPollClose}
           onPollVote={onPollVote}
+          onQuote={quoteMessage}
           onReaction={onReaction}
           onRemovePending={onRemovePending}
           onRequestAcknowledgement={onRequestAcknowledgement}
@@ -285,6 +288,7 @@ export function ChatThreadPanel({
                 onPin={onPin}
                 onPollClose={onPollClose}
                 onPollVote={onPollVote}
+                onQuote={quoteMessage}
                 onReaction={onReaction}
                 onRemovePending={onRemovePending}
                 onRequestAcknowledgement={onRequestAcknowledgement}
@@ -314,6 +318,7 @@ export function ChatThreadPanel({
         onSend={onSend}
         onTyping={onTyping}
         parentMessageId={thread.replies.at(-1)?.id ?? thread.rootMessage.id}
+        quoteRef={quoteRef}
         rootMessageId={thread.rootMessage.id}
       />
     </div>

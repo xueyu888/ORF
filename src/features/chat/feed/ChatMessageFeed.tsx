@@ -1,5 +1,6 @@
 import { CheckCheck, ChevronDown, Loader2, Reply } from "lucide-react";
 import type { ReactNode, RefObject } from "react";
+import { EmptyState } from "../../../components/primitives/EmptyState";
 import type { ChatMessage, ChatUser } from "../../../types/orf";
 import type { ChatAttachmentPreviewHandler } from "../preview/chatAttachmentPreview";
 import type { ChatDriveResourceLinkTarget } from "../references/chatDriveResourceLinks";
@@ -45,6 +46,7 @@ type ChatMessageFeedProps = {
   onPin: (message: ChatMessage) => void;
   onPollClose: (message: ChatMessage) => Promise<void>;
   onPollVote: (message: ChatMessage, optionIds: string[]) => Promise<void>;
+  onQuote?: (text: string) => void;
   onReaction: (message: ChatMessage, emojiName: string, options?: { mode?: "add" | "toggle" }) => void;
   onRemovePending: (message: ChatMessage) => void;
   onRequestAcknowledgement: (message: ChatMessage) => void;
@@ -97,6 +99,7 @@ export function ChatMessageFeed({
   onPin,
   onPollClose,
   onPollVote,
+  onQuote,
   onReaction,
   onRemovePending,
   onRequestAcknowledgement,
@@ -150,6 +153,7 @@ export function ChatMessageFeed({
           onPin={onPin}
           onPollClose={onPollClose}
           onPollVote={onPollVote}
+          onQuote={onQuote}
           onReaction={onReaction}
           onRemovePending={onRemovePending}
           onRequestAcknowledgement={onRequestAcknowledgement}
@@ -202,6 +206,7 @@ function MessageList({
   onPin,
   onPollClose,
   onPollVote,
+  onQuote,
   onReaction,
   onRemovePending,
   onRequestAcknowledgement,
@@ -217,7 +222,7 @@ function MessageList({
   unreadAnchor,
 }: MessageListProps) {
   if (messages.length === 0) {
-    return <div className="orf-chat-message-empty">这里还没有消息。</div>;
+    return <EmptyState compact title="这里还没有消息。" />;
   }
   let lastDay = "";
   const unreadTarget = resolveUnreadJumpTarget({ currentUserId, hasOlderMessages, messages, unreadAnchor });
@@ -234,9 +239,9 @@ function MessageList({
     <div className="orf-chat-message-list">
       {unreadTarget && unreadControl === "main" && (
         <div className="orf-chat-unread-controls">
-          <button className="orf-chat-unread-jump" type="button" onClick={() => onJumpUnread(unreadTarget.jumpTarget)}>
+          <button className="orf-chat-unread-jump" type="button" title="跳到未读" onClick={() => onJumpUnread(unreadTarget.jumpTarget)}>
             <ChevronDown className="h-4 w-4" />
-            跳到未读
+            {unreadAnchor?.unreadCount ? `${unreadAnchor.unreadCount} 条未读` : "跳到未读"}
           </button>
           <button className="orf-chat-unread-clear" type="button" onClick={onClearUnread}>
             <CheckCheck className="h-4 w-4" />
@@ -313,6 +318,7 @@ function MessageList({
               onPin={onPin}
               onPollClose={onPollClose}
               onPollVote={onPollVote}
+              onQuote={onQuote}
               onReaction={onReaction}
               onRemovePending={onRemovePending}
               onRequestAcknowledgement={onRequestAcknowledgement}

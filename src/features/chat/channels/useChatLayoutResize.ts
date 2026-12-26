@@ -7,7 +7,7 @@ const chatSidebarMaxWidthPx = 560;
 const chatSidebarResizeHandleWidthPx = 1;
 const chatRightPanelMinWidthPx = 320;
 const chatRightPanelMaxWidthPx = 760;
-const chatRightPanelMainMinWidthPx = 320;
+const chatRightPanelMainMinWidthPx = 520;
 const chatRightPanelResizeHandleWidthPx = 1;
 
 function defaultChatRightPanelWidth(panel: string | null) {
@@ -51,22 +51,19 @@ export function useChatLayoutResize({
   const activeRightPanelWidth = activePanel
     ? rightPanelWidthOverrides[activePanel] ?? defaultChatRightPanelWidth(activePanel)
     : defaultChatRightPanelWidth(null);
-  const activeRightPanelWidthOverride = activePanel
-    ? rightPanelWidthOverrides[activePanel] ?? null
-    : null;
   const chatPageStyle = {
-    ...(sidebarWidthOverride !== null ? { "--orf-chat-left-sidebar-width": `${sidebarWidthOverride}px` } : {}),
-    ...(activeRightPanelWidthOverride !== null
-      ? { "--orf-chat-right-panel-width": `${activeRightPanelWidthOverride}px` }
-      : {}),
+    "--orf-chat-left-sidebar-width": `${sidebarWidthOverride ?? chatSidebarDefaultWidthPx}px`,
+    "--orf-chat-right-panel-width": `${activeRightPanelWidth}px`,
+    "--orf-chat-main-min": `${chatRightPanelMainMinWidthPx}px`,
   } as CSSProperties;
 
   const createSidebarWidthResolver = useCallback((element: HTMLButtonElement) => {
     if (mobileViewport) return null;
     const pageElement = element.closest<HTMLElement>(".orf-chat-page");
     const pageWidth = pageElement?.getBoundingClientRect().width ?? window.innerWidth;
-    const rightPanelWidth = activePanel
-      ? (pageElement?.querySelector<HTMLElement>(".orf-chat-right-panel")?.getBoundingClientRect().width ?? activeRightPanelWidth) + chatRightPanelResizeHandleWidthPx
+    const panel = pageElement?.querySelector<HTMLElement>(".orf-chat-right-panel");
+    const rightPanelWidth = panel && getComputedStyle(panel).position !== "absolute"
+      ? panel.getBoundingClientRect().width + chatRightPanelResizeHandleWidthPx
       : 0;
     const startWidth = clampChatSidebarWidth(
       pageElement?.querySelector<HTMLElement>(".orf-chat-sidebar")?.getBoundingClientRect().width ?? sidebarWidthOverride ?? chatSidebarDefaultWidthPx,
@@ -74,14 +71,15 @@ export function useChatLayoutResize({
       rightPanelWidth,
     );
     return (deltaX: number) => clampChatSidebarWidth(startWidth + deltaX, pageWidth, rightPanelWidth);
-  }, [activePanel, activeRightPanelWidth, mobileViewport, sidebarWidthOverride]);
+  }, [mobileViewport, sidebarWidthOverride]);
 
   const createRightPanelWidthResolver = useCallback((element: HTMLButtonElement) => {
     if (!activePanel || mobileViewport) return null;
     const pageElement = element.closest<HTMLElement>(".orf-chat-page");
     const pageWidth = pageElement?.getBoundingClientRect().width ?? window.innerWidth;
     const sidebarWidth = pageElement?.querySelector<HTMLElement>(".orf-chat-sidebar")?.getBoundingClientRect().width ?? chatSidebarDefaultWidthPx;
-    const startWidth = clampChatRightPanelWidth(activeRightPanelWidth, pageWidth, sidebarWidth);
+    const panel = pageElement?.querySelector<HTMLElement>(".orf-chat-right-panel");
+    const startWidth = panel?.getBoundingClientRect().width ?? activeRightPanelWidth;
     return (deltaX: number) => clampChatRightPanelWidth(startWidth - deltaX, pageWidth, sidebarWidth);
   }, [activePanel, activeRightPanelWidth, mobileViewport]);
 

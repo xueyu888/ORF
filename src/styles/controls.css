@@ -367,7 +367,7 @@
   font: inherit;
   font-size: var(--orf-text-sm);
   font-weight: var(--orf-weight-medium);
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   transition:
     background var(--orf-duration-fast) var(--orf-ease-standard),

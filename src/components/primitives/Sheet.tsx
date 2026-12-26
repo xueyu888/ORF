@@ -15,6 +15,7 @@ export type SheetProps = {
   closeLabel?: string;
   footer?: ReactNode;
   headerActions?: ReactNode;
+  initialFocus?: "first" | "panel";
   onClose: () => void;
   open: boolean;
   responsiveBottomOnMobile?: boolean;
@@ -31,6 +32,7 @@ export function Sheet({
   closeLabel = "关闭",
   footer,
   headerActions,
+  initialFocus = "first",
   onClose,
   open,
   responsiveBottomOnMobile = true,
@@ -38,7 +40,8 @@ export function Sheet({
   subtitle,
   title,
 }: SheetProps) {
-  const panelRef = useModalOverlay(open, onClose);
+  // The overlay searches its descendants for an explicit initial focus target.
+  const overlayRef = useModalOverlay(open, onClose);
   const titleId = useId();
 
   if (!open || typeof document === "undefined") {
@@ -49,6 +52,7 @@ export function Sheet({
 
   return createPortal(
     <div
+      ref={(element) => { overlayRef.current = element; }}
       className={clsx(
         "orf-primitive-sheet-backdrop",
         `orf-primitive-sheet-backdrop-${side}`,
@@ -62,7 +66,7 @@ export function Sheet({
       }}
     >
       <section
-        ref={panelRef}
+        data-autofocus={initialFocus === "panel" || undefined}
         className={clsx(
           "orf-primitive-sheet",
           `orf-primitive-sheet-${side}`,
@@ -74,7 +78,7 @@ export function Sheet({
         aria-label={labelText}
         aria-labelledby={!labelText && title ? titleId : undefined}
         tabIndex={-1}
-        onKeyDown={(event) => trapFocusInContainer(event, panelRef.current)}
+        onKeyDown={(event) => trapFocusInContainer(event, event.currentTarget)}
         onPointerDown={(event) => event.stopPropagation()}
       >
         {(side === "bottom" || responsiveBottomOnMobile) && (
