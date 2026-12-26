@@ -1,5 +1,4 @@
 import { resolveChatIssueSource, sendChatMessage } from "../modules/chat";
-import { authorizeGitLabIssueRepository } from "../integrations/gitlab-orf-chat/issueRules";
 import { findProject, listProjectsWithMilestones, hasActiveMilestone } from "../modules/projects";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -34,6 +33,7 @@ import { readFeedbackSettings } from "../settings/feedbackSettings";
 import { feedbackNotificationPort } from "./feedbackNotificationPort";
 import { listTargetReceipts, markNotificationReceiptsReadByEventIds } from "../modules/notifications";
 import { resolveUnitOfWork, withDrizzleAndPgTransaction } from "../db/unitOfWork";
+import { getGitLabRepoBinding } from "../integrations/gitlab/repositories";
 
 type FeedbackRequiredPorts = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
 type FeedbackScope = { readonly storageScopeId: string };
@@ -80,6 +80,7 @@ async function activeFeedbackMembers(
 export function createOrfFeedbackPorts(input: {
   readonly dailyDigest: FeedbackRequiredPorts["dailyDigest"];
   readonly log: FeedbackRequiredPorts["log"];
+  readonly onGitLabOutboundQueued?: (teamId: string) => void;
   readonly startBackgroundJobs: boolean;
 }): FeedbackRequiredPorts {
   return {
@@ -96,7 +97,8 @@ export function createOrfFeedbackPorts(input: {
         return { scope, user };
       },
     },
-    externalAuthorization: authorizeGitLabIssueRepository,
+    onGitLabOutboundQueued: input.onGitLabOutboundQueued,
+    getGitLabRepoBinding,
     receipts: {
       list: (teamId, userId, targetId) => listTargetReceipts({
         teamId, userId, targetType: "feedback", targetId, activityMetadataKey: "feedbackActivityId",

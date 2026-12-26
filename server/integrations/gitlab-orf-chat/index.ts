@@ -3,8 +3,8 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { getDefaultRuntimeScope, runtimeScopeStorageId } from "../../repositories/runtimeScope";
 import {
-  gitLabOrfChatReconcilerConfigured,
-  gitLabOrfChatWebhookConfigured,
+  gitLabHookReconcilerConfigured,
+  gitLabWebhookEndpointConfigured,
   readGitLabOrfChatConfig,
   type GitLabOrfChatConfig,
 } from "./config";
@@ -13,9 +13,9 @@ import {
   reconcileGitLabOrfGroupHook,
   reconcileGitLabOrfProjectHook,
   type GitLabOrfChatHookReconcileResult,
-} from "./api";
-import { formatGitLabWebhookChatMessage, parseGitLabWebhookEvent, gitLabIssueEvents } from "./model";
-import { deliverIssueEvents, gitLabInstanceKey, type GitLabIssueSync } from "./issueRules";
+} from "../gitlab/api";
+import type { GitLabBidirectionalSyncService } from "../gitlab/syncService";
+import { formatGitLabWebhookChatMessage, parseGitLabWebhookEvent } from "./model";
 import {
   ensureGitLabOrfChatBotActor,
   listMatchingGitLabOrfChatSubscriptions,
@@ -126,22 +126,6 @@ export async function deliverGitLabWebhookToOrfChat(input: {
   return { status: "delivered", delivered, duplicates, eventKey: event.eventKey, projectId: event.project.id };
 }
 
-export async function deliverGitLabWebhookToIssues(
-  input: Parameters<typeof deliverGitLabWebhookToOrfChat>[0], issueSync: GitLabIssueSync,
-) {
-  const instanceKey = gitLabInstanceKey(input.config);
-  if (!instanceKey) return;
-  const event = parseGitLabWebhookEvent(input);
-  if (!event) return;
-  const instance = input.headers && header(input.headers, "x-gitlab-instance");
-  for (const source of [instance, event.project.url]) {
-    if (source && (!URL.canParse(source) || new URL(source).origin !== instanceKey)) return;
-  }
-  await deliverIssueEvents(issueSync, {
-    instanceKey, repoExternalId: event.project.id, repoPath: event.project.path,
-  }, gitLabIssueEvents(event, instanceKey));
-}
-
 export async function reconcileGitLabOrfChatHooks(
   config: GitLabOrfChatConfig,
   options: { fetchImpl?: typeof fetch } = {},
@@ -193,19 +177,17 @@ export async function reconcileGitLabOrfChatHooks(
   return result;
 }
 
-export function registerGitLabOrfChatIntegration(app: FastifyInstance, issueSync: GitLabIssueSync) {
+export function registerGitLabOrfChatIntegration(app: FastifyInstance, syncService: GitLabBidirectionalSyncService) {
   const config = readGitLabOrfChatConfig();
 
-  if (!config.GITLAB_ORF_CHAT_ENABLED) {
-    app.log.info({ enabled: false }, "GitLab ORF chat integration disabled");
-    return;
-  }
+  // P2-08: Shared GitLab webhook & hook reconciler operate whenever webhook credentials are configured,
+  // independent of GITLAB_ORF_CHAT_ENABLED (which only controls chat channel delivery).
+  registerOptionalWebhook(app, config, syncService);
 
-  registerOptionalWebhook(app, config, issueSync);
-
-  if (!gitLabOrfChatReconcilerConfigured(config)) {
-    app.log.warn(
+  if (!gitLabHookReconcilerConfigured(config)) {
+    app.log.info(
       {
+        chatDeliveryEnabled: config.GITLAB_ORF_CHAT_ENABLED,
         accessTokenConfigured: Boolean(config.GITLAB_ORF_CHAT_ACCESS_TOKEN),
         gitlabUrlConfigured: Boolean(config.GITLAB_URL),
         groupPath: config.GITLAB_ORF_CHAT_GROUP,
@@ -214,7 +196,7 @@ export function registerGitLabOrfChatIntegration(app: FastifyInstance, issueSync
         webhookSecretConfigured: Boolean(config.GITLAB_ORF_CHAT_WEBHOOK_SECRET),
         webhookUrlConfigured: Boolean(config.GITLAB_ORF_CHAT_WEBHOOK_URL),
       },
-      "GitLab ORF chat hook reconciler is not fully configured",
+      "GitLab hook reconciler is not fully configured",
     );
     return;
   }
@@ -254,12 +236,14 @@ export function registerGitLabOrfChatIntegration(app: FastifyInstance, issueSync
   });
 }
 
-function registerOptionalWebhook(app: FastifyInstance, config: GitLabOrfChatConfig, issueSync: GitLabIssueSync) {
-  if (!gitLabOrfChatWebhookConfigured(config)) {
-    app.log.warn(
-      { enabled: true },
-      "GitLab ORF chat webhook is enabled but neither GITLAB_ORF_CHAT_WEBHOOK_SECRET nor GITLAB_ORF_CHAT_SIGNING_TOKEN is configured",
-    );
+function registerOptionalWebhook(app: FastifyInstance, config: GitLabOrfChatConfig, syncService: GitLabBidirectionalSyncService) {
+  if (!gitLabWebhookEndpointConfigured(config)) {
+    if (config.GITLAB_ORF_CHAT_ENABLED || config.GITLAB_URL) {
+      app.log.warn(
+        { chatDeliveryEnabled: config.GITLAB_ORF_CHAT_ENABLED },
+        "GitLab webhook is skipped because neither GITLAB_ORF_CHAT_WEBHOOK_SECRET nor GITLAB_ORF_CHAT_SIGNING_TOKEN is configured",
+      );
+    }
     return;
   }
 
@@ -298,8 +282,10 @@ function registerOptionalWebhook(app: FastifyInstance, config: GitLabOrfChatConf
 
     const input = { config, headers: request.headers, payload: request.body };
     const [result] = await Promise.all([
-      deliverGitLabWebhookToOrfChat(input),
-      deliverGitLabWebhookToIssues(input, issueSync),
+      config.GITLAB_ORF_CHAT_ENABLED
+        ? deliverGitLabWebhookToOrfChat(input)
+        : Promise.resolve<GitLabOrfChatWebhookDeliveryResult>({ status: "ignored", reason: "chat_delivery_disabled" }),
+      syncService.handleWebhook(input),
     ]);
     if (result.status === "delivered") {
       return { ok: true, result };

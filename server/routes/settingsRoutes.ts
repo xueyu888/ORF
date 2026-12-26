@@ -2,9 +2,9 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAdminContext, requireApiUser, requireUserScopeContext } from "../auth/accessPolicy";
 import { env } from "../env";
-import { listGitLabGroupProjects } from "../integrations/gitlab-orf-chat/api";
+import { listGitLabGroupProjects } from "../integrations/gitlab/api";
 import {
-  gitLabOrfChatReconcilerConfigured,
+  gitLabHookReconcilerConfigured,
   readGitLabOrfChatConfig,
 } from "../integrations/gitlab-orf-chat/config";
 import { reconcileGitLabOrfChatHooks } from "../integrations/gitlab-orf-chat";
@@ -459,8 +459,8 @@ export function registerSettingsRoutes(app: FastifyInstance) {
 
     try {
       const config = readGitLabOrfChatConfig();
-      if (!gitLabOrfChatReconcilerConfigured(config)) {
-        return reply.code(400).send({ code: 400, message: "GitLab ORF chat reconciler is not fully configured", data: null });
+      if (!gitLabHookReconcilerConfigured(config)) {
+        return reply.code(400).send({ code: 400, message: "GitLab Webhook 自动配置参数不完整（需配置 GitLab URL、Token、Webhook URL 及签名或密钥）", data: null });
       }
 
       const result = await reconcileGitLabOrfChatHooks(config);

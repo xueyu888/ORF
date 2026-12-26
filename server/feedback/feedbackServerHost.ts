@@ -30,7 +30,11 @@ async function listActiveFeedbackDigestRecipients() {
     .orderBy(asc(teamMembers.teamId), asc(users.name), asc(users.id));
 }
 
-function feedbackPorts(log: Parameters<typeof createOrfFeedbackPorts>[0]["log"], startBackgroundJobs: boolean) {
+function feedbackPorts(
+  log: Parameters<typeof createOrfFeedbackPorts>[0]["log"],
+  startBackgroundJobs: boolean,
+  onGitLabOutboundQueued?: (teamId: string) => void,
+) {
   return createOrfFeedbackPorts({
     dailyDigest: {
       config: {
@@ -44,6 +48,7 @@ function feedbackPorts(log: Parameters<typeof createOrfFeedbackPorts>[0]["log"],
       publishNotification: feedbackDailyDigestNotificationPort,
     },
     log,
+    onGitLabOutboundQueued,
     startBackgroundJobs,
   });
 }
@@ -57,12 +62,15 @@ export function importArchivedIssue(
 
 export function createOrfFeedbackServerHost(
   app: FastifyInstance,
-  options: { readonly startBackgroundJobs?: boolean } = {},
+  options: {
+    readonly startBackgroundJobs?: boolean;
+    readonly onGitLabOutboundQueued?: (teamId: string) => void;
+  } = {},
 ): Parameters<typeof registerFeedbackServerModule>[0] {
   const startBackgroundJobs = options.startBackgroundJobs ?? true;
   const registeredHttpRoutes = new Set<string>();
   const registeredRuntimeTasks = new Set<string>();
-  const ports = feedbackPorts(app.log, startBackgroundJobs);
+  const ports = feedbackPorts(app.log, startBackgroundJobs, options.onGitLabOutboundQueued);
   registerReceiptListener("feedback", (client, { targetId, ...receipt }) =>
     onIssueReceipt(drizzle(client), { ...receipt, issueId: targetId }));
   return {

@@ -33,16 +33,23 @@ export function readGitLabOrfChatConfig(env: NodeJS.ProcessEnv = process.env) {
   return configSchema.parse(env);
 }
 
+export function gitLabWebhookEndpointConfigured(config: GitLabOrfChatConfig) {
+  return Boolean(config.GITLAB_ORF_CHAT_WEBHOOK_SECRET || config.GITLAB_ORF_CHAT_SIGNING_TOKEN);
+}
+
+export function gitLabHookReconcilerConfigured(config: GitLabOrfChatConfig) {
+  return Boolean(
+    config.GITLAB_URL &&
+      config.GITLAB_ORF_CHAT_ACCESS_TOKEN &&
+      config.GITLAB_ORF_CHAT_WEBHOOK_URL &&
+      gitLabWebhookEndpointConfigured(config),
+  );
+}
+
 export function gitLabOrfChatWebhookConfigured(config: GitLabOrfChatConfig) {
-  return Boolean(config.GITLAB_ORF_CHAT_ENABLED && (config.GITLAB_ORF_CHAT_WEBHOOK_SECRET || config.GITLAB_ORF_CHAT_SIGNING_TOKEN));
+  return Boolean(config.GITLAB_ORF_CHAT_ENABLED && gitLabWebhookEndpointConfigured(config));
 }
 
 export function gitLabOrfChatReconcilerConfigured(config: GitLabOrfChatConfig) {
-  return Boolean(
-    config.GITLAB_ORF_CHAT_ENABLED &&
-      config.GITLAB_URL &&
-      config.GITLAB_ORF_CHAT_ACCESS_TOKEN &&
-      config.GITLAB_ORF_CHAT_WEBHOOK_URL &&
-      (config.GITLAB_ORF_CHAT_WEBHOOK_SECRET || config.GITLAB_ORF_CHAT_SIGNING_TOKEN),
-  );
+  return Boolean(config.GITLAB_ORF_CHAT_ENABLED && gitLabHookReconcilerConfigured(config));
 }

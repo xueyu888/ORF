@@ -2,7 +2,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import { ZodError } from "zod";
-import { registerFeedbackServerModule, createExternalLinkCommands } from "@orf/feedback-module/server";
+import { registerFeedbackServerModule, createExternalLinkCommands, createGitLabSyncCommands } from "@orf/feedback-module/server";
 import { registerAuthRoutes, requireAuthenticatedApi } from "./auth/routes";
 import { databaseUnavailablePayload, isDatabaseUnavailableError } from "./db/errors";
 import { assertRuntimeDatabaseSchema, databaseSchemaMismatchPayload, isDatabaseSchemaMismatchError } from "./db/schemaGuard";
@@ -21,6 +21,9 @@ import { registerPointsRoutes } from "./routes/pointsRoutes";
 import { registerCommentRoutes } from "./routes/commentRoutes";
 import { registerChatRoutes } from "./routes/chatRoutes";
 import { registerGitLabOrfChatRoutes } from "./routes/gitLabOrfChatRoutes";
+import { registerGitLabSyncRoutes } from "./routes/gitlabSyncRoutes";
+import { hasProjectGitLabRepositories } from "./integrations/gitlab/repositories";
+import { createGitLabBidirectionalSyncService } from "./integrations/gitlab/syncService";
 import { hasDriveProjectReference } from "./modules/drive";
 import { registerDriveRoutes } from "./routes/driveRoutes";
 import { registerUserRoutes } from "./routes/userRoutes";
@@ -110,11 +113,23 @@ export async function buildServer(options: {
     service: "orf-api",
   }));
 
-  const feedbackHost = createOrfFeedbackServerHost(app, { startBackgroundJobs });
-  const issueSync = createExternalLinkCommands(feedbackHost.ports);
+  let wakeGitLabOutbound: (() => void) | null = null;
+  const feedbackHost = createOrfFeedbackServerHost(app, {
+    startBackgroundJobs,
+    onGitLabOutboundQueued: () => wakeGitLabOutbound?.(),
+  });
+  const externalLinkCommands = createExternalLinkCommands(feedbackHost.ports);
+  const gitLabSyncCommands = createGitLabSyncCommands(feedbackHost.ports);
+  const gitLabSyncService = createGitLabBidirectionalSyncService({
+    externalLinks: externalLinkCommands,
+    gitlabSync: gitLabSyncCommands,
+    log: app.log,
+  });
+  wakeGitLabOutbound = gitLabSyncService.wakeOutbound;
+
   const optionalIntegrationsEnabled = options.registerOptionalIntegrations ?? true;
   if (optionalIntegrationsEnabled) {
-    registerOptionalIntegrations(app, issueSync);
+    registerOptionalIntegrations(app, gitLabSyncService);
   }
   registerWorkLogCommentTargetAdapter();
   registerAuthRoutes(app);
@@ -131,21 +146,24 @@ export async function buildServer(options: {
   registerChatRoutes(app);
   registerDriveRoutes(app);
   if (optionalIntegrationsEnabled) {
-    registerGitLabOrfChatRoutes(app, issueSync);
+    registerGitLabOrfChatRoutes(app);
   }
+  registerGitLabSyncRoutes(app, gitLabSyncService);
   const feedbackModule = registerFeedbackServerModule(feedbackHost);
-  registerProjectRoutes(app, [hasChatProjectReference, hasDriveProjectReference]);
+  registerProjectRoutes(app, [hasChatProjectReference, hasDriveProjectReference, hasProjectGitLabRepositories]);
   registerWorkLogRoutes(app);
   registerUserAvatarRoutes(app);
   registerUserRoutes(app);
   registerPermissionRoutes(app);
 
+  const stopGitLabSyncService = startBackgroundJobs ? gitLabSyncService.start() : async () => undefined;
   const stopClientUpdatePushScheduler = startBackgroundJobs ? startClientUpdatePushScheduler(app.log) : () => undefined;
   const stopChatPushDeliveryWorker = startBackgroundJobs ? startChatPushDeliveryWorker(app.log, deliverChatPushDelivery) : async () => undefined;
   const stopChatSyncEventRetentionScheduler = startBackgroundJobs ? startChatSyncEventRetentionScheduler(app.log) : () => undefined;
   const stopNotificationDeliveryScheduler = startBackgroundJobs ? startNotificationDeliveryScheduler(app.log) : () => undefined;
   const stopWorkLogReminderScheduler = startBackgroundJobs ? startWorkLogReminderScheduler(app.log) : () => undefined;
   app.addHook("onClose", async () => {
+    await stopGitLabSyncService();
     stopClientUpdatePushScheduler();
     await stopChatPushDeliveryWorker();
     stopChatSyncEventRetentionScheduler();

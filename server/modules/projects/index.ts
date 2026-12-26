@@ -9,6 +9,7 @@ import { requireFeedbackReferenceProvider } from "../../references/feedbackRefer
 import { runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { makeId } from "../../recordId";
 import { canPatchProject, projectActorForTeam } from "./policy";
+import { listProjectGitLabRepositories } from "../../integrations/gitlab/repositories";
 import { hasProjectMilestones, listProjectMilestones, writeMilestone, type MilestoneCommand } from "./milestones";
 
 export { hasActiveMilestone } from "./milestones";
@@ -49,11 +50,32 @@ export async function findProject(scope: RuntimeScope, projectId: string) {
 
 export async function projectsWithIssueStats(scope: RuntimeScope, items: readonly ProjectDetails[]) {
   if (!items.length) return [];
-  const stats = await requireFeedbackReferenceProvider().getProjectStats(
-    { storageScopeId: runtimeScopeStorageId(scope) },
-    items.map((project) => project.id),
-  );
-  return items.map((project) => ({ ...project, issueStats: stats[project.id] }));
+  const teamId = runtimeScopeStorageId(scope);
+  const [stats, repos] = await Promise.all([
+    requireFeedbackReferenceProvider().getProjectStats(
+      { storageScopeId: teamId },
+      items.map((project) => project.id),
+    ),
+    listProjectGitLabRepositories(teamId),
+  ]);
+  const reposByProject = new Map<string, NonNullable<ProjectDetails["gitlabRepositories"]>>();
+  for (const repo of repos) {
+    const list = reposByProject.get(repo.projectId) ?? [];
+    list.push({
+      instanceKey: repo.instanceKey,
+      gitlabProjectId: repo.gitlabProjectId,
+      gitlabProjectPath: repo.gitlabProjectPath,
+      gitlabProjectUrl: repo.gitlabProjectUrl,
+      lastSyncedAt: repo.lastSyncedAt,
+      lastSyncError: repo.lastSyncError,
+    });
+    reposByProject.set(repo.projectId, list);
+  }
+  return items.map((project) => ({
+    ...project,
+    gitlabRepositories: reposByProject.get(project.id) ?? [],
+    issueStats: stats[project.id],
+  }));
 }
 
 export async function listProjectsWithMilestones(scope: RuntimeScope) {

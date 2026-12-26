@@ -1,6 +1,6 @@
 import { closeDb } from "../server/db/client";
 import {
-  gitLabOrfChatReconcilerConfigured,
+  gitLabHookReconcilerConfigured,
   readGitLabOrfChatConfig,
 } from "../server/integrations/gitlab-orf-chat/config";
 import { reconcileGitLabOrfChatHooks } from "../server/integrations/gitlab-orf-chat";
@@ -8,8 +8,8 @@ import { reconcileGitLabOrfChatHooks } from "../server/integrations/gitlab-orf-c
 const config = readGitLabOrfChatConfig();
 
 try {
-  if (!gitLabOrfChatReconcilerConfigured(config)) {
-    throw new Error("GitLab ORF chat reconciler is not fully configured");
+  if (!gitLabHookReconcilerConfigured(config)) {
+    throw new Error("GitLab hook reconciler is not fully configured");
   }
 
   const result = await reconcileGitLabOrfChatHooks(config);
