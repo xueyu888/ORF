@@ -5140,6 +5140,29 @@ test("single incremental message never bridges disjoint historical window or cre
   triA.release();
   assert.equal(triB.resolveConfirm(pinned180).kind, "ignore");
   triB.release();
+  // R39-P2-01: 4-click A(unpin) -> B(pin, delayed) -> C(unpin) -> D(pin, fails) + GET(unpinned) after C:
+  // when D fails while only superseded B remains in flight, resolveRevert settles confirmedBaseline instead of returning none!
+  const quadA = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const quadB = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  const quadC = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const quadD = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  assert.equal(quadA.resolveConfirm(unpinned180).kind, "applyResponse");
+  quadA.release();
+  assert.equal(quadC.resolveConfirm(unpinned180).kind, "applyResponse");
+  quadC.release();
+  const quadGetSeq = beginChatMessageSyncRequest();
+  observeChatAuthoritativeMessages([unpinned180], quadGetSeq);
+  finishChatMessageSyncRequest(quadGetSeq);
+  const quadDRevert = quadD.resolveRevert();
+  assert.equal(quadDRevert.kind, "apply");
+  if (quadDRevert.kind === "apply") {
+    assert.equal(quadDRevert.sourceView, "mutation");
+    assert.equal(quadDRevert.message.pinnedAt, null);
+  }
+  assert.equal(hasPendingChatFieldCollectionRetention(pinned180.id, "pin"), false);
+  quadD.release();
+  assert.equal(quadB.resolveConfirm(pinned180).kind, "ignore");
+  quadB.release();
   // R36-P2-04 & R37-P2-04: reaction-only observeChatAuthoritativeMessages does NOT advance pin/save leases OR record pin/save in trackedFields!
   resetChatMessageSyncTracker();
   const saved180 = { ...mkMsg(180), savedByCurrentUser: true };

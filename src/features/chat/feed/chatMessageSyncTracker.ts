@@ -403,7 +403,7 @@ export function beginChatFieldMutation(
         ownedState.latestConfirmedPatchSeq >= mutationSeq ||
         ownedState.latestConfirmedReadSeq >= mutationSeq;
       if (superseded) {
-        if (ownedState.pendingOptimistic.length > 0) return { kind: "none" };
+        if (hasPendingChatFieldCollectionRetention(message.id, field)) return { kind: "none" };
         return {
           kind: "apply",
           message: ownedState.confirmedBaseline,
