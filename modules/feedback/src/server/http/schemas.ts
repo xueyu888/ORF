@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  feedbackImpactSchema,
+  createFeedbackBodySchema,
   feedbackPrioritySchema,
   feedbackRelationTypeSchema,
   feedbackSubscriptionMutationModeSchema,
@@ -24,34 +24,19 @@ export const feedbackReferenceCardQuerySchema = z.object({
   comment: optionalFeedbackReferenceQueryValueSchema,
 });
 
-export const createFeedbackBodySchema = z.object({
-  title: z.string().trim().min(1),
-  causeCategories: z.array(z.string().trim().min(1)).min(1),
-  impact: feedbackImpactSchema,
-  priority: feedbackPrioritySchema.nullable().optional(),
-  description: z.string().trim().min(1),
-  assigneeUserId: z.string().trim().min(1).nullable().optional(),
-  projectId: z.string().nullable().optional(),
-});
+function jsonField(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return null; }
+}
 
-export const createFeedbackMultipartFieldsSchema = z.object({
-  title: z.string().trim().min(1),
-  causeCategories: z.string().trim().min(1),
-  impact: feedbackImpactSchema,
-  priority: z.string().optional(),
-  description: z.string().trim().min(1),
+export const createFeedbackMultipartFieldsSchema = createFeedbackBodySchema.extend({
+  causeCategories: z.preprocess(jsonField, createFeedbackBodySchema.shape.causeCategories),
+  sourceRef: z.preprocess(jsonField, createFeedbackBodySchema.shape.sourceRef),
+  postBackToChannel: z.enum(["true", "false"]).transform((value) => value === "true").optional(),
+  priority: z.preprocess(normalizeOptionalId, feedbackPrioritySchema.nullable()),
   assigneeUserId: z.string().optional(),
   projectId: z.string().optional(),
 });
-
-export const updateFeedbackMetadataBodySchema = z.object({
-  expectedVersion: z.number().int().nonnegative(),
-  title: z.string().trim().min(1).optional(),
-  causeCategories: z.array(z.string().trim().min(1)).min(1).optional(),
-  impact: feedbackImpactSchema.optional(),
-  priority: feedbackPrioritySchema.nullable().optional(),
-  projectId: z.string().trim().min(1).nullable().optional(),
-}).strict();
 
 export const updateFeedbackReportBodySchema = z.object({
   expectedVersion: z.number().int().nonnegative(),
@@ -87,20 +72,6 @@ const feedbackReferencesQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(120).optional(),
   q: z.string().trim().optional(),
 });
-
-export function parseCauseCategories(value: string) {
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return z.array(z.string().trim().min(1)).min(1).parse(parsed);
-  } catch {
-    return z.array(z.string().trim().min(1)).min(1).parse([]);
-  }
-}
-
-export function parsePriority(value: string | null | undefined) {
-  const normalized = value?.trim();
-  return normalized ? feedbackPrioritySchema.parse(normalized) : null;
-}
 
 export function parseFeedbackReferenceQuery(query: unknown) {
   const parsed = feedbackReferencesQuerySchema.parse(query);

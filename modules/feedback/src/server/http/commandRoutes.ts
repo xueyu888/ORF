@@ -1,7 +1,8 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   feedbackFollowUpInputSchema,
   feedbackTransitionInputSchema,
+  updateFeedbackMetadataBodySchema,
 } from "../../contracts";
 import type { FeedbackServerApplication } from "../application";
 import { readCreateFeedbackBody, readFeedbackImportUpload } from "./multipart";
@@ -20,13 +21,24 @@ import {
   parseFeedbackImportReferenceMappings,
   removeFeedbackRelationBodySchema,
   updateFeedbackAssigneeBodySchema,
-  updateFeedbackMetadataBodySchema,
   updateFeedbackReportBodySchema,
   updateFeedbackSubscriptionBodySchema,
 } from "./schemas";
 
-export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: FeedbackServerApplication) {
-  app.post("/api/feedback/imports/preflight", async (request, reply) => {
+export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: FeedbackServerApplication, mountPath: string) {
+  async function getTarget(request: FastifyRequest, reply: FastifyReply) {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return null;
+    const { feedbackId: idOrKey } = feedbackParamsSchema.parse(request.params);
+    const feedbackId = await feedback.resolveIssueId(context.scope, idOrKey);
+    if (!feedbackId) {
+      reply.code(404).send({ error: "Feedback not found" });
+      return null;
+    }
+    return { feedbackId, actor: applicationActor(context) };
+  }
+
+  app.post(`${mountPath}/imports/preflight`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
     const actor = requireActiveFeedbackTransferActor(reply, context);
@@ -53,7 +65,7 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     }, actor);
   });
 
-  app.post("/api/feedback/imports/:batchId/commit", async (request, reply) => {
+  app.post(`${mountPath}/imports/:batchId/commit`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
     const actor = requireActiveFeedbackTransferActor(reply, context);
@@ -67,7 +79,7 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     return { result };
   });
 
-  app.post("/api/feedback", async (request, reply) => {
+  app.post(mountPath, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
@@ -81,94 +93,86 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
         return reply.code(413).send({ error: "Feedback attachments exceed the configured total size limit" });
       }
       if (outcome.status !== "ok") return sendFeedbackCommandOutcome(reply, outcome);
-      return { feedbackId: outcome.feedbackId };
+      const { feedbackId, issueKey, issueNumber, postBackWarning } = outcome;
+      return { feedbackId, issueKey, issueNumber, postBackWarning };
     } finally {
       await parsed.dispose();
     }
   });
 
-  app.post("/api/feedback/:feedbackId/transitions", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.post(`${mountPath}/:feedbackId/transitions`, async (request, reply) => {
     const body = feedbackTransitionInputSchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.transitionFeedback(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.transitionFeedback(target.feedbackId, body, target.actor));
   });
 
-  app.post("/api/feedback/:feedbackId/follow-ups", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.post(`${mountPath}/:feedbackId/follow-ups`, async (request, reply) => {
     const body = feedbackFollowUpInputSchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.followUp(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.followUp(target.feedbackId, body, target.actor));
   });
 
-  app.patch("/api/feedback/:feedbackId/metadata", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.patch(`${mountPath}/:feedbackId/metadata`, async (request, reply) => {
     const body = updateFeedbackMetadataBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.updateMetadata(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.updateMetadata(target.feedbackId, body, target.actor));
   });
 
-  app.patch("/api/feedback/:feedbackId/report", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.patch(`${mountPath}/:feedbackId/report`, async (request, reply) => {
     const body = updateFeedbackReportBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.updateReport(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.updateReport(target.feedbackId, body, target.actor));
   });
 
-  app.put("/api/feedback/:feedbackId/assignee", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.put(`${mountPath}/:feedbackId/assignee`, async (request, reply) => {
     const body = updateFeedbackAssigneeBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.updateAssignee(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.updateAssignee(target.feedbackId, body, target.actor));
   });
 
-  app.post("/api/feedback/:feedbackId/relations", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.post(`${mountPath}/:feedbackId/relations`, async (request, reply) => {
     const body = addFeedbackRelationBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.addRelation(params.feedbackId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.addRelation(target.feedbackId, body, target.actor));
   });
 
-  app.delete("/api/feedback/:feedbackId/relations/:relationId", async (request, reply) => {
+  app.delete(`${mountPath}/:feedbackId/relations/:relationId`, async (request, reply) => {
     const params = feedbackRelationParamsSchema.parse(request.params);
     const body = removeFeedbackRelationBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.removeRelation(params.feedbackId, params.relationId, body, applicationActor(context)));
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    return sendFeedbackCommandOutcome(reply, await feedback.removeRelation(target.feedbackId, params.relationId, body, target.actor));
   });
 
-  app.put("/api/feedback/:feedbackId/view", async (request, reply) => {
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
-    const params = feedbackParamsSchema.parse(request.params);
+  app.put(`${mountPath}/:feedbackId/view`, async (request, reply) => {
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
     const body = markFeedbackViewedBodySchema.parse(request.body);
-    return sendFeedbackCommandOutcome(reply, await feedback.markViewed(params.feedbackId, body, applicationActor(context)));
+    return sendFeedbackCommandOutcome(reply, await feedback.markViewed(target.feedbackId, body, target.actor));
   });
 
-  app.get("/api/feedback/:feedbackId/subscription", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
+  app.get(`${mountPath}/:feedbackId/subscription`, async (request, reply) => {
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
 
-    const result = await feedback.getSubscription(params.feedbackId, applicationActor(context));
+    const result = await feedback.getSubscription(target.feedbackId, target.actor);
     if (result.status === "notFound") return reply.code(404).send({ error: "Feedback not found" });
     if (result.status === "invalid") return reply.code(400).send({ error: "Feedback subscription is invalid" });
     return { subscription: { mode: result.mode } };
   });
 
-  app.put("/api/feedback/:feedbackId/subscription", async (request, reply) => {
-    const params = feedbackParamsSchema.parse(request.params);
+  app.put(`${mountPath}/:feedbackId/subscription`, async (request, reply) => {
     const body = updateFeedbackSubscriptionBodySchema.parse(request.body);
-    const context = await feedback.actor.requireUserScopeContext(request, reply);
-    if (!context) return reply;
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
 
-    const result = await feedback.setSubscription(params.feedbackId, body.mode, applicationActor(context));
+    const result = await feedback.setSubscription(target.feedbackId, body.mode, target.actor);
     if (result.status === "notFound") return reply.code(404).send({ error: "Feedback not found" });
     if (result.status === "invalid") return reply.code(400).send({ error: "Feedback subscription is invalid" });
     return { subscription: { mode: result.mode } };

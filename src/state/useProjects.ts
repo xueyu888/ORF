@@ -72,7 +72,7 @@ export function useProjects({ connectionEpoch, invalidationKey, isAdmin, notify,
         }
         return Boolean(await mutate(
           () => apiRequest(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }).then(() => true),
-          "项目已删除，目标已移到未归属", "项目删除失败，若项目下有关联反馈，需要先移出反馈项目",
+          "项目已删除", "项目删除失败，已使用的项目请归档",
         ));
       },
     };

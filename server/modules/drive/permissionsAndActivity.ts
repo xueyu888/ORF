@@ -4,6 +4,9 @@ import type {
   DriveNodeEventAction,
 } from "@orf/contracts/types/orf";
 import { pool } from "../../db/client";
+import { and, eq } from "drizzle-orm";
+import { driveNodeContextLinks } from "../../db/schema";
+import type { ProjectReferenceCheck } from "../projects";
 import { driveNodeVisibleSql } from "../../drive/driveAccess";
 import { resolveDriveContextTitles } from "../../drive/driveContextProviderRegistry";
 import {
@@ -26,6 +29,16 @@ import {
   type DriveRow,
   type QueryExecutor,
 } from "./shared";
+
+export const hasDriveProjectReference: ProjectReferenceCheck = async (tx, { projectId, storageScopeId }) => {
+  const [row] = await tx.select({ id: driveNodeContextLinks.id }).from(driveNodeContextLinks)
+    .where(and(
+      eq(driveNodeContextLinks.teamId, storageScopeId),
+      eq(driveNodeContextLinks.contextType, "project"),
+      eq(driveNodeContextLinks.contextId, projectId),
+    )).limit(1);
+  return Boolean(row);
+};
 
 export async function recordDriveEvent(
   executor: QueryExecutor,

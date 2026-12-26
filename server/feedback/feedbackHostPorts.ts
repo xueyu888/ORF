@@ -1,3 +1,4 @@
+import { resolveChatIssueSource, sendChatMessage } from "../modules/chat";
 import { findProject, listProjects } from "../modules/projects";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
@@ -30,7 +31,8 @@ import { sendByteRangeNotSatisfiable, sendRangedContent } from "../http/rangedCo
 import { objectStorage } from "../storage/objectStorage";
 import { readFeedbackSettings } from "../settings/feedbackSettings";
 import { feedbackNotificationPort } from "./feedbackNotificationPort";
-import { resolveUnitOfWork } from "../db/unitOfWork";
+import { listTargetReceipts, markNotificationReceiptsReadByEventIds } from "../modules/notifications";
+import { resolveUnitOfWork, withDrizzleAndPgTransaction } from "../db/unitOfWork";
 
 type FeedbackRequiredPorts = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
 type FeedbackScope = { readonly storageScopeId: string };
@@ -93,6 +95,38 @@ export function createOrfFeedbackPorts(input: {
         return { scope, user };
       },
     },
+    receipts: {
+      list: (teamId, userId, targetId) => listTargetReceipts({
+        teamId, userId, targetType: "feedback", targetId, activityMetadataKey: "feedbackActivityId",
+      }),
+      async markRead(input, advance) {
+        const updated = await withDrizzleAndPgTransaction(async ({ client, token }) => {
+          const count = await markNotificationReceiptsReadByEventIds(client, input);
+          await advance(token);
+          return count;
+        });
+        if (updated) publishOrfDataInvalidation({
+          teamId: input.teamId, actorUserId: input.userId, models: ["notifications", "feedback"], reason: "notification.changed",
+        });
+        return updated;
+      },
+    },
+    chat: {
+      async readSource(scope, userId, source) {
+        return Boolean(await resolveChatIssueSource(scope.storageScopeId, userId, source));
+      },
+      async postBack(scope, userId, source, issueKey) {
+        const context = await resolveChatIssueSource(scope.storageScopeId, userId, source);
+        if (!context) throw new Error("Source message is no longer available");
+        const result = await sendChatMessage({
+          channelId: source.channelId,
+          body: issueKey,
+          rootMessageId: context.rootMessageId,
+          parentMessageId: context.rootMessageId ? source.messageId : null,
+        }, context.actor);
+        if (result.status !== "ok") throw new Error("Unable to post the issue reference");
+      },
+    },
     backgroundJobs: {
       enabled: input.startBackgroundJobs,
     },
@@ -149,7 +183,7 @@ export function createOrfFeedbackPorts(input: {
       publishFeedbackChanged(event) {
         publishOrfDataInvalidation({
           actorUserId: event.actorUserId ?? undefined,
-          models: ["feedback"],
+          models: ["feedback", "projects"],
           reason: "feedback.changed",
           target: event.feedbackId ? { id: event.feedbackId, type: "feedback" } : undefined,
           teamId: event.scope.storageScopeId,
@@ -201,7 +235,7 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       name: input.actor.name,
       role: input.actor.role,
       scope: runtimeScope(input.actor.scope.storageScopeId),
-    }, { commit, invalidationReason: "feedback.changed" });
+    }, { commit, invalidationReason: "feedback.changed", additionalModels: ["projects"] });
     return result.status === "ok" ? { status: "ok", changed: true } : result;
   },
   async getCommentSummaries(scope, feedbackIds) {

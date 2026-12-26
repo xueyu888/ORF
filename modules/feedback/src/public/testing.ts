@@ -4,7 +4,7 @@ export { registerFeedbackServerModule } from "./server";
 export {
   buildFeedbackIssueCurrentViewCsv,
   feedbackIssueCsvExportFileName,
-} from "../web/transfer/currentViewCsv";
+} from "../contracts/currentViewCsv";
 export {
   feedbackIssueListPageQuery,
   mergeFeedbackIssueListReadModelPages,

@@ -57,6 +57,8 @@ export type FeedbackIssueLinkTarget = {
 };
 
 export function feedbackIssueHref(feedbackId: string) {
+  const number = feedbackNumberFromKey(feedbackId);
+  if (number) return `${issuesRootPath}/${feedbackIssueKey(number)}`;
   return feedbackIssuePath(feedbackId);
 }
 
@@ -145,13 +147,35 @@ export function formatPastedFeedbackLinks(
   return changed ? nextText : text;
 }
 
-export function feedbackIssueIdsFromText(text: string) {
-  const ids = new Set<string>();
-  for (const match of text.matchAll(feedbackLinkPattern)) {
-    const rawValue = match[0] ?? "";
-    const { href } = splitTrailingLinkPunctuation(rawValue);
-    const feedbackId = feedbackIssueIdFromHref(href);
-    if (feedbackId) ids.add(feedbackId);
+export function feedbackIssueKey(issueNumber: number) {
+  return `ORF-${issueNumber}`;
+}
+
+export function feedbackNumberFromKey(value: string): number | null {
+  const digits = /^ORF-([1-9]\d*)$/i.exec(value.trim())?.[1];
+  return digits && Number(digits) <= 2147483647 ? Number(digits) : null;
+}
+
+// Match links as a whole before looking for stand-alone keys in surrounding prose.
+// Chinese text may be adjacent to the key. A bare #123 belongs to the external tracker.
+const feedbackReferencePattern = new RegExp(
+  feedbackLinkPattern.source + String.raw`|(?<![A-Za-z0-9_/-])ORF-[1-9]\d*(?![A-Za-z0-9_-]|\.\d)`,
+  "gi",
+);
+
+export function* feedbackReferencesInText(text: string) {
+  for (const { 0: value, index } of text.matchAll(feedbackReferencePattern)) {
+    const number = feedbackNumberFromKey(value);
+    if (number) {
+      yield { index, value, id: feedbackIssueKey(number), kind: "key" as const };
+      continue;
+    }
+    const { href } = splitTrailingLinkPunctuation(value);
+    const id = feedbackIssueIdFromHref(href);
+    if (id) yield { index, value, id, kind: "link" as const };
   }
-  return Array.from(ids);
+}
+
+export function feedbackIssueIdsFromText(text: string) {
+  return [...new Set(Array.from(feedbackReferencesInText(text), (reference) => reference.id))];
 }

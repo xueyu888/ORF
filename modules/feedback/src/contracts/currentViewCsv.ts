@@ -1,5 +1,5 @@
-import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel } from "../../contracts/labels";
-import type { FeedbackIssueListFilters, FeedbackIssueListItem } from "../../contracts/issueList";
+import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel } from "./labels";
+import type { FeedbackIssueListFilters, FeedbackIssueListItem } from "./issueList";
 
 export type FeedbackIssueCsvExportInput = {
   exportedAt: string;
@@ -12,6 +12,7 @@ const feedbackIssueCsvColumns = [
   "exported_at",
   "feedback_id",
   "display_id",
+  "due_date",
   "title",
   "description",
   "stage",
@@ -55,6 +56,8 @@ export function buildFeedbackIssueCurrentViewCsv(input: FeedbackIssueCsvExportIn
           return feedback.id;
         case "display_id":
           return item.issueNumber;
+        case "due_date":
+          return feedback.dueDate ?? "";
         case "title":
           return feedback.title;
         case "description":
@@ -72,7 +75,7 @@ export function buildFeedbackIssueCurrentViewCsv(input: FeedbackIssueCsvExportIn
         case "priority":
           return priority;
         case "priority_label":
-          return priority ? feedbackPriorityLabel[priority] : "未分诊";
+          return priority ? feedbackPriorityLabel[priority] : "无优先级";
         case "assignee_user_id":
           return feedback.assigneeUserId ?? "";
         case "assignee_name":

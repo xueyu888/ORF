@@ -2,9 +2,8 @@ import { ArrowLeft, Check, Paperclip } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { teamFeedbackCauseOptions, type FeedbackImpact } from "../../contracts";
+import { teamFeedbackCauseOptions } from "../../contracts";
 import { feedbackRootPath } from "../../contracts/links";
-import { feedbackImpactLabel } from "../../contracts/labels";
 import { createFeedback, feedbackMutationFailureMessage, getFeedbackAttachmentSettings } from "../api";
 import { FeedbackButton, FeedbackEmptyState, FeedbackSelect } from "../components/controls";
 import { canCreateTeamFeedback } from "../model/capabilities";
@@ -19,7 +18,6 @@ import { feedbackIssueHref } from "../model/issue";
 import { useFeedbackWebHost, type FeedbackCommentDraft } from "../runtime";
 import { useFeedbackAssigneeOptions, useFeedbackIssueReadModel } from "../hooks";
 
-const feedbackImpactOptions: FeedbackImpact[] = ["low", "medium", "high", "critical"];
 
 function formatAttachmentBytes(bytes: number) {
   const gibibyte = 1024 * 1024 * 1024;
@@ -64,7 +62,6 @@ export function FeedbackCreatePage() {
   const [title, setTitle] = useState("");
   const [draft, setDraft] = useState<FeedbackCommentDraft>(() => host.commentDraft.empty());
   const [cause, setCause] = useState<string>(defaultCause);
-  const [impact, setImpact] = useState<FeedbackImpact>("medium");
   const [assigneeUserId, setAssigneeUserId] = useState(initialAssigneeUserId);
   const [projectId, setProjectId] = useState(projectParam);
   const [pendingAttachments, setPendingAttachments] = useState<PendingFeedbackAttachment[]>([]);
@@ -100,7 +97,6 @@ export function FeedbackCreatePage() {
     setTitle("");
     setDraft(host.commentDraft.empty());
     setCause(defaultCause);
-    setImpact("medium");
     setAssigneeUserId(initialAssigneeUserId);
     setProjectId(projectParam);
     clearPendingAttachmentState();
@@ -126,7 +122,6 @@ export function FeedbackCreatePage() {
       setTitle(storedDraft.title);
       setDraft(host.commentDraft.fromStoredBody(storedDraft.body, new Map()));
       setCause(causeOptions.some((option) => option === storedDraft.cause) ? storedDraft.cause : defaultCause);
-      setImpact(storedDraft.impact);
       setAssigneeUserId(storedDraft.assigneeUserId);
       setProjectId(storedDraft.projectId);
       clearPendingAttachmentState();
@@ -148,7 +143,6 @@ export function FeedbackCreatePage() {
       assigneeUserId,
       body: serializedDraft,
       cause,
-      impact,
       pendingAttachmentCount: referencedAttachments.length,
       projectId,
       title,
@@ -159,7 +153,6 @@ export function FeedbackCreatePage() {
     draftStorageKey,
     draftStorageReadyKey,
     draftStorageScope,
-    impact,
     projectId,
     referencedAttachments.length,
     serializedDraft,
@@ -258,7 +251,6 @@ export function FeedbackCreatePage() {
         title: title.trim(),
         description: body,
         causeCategories: [cause.trim()],
-        impact,
         assigneeUserId: assigneeUserId.trim(),
         projectId: projectId || null,
         attachments: referencedAttachments,
@@ -391,7 +383,6 @@ export function FeedbackCreatePage() {
             ]}
           />
           <FeedbackSelect label="分类" searchable value={cause} onChange={setCause} options={causeOptions.map((item) => ({ value: item, label: item }))} />
-          <FeedbackSelect label="影响" value={impact} onChange={setImpact} options={feedbackImpactOptions.map((item) => ({ value: item, label: feedbackImpactLabel[item] }))} />
         </aside>
 
         <div className="feedback-create-submit-row">

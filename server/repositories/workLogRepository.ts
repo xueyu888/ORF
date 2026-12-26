@@ -1,8 +1,9 @@
 import { canReadWorkLog } from "../access/resourceAudience";
 import { workLogVisibilityFilter } from "../workLogs/workLogAccess";
-import { and, asc, desc, eq, gte, inArray, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import type {
+  IssueWorkLogSummary,
   WorkLogActivityItem,
   WorkLogCategoryOption,
   WorkLogClassificationDecisionOperation,
@@ -21,7 +22,8 @@ import {
   type WorkLogEntryClassification,
   type WorkLogClassificationSelection,
 } from "@orf/contracts/domain/orfWorkLogs";
-import { normalizeWorkLogCategoryDisplayName, normalizeWorkLogEntryInput, type WorkLogDayEntryInput } from "../workLogs/workLogEntryInput";
+import { normalizeWorkLogCategoryDisplayName, normalizeWorkLogEntryInput, workLogIssueSnapshot, type WorkLogDayEntryInput } from "../workLogs/workLogEntryInput";
+import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 import { findLegacyWorkLogObjective, legacySuggestionTarget } from "../workLogs/legacyWorkLogObjectives";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { db } from "../db/client";
@@ -47,6 +49,7 @@ export type WorkLogDaySaveOutcome =
         | "invalidCategory"
         | "invalidDuration"
         | "invalidEstimate"
+        | "invalidIssue"
         | "invalidObjective"
         | "objectiveRequired";
     };
@@ -81,6 +84,9 @@ function toWorkLogEntry(row: typeof workLogEntries.$inferSelect): WorkLogEntry {
     authorUserId: row.authorUserId,
     authorNameSnapshot: row.authorNameSnapshot,
     workDate: row.workDate,
+    issueId: row.issueId,
+    issueKeySnapshot: row.issueKeySnapshot,
+    issueTitleSnapshot: row.issueTitleSnapshot,
     objectiveId: row.objectiveId,
     objectiveIdSnapshot: row.objectiveIdSnapshot,
     objectiveTitleSnapshot: row.objectiveTitleSnapshot,
@@ -347,7 +353,14 @@ async function prepareWorkLogEntry(
   const normalized = normalizeWorkLogEntryInput(user, input, existing);
   if (normalized.status !== "ok") return normalized;
 
-  const { patch, newObjectiveId, categoryInput } = normalized;
+  const { patch, newIssueId, newObjectiveId, categoryInput } = normalized;
+  if (newIssueId) {
+    const [issue] = await requireFeedbackReferenceProvider().getReferences(
+      { storageScopeId: runtimeScopeStorageId(scope) }, [newIssueId],
+    );
+    if (!issue) return { status: "invalid" as const, reason: "invalidIssue" as const };
+    Object.assign(patch, workLogIssueSnapshot(issue));
+  }
   if (newObjectiveId) {
     const objective = await findLegacyWorkLogObjective(newObjectiveId, user, scope);
     if (!objective) return { status: "invalid" as const, reason: "invalidObjective" as const };
@@ -539,6 +552,26 @@ export async function deleteMyWorkLogEntry(
   reconcileReminderAfterWorkLogChange(storageScopeId, user.id);
 
   return { status: "ok", entries: await listMyWorkLogDay(user.id, scope, existing.workDate) };
+}
+
+export async function listIssueWorkLogs(scope: RuntimeScope, viewerUserId: string, idOrKey: string): Promise<IssueWorkLogSummary[] | null> {
+  const storageScopeId = runtimeScopeStorageId(scope);
+  const [issue] = await requireFeedbackReferenceProvider().getReferences({ storageScopeId }, [idOrKey]);
+  if (!issue) return null;
+  return db.select({
+    id: workLogEntries.id,
+    authorUserId: workLogEntries.authorUserId,
+    authorNameSnapshot: workLogEntries.authorNameSnapshot,
+    workDate: workLogEntries.workDate,
+    durationMinutes: workLogEntries.durationMinutes,
+    bodyPreview: sql<string>`left(${workLogEntries.bodyMarkdown}, 240)`,
+    createdAt: workLogEntries.createdAt,
+    updatedAt: workLogEntries.updatedAt,
+  }).from(workLogEntries).where(and(
+    eq(workLogEntries.teamId, storageScopeId),
+    eq(workLogEntries.issueId, issue.id),
+    workLogVisibilityFilter(viewerUserId),
+  )).orderBy(desc(workLogEntries.workDate), desc(workLogEntries.updatedAt), desc(workLogEntries.id));
 }
 
 export async function listWorkLogActivity(scope: RuntimeScope, viewerUserId: string, query: WorkLogActivityQuery = {}): Promise<WorkLogActivityItem[]> {

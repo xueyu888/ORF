@@ -11,6 +11,7 @@ import {
 export { registeredChatReferenceCardRegistrations };
 
 export type ChatTextReferencesSources = {
+  revision: string;
   collectionResults: readonly ChatSearchResult[];
   messages: readonly ChatMessage[];
   searchResults: readonly ChatSearchResult[];
@@ -65,11 +66,16 @@ export async function fetchRegisteredChatTextReferences(
   return registration.fetchReferences(ids, { signal: options.signal });
 }
 
+type ReferenceGroups = Record<string, readonly ChatTextReferenceSummary[]>;
+const emptyGroups: ReferenceGroups = {};
+
 export function useChatTextReferences(
   sources: ChatTextReferencesSources,
   registrations: readonly RegisteredChatReferenceCardRegistration[] = registeredChatReferenceCardRegistrations,
 ): ChatTextReferenceSummary[] {
-  const [referencesByNamespace, setReferencesByNamespace] = useState<Record<string, readonly ChatTextReferenceSummary[]>>({});
+  const { revision } = sources;
+  const [snapshot, setSnapshot] = useState<{ revision: string; groups: ReferenceGroups }>({ revision, groups: emptyGroups });
+  const referencesByNamespace = snapshot.revision === revision ? snapshot.groups : emptyGroups;
 
   const visibleIdsByNamespace = useMemo(() => {
     const bodies = collectChatMessageBodies(sources);
@@ -122,10 +128,16 @@ export function useChatTextReferences(
       })
         .then((fetched) => {
           if (cancelled || fetched.length === 0) return;
-          setReferencesByNamespace((current) => ({
-            ...current,
-            [request.namespace]: mergeChatTextReferences(current[request.namespace] ?? [], fetched),
-          }));
+          setSnapshot((previous) => {
+            const current = previous.revision === revision ? previous.groups : emptyGroups;
+            return {
+              revision,
+              groups: {
+                ...current,
+                [request.namespace]: mergeChatTextReferences(current[request.namespace] ?? [], fetched),
+              },
+            };
+          });
         })
         .catch(() => undefined);
     }
@@ -134,7 +146,7 @@ export function useChatTextReferences(
       cancelled = true;
       controller.abort();
     };
-  }, [knownIdsByNamespace, registrations, visibleIdsByNamespace, visibleReferenceKey]);
+  }, [knownIdsByNamespace, registrations, revision, visibleIdsByNamespace, visibleReferenceKey]);
 
   return useMemo(
     () => mergeChatTextReferences(...Object.values(referencesByNamespace)),

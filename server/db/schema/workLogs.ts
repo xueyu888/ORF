@@ -10,6 +10,9 @@ import { notificationEvents } from "./notifications";
 import { objectives } from "./objectives";
 import { teams, users } from "./usersAndTeams";
 
+// External key only. The registered issue provider owns reference lookup and validation.
+const issueKeys = pgTable("feedback", { id: text("id").notNull() });
+
 export const workLogCategories = pgTable(
   "work_log_categories",
   {
@@ -40,6 +43,9 @@ export const workLogEntries = pgTable(
       .references(() => users.id),
     authorNameSnapshot: text("author_name_snapshot").notNull(),
     workDate: date("work_date", { mode: "string" }).notNull(),
+    issueId: text("issue_id").references(() => issueKeys.id, { onDelete: "set null" }),
+    issueKeySnapshot: text("issue_key_snapshot"),
+    issueTitleSnapshot: text("issue_title_snapshot"),
     objectiveId: text("objective_id").references(() => objectives.id, { onDelete: "set null" }),
     objectiveIdSnapshot: text("objective_id_snapshot"),
     objectiveTitleSnapshot: text("objective_title_snapshot"),
@@ -56,6 +62,7 @@ export const workLogEntries = pgTable(
   (table) => ({
     authorDate: index("work_log_entries_author_date_idx").on(table.teamId, table.authorUserId, table.workDate),
     teamDate: index("work_log_entries_team_date_idx").on(table.teamId, table.workDate),
+    issue: index("work_log_entries_issue_idx").on(table.teamId, table.issueId),
     objective: index("work_log_entries_objective_snapshot_idx").on(table.teamId, table.objectiveIdSnapshot),
     category: index("work_log_entries_category_snapshot_idx").on(table.teamId, table.categoryIdSnapshot),
   }),

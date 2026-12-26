@@ -17,11 +17,13 @@ import {
   getFeedbackReadModelIssue,
   getFeedbackReadModelIssues,
   getFeedbackReadModelListPage,
+  prepareIssueQuery,
 } from "./readModel";
 import {
   feedbackReportAttachmentResponseContentType,
   getFeedbackReportAttachmentContentFacts,
 } from "./reportAttachmentContent";
+import { getIssueInsights } from "./insights";
 import { activeFeedbackActors } from "../membership";
 import type { FeedbackReadModelViewer } from "./types";
 
@@ -40,22 +42,33 @@ export type FeedbackReportAttachmentContentOutcome =
   | { readonly status: "notFound" }
   | { readonly status: "forbidden" };
 
-export async function queryFeedbackIssueList(
-  ports: FeedbackServerApplicationPorts,
-  scope: FeedbackReadModelScope,
-): Promise<FeedbackIssueReadModelData> {
-  const storageScopeId = scope.scope.storageScopeId.trim();
+async function prepareQuery(ports: FeedbackServerApplicationPorts, scope: FeedbackReadModelScope) {
   const [projects, users] = await Promise.all([
     ports.projectDirectory.list(scope.scope),
     ports.userDirectory.listScopedUsers(scope.scope),
   ]);
-  const filters = scope.filters ?? defaultFeedbackIssueListFilters;
-  const listPage = await getFeedbackReadModelListPage(ports.database, {
-    filters,
-    pagination: scope.pagination ?? null,
-    teamId: storageScopeId,
+  return prepareIssueQuery(ports.database, {
+    filters: scope.filters ?? defaultFeedbackIssueListFilters,
+    teamId: scope.scope.storageScopeId.trim(),
     viewer: feedbackReadModelViewer(users, scope),
+    directory: { users, projects },
   });
+}
+
+export async function queryIssueInsights(
+  ports: FeedbackServerApplicationPorts, scope: FeedbackReadModelScope, days: 14 | 30,
+) {
+  const query = await prepareQuery(ports, scope);
+  return getIssueInsights(ports.database, query.conditions.selected, days);
+}
+
+export async function queryFeedbackIssueList(
+  ports: FeedbackServerApplicationPorts,
+  scope: FeedbackReadModelScope,
+): Promise<FeedbackIssueReadModelData> {
+  const query = await prepareQuery(ports, scope);
+  const { filters, directory: { users, projects } } = query;
+  const listPage = await getFeedbackReadModelListPage(ports.database, query, scope.pagination ?? null);
   const commentSummaries = await ports.discussion.getCommentSummaries(
     scope.scope,
     listPage.issues.map((item) => item.id),
@@ -124,6 +137,7 @@ export async function queryFeedbackIssueDetail(
   ]);
   const feedback = await getFeedbackReadModelIssue(ports.database, {
     feedbackId,
+    canReadSource: (userId, source) => ports.chat.readSource(scope.scope, userId, source),
     teamId: scope.scope.storageScopeId.trim(),
     viewer: feedbackReadModelViewer(users, scope),
   });

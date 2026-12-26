@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { feedbackTransitionAllowsReassignment, teamFeedbackCauseOptions, type FeedbackImpact, type FeedbackPriority, type FeedbackRelationType } from "../../contracts";
+import { feedbackTransitionAllowsReassignment, teamFeedbackCauseOptions, type FeedbackPriority, type FeedbackRelationType } from "../../contracts";
 import { feedbackRootPath } from "../../contracts/links";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackRelationTypeLabel, feedbackResolutionLabel, feedbackStageLabel } from "../../contracts/labels";
 import type { FormEvent, MutableRefObject, ReactNode } from "react";
@@ -23,7 +23,6 @@ import { addFeedbackRelation, feedbackMutationFailureMessage, getFeedbackSubscri
 import { FeedbackBadge, FeedbackButton, FeedbackEmptyState } from "../components/controls";
 import { FeedbackFollowUpControls } from "../components/FeedbackFollowUpControls";
 import {
-  feedbackIssueDisplayId,
   feedbackIssueHref,
   feedbackIssueMarkdownLink,
   feedbackIssueState,
@@ -55,13 +54,11 @@ type FeedbackCommentEntry = FeedbackTimelineCommentEntry;
 
 type FeedbackMetadataDraft = {
   causeCategories: string[];
-  impact: FeedbackImpact | null;
   priority: "" | FeedbackPriority;
   projectId: string;
   title: string;
 };
 
-const feedbackImpactOptions: FeedbackImpact[] = ["low", "medium", "high", "critical"];
 const feedbackPriorityOptions: FeedbackPriority[] = ["p0", "p1", "p2", "p3"];
 const feedbackRelationOptions: FeedbackRelationType[] = ["related", "duplicates", "blocks"];
 
@@ -140,13 +137,9 @@ function FeedbackIssueDetail({ idOrKey }: { idOrKey: string }) {
   const canChangeAssignee = Boolean(feedback?.capabilities.canChangeAssignee);
   const duplicateTargets = useMemo(() => {
     if (!feedback) return [];
-    const titleById = new Map(relationReferences.references.map((item) => [item.id, item.title]));
-    return feedback.relations
-      .filter((relation) => relation.type === "duplicates" && relation.sourceFeedbackId === feedback.id)
-      .map((relation) => ({
-        id: relation.targetFeedbackId,
-        title: `#${feedbackIssueDisplayId(relation.targetFeedbackId)} ${titleById.get(relation.targetFeedbackId) ?? relation.targetFeedbackId}`,
-      }));
+    return feedbackIssueRelationSummaries({ feedback, feedbackReferences: relationReferences.references })
+      .filter((relation) => relation.type === "duplicates" && relation.direction === "outgoing")
+      .map(({ id, issueKey, title }) => ({ id, title: issueKey ? `${issueKey} ${title}` : title }));
   }, [feedback, relationReferences.references]);
   const feedbackTargetId = feedback?.id ?? null;
   const refreshFeedbackIssueData = useCallback(() => feedbackReadModel.reload(), [feedbackReadModel.reload]);
@@ -274,7 +267,7 @@ function FeedbackIssueDetail({ idOrKey }: { idOrKey: string }) {
     );
   }
 
-  const readOnly = feedback.stage === "triage";
+  const readOnly = !feedback.capabilities.canView;
   const selectedAssigneeUserId = followUpDraft.assignee === "unassigned" ? null : followUpDraft.assignee;
   const hasAssigneeChange = canChangeAssignee &&
     followUpDraft.assignee !== "unchanged" &&
@@ -418,7 +411,7 @@ function FeedbackIssueDetail({ idOrKey }: { idOrKey: string }) {
           <h2>{feedback.title}</h2>
           <div className="feedback-issue-detail-meta">
             <IssueStateBadge feedback={feedback} />
-            <span>#{feedbackIssueDisplayId(feedback.id)}</span>
+            <span>{feedback.issueKey}</span>
             <span>更新于 {formatIssueDate(feedback.updatedAt)}</span>
             <span><MessageSquare aria-hidden="true" /> {entries.length}</span>
           </div>
@@ -447,7 +440,6 @@ function FeedbackIssueDetail({ idOrKey }: { idOrKey: string }) {
 
       <main className="feedback-issue-detail-layout">
         <section className="feedback-issue-thread" aria-label="反馈讨论">
-          {readOnly && <p role="status">此反馈待分诊，当前版本仅支持查看。</p>}
           <PendingVerificationBanner feedback={feedback} />
           <OriginalFeedbackCard
             canEdit={canEditMetadata}
@@ -656,7 +648,7 @@ function FeedbackIssueInspector({
   const identity = (
     <span className="feedback-issue-inspector-identity">
       <IssueStateBadge feedback={feedback} />
-      <span>#{feedbackIssueDisplayId(feedback.id)}</span>
+      <span>{feedback.issueKey}</span>
     </span>
   );
   const body = <div className="feedback-issue-inspector-body" id="feedback-issue-inspector">{children}</div>;
@@ -818,7 +810,6 @@ function FeedbackSubscriptionControls({
 function feedbackMetadataDraftFromFeedback(feedback: FeedbackWebIssue): FeedbackMetadataDraft {
   return {
     causeCategories: feedback.causeCategories,
-    impact: feedback.impact,
     priority: feedback.priority ?? "",
     projectId: feedback.projectId ?? "",
     title: feedback.title,
@@ -856,7 +847,6 @@ function IssueSidebar({
   onRemoveRelation: (relationId: string) => Promise<boolean>;
   onSaveMetadata: (input: {
     causeCategories?: string[];
-    impact?: FeedbackImpact;
     priority?: FeedbackPriority | null;
     projectId?: string | null;
     title?: string;
@@ -900,7 +890,7 @@ function IssueSidebar({
 
   useEffect(() => {
     setMetadataDraft(feedbackMetadataDraftFromFeedback(feedback));
-  }, [feedback.causeCategories, feedback.id, feedback.impact, feedback.priority, feedback.projectId, feedback.title]);
+  }, [feedback.causeCategories, feedback.id, feedback.priority, feedback.projectId, feedback.title]);
 
   useEffect(() => {
     setRelationDraft((current) => {
@@ -951,10 +941,10 @@ function IssueSidebar({
     }
   };
 
-  const saveSelect = async <K extends "impact" | "priority" | "projectId">(
+  const saveSelect = async <K extends "priority" | "projectId">(
     field: K,
     value: FeedbackMetadataDraft[K],
-    persistedValue: FeedbackImpact | FeedbackPriority | string | null,
+    persistedValue: string | null,
   ) => {
     if (metadataSaving) return;
     const previous = metadataDraft[field];
@@ -1020,20 +1010,12 @@ function IssueSidebar({
           </div>
         )}
       </div>
-      <div className="feedback-issue-sidebar-block">
-        <span>影响</span>
-        {canEdit && metadataDraft.impact ? (
-          <SelectMenu
-            ariaLabel="影响"
-            disabled={metadataSaving}
-            value={metadataDraft.impact}
-            options={feedbackImpactOptions.map((value) => ({ value, label: feedbackImpactLabel[value] }))}
-            onChange={(value) => void saveSelect("impact", value, value)}
-          />
-        ) : (
-          <strong>{feedback.impact ? feedbackImpactLabel[feedback.impact] : "未设置"}</strong>
-        )}
-      </div>
+      {feedback.impact && (
+        <div className="feedback-issue-sidebar-block">
+          <span>历史影响</span>
+          <strong>{feedbackImpactLabel[feedback.impact]}</strong>
+        </div>
+      )}
       <div className="feedback-issue-sidebar-block">
         <span>优先级</span>
         {canEdit ? (
@@ -1080,7 +1062,7 @@ function IssueSidebar({
             {relationSummaries.map((item) => (
               <div key={item.relationId} className="feedback-issue-sidebar-relation-row">
                 <Link to={feedbackIssueHref(item.id)}>
-                  #{feedbackIssueDisplayId(item.id)} {item.title}
+                  {item.issueKey} {item.title}
                 </Link>
                 <span>{feedbackRelationDirectionLabel(item.type, item.direction)}</span>
                 {canEdit && (
@@ -1114,7 +1096,7 @@ function IssueSidebar({
               value={relationDraft.targetFeedbackId}
               options={[
                 { value: "", label: relationReferenceOptions.loading ? "正在读取反馈" : "选择反馈" },
-                ...relationTargets.map((item) => ({ value: item.id, label: `#${feedbackIssueDisplayId(item.id)} ${item.title}` })),
+                ...relationTargets.map((item) => ({ value: item.id, label: `${item.issueKey} ${item.title}` })),
               ]}
               onChange={(targetFeedbackId) => setRelationDraft((current) => ({ ...current, targetFeedbackId }))}
             />

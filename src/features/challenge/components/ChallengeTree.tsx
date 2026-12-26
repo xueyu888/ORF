@@ -105,14 +105,10 @@ function ProjectHeader({
   const confirm = useConfirmDialog();
   const handleDeleteProject = async () => {
     if (!project.projectId || project.isUnassigned) return;
-    const message =
-      project.objectiveCount > 0
-        ? `删除项目「${project.name}」？项目下 ${project.objectiveCount} 个目标不会删除，会移到“未归属目标”。`
-        : `删除项目「${project.name}」？`;
     if (
       !(await confirm({
         title: "删除项目",
-        description: message,
+        description: `删除项目「${project.name}」？已使用的项目需要归档。`,
         confirmLabel: "删除项目",
         tone: "danger",
       }))

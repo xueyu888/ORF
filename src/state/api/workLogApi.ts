@@ -24,6 +24,7 @@ export type WorkLogClassificationSuggestionResponse = {
 };
 export type WorkLogEntrySaveInput = {
   bodyMarkdown: string;
+  issueId?: string | null;
   categoryId?: string | null;
   categoryName?: string | null;
   classificationSuggestion?: WorkLogClassificationSuggestion | null;

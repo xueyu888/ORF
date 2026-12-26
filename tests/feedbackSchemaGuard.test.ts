@@ -22,7 +22,12 @@ test("feedback schema requires nullable project ownership and rejects old metric
       rootColumn("description"),
       rootColumn("stage"),
       rootColumn("resolution", "YES"),
-      rootColumn("impact"),
+      rootColumn("impact", "YES"),
+      rootColumn("issue_number"),
+      rootColumn("due_date", "YES"),
+      rootColumn("self_close_eligible"),
+      rootColumn("team_adopted"),
+      rootColumn("source_ref", "YES"),
       rootColumn("priority", "YES"),
       rootColumn("assignee_user_id", "YES"),
       rootColumn("created_by"),
@@ -38,17 +43,12 @@ test("feedback schema requires nullable project ownership and rejects old metric
   assert.deepEqual(validateTeamFeedbackSchema(baseline), []);
   const withoutImpact = baseline.columns.filter(({ columnName }) => columnName !== "impact");
   assert.deepEqual(validateTeamFeedbackSchema({ columns: withoutImpact, constraints: [] }), ["feedback.impact is missing."]);
-  assert.deepEqual(validateTeamFeedbackSchema({
-    columns: [
-      ...withoutImpact,
-      rootColumn("impact", "YES"),
-      rootColumn("issue_number"),
-      rootColumn("due_date", "YES"),
-      rootColumn("self_close_eligible"),
-      rootColumn("source_ref", "YES"),
-    ],
-    constraints: [],
-  }), []);
+  for (const field of ["issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
+    const columns = baseline.columns.filter(({ columnName }) => columnName !== field);
+    assert.deepEqual(validateTeamFeedbackSchema({ columns, constraints: [] }), [`feedback.${field} is missing.`]);
+  }
+  assert.deepEqual(validateTeamFeedbackSchema({ columns: [...withoutImpact, rootColumn("impact")], constraints: [] }),
+    ["feedback.impact must be nullable."]);
 
   const errors = validateTeamFeedbackSchema({
     columns: [
@@ -63,21 +63,26 @@ test("feedback schema requires nullable project ownership and rejects old metric
   assert.match(errors.join("\n"), /phenomenon must be dropped/);
 });
 
-test("host guard accepts projects with or without issue-era columns", () => {
-  const base = ["id", "team_id", "name", "created_at", "updated_at"];
-  const additions = ["summary", "status", "lead_user_id", "target_date", "archived_at"];
-  for (const names of [base, [...base, ...additions]]) {
+test("host guard requires project delivery fields, nullable lead, target and archive date", () => {
+  const projectTableColumns = [
+    ...["id", "team_id", "name", "created_at", "updated_at", "summary", "status"].map((key) => rootColumn(key)),
+    ...["lead_user_id", "target_date", "archived_at"].map((key) => rootColumn(key, "YES")),
+  ];
+  const snapshot = { columns: [rootColumn("project_id", "YES")], constraints: [], projectTableColumns };
+  assert.deepEqual(validateObjectiveProjectDisplaySchema(snapshot), []);
+  for (const missing of projectTableColumns) {
     assert.deepEqual(validateObjectiveProjectDisplaySchema({
-      columns: [rootColumn("project_id", "YES")],
-      constraints: [],
-      projectTableColumns: names.map((name) => rootColumn(name)),
-    }), []);
+      ...snapshot, projectTableColumns: projectTableColumns.filter((item) => item !== missing),
+    }), [`projects.${missing.columnName} is missing.`]);
   }
 });
 
 test("feedback schema guard covers metadata activity and subscription tables", () => {
   assert.deepEqual(validateFeedbackMetadataSubscriptionSchema({
     columns: [
+      ...["team_id", "next_number", "legacy_max_number"].map((key) => column("feedback_issue_number_counters", key)),
+      ...["id", "team_id", "owner_user_id", "scope", "name", "query_text", "filters_json", "sort_key", "created_at", "updated_at"]
+        .map((key) => column("feedback_saved_views", key)),
       column("feedback_activity_events", "id"),
       column("feedback_activity_events", "team_id"),
       column("feedback_activity_events", "feedback_id"),
@@ -122,6 +127,8 @@ test("feedback schema guard covers metadata activity and subscription tables", (
       column("feedback_subscriptions", "team_id"),
     ],
   });
+  assert.match(errors.join("\n"), /feedback_issue_number_counters\.next_number/);
+  assert.match(errors.join("\n"), /feedback_saved_views\.owner_user_id/);
   assert.match(errors.join("\n"), /feedback_activity_events\.feedback_id/);
   assert.match(errors.join("\n"), /feedback_subscriptions\.mode/);
   assert.match(errors.join("\n"), /feedback_report_attachments\.object_key/);
@@ -134,12 +141,12 @@ test("feedback lifecycle enum guard rejects old status enum and validates module
     feedback_priority: { labels: ["p0", "p1", "p2", "p3"] },
     feedback_relation_type: { labels: ["related", "duplicates", "blocks"] },
     feedback_resolution: { labels: ["resolved", "not_needed", "cannot_resolve", "duplicate", "unspecified"] },
-    feedback_stage: { labels: ["open", "in_progress", "pending_verification", "closed"] },
+    feedback_stage: { labels: ["open", "in_progress", "pending_verification", "closed", "triage"] },
   };
   assert.deepEqual(validateFeedbackLifecycleEnums(baseline), []);
   const validateStages = (labels: string[]) => validateFeedbackLifecycleEnums({ ...baseline, feedback_stage: { labels } });
   const reordered = ["closed", "pending_verification", "open", "in_progress"];
-  assert.deepEqual(validateStages(reordered), []);
+  assert.match(validateStages(reordered).join("\n"), /triage/);
   assert.deepEqual(validateStages(["closed", "triage", "open", "in_progress", "pending_verification"]), []);
   assert.match(validateStages([...reordered, "unexpected"]).join("\n"), /feedback_stage enum/);
   for (const missing of reordered) {

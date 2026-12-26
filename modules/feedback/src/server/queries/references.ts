@@ -1,8 +1,9 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type { ReferenceProvider } from "@orf/module-protocol";
-import type { FeedbackReferenceSummary, FeedbackStage } from "../../contracts";
-import { feedback } from "../../infrastructure/database/schema";
+import type { FeedbackScope } from "../applicationPorts";
+import { feedbackIssueKey, feedbackNumberFromKey, type FeedbackReferenceSummary, type FeedbackStage, type FeedbackProjectStats } from "../../contracts";
+import { verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
+import { feedback, feedbackActivityEvents, feedbackRelations } from "../../infrastructure/database/schema";
 
 export type { FeedbackReferenceSummary } from "../../contracts";
 
@@ -10,12 +11,12 @@ export type FeedbackReferenceDatabase = Pick<NodePgDatabase<any>, "select">;
 
 export type FeedbackCommentTargetReference = {
   readonly feedbackId: string;
-  readonly readOnly: boolean;
   readonly storageScopeId: string;
   readonly title: string;
 };
 
 export type FeedbackCommentNotificationFacts = {
+  readonly verificationSubmittedBy: string | null;
   readonly stage: FeedbackStage;
   readonly assigneeUserId: string | null;
   readonly createdBy: string;
@@ -31,6 +32,13 @@ function uniqueFeedbackIds(feedbackIds: readonly string[]) {
 function likePatternForSearch(value: string) {
   return `%${value.trim().replace(/[\\%_]/g, "\\$&")}%`;
 }
+
+const referenceFields = {
+  id: feedback.id,
+  title: feedback.title,
+  issueNumber: feedback.issueNumber,
+  issueKey: sql`${feedback.issueNumber}`.mapWith(feedbackIssueKey),
+};
 
 export async function findFeedbackTeamId(
   database: FeedbackReferenceDatabase,
@@ -48,16 +56,15 @@ export async function getFeedbackReferences(
   const ids = uniqueFeedbackIds(input.feedbackIds);
   if (!teamId || ids.length === 0) return [];
 
+  const numbers = ids.map(feedbackNumberFromKey).filter((n) => n !== null);
   const rows = await database
-    .select({
-      id: feedback.id,
-      title: feedback.title,
-    })
+    .select(referenceFields)
     .from(feedback)
-    .where(and(eq(feedback.teamId, teamId), inArray(feedback.id, ids)));
+    .where(and(eq(feedback.teamId, teamId), or(inArray(feedback.id, ids), inArray(feedback.issueNumber, numbers))));
 
-  const sortOrder = new Map(ids.map((id, index) => [id, index]));
-  return rows.sort((left, right) => (sortOrder.get(left.id) ?? 0) - (sortOrder.get(right.id) ?? 0));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const byKey = new Map(rows.map((row) => [row.issueKey, row]));
+  return [...new Set(ids.map((id) => byId.get(id) ?? byKey.get(id.toUpperCase())).filter((item) => item !== undefined))];
 }
 
 export async function listFeedbackReferences(
@@ -68,10 +75,7 @@ export async function listFeedbackReferences(
   if (!teamId) return [];
 
   return database
-    .select({
-      id: feedback.id,
-      title: feedback.title,
-    })
+    .select(referenceFields)
     .from(feedback)
     .where(eq(feedback.teamId, teamId))
     .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), feedback.id)
@@ -87,16 +91,14 @@ export async function searchFeedbackReferences(
   if (!teamId || !normalizedQuery) return [];
 
   const pattern = likePatternForSearch(normalizedQuery);
+  const number = feedbackNumberFromKey(normalizedQuery);
   return database
-    .select({
-      id: feedback.id,
-      title: feedback.title,
-    })
+    .select(referenceFields)
     .from(feedback)
     .where(and(
       eq(feedback.teamId, teamId),
       input.feedbackIds ? inArray(feedback.id, [...input.feedbackIds]) : undefined,
-      or(
+      number ? eq(feedback.issueNumber, number) : or(
         sql`${feedback.id} ILIKE ${pattern} ESCAPE '\\'`,
         sql`${feedback.title} ILIKE ${pattern} ESCAPE '\\'`,
         sql`${feedback.description} ILIKE ${pattern} ESCAPE '\\'`,
@@ -145,11 +147,11 @@ export async function resolveFeedbackCommentTarget(
   feedbackId: string,
 ): Promise<FeedbackCommentTargetReference | null> {
   const [target] = await database
-    .select({ feedbackId: feedback.id, teamId: feedback.teamId, title: feedback.title, stage: feedback.stage })
+    .select({ feedbackId: feedback.id, teamId: feedback.teamId, title: feedback.title })
     .from(feedback)
     .where(eq(feedback.id, feedbackId))
     .limit(1);
-  return target ? { feedbackId: target.feedbackId, readOnly: target.stage === "triage", storageScopeId: target.teamId, title: target.title } : null;
+  return target ? { feedbackId: target.feedbackId, storageScopeId: target.teamId, title: target.title } : null;
 }
 
 export async function lockFeedbackCommentTarget(
@@ -157,12 +159,12 @@ export async function lockFeedbackCommentTarget(
   feedbackId: string,
 ) {
   const [target] = await database
-    .select({ stage: feedback.stage })
+    .select({ id: feedback.id })
     .from(feedback)
     .where(eq(feedback.id, feedbackId))
     .limit(1)
     .for("update");
-  return Boolean(target && target.stage !== "triage");
+  return Boolean(target);
 }
 
 export async function getFeedbackCommentNotificationFacts(
@@ -172,6 +174,7 @@ export async function getFeedbackCommentNotificationFacts(
   const [target] = await database
     .select({
       stage: feedback.stage,
+      verificationSubmittedBy,
       assigneeUserId: feedback.assigneeUserId,
       createdBy: feedback.createdBy,
       projectId: feedback.projectId,
@@ -184,11 +187,77 @@ export async function getFeedbackCommentNotificationFacts(
   return target ?? null;
 }
 
-export function createFeedbackReferenceProvider(): ReferenceProvider<FeedbackReferenceDatabase> {
+export function createFeedbackReferenceProvider(database: FeedbackReferenceDatabase) {
   return {
-    protocolVersion: 1,
+    protocolVersion: 1 as const,
+    getReferences: (scope: FeedbackScope, ids: readonly string[]) =>
+      getFeedbackReferences(database, { teamId: scope.storageScopeId, feedbackIds: ids }),
+    getProjectStats: (scope: FeedbackScope, ids: readonly string[]) =>
+      projectStats(database, scope.storageScopeId, ids),
+    getParticipatedIssues: (scope: FeedbackScope, userId: string, date: string) =>
+      participatedIssues(database, scope.storageScopeId, userId, date),
     findTeamId: findFeedbackTeamId,
     hasProjectReference: hasFeedbackLinkedToProject,
     hasUserReference: hasFeedbackUserReference,
   };
+}
+
+async function participatedIssues(database: FeedbackReferenceDatabase, teamId: string, userId: string, date: string) {
+  const start = sql`${date}::date::timestamp at time zone 'Asia/Shanghai'`;
+  const end = sql`(${date}::date + 1)::timestamp at time zone 'Asia/Shanghai'`;
+  const acted = database.select({ id: feedbackActivityEvents.feedbackId }).from(feedbackActivityEvents)
+    .where(and(eq(feedbackActivityEvents.teamId, teamId), eq(feedbackActivityEvents.actorUserId, userId),
+      sql`${feedbackActivityEvents.createdAt} >= ${start} and ${feedbackActivityEvents.createdAt} < ${end}`));
+  return database.select(referenceFields).from(feedback).where(and(eq(feedback.teamId, teamId), or(
+    inArray(feedback.id, acted),
+    and(eq(feedback.createdBy, userId), sql`${feedback.createdAt} >= ${start} and ${feedback.createdAt} < ${end}`),
+    and(eq(feedback.assigneeUserId, userId), sql`${feedback.createdAt} < ${end}`,
+      sql`(${feedback.closedAt} is null or ${feedback.closedAt} >= ${start})`),
+  ))).orderBy(desc(feedback.updatedAt), feedback.id);
+}
+
+async function projectStats(database: FeedbackReferenceDatabase, teamId: string, ids: readonly string[]) {
+  const stats: Record<string, FeedbackProjectStats> = Object.create(null);
+  if (!ids.length) return stats;
+  for (const id of ids) {
+    stats[id] = { resolved: 0, inProgress: 0, pendingVerification: 0, todo: 0, triage: 0, blocked: 0,
+      cannotResolve: 0, unspecified: 0, adoptedTotal: 0, resolutionRate: null };
+  }
+  const blockers = database.select({ id: feedbackRelations.targetFeedbackId }).from(feedbackRelations)
+    .innerJoin(feedback, eq(feedback.id, feedbackRelations.sourceFeedbackId))
+    .where(and(eq(feedbackRelations.teamId, teamId), eq(feedback.teamId, teamId), eq(feedbackRelations.type, "blocks"),
+      sql`${feedback.stage} <> 'closed'`));
+  const rows = await database.select({
+    projectId: feedback.projectId, stage: feedback.stage, resolution: feedback.resolution,
+    adopted: feedback.teamAdopted, blocked: inArray(feedback.id, blockers).mapWith(Boolean),
+  }).from(feedback).where(and(eq(feedback.teamId, teamId), inArray(feedback.projectId, [...ids])));
+  const adoptedResolved = new Map<string, number>();
+  for (const row of rows) {
+    if (!row.projectId) continue;
+    const counts = stats[row.projectId];
+    if (row.stage === "triage") {
+      counts.triage++;
+      continue;
+    }
+    if (row.stage === "closed") {
+      if (row.resolution === "duplicate" || row.resolution === "not_needed") continue;
+      if (row.resolution === "cannot_resolve") counts.cannotResolve++;
+      if (row.resolution === "unspecified") counts.unspecified++;
+      if (row.resolution === "resolved") {
+        counts.resolved++;
+        if (row.adopted) adoptedResolved.set(row.projectId, (adoptedResolved.get(row.projectId) ?? 0) + 1);
+      }
+    } else {
+      if (row.stage === "in_progress") counts.inProgress++;
+      if (row.stage === "pending_verification") counts.pendingVerification++;
+      if (row.stage === "open") counts.todo++;
+      if (row.blocked) counts.blocked++;
+    }
+    if (row.adopted) counts.adoptedTotal++;
+  }
+  for (const id of ids) {
+    const counts = stats[id];
+    if (counts.adoptedTotal) counts.resolutionRate = (adoptedResolved.get(id) ?? 0) / counts.adoptedTotal;
+  }
+  return stats;
 }

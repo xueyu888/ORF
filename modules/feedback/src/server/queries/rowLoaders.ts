@@ -1,4 +1,6 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
+import { feedbackNumberFromKey } from "../../contracts/links";
 import {
   feedback,
   feedbackActivityEvents,
@@ -15,7 +17,7 @@ import type {
 
 export async function getFeedbackRows(database: FeedbackReadModelDatabase, storageScopeId: string) {
   return database
-    .select()
+    .select(feedbackWorkflowColumns)
     .from(feedback)
     .where(eq(feedback.teamId, storageScopeId))
     .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id));
@@ -43,7 +45,7 @@ export async function getFeedbackDashboardSummaryRows(
 
 export async function getFeedbackListCursorRow(database: FeedbackReadModelDatabase, teamId: string, feedbackId: string) {
   const [row] = await database
-    .select()
+    .select(feedbackWorkflowColumns)
     .from(feedback)
     .where(and(eq(feedback.teamId, teamId), eq(feedback.id, feedbackId)));
   return row ?? null;
@@ -54,12 +56,11 @@ export async function getFeedbackRowsByIdOrKey(
   storageScopeId: string,
   idOrKey: string,
 ) {
+  const number = feedbackNumberFromKey(idOrKey);
   const byId = eq(feedback.id, idOrKey);
-  const issueNumber = /^ORF-([1-9]\d*)$/i.exec(idOrKey)?.[1];
-  // 0103 尚无 issue_number，读取整行的 JSON 键会得到 NULL。旧主键始终优先。
-  const byNumber = issueNumber ? sql`to_jsonb(${feedback}) ->> 'issue_number' = ${issueNumber}` : undefined;
+  const byNumber = number === null ? undefined : eq(feedback.issueNumber, number);
   return database
-    .select()
+    .select(feedbackWorkflowColumns)
     .from(feedback)
     .where(and(eq(feedback.teamId, storageScopeId), or(byId, byNumber)))
     .orderBy(desc(byId))

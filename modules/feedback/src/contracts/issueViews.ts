@@ -1,0 +1,74 @@
+import { z } from "zod";
+import { defaultFeedbackIssueListFilters, feedbackIssueListStates, feedbackIssueSortKeys, type FeedbackIssueListFilterInput } from "./issueList";
+import { feedbackImpactValues, feedbackPriorityValues, feedbackResolutionValues, feedbackStageValues } from "./values";
+
+const term = z.string().trim().min(1);
+const view = z.enum([...feedbackIssueListStates, "my_assigned", "my_verification"]);
+export const issueSavedFiltersSchema = z.strictObject({
+  view: view.optional(),
+  state: view.optional(),
+  project: term.optional(),
+  assignee: term.optional(),
+  author: term.optional(),
+  label: term.optional(),
+  stage: z.enum(feedbackStageValues).optional(),
+  priority: z.enum([...feedbackPriorityValues, "none", "untriaged"]).optional(),
+  resolution: z.enum(feedbackResolutionValues).optional(),
+  impact: z.enum(feedbackImpactValues).optional(),
+}).refine((filters) => !filters.view || !filters.state, "请只指定一个视图");
+
+export type IssueSavedFilters = z.infer<typeof issueSavedFiltersSchema>;
+
+const savedViewFields = z.strictObject({
+  scope: z.literal("personal"),
+  name: term,
+  queryText: z.string().trim(),
+  filtersJson: issueSavedFiltersSchema,
+  sortKey: z.enum(feedbackIssueSortKeys),
+});
+
+export const createIssueViewSchema = savedViewFields.extend({
+  scope: savedViewFields.shape.scope.default("personal"),
+  queryText: savedViewFields.shape.queryText.default(""),
+  filtersJson: savedViewFields.shape.filtersJson.default({}),
+  sortKey: savedViewFields.shape.sortKey.default(defaultFeedbackIssueListFilters.sort),
+});
+export const updateIssueViewSchema = savedViewFields.partial().refine((changes) => Object.keys(changes).length > 0);
+
+export type IssueViewInput = z.infer<typeof createIssueViewSchema>;
+export type IssueViewChanges = z.infer<typeof updateIssueViewSchema>;
+export type IssueSavedView = IssueViewInput & {
+  id: string;
+  ownerUserId: string;
+  teamId: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export function issueFiltersFromView(view: IssueViewInput): FeedbackIssueListFilterInput {
+  const filters = view.filtersJson;
+  return {
+    ...filters,
+    ...(!filters.state && !filters.view ? { view: "all" } : {}),
+    q: view.queryText,
+    sort: view.sortKey,
+  };
+}
+
+export type IssueTrendPoint = {
+  date: string;
+  created: number;
+  resolved: number;
+  reopened: number;
+};
+
+export type IssueInsights = {
+  matchedCount: number;
+  triage: { count: number; averageHours: number | null; medianHours: number | null };
+  inProgress: { count: number; stalledOver7Days: number };
+  pendingVerification: { count: number; measuredCount: number; averageHours: number | null };
+  days: 14 | 30;
+  activityStartAt: string | null;
+  trend: IssueTrendPoint[];
+  workload: { userId: string; todo: number; inProgress: number; pendingVerification: number }[];
+};

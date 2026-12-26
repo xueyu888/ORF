@@ -23,6 +23,10 @@ import {
 } from "@orf/feedback-module/contracts";
 import {
   applyFeedbackTransition,
+  applyFeedbackAssignment,
+  initialIssueState,
+  getFeedbackOrdinaryNotificationDispatchRecipients,
+  getFeedbackTriageRecipients,
   canonicalizeFeedbackRelation,
   commitFeedbackFollowUp,
   deriveFeedbackCapabilities,
@@ -43,6 +47,12 @@ const submit = { type: "submit_verification", expectedVersion: 0, resolution: "r
 const pending = feedbackEntityFixture({ stage: "pending_verification", resolution: "resolved" });
 
 type FeedbackFollowUpRow = {
+  readonly selfCloseEligible: boolean;
+  readonly verificationSubmittedBy: string | null;
+  readonly teamAdopted: boolean;
+  readonly issueNumber: number;
+  readonly dueDate: string | null;
+  readonly sourceRef: null;
   readonly assigneeUserId: string | null;
   readonly closedAt: string | null;
   readonly closedByUserId: string | null;
@@ -66,6 +76,12 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
   const entity = feedbackEntityFixture(overrides);
   return {
     assigneeUserId: entity.assigneeUserId ?? null,
+    selfCloseEligible: entity.selfCloseEligible,
+    verificationSubmittedBy: entity.verificationSubmittedBy,
+    teamAdopted: entity.teamAdopted,
+    issueNumber: 1,
+    dueDate: null,
+    sourceRef: null,
     closedAt: entity.closedAt ?? null,
     closedByUserId: entity.closedByUserId ?? null,
     createdAt: occurredAt,
@@ -457,6 +473,31 @@ describe("feedback module domain", () => {
     }
   });
 
+  it("excludes the actual historical submitter even if an administrator or reporter was reassigned away", () => {
+    const otherAdmin = { ...admin, id: "second-admin" };
+    const reassigned = { ...pending, assigneeUserId: reporter.id, verificationSubmittedBy: admin.id };
+    assert.deepEqual(feedbackVerificationRecipients(reassigned, [reporter, owner, admin, otherAdmin]), [otherAdmin.id]);
+    for (const actor of [admin, reporter]) {
+      const capabilities = deriveFeedbackCapabilities({ feedback: reassigned, actor });
+      assert.equal(capabilities.canAcceptVerification, false);
+      assert.equal(capabilities.canRejectVerification, false);
+      assert.equal(applyFeedbackTransition({
+        feedback: reassigned, actor, occurredAt,
+        command: { type: "accept_verification", expectedVersion: 0, administrativeTakeover: { reason: "接管" } },
+      }).ok, false);
+    }
+    const reporterSubmitted = { ...pending, verificationSubmittedBy: reporter.id };
+    assert.deepEqual(feedbackVerificationRecipients(reporterSubmitted, [reporter, owner, admin]), [admin.id]);
+    const missing = { ...pending, verificationSubmittedBy: null };
+    assert.equal(deriveFeedbackCapabilities({ feedback: missing, actor: reporter }).canAcceptVerification, false);
+    assert.equal(applyFeedbackTransition({
+      feedback: missing, actor: reporter, occurredAt, command: { type: "accept_verification", expectedVersion: 0 },
+    }).ok, false);
+    assert.equal(applyFeedbackTransition({
+      feedback: missing, actor: reporter, occurredAt, command: { type: "reject_verification", expectedVersion: 0, note: "请重新提验" },
+    }).ok, true);
+  });
+
   it("rechecks the independent recipient before delivering a queued verification and skips closed issues", async () => {
     let issue = feedbackFollowUpRowFixture(pending);
     const members = [admin, owner, { ...reporter, authLinked: false }];
@@ -531,22 +572,189 @@ describe("feedback module domain", () => {
     assert.equal("assigneeUserId" in updates[0], false);
   });
 
-  it("reads triage with null impact and blocks lifecycle, reassignment, edits and comment-only follow-ups", async () => {
+  it("allows discussion and metadata in triage but blocks reassignment and verification until adoption", async () => {
     const feedback = feedbackEntitySnapshotSchema.parse(feedbackEntityFixture({ stage: "triage", impact: null }));
     assert.equal(feedbackLifecycleLabel(feedback), "待分诊");
     const capabilities = deriveFeedbackCapabilities({ feedback, actor: admin });
     assert.equal(capabilities.canView, true);
-    assert.equal(capabilities.canEditReport, false);
+    assert.equal(capabilities.canEditReport, true);
+    assert.equal(capabilities.canAcceptTriage, true);
+    assert.equal(capabilities.canRejectTriage, true);
     assert.equal(capabilities.canChangeAssignee, false);
-    assert.equal(capabilities.canSetPriority, false);
+    assert.equal(capabilities.canSetPriority, true);
     assert.equal(capabilities.canSubmitVerification, false);
     assert.equal(applyFeedbackTransition({ feedback, actor: admin, occurredAt, command: submit }).ok, false);
     const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture(feedback));
     const result = await commitFeedbackFollowUp(database, {
       feedbackId: feedback.id, expectedVersion: 0, comment: { messageId: "m", threadId: "t" },
     }, admin, async () => [admin]);
-    assert.equal(result.status, "forbidden");
+    assert.equal(result.status, "ok");
     assert.deepEqual(updates, []);
+  });
+
+  it("rechecks the proposed owner during adoption, including an implicit carry-over", async () => {
+    for (const changes of [{}, { assigneeUserId: null }, { startImmediately: true }]) {
+      const row = feedbackFollowUpRowFixture({ stage: "triage", teamAdopted: false, assigneeUserId: owner.id });
+      const { database, updates } = fakeFeedbackFollowUpDatabase(row);
+      const result = await commitFeedbackFollowUp(database, {
+        feedbackId: row.id, expectedVersion: 0,
+        transition: { type: "accept_triage", expectedVersion: 0, ...changes },
+      }, admin, async () => [admin, { ...owner, authLinked: false }]);
+      if ("assigneeUserId" in changes || "startImmediately" in changes) {
+        assert.equal(result.status, "ok");
+        assert.equal(updates[0]?.assigneeUserId, changes.startImmediately ? admin.id : null);
+      } else {
+        assert.equal(result.status, "invalidAssignee");
+        assert.deepEqual(updates, []);
+      }
+    }
+  });
+
+  it("separates personal eligibility from team adoption on all creation paths", () => {
+    assert.deepEqual(initialIssueState(reporter, "personal", null), {
+      stage: "open", assigneeUserId: reporter.id, teamAdopted: false, selfCloseEligible: true,
+    });
+    assert.equal(initialIssueState(reporter, "personal", owner.id), null);
+    assert.equal(initialIssueState(reporter, "triage_direct", null), null);
+    for (const assigneeUserId of [null, reporter.id, owner.id]) {
+      assert.deepEqual(initialIssueState(reporter, "team", assigneeUserId), {
+        stage: "triage", teamAdopted: false, assigneeUserId, selfCloseEligible: assigneeUserId !== owner.id,
+      });
+    }
+    assert.deepEqual(initialIssueState(admin, "triage_direct", admin.id), {
+      stage: "open", teamAdopted: true, assigneeUserId: admin.id, selfCloseEligible: true,
+    });
+  });
+
+  it("adopts without revoking eligibility unless another person takes over and starts handling", () => {
+    const feedback = feedbackEntityFixture({ stage: "triage", assigneeUserId: reporter.id, selfCloseEligible: true, teamAdopted: false });
+    const command = { type: "accept_triage", expectedVersion: 0 } as const;
+    const complete = { type: "complete_self", resolution: "resolved", expectedVersion: 1 } as const;
+    assert.equal(applyFeedbackTransition({ feedback, actor: reporter, command, occurredAt }).ok, false);
+    const result = applyFeedbackTransition({ feedback, actor: admin, command, occurredAt });
+    assert.equal(result.ok, true);
+    const adopted = result.value.feedback;
+    assert.equal(adopted.teamAdopted, true);
+    assert.equal(adopted.selfCloseEligible, true);
+    assert.equal(adopted.stage, "open");
+    assert.equal(applyFeedbackTransition({ feedback: adopted, actor: admin, command: complete, occurredAt }).ok, false);
+    assert.equal(feedbackTransitionInputSchema.safeParse({ ...complete, resolution: "cannot_resolve" }).success, false);
+    const done = applyFeedbackTransition({ feedback: adopted, actor: reporter, command: complete, occurredAt });
+    assert.equal(done.ok, true);
+    assert.equal(done.value.feedback.stage, "closed");
+    assert.equal(done.value.feedback.closedByUserId, reporter.id);
+    assert.equal(done.value.feedback.closedAt, occurredAt);
+    const takeover = applyFeedbackTransition({ feedback, actor: admin, command: { ...command, startImmediately: true }, occurredAt });
+    assert.equal(takeover.ok, true);
+    assert.equal(takeover.value.feedback.stage, "in_progress");
+    assert.equal(takeover.value.feedback.assigneeUserId, admin.id);
+    assert.equal(takeover.value.feedback.selfCloseEligible, false);
+    assert.equal(applyFeedbackTransition({
+      feedback, actor: admin, command: { ...command, startImmediately: true, assigneeUserId: reporter.id }, occurredAt,
+    }).ok, false);
+  });
+
+  it("requires duplicate facts on rejection, restricts withdrawal and reopens unadopted work in triage", () => {
+    const feedback = feedbackEntityFixture({ stage: "triage", teamAdopted: false });
+    const duplicate = { type: "reject_triage", resolution: "duplicate", duplicateTargetFeedbackId: "dup", expectedVersion: 0 } as const;
+    const withdraw = { type: "withdraw", note: "已过期", expectedVersion: 0 } as const;
+    const duplicateRelations = { duplicateTargetFeedbackIds: ["dup"] };
+    assert.equal(applyFeedbackTransition({ feedback, actor: admin, command: duplicate, occurredAt }).ok, false);
+    assert.equal(applyFeedbackTransition({ feedback, actor: reporter, command: duplicate, occurredAt, duplicateRelations }).ok, false);
+    assert.equal(applyFeedbackTransition({ feedback, actor: admin, command: withdraw, occurredAt }).ok, false);
+    for (const result of [
+      applyFeedbackTransition({ feedback, actor: admin, command: duplicate, occurredAt, duplicateRelations }),
+      applyFeedbackTransition({ feedback, actor: reporter, command: withdraw, occurredAt }),
+    ]) {
+      assert.equal(result.ok, true);
+      const closed = result.value.feedback;
+      assert.equal(closed.stage, "closed");
+      for (const [teamAdopted, lastClosedFromTriage] of [[false, false], [true, true]]) {
+        const reopened = applyFeedbackTransition({
+          feedback: { ...closed, teamAdopted }, actor: reporter, command: { type: "reopen", expectedVersion: 1, note: "复核" },
+          occurredAt, duplicateRelations, lastClosedFromTriage,
+        });
+        assert.equal(reopened.ok, true);
+        assert.equal(reopened.value.feedback.stage, "triage");
+        assert.equal(reopened.value.feedback.teamAdopted, false);
+        assert.equal(reopened.value.feedback.resolution, null);
+        assert.equal(reopened.value.feedback.closedAt, null);
+        assert.equal(reopened.value.feedback.closedByUserId, null);
+      }
+    }
+  });
+
+  it("enforces personal handoff, including clear then claim and combined follow-ups", async () => {
+    const feedback = feedbackEntityFixture({ assigneeUserId: reporter.id, teamAdopted: false, selfCloseEligible: true });
+    assert.equal(applyFeedbackAssignment(feedback, owner, owner.id).ok, false);
+    const released = applyFeedbackAssignment(feedback, reporter, null);
+    assert.equal(released.ok, true);
+    assert.equal(applyFeedbackAssignment(released.value, owner, admin.id).ok, false);
+    const claimed = applyFeedbackAssignment(released.value, owner, owner.id);
+    assert.equal(claimed.ok, true);
+    assert.equal(claimed.value.stage, "triage");
+    const direct = applyFeedbackAssignment(feedback, admin, owner.id);
+    assert.equal(direct.ok, true);
+    assert.equal(direct.value.stage, "open");
+    assert.equal(direct.value.teamAdopted, true);
+    const returned = applyFeedbackAssignment(direct.value, owner, reporter.id);
+    assert.equal(returned.ok, true);
+    assert.equal(returned.value.selfCloseEligible, false);
+    assert.equal(returned.value.stage, "open");
+
+    const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture(feedback));
+    const input = { feedbackId: feedback.id, expectedVersion: 0, assigneeUserId: owner.id, comment: { messageId: "c", threadId: "t" } };
+    const members = async () => [reporter, owner, admin];
+    assert.equal((await commitFeedbackFollowUp(database, input, owner, members)).status, "forbidden");
+    assert.equal((await commitFeedbackFollowUp(database, {
+      ...input, transition: { type: "start", expectedVersion: 0 },
+    }, reporter, members)).status, "invalid");
+    assert.equal(updates.length, 0);
+    assert.equal((await commitFeedbackFollowUp(database, input, reporter, members)).status, "ok");
+    assert.equal(updates[0].stage, "triage");
+    assert.equal(updates[0].selfCloseEligible, false);
+    assert.equal(updates[0].teamAdopted, false);
+    assert.equal(updates[0].version, 1);
+  });
+
+  it("never restores eligibility after verification rejection or administrator pause", () => {
+    const feedback = feedbackEntityFixture({ assigneeUserId: reporter.id, selfCloseEligible: true });
+    const submitted = applyFeedbackTransition({ feedback, actor: reporter, command: submit, occurredAt, verificationMembers: [admin] });
+    assert.equal(submitted.ok, true);
+    assert.equal(submitted.value.feedback.selfCloseEligible, false);
+    const rejected = applyFeedbackTransition({
+      feedback: submitted.value.feedback, actor: admin, occurredAt,
+      command: { type: "reject_verification", note: "退回", administrativeTakeover: { reason: "独立验收" }, expectedVersion: 1 },
+    });
+    assert.equal(rejected.ok, true);
+    assert.equal(applyFeedbackTransition({
+      feedback: rejected.value.feedback, actor: reporter, occurredAt,
+      command: { type: "complete_self", resolution: "resolved", expectedVersion: 2 },
+    }).ok, false);
+    const started = { ...feedback, stage: "in_progress" as const };
+    const pause = { type: "pause", expectedVersion: 0 } as const;
+    assert.equal(applyFeedbackTransition({ feedback: started, actor: owner, command: pause, occurredAt }).ok, false);
+    for (const actor of [reporter, admin]) {
+      const paused = applyFeedbackTransition({ feedback: started, actor, command: pause, occurredAt });
+      assert.equal(paused.ok, true);
+      assert.equal(paused.value.feedback.stage, "open");
+      assert.equal(paused.value.feedback.selfCloseEligible, actor.id === reporter.id);
+    }
+  });
+
+  it("limits mandatory admin delivery to triage and personally relevant roles", async () => {
+    const database = { select: () => ({ from: () => ({ where: async () => [] }) }) } as never;
+    const directory = { getActiveAdminUserIds: async () => [admin.id], getActiveMemberUserIdsByIds: async (_team: string, ids: string[]) => ids };
+    const target = { feedbackId: "feedback-1", teamId: reporter.teamId, includeCommentParticipants: true, createdBy: reporter.id };
+    const ordinary = await getFeedbackOrdinaryNotificationDispatchRecipients(database, directory, target);
+    assert.deepEqual(ordinary.map(({ userId }) => userId), [reporter.id]);
+    const assigned = await getFeedbackOrdinaryNotificationDispatchRecipients(database, directory, { ...target, assigneeUserId: admin.id });
+    assert.equal(assigned.find(({ userId }) => userId === admin.id)?.deliveryClass, "mandatory");
+    const triage = await getFeedbackTriageRecipients(database, reporter.teamId, async () => [
+      reporter, admin, { ...admin, id: "bot", authLinked: false }, { ...admin, id: "other-admin", teamId: "other" },
+    ]);
+    assert.deepEqual(triage.map(({ userId }) => userId), [admin.id]);
+    assert.equal(triage[0].attentionLevel, "action_required");
   });
 
   it("derives command and metadata capabilities from actor scope", () => {
@@ -559,7 +767,7 @@ describe("feedback module domain", () => {
     assert.equal(memberCapabilities.canView, true);
     assert.equal(memberCapabilities.canSetPriority, true);
     assert.equal(memberCapabilities.canEditReport, true);
-    assert.equal(memberCapabilities.canChangeAssignee, true);
+    assert.equal(memberCapabilities.canChangeAssignee, false);
     assert.equal(memberCapabilities.canImportExport, true);
     assert.equal(memberCapabilities.canStart, false);
 
@@ -840,7 +1048,9 @@ describe("feedback module domain", () => {
           sequence: 2,
         }],
         assigneeUserId: "assignee-1",
+        issueNumber: 1, issueKey: "ORF-1", selfCloseEligible: false, teamAdopted: true, dueDate: null,
         capabilities: {
+          canAcceptTriage: false, canRejectTriage: false, canCompleteSelf: false, canPause: false,
           verificationRole: null,
           canAcceptVerification: true,
           canChangeAssignee: true,

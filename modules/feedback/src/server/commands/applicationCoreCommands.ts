@@ -1,8 +1,9 @@
+import { feedbackIssueKey } from "../../contracts";
 import type { Readable } from "node:stream";
 import type {
   FeedbackCommandResult,
-  FeedbackImpact,
-  FeedbackPriority,
+  FeedbackCreateInput,
+  FeedbackUpdateMetadataInput,
   FeedbackRelationType,
 } from "../../contracts";
 import type {
@@ -31,15 +32,8 @@ export type FeedbackApplicationCreateAttachmentInput = {
   readonly mimeType: string;
 };
 
-export type FeedbackApplicationCreateInput = {
-  readonly assigneeUserId?: string | null;
+export type FeedbackApplicationCreateInput = FeedbackCreateInput & {
   readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
-  readonly causeCategories: readonly string[];
-  readonly description: string;
-  readonly impact: FeedbackImpact;
-  readonly priority?: FeedbackPriority | null;
-  readonly projectId?: string | null;
-  readonly title: string;
 };
 
 export type FeedbackApplicationActor = FeedbackAuthenticatedUser & {
@@ -47,7 +41,7 @@ export type FeedbackApplicationActor = FeedbackAuthenticatedUser & {
 };
 
 export type FeedbackApplicationCreateOutcome =
-  | { readonly status: "ok"; readonly feedbackId: string }
+  | { readonly status: "ok"; readonly feedbackId: string; readonly issueNumber: number; readonly issueKey: string; readonly postBackWarning?: string }
   | { readonly status: "notFound" }
   | { readonly status: "forbidden" }
   | { readonly status: "invalid" }
@@ -55,14 +49,7 @@ export type FeedbackApplicationCreateOutcome =
   | { readonly status: "invalidProject" }
   | { readonly status: "tooLarge" };
 
-export type FeedbackApplicationUpdateMetadataInput = {
-  readonly causeCategories?: readonly string[];
-  readonly expectedVersion: number;
-  readonly impact?: FeedbackImpact;
-  readonly priority?: FeedbackPriority | null;
-  readonly projectId?: string | null;
-  readonly title?: string;
-};
+export type FeedbackApplicationUpdateMetadataInput = FeedbackUpdateMetadataInput;
 
 export type FeedbackApplicationUpdateReportInput = {
   readonly description: string;
@@ -95,6 +82,12 @@ export async function createFeedbackCommand(
 ): Promise<FeedbackApplicationCreateOutcome> {
   const teamId = storageScopeIdFor(actor.scope);
   if (!teamId) return { status: "notFound" };
+
+  if (input.createIntent === "triage_direct" && actor.role !== "admin") return { status: "forbidden" };
+  if (input.postBackToChannel && !input.sourceRef) return { status: "invalid" };
+  if (input.sourceRef && !await ports.chat.readSource(actor.scope, actor.id, input.sourceRef)) {
+    return { status: "forbidden" };
+  }
 
   const assigneeUser = input.assigneeUserId
     ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
@@ -133,6 +126,9 @@ export async function createFeedbackCommand(
 
     const created = await createFeedbackIssue(ports.database, {
       assigneeUserId: assigneeUser?.id ?? null,
+      createIntent: input.createIntent,
+      sourceRef: input.sourceRef,
+      dueDate: input.dueDate,
       causeCategories: input.causeCategories,
       description: report.report.description,
       draft,
@@ -154,7 +150,15 @@ export async function createFeedbackCommand(
       feedbackId: created.feedbackId,
       scope: actor.scope,
     });
-    return { status: "ok", feedbackId: created.feedbackId };
+    const issueKey = feedbackIssueKey(created.issueNumber);
+    if (input.sourceRef && input.postBackToChannel) {
+      try {
+        await ports.chat.postBack(actor.scope, actor.id, input.sourceRef, issueKey);
+      } catch {
+        return { ...created, issueKey, postBackWarning: "问题已创建，回发原消息所在频道失败。" };
+      }
+    }
+    return { ...created, issueKey };
   } catch (error) {
     if (!committed) {
       await deletePreparedReportAttachments(ports, report.report.attachments);
@@ -178,7 +182,7 @@ export async function updateFeedbackMetadataCommand(
     causeCategories: input.causeCategories,
     expectedVersion: input.expectedVersion,
     feedbackId,
-    impact: input.impact,
+    dueDate: input.dueDate,
     priority: input.priority,
     projectId: nextProjectId,
     title: input.title,

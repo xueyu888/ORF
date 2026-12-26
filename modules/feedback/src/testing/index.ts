@@ -3,12 +3,15 @@ import type {
   FeedbackEntitySnapshot,
 } from "../contracts/index";
 export {
+  applyFeedbackAssignment,
   applyFeedbackTransition,
+  initialIssueState,
   canonicalizeFeedbackRelation,
   deriveFeedbackCapabilities,
   validateFeedbackLifecycle,
 } from "../domain/index";
 export { feedbackVerificationRecipients } from "../domain/verification";
+export { getFeedbackOrdinaryNotificationDispatchRecipients, getFeedbackTriageRecipients } from "../server/outbox/recipients";
 export { feedbackNotificationPublisher } from "../server/outbox/dispatchCoordinator";
 export { mapFeedbackIssueListRows } from "../server/queries/rowMappers";
 export { feedbackFollowUpLifecycleOptions } from "../web/model/followUp";
@@ -61,6 +64,9 @@ export function feedbackEntityFixture(
     teamId: "team-1",
     projectId: "project-1",
     createdByUserId: "reporter-1",
+    selfCloseEligible: false,
+    teamAdopted: true,
+    verificationSubmittedBy: overrides.stage === "pending_verification" ? overrides.assigneeUserId ?? "assignee-1" : null,
     assigneeUserId: "assignee-1",
     priority: null,
     impact: "medium",

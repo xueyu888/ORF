@@ -4,10 +4,12 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackActorSnapshot,
   FeedbackCommandResult,
+  FeedbackChatSourceRef,
   FeedbackIssueListCommentSummary,
   FeedbackIssueListFilters,
   FeedbackIssueListPagination,
   FeedbackReferenceSummary,
+  FeedbackReferenceScope,
   FeedbackWebCommentThread,
   FeedbackWebProject,
   FeedbackWebUser,
@@ -32,9 +34,7 @@ export type FeedbackApplicationDatabase =
   & FeedbackNotificationDispatchDatabase
   & FeedbackDailyDigestRuntime["database"];
 
-export type FeedbackScope = {
-  readonly storageScopeId: string;
-};
+export type FeedbackScope = FeedbackReferenceScope;
 
 export type FeedbackAuthenticatedUser = Readonly<Pick<FeedbackWebUser, "id" | "name" | "role" | "status">> & {
   readonly authLinked: boolean;
@@ -222,8 +222,31 @@ export type FeedbackReadModelScope = {
   readonly viewerUserId?: string | null;
 };
 
+export type FeedbackInboxReceipt = {
+  eventId: string;
+  targetId: string;
+  kind: string;
+  actorUserId: string | null;
+  activityId: string | null;
+  commentId: string | null;
+  reasons: string[];
+  deliveryClass: "mandatory" | "direct" | "ordinary";
+  attentionLevel: "action_required" | "normal";
+  deliveredAt: Date;
+  readAt: Date | null;
+};
+
 export type FeedbackServerApplicationPorts = {
+  readonly receipts: {
+    list(teamId: string, userId: string, targetId?: string): Promise<FeedbackInboxReceipt[]>;
+    markRead(input: { teamId: string; userId: string; eventIds: string[]; readAt: string },
+      advance: (unitOfWork: OrfUnitOfWorkToken) => Promise<void>): Promise<number>;
+  };
   readonly actor: FeedbackActorPort;
+  readonly chat: {
+    readSource(scope: FeedbackScope, userId: string, source: FeedbackChatSourceRef): Promise<boolean>;
+    postBack(scope: FeedbackScope, userId: string, source: FeedbackChatSourceRef, issueKey: string): Promise<void>;
+  };
   readonly database: FeedbackApplicationDatabase;
   readonly discussion: FeedbackDiscussionPort;
   readonly limits: {

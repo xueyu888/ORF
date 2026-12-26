@@ -23,12 +23,13 @@ import { canImportExportTeamFeedback } from "../model/capabilities";
 import { feedbackIssueHref, feedbackIssueStateLabel, isFeedbackIssueOpen } from "../model/issue";
 import {
   emptyFeedbackIssueListProjection,
+  defaultFeedbackIssueListFilters,
   type FeedbackIssueListItem,
 } from "../../contracts/issueList";
 import {
   buildFeedbackIssueCurrentViewCsv,
   feedbackIssueCsvExportFileName,
-} from "../transfer/currentViewCsv";
+} from "../../contracts/currentViewCsv";
 import { downloadTextFile } from "../transfer/download";
 import {
   clearStoredFeedbackIssueListFilterParams,
@@ -202,7 +203,7 @@ export function FeedbackInboxPage() {
     assigneeUserId !== "All",
     authorUserId !== "All",
     projectId !== "All",
-    sort !== "updated-desc",
+    sort !== defaultFeedbackIssueListFilters.sort,
   ].filter(Boolean).length;
   const hasActiveFilters = activeFilterCount > 0;
   const setFilter = (key: string, value: string, defaultValue: string) => {
@@ -342,7 +343,7 @@ export function FeedbackInboxPage() {
                   { value: "All", label: "全部影响" },
                   ...(["critical", "high", "medium", "low"] as const).map((value) => ({ value, label: feedbackImpactLabel[value] })),
                 ]} />
-              <FeedbackSelect label="排序" value={sort} onChange={(value) => setFilter("sort", value, "updated-desc")}
+              <FeedbackSelect label="排序" value={sort} onChange={(value) => setFilter("sort", value, defaultFeedbackIssueListFilters.sort)}
                 options={[
                   { value: "updated-desc", label: "最近更新" },
                   { value: "created-desc", label: "最近创建" },
@@ -450,7 +451,7 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
       </div>
       <div className="feedback-issue-row-main">
         <div className="feedback-issue-row-title-line">
-          <span className="feedback-issue-number" title={feedback.id}>#{item.issueNumber}</span>
+          <span className="feedback-issue-number" title={feedback.id}>{feedback.issueKey}</span>
           <h2 title={feedback.title}>{feedback.title}</h2>
           <div className="feedback-issue-labels">
             {feedback.unread && <FeedbackBadge tone="accent">新动态</FeedbackBadge>}

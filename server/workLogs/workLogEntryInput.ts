@@ -1,4 +1,5 @@
 import type { WorkLogClassificationSuggestion, WorkLogEntry } from "@orf/contracts/types/orf";
+import type { FeedbackReferenceSummary } from "@orf/feedback-module/contracts";
 import {
   canSaveUnscopedWorkLog,
   canUseWorkLogCategoryInput,
@@ -12,6 +13,7 @@ export type WorkLogDayEntryInput = {
   categoryName?: string | null;
   classificationSuggestion?: WorkLogClassificationSuggestion | null;
   durationMinutes?: number | null;
+  issueId?: string | null;
   objectiveId?: string | null;
   preserveExistingClassification?: boolean;
   remainingEstimatePercent?: number | null;
@@ -20,10 +22,19 @@ export type WorkLogDayEntryInput = {
 
 type WorkLogEntryPatch = Pick<WorkLogEntry,
   | "bodyMarkdown"
+  | "issueId" | "issueKeySnapshot" | "issueTitleSnapshot"
   | "categoryId" | "categoryIdSnapshot" | "categoryNameSnapshot"
   | "objectiveId" | "objectiveIdSnapshot" | "objectiveTitleSnapshot"
   | "remainingEstimatePercent" | "durationMinutes"
 >;
+
+export function workLogIssueSnapshot(issue: FeedbackReferenceSummary | null) {
+  return {
+    issueId: issue?.id ?? null,
+    issueKeySnapshot: issue?.issueKey ?? null,
+    issueTitleSnapshot: issue?.title ?? null,
+  };
+}
 
 export function normalizeWorkLogCategoryDisplayName(value: string) {
   return value.replace(/\s+/g, " ").trim().slice(0, 48);
@@ -68,10 +79,7 @@ export function normalizeWorkLogEntryInput(
     return { status: "invalid" as const, reason: "invalidEstimate" as const };
   }
   const newObjectiveId = objectiveId !== existing?.objectiveIdSnapshot ? objectiveId : null;
-  if (
-    objectiveId && requiresObjectiveProgressEstimate(user)
-    && (remainingEstimatePercent === null || (newObjectiveId && remainingEstimatePercent === undefined))
-  ) {
+  if (newObjectiveId && requiresObjectiveProgressEstimate(user) && remainingEstimatePercent == null) {
     return { status: "invalid" as const, reason: "estimateRequired" as const };
   }
   if (
@@ -84,9 +92,10 @@ export function normalizeWorkLogEntryInput(
   // Omit untouched columns from SQL, so a stale editor cannot roll back a concurrent update.
   const patch: WorkLogEntryPatch = { bodyMarkdown };
   if (durationMinutes !== undefined) patch.durationMinutes = durationMinutes;
+  if (input.issueId === null) Object.assign(patch, workLogIssueSnapshot(null));
   // Older forms also send null placeholders while preserving or reclassifying a log.
   const preservingGoal = preserve && (existing.objectiveIdSnapshot || existing.objectiveTitleSnapshot);
-  if (remainingEstimatePercent !== undefined && (objectiveId || (preservingGoal && remainingEstimatePercent !== null))) {
+  if (remainingEstimatePercent !== undefined && (newObjectiveId || (remainingEstimatePercent !== null && (objectiveId || preservingGoal)))) {
     patch.remainingEstimatePercent = remainingEstimatePercent;
   }
   const preserveCategory = preserve
@@ -95,6 +104,7 @@ export function normalizeWorkLogEntryInput(
   return {
     status: "ok" as const,
     patch,
+    newIssueId: input.issueId && input.issueId !== existing?.issueId ? input.issueId : null,
     newObjectiveId,
     categoryInput: preserveCategory ? null : { categoryId, categoryName },
   };

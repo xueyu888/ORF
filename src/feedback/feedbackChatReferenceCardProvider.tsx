@@ -1,5 +1,6 @@
 import {
-  feedbackImpactLabel,
+  feedbackIssueKey,
+  feedbackNumberFromKey,
   feedbackIssueDisplayId,
   feedbackIssueHref,
   feedbackIssueIdsFromText,
@@ -8,7 +9,6 @@ import {
   feedbackPriorityLabel,
   feedbackResolutionSchema,
   feedbackStageSchema,
-  type FeedbackNotificationCardReferenceV1,
 } from "@orf/feedback-module/contracts";
 import {
   FeedbackWebApiError,
@@ -16,6 +16,7 @@ import {
   getFeedbackReferences,
   type FeedbackReferenceCardData,
 } from "./feedbackWebClient";
+import { z } from "zod";
 import { CircleDot, MessageSquare, Paperclip } from "lucide-react";
 import type { ChatMessage } from "../types/orf";
 import { replaceOrfAttachmentMarkdownTokens } from "../features/rich-text/orfRichTextMarkdown";
@@ -26,7 +27,14 @@ import type {
   ChatReferenceCardRegistration,
 } from "../features/chat/chatReferenceCardProvider";
 
-function feedbackReferenceHref(reference: FeedbackNotificationCardReferenceV1) {
+const chatIssueReference = z.union([
+  feedbackNotificationCardReferenceV1Schema,
+  z.object({ kind: z.literal("issue"), feedbackId: z.string().refine((key) => feedbackNumberFromKey(key) !== null) }),
+]);
+
+type ChatIssueReference = z.infer<typeof chatIssueReference>;
+
+function feedbackReferenceHref(reference: ChatIssueReference) {
   const href = feedbackIssueHref(reference.feedbackId);
   if (reference.kind === "comment") {
     return `${href}?comment=${encodeURIComponent(reference.commentMessageId)}`;
@@ -35,25 +43,26 @@ function feedbackReferenceHref(reference: FeedbackNotificationCardReferenceV1) {
 }
 
 function feedbackReferenceTitle(feedbackId: string) {
-  return `反馈 #${feedbackIssueDisplayId(feedbackId)}`;
+  return feedbackNumberFromKey(feedbackId) ? feedbackId : `反馈 #${feedbackIssueDisplayId(feedbackId)}`;
 }
 
-function feedbackReferenceActionLabel(reference: FeedbackNotificationCardReferenceV1) {
-  return reference.kind === "comment" ? "打开回复" : "打开反馈";
+function feedbackReferenceActionLabel(reference: ChatIssueReference) {
+  return reference.kind === "comment" ? "打开回复" : "打开问题";
 }
 
-function feedbackReferenceIcon(reference: FeedbackNotificationCardReferenceV1) {
+function feedbackReferenceIcon(reference: ChatIssueReference) {
   return reference.kind === "comment"
     ? <MessageSquare className="h-4 w-4" />
     : <CircleDot className="h-4 w-4" />;
 }
 
-function feedbackReferenceEyebrow(reference: FeedbackNotificationCardReferenceV1) {
+function feedbackReferenceEyebrow(reference: ChatIssueReference) {
+  if (reference.kind === "issue") return reference.feedbackId;
   const id = feedbackIssueDisplayId(reference.feedbackId);
   return reference.kind === "comment" ? `反馈回复 #${id}` : `反馈 #${id}`;
 }
 
-function feedbackReferencePlaceholder(reference: FeedbackNotificationCardReferenceV1): ChatReferenceCardModel {
+function feedbackReferencePlaceholder(reference: ChatIssueReference): ChatReferenceCardModel {
   return {
     action: { href: feedbackReferenceHref(reference), label: feedbackReferenceActionLabel(reference) },
     className: "orf-chat-feedback-reference-card",
@@ -64,7 +73,7 @@ function feedbackReferencePlaceholder(reference: FeedbackNotificationCardReferen
   };
 }
 
-function feedbackMissingReferenceModel(reference: FeedbackNotificationCardReferenceV1): ChatReferenceCardModel {
+function feedbackMissingReferenceModel(reference: ChatIssueReference): ChatReferenceCardModel {
   return {
     ...feedbackReferencePlaceholder(reference),
     body: [{ text: "这条反馈已删除或当前不可见", tone: "warning", type: "notice" }],
@@ -72,7 +81,7 @@ function feedbackMissingReferenceModel(reference: FeedbackNotificationCardRefere
   };
 }
 
-function feedbackReferenceSubtitle(reference: FeedbackNotificationCardReferenceV1, data: FeedbackReferenceCardData) {
+function feedbackReferenceSubtitle(reference: ChatIssueReference, data: FeedbackReferenceCardData) {
   const parts = [
     data.project?.name,
     reference.kind === "comment" ? null : `处理人：${assigneeName(data)}`,
@@ -87,7 +96,7 @@ function assigneeName(data: FeedbackReferenceCardData) {
 }
 
 function feedbackReferenceAttachmentCount(
-  reference: FeedbackNotificationCardReferenceV1,
+  reference: ChatIssueReference,
   data: FeedbackReferenceCardData,
 ) {
   return reference.kind === "comment"
@@ -100,14 +109,13 @@ function FeedbackReferenceBadge({
   reference,
 }: {
   data: FeedbackReferenceCardData;
-  reference: FeedbackNotificationCardReferenceV1;
+  reference: ChatIssueReference;
 }) {
   const attachmentCount = feedbackReferenceAttachmentCount(reference, data);
   return (
     <>
       <span className="orf-chat-feedback-reference-status">{feedbackLifecycleLabel(data.feedback)}</span>
       {data.feedback.priority && <span>{feedbackPriorityLabel[data.feedback.priority]}</span>}
-      {data.feedback.impact && <span>{feedbackImpactLabel[data.feedback.impact]}影响</span>}
       {attachmentCount > 0 && (
         <span>
           <Paperclip className="h-3 w-3" />
@@ -178,7 +186,7 @@ function feedbackReferenceBodyWithoutListedAttachments(
 }
 
 function feedbackReferenceBodyBlocks(
-  reference: FeedbackNotificationCardReferenceV1,
+  reference: ChatIssueReference,
   data: FeedbackReferenceCardData,
 ): ChatReferenceCardBodyBlock[] {
   const blocks: ChatReferenceCardBodyBlock[] = [];
@@ -192,7 +200,7 @@ function feedbackReferenceBodyBlocks(
     return blocks;
   }
 
-  if (reference.payloadType !== "created") return blocks;
+  if (reference.kind !== "feedback" || reference.payloadType !== "created") return blocks;
 
   const description = feedbackReferenceBodyWithoutListedAttachments(
     data.feedback.description,
@@ -206,7 +214,7 @@ function feedbackReferenceBodyBlocks(
 }
 
 function feedbackReferenceModel(
-  reference: FeedbackNotificationCardReferenceV1,
+  reference: ChatIssueReference,
   data: FeedbackReferenceCardData,
 ): ChatReferenceCardModel {
   return {
@@ -214,7 +222,7 @@ function feedbackReferenceModel(
     badge: <FeedbackReferenceBadge data={data} reference={reference} />,
     body: feedbackReferenceBodyBlocks(reference, data),
     className: "orf-chat-feedback-reference-card",
-    eyebrow: feedbackReferenceEyebrow(reference),
+    eyebrow: reference.kind === "comment" ? `回复 · ${data.feedback.issueKey}` : data.feedback.issueKey,
     icon: feedbackReferenceIcon(reference),
     status: "ready",
     subtitle: feedbackReferenceSubtitle(reference, data),
@@ -227,12 +235,12 @@ function isMissingFeedbackReference(error: unknown) {
 }
 
 async function loadFeedbackReferenceModel(
-  reference: FeedbackNotificationCardReferenceV1,
+  reference: ChatIssueReference,
   signal: AbortSignal,
 ): Promise<ChatReferenceCardModel> {
   try {
     const response = await getFeedbackReferenceCard({
-      activityId: reference.activityId,
+      activityId: reference.kind === "issue" ? null : reference.activityId,
       commentMessageId: reference.kind === "comment" ? reference.commentMessageId : null,
       feedbackId: reference.feedbackId,
     }, { signal });
@@ -245,17 +253,32 @@ async function loadFeedbackReferenceModel(
   }
 }
 
-export const feedbackChatReferenceCardRegistration: ChatReferenceCardRegistration<FeedbackNotificationCardReferenceV1> = {
-  cacheKey: (reference) => reference.kind === "comment"
-    ? `feedback:${reference.feedbackId}:comment:${reference.commentMessageId}`
-    : `feedback:${reference.feedbackId}:activity:${reference.activityId}`,
-  extractReferenceIds: (text) => feedbackIssueIdsFromText(text),
-  fetchReferences: (ids, options) => getFeedbackReferences({ ids, signal: options?.signal }),
+export const feedbackChatReferenceCardRegistration: ChatReferenceCardRegistration<ChatIssueReference> = {
+  cacheKey(reference) {
+    if (reference.kind === "issue") return `feedback:${reference.feedbackId}`;
+    return reference.kind === "comment"
+      ? `feedback:${reference.feedbackId}:comment:${reference.commentMessageId}`
+      : `feedback:${reference.feedbackId}:activity:${reference.activityId}`;
+  },
+  extractReferenceIds: feedbackIssueIdsFromText,
+  async fetchReferences(ids, options) {
+    const requested = new Set(ids);
+    const references = await getFeedbackReferences({ ids, signal: options?.signal });
+    // The server coalesces permanent IDs and short keys. Return each requested lookup key.
+    return references.flatMap((item) => [item.id, item.issueKey]
+      .filter((id) => requested.has(id))
+      .map((id) => ({ id, title: item.title })));
+  },
   placeholder: feedbackReferencePlaceholder,
   provider: {
     namespace: "feedback",
-    referenceSchema: feedbackNotificationCardReferenceV1Schema,
+    referenceSchema: chatIssueReference,
     load: loadFeedbackReferenceModel,
+  },
+  referenceFromMessage(message) {
+    if (message.deletedAt || message.source === "system") return null;
+    const number = feedbackNumberFromKey(message.body);
+    return number ? { kind: "issue", feedbackId: feedbackIssueKey(number) } : null;
   },
   renderMessageBody: renderFeedbackSystemMessageBody,
 };

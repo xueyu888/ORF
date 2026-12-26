@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { FeedbackWriteClient } from "../commands/types";
 import type { FeedbackImportActor } from "../../contracts";
 import {
   feedback,
@@ -11,6 +11,9 @@ import {
 } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
+import { getFeedbackTriageRecipients } from "../outbox/recipients";
+import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
+import { buildFeedbackCreatedNotificationDispatch } from "../outbox/dispatchPlans";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { parseCsv, resolveCsvImportFieldMapping, rowIndexForRecord } from "./csvParser";
 import type {
@@ -208,6 +211,7 @@ export async function commitFeedbackImportBatch(
     );
     if (membership.status !== "ok") return membership;
 
+    const triageRecipients = await getFeedbackTriageRecipients(tx, input.actor.teamId, listActiveMembers);
     for (const record of summary.records) {
       const [existingOrigin] = await tx
         .select({ feedbackId: feedbackImportOrigins.feedbackId })
@@ -237,6 +241,7 @@ export async function commitFeedbackImportBatch(
         actor: input.actor,
         batchId: input.batchId,
         createdAt: now,
+        triageRecipients,
         record,
       });
       await tx.insert(feedbackImportOrigins).values({
@@ -280,12 +285,13 @@ export async function commitFeedbackImportBatch(
 }
 
 async function createImportedFeedbackIssue(
-  database: Pick<NodePgDatabase<any>, "insert">,
+  database: FeedbackWriteClient,
   input: {
     actor: FeedbackImportActor;
     batchId: string;
     createdAt: string;
     record: FeedbackImportRecord;
+    triageRecipients: Awaited<ReturnType<typeof getFeedbackTriageRecipients>>;
   },
 ) {
   const feedbackId = makeFeedbackId();
@@ -297,7 +303,9 @@ async function createImportedFeedbackIssue(
     projectId,
     title: input.record.title,
     description: input.record.description,
-    stage: "open",
+    stage: "triage",
+    selfCloseEligible: false,
+    teamAdopted: false,
     resolution: null,
     impact: input.record.impact,
     priority: input.record.priority ?? null,
@@ -320,8 +328,9 @@ async function createImportedFeedbackIssue(
     })),
   );
 
+  const activityEventId = makeFeedbackActivityId();
   await database.insert(feedbackActivityEvents).values({
-    id: makeFeedbackActivityId(),
+    id: activityEventId,
     teamId: input.actor.teamId,
     feedbackId,
     actorUserId: input.actor.id,
@@ -331,6 +340,7 @@ async function createImportedFeedbackIssue(
       externalId: input.record.externalId,
       importBatchId: input.batchId,
       imported: true,
+      stage: "triage",
       priority: input.record.priority ?? null,
       projectId,
       sourceSystem: input.record.sourceSystem,
@@ -339,6 +349,18 @@ async function createImportedFeedbackIssue(
     createdAt: input.createdAt,
   });
 
+  await insertFeedbackNotificationDispatch(database, {
+    activityEventId,
+    dispatch: buildFeedbackCreatedNotificationDispatch({
+      actorName: "CSV 导入",
+      actorUserId: input.actor.id,
+      feedbackId,
+      project: null,
+      recipients: input.triageRecipients,
+      teamId: input.actor.teamId,
+      title: input.record.title,
+    }),
+  });
   return feedbackId;
 }
 

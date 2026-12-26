@@ -9,5 +9,5 @@ export function registerFeedbackHttpRoutes(
   mountPath: "/api/feedback" | "/api/issues",
 ) {
   registerFeedbackQueryRoutes(app, feedback, mountPath);
-  if (mountPath === "/api/feedback") registerFeedbackCommandRoutes(app, feedback);
+  registerFeedbackCommandRoutes(app, feedback, mountPath);
 }

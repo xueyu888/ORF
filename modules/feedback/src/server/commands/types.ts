@@ -1,9 +1,8 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackActorSnapshot,
-  FeedbackCommandResult,
-  FeedbackImpact,
-  FeedbackPriority,
+  FeedbackCreateInput,
+  FeedbackUpdateMetadataInput,
   FeedbackRelationType,
   FeedbackResolution,
   FeedbackStage,
@@ -42,36 +41,21 @@ export type FeedbackCreateReportAttachmentInput = {
   readonly sourceCommentAttachmentId?: string | null;
 };
 
-export type CreateFeedbackIssueWriteInput = {
-  readonly assigneeUserId?: string | null;
-  readonly causeCategories: readonly string[];
-  readonly description: string;
+export type CreateFeedbackIssueWriteInput = Omit<FeedbackCreateInput, "postBackToChannel"> & {
   readonly draft: FeedbackCreateDraft;
-  readonly impact: FeedbackImpact;
   readonly notificationDispatch?: FeedbackNotificationDispatchDraft | null;
-  readonly priority?: FeedbackPriority | null;
-  readonly projectId?: string | null;
   readonly reportAttachments?: readonly FeedbackCreateReportAttachmentInput[];
-  readonly title: string;
 };
 
 export type CreateFeedbackIssueWriteResult =
-  | { status: "ok"; feedbackId: string }
+  | { status: "ok"; feedbackId: string; issueNumber: number }
   | { status: "notFound" }
   | { status: "forbidden" }
   | { status: "invalidAssignee" }
   | { status: "invalid" };
 
-export type FeedbackCommandFailure = Exclude<FeedbackCommandResult, { status: "ok" }>;
-
-export type UpdateFeedbackMetadataWriteInput = {
-  readonly causeCategories?: readonly string[];
-  readonly expectedVersion: number;
+export type UpdateFeedbackMetadataWriteInput = FeedbackUpdateMetadataInput & {
   readonly feedbackId: string;
-  readonly impact?: FeedbackImpact;
-  readonly priority?: FeedbackPriority | null;
-  readonly projectId?: string | null;
-  readonly title?: string;
 };
 
 export type UpdateFeedbackReportWriteInput = {
@@ -86,11 +70,6 @@ export type UpdateFeedbackAssigneeWriteInput = {
   readonly feedbackId: string;
   readonly notificationDispatch?: FeedbackNotificationDispatchDraft | null;
 };
-
-export type UpdateFeedbackAssigneeWriteResult =
-  | FeedbackCommandFailure
-  | { status: "ok"; changed: false }
-  | { status: "ok"; changed: true };
 
 export type CommitFeedbackFollowUpWriteInput = {
   readonly assigneeUserId?: string | null;

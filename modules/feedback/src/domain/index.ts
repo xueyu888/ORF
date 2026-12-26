@@ -4,6 +4,8 @@ import type {
   FeedbackActivityType,
   FeedbackActorSnapshot,
   FeedbackCapabilities,
+  FeedbackCreateIntent,
+  FeedbackTransitionType,
   FeedbackEntitySnapshot,
   FeedbackRelationDraft,
   FeedbackRelationType,
@@ -50,6 +52,7 @@ export interface FeedbackTransitionContext {
   readonly command: FeedbackTransitionInput;
   readonly verificationMembers?: readonly FeedbackActorSnapshot[];
   readonly occurredAt: string;
+  readonly lastClosedFromTriage?: boolean;
   readonly duplicateRelations?: FeedbackDuplicateRelationFacts;
 }
 
@@ -122,35 +125,99 @@ export function validateFeedbackLifecycle(
   return errors;
 }
 
+export function initialIssueState(
+  actor: FeedbackActorSnapshot,
+  intent: FeedbackCreateIntent,
+  assigneeUserId: string | null,
+) {
+  if (intent === "triage_direct" && actor.role !== "admin") return null;
+  if (intent === "personal" && assigneeUserId && assigneeUserId !== actor.id) return null;
+  return {
+    stage: intent === "team" ? "triage" as const : "open" as const,
+    teamAdopted: intent === "triage_direct",
+    selfCloseEligible: !assigneeUserId || assigneeUserId === actor.id,
+    assigneeUserId: intent === "personal" ? actor.id : assigneeUserId,
+  };
+}
+
+export function retainSelfCloseEligibility(
+  feedback: FeedbackEntitySnapshot,
+  actor: FeedbackActorSnapshot,
+  assigneeUserId: string | null,
+  action?: FeedbackTransitionType,
+): boolean {
+  if (!feedback.selfCloseEligible || action === "submit_verification") return false;
+  if (assigneeUserId && assigneeUserId !== feedback.createdByUserId) return false;
+  const processing = action === "start" || action === "pause" || action === "complete_self";
+  return !processing || actor.id === feedback.createdByUserId;
+}
+
 export function deriveFeedbackCapabilities(input: {
   readonly feedback: FeedbackEntitySnapshot;
   readonly actor: FeedbackActorSnapshot;
 }): FeedbackCapabilities {
   const { feedback, actor } = input;
   const canView = actorCanViewFeedback(actor, feedback);
-  const activeVisibleMember = canView && feedback.stage !== "triage";
-  const verificationRole = feedbackVerificationRole(feedback, actor);
-  const admin = activeVisibleMember && actor.role === "admin";
-  const creator = activeVisibleMember && actor.id === feedback.createdByUserId;
-  const assignee = activeVisibleMember && actor.id === feedback.assigneeUserId;
-  const assigneeOrAdmin = assignee || admin;
-  const creatorOrAdmin = creator || admin;
-
+  const verificationRole = canView ? feedbackVerificationRole(feedback, actor) : null;
+  const admin = canView && actor.role === "admin";
+  const creator = canView && actor.id === feedback.createdByUserId;
+  const assignee = canView && actor.id === feedback.assigneeUserId;
+  const active = feedback.stage === "open" || feedback.stage === "in_progress";
+  const triage = feedback.stage === "triage";
   return {
     canView,
     verificationRole,
-    canStart: assigneeOrAdmin && feedback.stage === "open",
-    canSubmitVerification:
-      assignee && (feedback.stage === "open" || feedback.stage === "in_progress"),
-    canAcceptVerification: verificationRole !== null,
+    canAcceptTriage: admin && triage,
+    canRejectTriage: admin && triage,
+    canStart: assignee && feedback.stage === "open",
+    canPause: (assignee || admin) && feedback.stage === "in_progress",
+    canCompleteSelf: active && creator && assignee && feedback.selfCloseEligible,
+    canSubmitVerification: assignee && active,
+    canAcceptVerification: verificationRole !== null && Boolean(feedback.verificationSubmittedBy),
     canRejectVerification: verificationRole !== null,
-    canWithdraw: creatorOrAdmin && (feedback.stage === "open" || feedback.stage === "in_progress"),
-    canReopen: creatorOrAdmin && feedback.stage === "closed",
-    canEditReport: activeVisibleMember,
-    canSetPriority: activeVisibleMember,
-    canChangeAssignee: activeVisibleMember && feedback.stage !== "pending_verification",
-    canImportExport: activeVisibleMember,
+    canWithdraw: triage ? creator : (creator || admin) && active,
+    canReopen: (creator || admin) && feedback.stage === "closed",
+    canEditReport: canView,
+    canSetPriority: canView,
+    canChangeAssignee: active && (assignee || admin || (canView && feedback.stage === "open" && !feedback.assigneeUserId)),
+    canImportExport: canView,
   };
+}
+
+// Both direct and compound assignment use the locked, pre-command owner for authorization.
+export function applyFeedbackAssignment(
+  feedback: FeedbackEntitySnapshot,
+  actor: FeedbackActorSnapshot,
+  assigneeUserId: string | null,
+): FeedbackDomainResult<FeedbackEntitySnapshot> {
+  if (!deriveFeedbackCapabilities({ feedback, actor }).canChangeAssignee) {
+    return transitionForbidden("仅负责人或管理员可以转交工作。");
+  }
+  if (!feedback.assigneeUserId && actor.role !== "admin" && assigneeUserId !== actor.id) {
+    return transitionForbidden("无人负责的问题仅可认领给自己。");
+  }
+  if (feedback.assigneeUserId === assigneeUserId) return success(feedback);
+
+  // Clearing an owner and letting a third party claim the item is also a handoff.
+  const handoff = !feedback.teamAdopted && assigneeUserId !== null &&
+    (assigneeUserId !== feedback.createdByUserId || assigneeUserId !== actor.id);
+  const needsTriage = handoff && actor.role !== "admin";
+  return success({
+    ...feedback,
+    assigneeUserId,
+    stage: needsTriage ? "triage" : "open",
+    teamAdopted: feedback.teamAdopted || (handoff && !needsTriage),
+    selfCloseEligible: retainSelfCloseEligibility(feedback, actor, assigneeUserId),
+  });
+}
+
+export function triageAssignee(
+  command: Extract<FeedbackTransitionInput, { type: "accept_triage" }>,
+  actorId: string,
+  currentOwner: string | null,
+) {
+  if (command.startImmediately) return actorId;
+  return command.assigneeUserId === undefined ? currentOwner : command.assigneeUserId;
 }
 
 export function applyFeedbackTransition(
@@ -171,26 +238,69 @@ export function applyFeedbackTransition(
     return failure(error("actor_out_of_scope", "Actor cannot access this feedback."));
   }
 
-  if (feedback.stage === "triage") return transitionForbidden("待分诊的反馈在当前版本中只读。");
   const capabilities = deriveFeedbackCapabilities({ feedback, actor });
 
+  function changed(
+    changes: Pick<FeedbackEntitySnapshot, "stage" | "resolution"> &
+      Partial<Pick<FeedbackEntitySnapshot, "teamAdopted" | "assigneeUserId">>,
+  ): FeedbackDomainResult<FeedbackTransitionOutcome> {
+    const next = { ...feedback, ...changes };
+    const result: FeedbackEntitySnapshot = {
+      ...next,
+      selfCloseEligible: retainSelfCloseEligibility(feedback, actor, next.assigneeUserId, command.type),
+      verificationSubmittedBy: next.stage === "pending_verification" ? actor.id : null,
+      closedAt: next.stage === "closed" ? occurredAt : null,
+      closedByUserId: next.stage === "closed" ? actor.id : null,
+      version: feedback.version + 1,
+    };
+    const errors = validateFeedbackLifecycle({ feedback: result, duplicateRelations });
+    if (errors.length > 0) return failure(errors[0]);
+    const verificationUserIds = result.stage === "pending_verification"
+      ? feedbackVerificationRecipients(result, context.verificationMembers ?? [])
+      : undefined;
+    if (verificationUserIds?.length === 0) {
+      return failure(error("no_independent_verifier", "没有合格的独立验收人。请先确认团队中有负责人以外的有效提报人或管理员。"));
+    }
+    return success({ feedback: result, verificationUserIds, activityType: "feedback.lifecycle.changed" });
+  }
+
   switch (command.type) {
+    case "accept_triage": {
+      if (!capabilities.canAcceptTriage) return transitionForbidden("仅管理员可以采纳待分诊问题。");
+      if (command.startImmediately && command.assigneeUserId !== undefined && command.assigneeUserId !== actor.id) {
+        return transitionForbidden("立即开始处理时，必须由本人接手。");
+      }
+      return changed({
+        stage: command.startImmediately ? "in_progress" : "open",
+        resolution: null,
+        teamAdopted: true,
+        assigneeUserId: triageAssignee(command, actor.id, feedback.assigneeUserId),
+      });
+    }
+    case "reject_triage": {
+      if (!capabilities.canRejectTriage) return transitionForbidden("仅管理员可以拒绝待分诊问题。");
+      if (command.resolution === "duplicate" &&
+          (!command.duplicateTargetFeedbackId || !hasDuplicateRelation(duplicateRelations, command.duplicateTargetFeedbackId))) {
+        return failure(error("duplicate_relation_required", "标记重复需要已有重复关系。"));
+      }
+      return changed({ stage: "closed", resolution: command.resolution });
+    }
+    case "complete_self":
+      if (!capabilities.canCompleteSelf || command.resolution !== "resolved") {
+        return transitionForbidden("仅自建自办且保留直关资格的问题可以直接完成。");
+      }
+      return changed({ stage: "closed", resolution: "resolved" });
+    case "pause":
+      if (!capabilities.canPause) return transitionForbidden("仅当前负责人或管理员可以暂停处理。");
+      return changed({ stage: "open", resolution: null });
     case "start": {
       if (feedback.stage !== "open") {
         return invalidTransitionSource("Start requires open feedback.");
       }
       if (!capabilities.canStart) {
-        return transitionForbidden("Only the assignee or an admin can start this feedback.");
+        return transitionForbidden("Only the assignee can start this feedback.");
       }
-      return success({
-        feedback: nextFeedback(feedback, {
-          stage: "in_progress",
-          resolution: null,
-          closedAt: null,
-          closedByUserId: null,
-        }),
-        activityType: "feedback.lifecycle.changed",
-      });
+      return changed({ stage: "in_progress", resolution: null });
     }
 
     case "submit_verification": {
@@ -209,105 +319,26 @@ export function applyFeedbackTransition(
           error("duplicate_relation_required", "Duplicate verification needs an existing duplicate relation."),
         );
       }
-      const pending = nextFeedback(feedback, {
-        stage: "pending_verification",
-        resolution: command.resolution,
-        closedAt: null,
-        closedByUserId: null,
-      });
-      const verificationUserIds = feedbackVerificationRecipients(pending, context.verificationMembers ?? []);
-      if (verificationUserIds.length === 0) {
-        return failure(error("no_independent_verifier", "没有合格的独立验收人。请先确认团队中有负责人以外的有效提报人或管理员。"));
-      }
-      return success({ feedback: pending, verificationUserIds, activityType: "feedback.lifecycle.changed" });
+      return changed({ stage: "pending_verification", resolution: command.resolution });
     }
-
-    case "accept_verification": {
-      if (feedback.stage !== "pending_verification") {
-        return invalidTransitionSource("Verification acceptance requires pending verification feedback.");
-      }
-      if (!capabilities.canAcceptVerification) {
-        return transitionForbidden("Only the reporter or an admin can accept verification.");
-      }
-      const authorityError = creatorAuthorityError(feedback, actor, command);
-      if (authorityError) {
-        return failure(authorityError);
-      }
-      return success({
-        feedback: nextFeedback(feedback, {
-          stage: "closed",
-          resolution: feedback.resolution,
-          closedAt: occurredAt,
-          closedByUserId: actor.id,
-        }),
-        activityType: "feedback.lifecycle.changed",
-      });
-    }
-
-    case "reject_verification": {
-      if (feedback.stage !== "pending_verification") {
-        return invalidTransitionSource("Verification rejection requires pending verification feedback.");
-      }
-      if (!capabilities.canRejectVerification) {
-        return transitionForbidden("Only the reporter or an admin can reject verification.");
-      }
-      const authorityError = creatorAuthorityError(feedback, actor, command);
-      if (authorityError) {
-        return failure(authorityError);
-      }
-      return success({
-        feedback: nextFeedback(feedback, {
-          stage: "in_progress",
-          resolution: null,
-          closedAt: null,
-          closedByUserId: null,
-        }),
-        activityType: "feedback.lifecycle.changed",
-      });
-    }
-
-    case "withdraw": {
-      if (feedback.stage !== "open" && feedback.stage !== "in_progress") {
-        return invalidTransitionSource("Withdrawal requires active feedback.");
-      }
-      if (!capabilities.canWithdraw) {
-        return transitionForbidden("Only the reporter or an admin can withdraw feedback.");
-      }
-      const authorityError = creatorAuthorityError(feedback, actor, command);
-      if (authorityError) {
-        return failure(authorityError);
-      }
-      return success({
-        feedback: nextFeedback(feedback, {
-          stage: "closed",
-          resolution: "not_needed",
-          closedAt: occurredAt,
-          closedByUserId: actor.id,
-        }),
-        activityType: "feedback.lifecycle.changed",
-      });
-    }
-
+    case "accept_verification":
+    case "reject_verification":
+    case "withdraw":
     case "reopen": {
-      if (feedback.stage !== "closed") {
-        return invalidTransitionSource("Reopen requires closed feedback.");
-      }
-      if (!capabilities.canReopen) {
-        return transitionForbidden("Only the reporter or an admin can reopen feedback.");
-      }
+      const allowed = {
+        accept_verification: capabilities.canAcceptVerification,
+        reject_verification: capabilities.canRejectVerification,
+        withdraw: capabilities.canWithdraw,
+        reopen: capabilities.canReopen,
+      };
+      if (!allowed[command.type]) return transitionForbidden("当前用户无权执行此操作。");
       const authorityError = creatorAuthorityError(feedback, actor, command);
-      if (authorityError) {
-        return failure(authorityError);
-      }
-      return success({
-        feedback: nextFeedback(feedback, {
-          stage: "open",
-          resolution: null,
-          closedAt: null,
-          closedByUserId: null,
-        }),
-        activityType: "feedback.lifecycle.changed",
-      });
+      if (authorityError) return failure(authorityError);
+      if (command.type === "accept_verification") return changed({ stage: "closed", resolution: feedback.resolution });
+      if (command.type === "reject_verification") return changed({ stage: "in_progress", resolution: null });
+      if (command.type === "withdraw") return changed({ stage: "closed", resolution: "not_needed" });
+      const triage = context.lastClosedFromTriage || !feedback.teamAdopted;
+      return changed({ stage: triage ? "triage" : "open", resolution: null, teamAdopted: !triage });
     }
   }
 }
@@ -333,20 +364,6 @@ export function canonicalizeFeedbackRelation(
     sourceFeedbackId,
     targetFeedbackId,
   });
-}
-
-function nextFeedback(
-  feedback: FeedbackEntitySnapshot,
-  changes: Pick<FeedbackEntitySnapshot, "stage" | "resolution"> & {
-    readonly closedAt: string | null;
-    readonly closedByUserId: string | null;
-  },
-): FeedbackEntitySnapshot {
-  return {
-    ...feedback,
-    ...changes,
-    version: feedback.version + 1,
-  };
 }
 
 function actorCanViewFeedback(actor: FeedbackActorSnapshot, feedback: FeedbackEntitySnapshot): boolean {

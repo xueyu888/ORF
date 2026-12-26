@@ -11,6 +11,9 @@ import type {
   FeedbackRelationType,
   FeedbackResolution,
   FeedbackStage,
+  FeedbackWebIssue,
+  FeedbackWebProject,
+  FeedbackWebUser,
   feedbackReportAttachmentDto,
 } from "../../contracts";
 import type {
@@ -25,6 +28,11 @@ export type FeedbackReadModelDatabase = Pick<NodePgDatabase<any>, "select">;
 
 export type FeedbackReadModelViewer = FeedbackActorSnapshot & {
   readonly members: readonly FeedbackActorSnapshot[];
+};
+
+export type FeedbackQueryDirectory = {
+  readonly users: readonly FeedbackWebUser[];
+  readonly projects: readonly FeedbackWebProject[];
 };
 
 export type FeedbackListViewer = {
@@ -64,6 +72,12 @@ export type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReport
 
 export type FeedbackReadModelIssue = {
   readonly id: string;
+  readonly issueNumber: number;
+  readonly issueKey: string;
+  readonly dueDate: string | null;
+  readonly teamAdopted: boolean;
+  readonly selfCloseEligible: boolean;
+  readonly sourceRef?: FeedbackWebIssue["sourceRef"];
   readonly capabilities: FeedbackCapabilities;
   readonly projectId?: string | null;
   readonly title: string;
@@ -110,7 +124,7 @@ export type FeedbackReadModelListPage = {
   readonly issues: readonly FeedbackReadModelIssue[];
 };
 
-export type FeedbackRow = typeof feedback.$inferSelect;
+export type FeedbackRow = typeof feedback.$inferSelect & { verificationSubmittedBy: string | null };
 export type FeedbackDashboardSummaryRow = Pick<
   FeedbackRow,
   "assigneeUserId" | "description" | "id" | "impact" | "resolution" | "stage" | "title" | "updatedAt"

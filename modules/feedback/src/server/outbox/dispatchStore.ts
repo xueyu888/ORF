@@ -12,6 +12,7 @@ import {
 import { feedbackNowIso, makeFeedbackDispatchId } from "../ids";
 import type {
   FeedbackNotificationDispatchDraft,
+  FeedbackNotificationDispatchRecipient,
   FeedbackNotificationPort,
 } from "./protocol";
 import {
@@ -44,13 +45,18 @@ export async function insertFeedbackNotificationDispatch(
   input: {
     readonly activityEventId: string;
     readonly dispatch: FeedbackNotificationDispatchDraft | null | undefined;
+    readonly triageRecipients?: readonly FeedbackNotificationDispatchRecipient[];
   },
 ) {
   if (!input.dispatch) {
     return null;
   }
 
-  const recipients = mergeFeedbackNotificationDispatchRecipients(input.dispatch.recipients);
+  const payload = input.dispatch.plan.payload;
+  const actorId = "actor" in payload ? payload.actor.id : null;
+  const recipients = mergeFeedbackNotificationDispatchRecipients([
+    ...input.dispatch.recipients, ...input.triageRecipients ?? [],
+  ]).filter((recipient) => recipient.userId !== actorId);
   const recipientUserIds = notificationRecipientUserIds(recipients);
   if (recipientUserIds.length === 0) {
     return null;

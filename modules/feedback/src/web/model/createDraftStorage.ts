@@ -1,5 +1,3 @@
-import { feedbackImpactValues, type FeedbackImpact } from "../../contracts";
-
 const feedbackCreateDraftSchemaVersion = 1;
 const feedbackCreateDraftStoragePrefix = "orf.feedback.createDraft.v1";
 const feedbackPendingAttachmentPattern = /!\[[^\]\n]*\]\(orf-pending-attachment:[A-Za-z0-9_-]+\)/g;
@@ -13,7 +11,6 @@ export type FeedbackCreateDraftInput = {
   readonly assigneeUserId: string;
   readonly body: string;
   readonly cause: string;
-  readonly impact: FeedbackImpact;
   readonly pendingAttachmentCount?: number;
   readonly projectId: string;
   readonly title: string;
@@ -24,7 +21,6 @@ export type StoredFeedbackCreateDraft = {
   readonly body: string;
   readonly cause: string;
   readonly droppedAttachmentCount: number;
-  readonly impact: FeedbackImpact;
   readonly projectId: string;
   readonly schemaVersion: typeof feedbackCreateDraftSchemaVersion;
   readonly title: string;
@@ -81,7 +77,6 @@ function storedFeedbackCreateDraftFromInput(input: FeedbackCreateDraftInput): St
     body: cleanedBody.body,
     cause: stringField(input.cause),
     droppedAttachmentCount: Math.max(cleanedBody.count, Math.max(0, input.pendingAttachmentCount ?? 0)),
-    impact: input.impact,
     projectId: stringField(input.projectId),
     schemaVersion: feedbackCreateDraftSchemaVersion,
     title: stringField(input.title),
@@ -102,15 +97,11 @@ function parseStoredFeedbackCreateDraft(raw: string | null): StoredFeedbackCreat
   const parsed = JSON.parse(raw) as Partial<StoredFeedbackCreateDraft>;
   if (parsed.schemaVersion !== feedbackCreateDraftSchemaVersion) return null;
 
-  const impact = stringField(parsed.impact);
-  if (!feedbackImpactValues.includes(impact as FeedbackImpact)) return null;
-
   const draft: StoredFeedbackCreateDraft = {
     assigneeUserId: stringField(parsed.assigneeUserId),
     body: stringField(parsed.body),
     cause: stringField(parsed.cause),
     droppedAttachmentCount: Math.max(0, Number(parsed.droppedAttachmentCount) || 0),
-    impact: impact as FeedbackImpact,
     projectId: stringField(parsed.projectId),
     schemaVersion: feedbackCreateDraftSchemaVersion,
     title: stringField(parsed.title),

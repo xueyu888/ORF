@@ -1,5 +1,5 @@
 import { AlertCircle, FileText, FileVideo, Image as ImageIcon, Loader2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ZodType } from "zod";
 import type { AttachmentPreviewKind } from "../../../domain/attachmentPreviewKind";
@@ -103,7 +103,12 @@ type ChatReferenceCardLoadState =
 
 const chatReferenceCardCacheMaxAgeMs = 30_000;
 const chatReferenceCardRequestTimeoutMs = 8_000;
-const chatReferenceCardCache = new Map<string, Exclude<ChatReferenceCardLoadState, { status: "loading" }>>();
+export function createChatReferenceCache(revision: string) {
+  return { revision, cards: new Map<string, Exclude<ChatReferenceCardLoadState, { status: "loading" }>>() };
+}
+
+type ChatReferenceCache = ReturnType<typeof createChatReferenceCache>;
+export const ChatReferenceCacheContext = createContext<ReadonlyMap<string, ChatReferenceCache>>(new Map());
 
 export function defineChatReferenceCardRegistration<TReference>(
   registration: ChatReferenceCardRegistration<TReference>,
@@ -150,8 +155,8 @@ function isFreshCachedState(state: Exclude<ChatReferenceCardLoadState, { status:
   return Boolean(state && Date.now() - state.cachedAt < chatReferenceCardCacheMaxAgeMs);
 }
 
-function readFreshCachedState(cacheKey: string) {
-  const cached = chatReferenceCardCache.get(cacheKey);
+function readFreshCachedState(cache: ChatReferenceCache | undefined, cacheKey: string) {
+  const cached = cache?.cards.get(cacheKey);
   return isFreshCachedState(cached) ? cached : null;
 }
 
@@ -223,7 +228,7 @@ function errorTextFromReferenceLoad(error: unknown, timedOut: boolean) {
     : message || "引用内容暂时无法读取，请重试";
 }
 
-function useChatReferenceCardModel(resolution: ChatReferenceCardResolution) {
+function useChatReferenceCardModel(resolution: ChatReferenceCardResolution, cache: ChatReferenceCache | undefined) {
   const stableResolutionRef = useRef(resolution);
   if (stableResolutionRef.current.cacheKey !== resolution.cacheKey) {
     stableResolutionRef.current = resolution;
@@ -234,16 +239,16 @@ function useChatReferenceCardModel(resolution: ChatReferenceCardResolution) {
     [stableResolution],
   );
   const [state, setState] = useState<ChatReferenceCardLoadState>(() => (
-    readFreshCachedState(stableResolution.cacheKey) ?? { status: "loading", model: placeholder }
+    readFreshCachedState(cache, stableResolution.cacheKey) ?? { status: "loading", model: placeholder }
   ));
   const [requestVersion, setRequestVersion] = useState(0);
   const retry = useCallback(() => {
-    chatReferenceCardCache.delete(stableResolution.cacheKey);
+    cache?.cards.delete(stableResolution.cacheKey);
     setRequestVersion((value) => value + 1);
-  }, [stableResolution]);
+  }, [cache, stableResolution]);
 
   useEffect(() => {
-    const cached = readFreshCachedState(stableResolution.cacheKey);
+    const cached = readFreshCachedState(cache, stableResolution.cacheKey);
     if (cached) {
       setState(cached);
       return undefined;
@@ -260,9 +265,10 @@ function useChatReferenceCardModel(resolution: ChatReferenceCardResolution) {
     void stableResolution.registration.provider
       .load(stableResolution.reference, controller.signal)
       .then((model) => {
+        if (controller.signal.aborted) return;
         const status = model.status === "missing" ? "missing" : "ready";
         const loadedState = { status, cachedAt: Date.now(), model } as Exclude<ChatReferenceCardLoadState, { status: "loading" }>;
-        chatReferenceCardCache.set(stableResolution.cacheKey, loadedState);
+        cache?.cards.set(stableResolution.cacheKey, loadedState);
         setState(loadedState);
       })
       .catch((error) => {
@@ -275,7 +281,7 @@ function useChatReferenceCardModel(resolution: ChatReferenceCardResolution) {
           message: errorTextFromReferenceLoad(error, timedOut),
           model: placeholder,
         } satisfies Exclude<ChatReferenceCardLoadState, { status: "loading" }>;
-        chatReferenceCardCache.set(stableResolution.cacheKey, loadedState);
+        cache?.cards.set(stableResolution.cacheKey, loadedState);
         setState(loadedState);
       })
       .finally(() => {
@@ -286,7 +292,7 @@ function useChatReferenceCardModel(resolution: ChatReferenceCardResolution) {
       window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [placeholder, requestVersion, stableResolution]);
+  }, [cache, placeholder, requestVersion, stableResolution]);
 
   return { retry, state };
 }
@@ -400,12 +406,14 @@ function ChatReferenceCardModelView({
   );
 }
 
-export function ChatReferenceCardProviderHost({
+function ChatReferenceCardContent({
+  cache,
   resolution,
 }: {
+  cache: ChatReferenceCache | undefined;
   resolution: ChatReferenceCardResolution;
 }) {
-  const { retry, state } = useChatReferenceCardModel(resolution);
+  const { retry, state } = useChatReferenceCardModel(resolution, cache);
   return (
     <ChatReferenceCardModelView
       collapseKey={resolution.cacheKey}
@@ -414,6 +422,11 @@ export function ChatReferenceCardProviderHost({
       state={state}
     />
   );
+}
+
+export function ChatReferenceCardProviderHost({ resolution }: { resolution: ChatReferenceCardResolution }) {
+  const cache = useContext(ChatReferenceCacheContext).get(resolution.registration.provider.namespace);
+  return <ChatReferenceCardContent key={cache?.revision} cache={cache} resolution={resolution} />;
 }
 
 export function renderChatReferenceCardFromRegistrations(

@@ -12,7 +12,7 @@ export const feedbackCsvImportFields = [
   { key: "feedback_id", label: "反馈 ID", required: true, aliases: ["feedback_id", "反馈ID", "反馈 ID", "id", "issue_id"] },
   { key: "title", label: "标题", required: true, aliases: ["title", "标题", "问题标题"] },
   { key: "description", label: "正文", required: true, aliases: ["description", "正文", "描述", "内容"] },
-  { key: "impact", label: "影响", required: true, aliases: ["impact", "影响", "影响等级"] },
+  { key: "impact", label: "影响", required: false, aliases: ["impact", "影响", "影响等级"] },
   { key: "cause_categories", label: "分类", required: true, aliases: ["cause_categories", "分类", "原因分类", "标签"] },
   { key: "priority", label: "优先级", required: false, aliases: ["priority", "优先级"] },
   { key: "assignee_user_id", label: "处理人", required: false, aliases: ["assignee_user_id", "处理人ID", "处理人 ID"] },

@@ -7,6 +7,7 @@ import {
   createMyWorkLogEntry,
   deleteMyWorkLogEntry,
   getWorkLogReport,
+  listIssueWorkLogs,
   listWorkLogCategoryOptions,
   listMyWorkLogDay,
   listWorkLogActivity,
@@ -23,6 +24,7 @@ import {
   snoozeWorkLogReminderState,
 } from "../workLogs/workLogReminderState";
 import { runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
+import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 
 const dateSchema = z.string().refine(isDateOnlyString, "Expected YYYY-MM-DD date");
 
@@ -41,6 +43,7 @@ const myDayParamsSchema = z.object({
 
 const entryIdSchema = z.string().trim().min(1);
 const entryParamsSchema = z.object({ entryId: entryIdSchema });
+const issueParamsSchema = z.object({ idOrKey: z.string().trim().min(1) });
 const commentQuerySchema = z.object({
   entryId: z.union([entryIdSchema, z.array(entryIdSchema).min(1).max(workLogCommentBatchSize)]),
 });
@@ -86,6 +89,7 @@ const entryBodySchema = z.object({
   categoryName: z.string().trim().min(1).max(48).nullish(),
   classificationSuggestion: classificationDecisionSuggestionSchema.nullish(),
   durationMinutes: z.number().int().min(1).max(1440).nullish(),
+  issueId: z.string().trim().min(1).nullish(),
   objectiveId: z.string().trim().min(1).nullish(),
   remainingEstimatePercent: z.number().int().min(0).max(100).nullish(),
 });
@@ -138,6 +142,7 @@ function workLogSaveFailureMessage(reason: string) {
   if (reason === "invalidCategory") return "工作日志分类不存在或不能使用";
   if (reason === "invalidDuration") return "记录时间必须是 1-1440 分钟的整数";
   if (reason === "invalidEstimate") return "目标进度估计必须是 0-100 的整数";
+  if (reason === "invalidIssue") return "问题不存在或不属于当前团队";
   if (reason === "objectiveRequired") return "当前账号填写工作日志时必须选择目标";
   return "目标不存在或当前用户不能给该目标填写工作日志";
 }
@@ -150,6 +155,25 @@ async function workLogOptions({ scope, user }: { scope: RuntimeScope; user: Auth
 }
 
 export function registerWorkLogRoutes(app: FastifyInstance) {
+  app.get("/api/work-logs/participated-issues", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { date } = myDayQuerySchema.parse(request.query);
+    const issues = await requireFeedbackReferenceProvider().getParticipatedIssues(
+      { storageScopeId: runtimeScopeStorageId(context.scope) }, context.user.id, date,
+    );
+    return { issues };
+  });
+
+  app.get("/api/issues/:idOrKey/work-logs", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { idOrKey } = issueParamsSchema.parse(request.params);
+    const entries = await listIssueWorkLogs(context.scope, context.user.id, idOrKey);
+    if (!entries) return reply.code(404).send({ error: "问题不存在或不属于当前团队" });
+    return { entries };
+  });
+
   app.get("/api/work-logs/reminder-state", async (request, reply) => {
     const context = await requireUserScopeContext(request, reply);
     if (!context) {

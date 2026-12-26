@@ -274,3 +274,39 @@ export async function markNotificationReceiptsUnreadByEventIds(
   );
   return Number(rows[0]?.count ?? 0);
 }
+
+// Include direct comment mentions/replies as well as events addressed to the resource itself.
+export async function listTargetReceipts(input: {
+  teamId: string; userId: string; targetType: string; targetId?: string; activityMetadataKey: string;
+}) {
+  const { rows } = await pool.query<{
+    eventId: string; targetId: string; kind: string; actorUserId: string | null;
+    activityId: string | null; commentId: string | null; reasons: string[];
+    deliveryClass: "mandatory" | "direct" | "ordinary"; attentionLevel: "action_required" | "normal";
+    deliveredAt: Date; readAt: Date | null;
+  }>(`
+    SELECT e.id AS "eventId", target.id AS "targetId", e.kind, e.actor_user_id AS "actorUserId",
+           e.metadata->>$7 AS "activityId", e.metadata->>'commentMessageId' AS "commentId",
+           r.recipient_reasons AS reasons, r.delivery_class AS "deliveryClass",
+           r.attention_level AS "attentionLevel", r.delivered_at AS "deliveredAt", r.read_at AS "readAt"
+    FROM notification_receipts r
+    JOIN notification_events e ON e.id = r.event_id
+    JOIN users recipient ON recipient.id = r.recipient_user_id
+    LEFT JOIN users actor ON actor.id = e.actor_user_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN e.target_type = $3 THEN e.target_id
+      WHEN e.target_type = 'comment' AND e.metadata->>'targetType' = $3 THEN e.metadata->>'targetId' END AS id) target
+    WHERE e.team_id = $1 AND r.recipient_user_id = $2 AND e.actor_user_id IS DISTINCT FROM $2
+      AND target.id IS NOT NULL AND ($4::text IS NULL OR target.id = $4)
+      AND ${notificationResourceVisibleSql("e", "r.recipient_user_id")}
+      AND ${e2eNotificationRecipientVisibilitySql({
+        actorNamePatternParam: "$5",
+        actorNameSql: "coalesce(actor.name, e.actor_name)",
+        recipientEmailSql: "recipient.email",
+        recipientNameSql: "recipient.name",
+        viewerEmailsParam: "$6",
+      })}
+    ORDER BY r.delivered_at DESC, e.id DESC
+  `, [input.teamId, input.userId, input.targetType, input.targetId ?? null,
+    e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails(), input.activityMetadataKey]);
+  return rows;
+}

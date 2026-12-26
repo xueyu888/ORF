@@ -2,7 +2,6 @@ import { sql } from "drizzle-orm";
 import type { ModuleSchemaGuard } from "@orf/module-protocol";
 import {
   feedbackActivityTypeValues,
-  feedbackBaseStageValues,
   feedbackImpactValues,
   feedbackPriorityValues,
   feedbackRelationTypeValues,
@@ -57,9 +56,10 @@ export class FeedbackSchemaMismatchError extends Error {
 
 const feedbackRootManifest: FeedbackTableManifest = {
   table: "feedback",
-  notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at"],
-  nullable: ["project_id"],
-  present: ["resolution", "impact", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
+  notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at",
+    "issue_number", "team_adopted", "self_close_eligible"],
+  nullable: ["project_id", "impact", "due_date", "source_ref"],
+  present: ["resolution", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
   forbidden: [{
     columns: ["linked_objective_id", "linked_result_id", "source", "phenomenon", "suggested_adjustment", "status", "owner", "owner_user_id"],
     messageSuffix: "must be dropped; feedback lifecycle facts belong to the feedback module schema.",
@@ -67,6 +67,14 @@ const feedbackRootManifest: FeedbackTableManifest = {
 };
 
 const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
+  {
+    table: "feedback_saved_views",
+    notNull: ["id", "team_id", "owner_user_id", "scope", "name", "query_text", "filters_json", "sort_key", "created_at", "updated_at"],
+  },
+  {
+    table: "feedback_issue_number_counters",
+    notNull: ["team_id", "next_number", "legacy_max_number"],
+  },
   {
     table: "feedback_activity_events",
     notNull: ["id", "team_id", "feedback_id", "activity_type", "payload", "sequence", "created_at"],
@@ -200,8 +208,8 @@ export function validateFeedbackLifecycleEnums(snapshot: Record<string, Feedback
   }
   const stages = snapshot.feedback_stage?.labels ?? [];
   const allowedStages: readonly string[] = feedbackStageValues;
-  if (feedbackBaseStageValues.some((stage) => !stages.includes(stage)) || stages.some((stage) => !allowedStages.includes(stage))) {
-    errors.push(`feedback_stage enum requires ${feedbackBaseStageValues.join(",")} and allows only ${allowedStages.join(",")}. Got ${stages.join(",")}.`);
+  if (feedbackStageValues.some((stage) => !stages.includes(stage)) || stages.some((stage) => !allowedStages.includes(stage))) {
+    errors.push(`feedback_stage enum requires ${feedbackStageValues.join(",")} and allows only ${allowedStages.join(",")}. Got ${stages.join(",")}.`);
   }
   if (snapshot.feedback_status) {
     errors.push("feedback_status enum must be dropped; feedback uses feedback_stage and feedback_resolution.");

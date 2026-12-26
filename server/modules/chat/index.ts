@@ -5,6 +5,7 @@ export {
   createDirectChannel,
   getChatBootstrap,
   getVisibleChatChannel,
+  hasChatProjectReference,
   listProjectChatChannels,
   updateChatChannel,
 } from "./channels";
@@ -18,6 +19,8 @@ export {
   deleteChatMessage,
   deliverChatPushDelivery,
   getChatMessage,
+  getChatIssueDraft,
+  resolveChatIssueSource,
   getChatMessageContext,
   getChatThread,
   listChatMessages,

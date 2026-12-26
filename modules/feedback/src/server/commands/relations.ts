@@ -37,12 +37,11 @@ export async function addFeedbackIssueRelation(
     if (!capabilities.canEditReport) return { status: "forbidden" };
 
     const [target] = await tx
-      .select({ id: feedback.id, teamId: feedback.teamId, stage: feedback.stage })
+      .select({ id: feedback.id, teamId: feedback.teamId })
       .from(feedback)
       .where(eq(feedback.id, targetFeedbackId))
       .limit(1);
     if (!target || target.teamId !== teamId) return { status: "notFound" };
-    if (target.stage === "triage") return { status: "forbidden" };
 
     const canonical = canonicalizeFeedbackRelation({
       sourceFeedbackId: input.feedbackId,
@@ -149,7 +148,6 @@ export async function removeFeedbackIssueRelation(
       .limit(1)
       .for("update");
     if (!other) return { status: "notFound" };
-    if (other.stage === "triage") return { status: "forbidden" };
 
     const source = relation.sourceFeedbackId === input.feedbackId ? targetFeedback : other;
     if (relation.type === "duplicates" && source.resolution === "duplicate" &&

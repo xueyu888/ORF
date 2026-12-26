@@ -1,10 +1,10 @@
 import { isActiveFeedbackHuman, type FeedbackActorSnapshot, type FeedbackEntitySnapshot } from "../contracts";
 
-type VerificationIssue = Pick<FeedbackEntitySnapshot, "teamId" | "stage" | "createdByUserId" | "assigneeUserId">;
+type VerificationIssue = Pick<FeedbackEntitySnapshot, "teamId" | "stage" | "createdByUserId" | "assigneeUserId" | "verificationSubmittedBy">;
 
 export function feedbackVerificationRole(issue: VerificationIssue, actor: FeedbackActorSnapshot) {
   if (issue.stage !== "pending_verification" || !isActiveFeedbackHuman(actor) ||
-      actor.teamId !== issue.teamId || actor.id === issue.assigneeUserId) return null;
+      actor.teamId !== issue.teamId || actor.id === issue.assigneeUserId || actor.id === issue.verificationSubmittedBy) return null;
   if (actor.id === issue.createdByUserId) return "reporter";
   return actor.role === "admin" ? "admin_takeover" : null;
 }

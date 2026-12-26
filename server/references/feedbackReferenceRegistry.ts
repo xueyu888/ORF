@@ -1,8 +1,9 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { ReferenceProvider } from "@orf/module-protocol";
+import type { IssueReferenceQueries } from "@orf/feedback-module/contracts";
 
 export type FeedbackReferenceProviderDatabase = Pick<NodePgDatabase<any>, "select">;
-export type FeedbackReferenceProvider = ReferenceProvider<FeedbackReferenceProviderDatabase>;
+export type FeedbackReferenceProvider = ReferenceProvider<FeedbackReferenceProviderDatabase> & IssueReferenceQueries;
 
 let feedbackReferenceProvider: FeedbackReferenceProvider | null = null;
 

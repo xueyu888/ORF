@@ -1,5 +1,5 @@
 import type { FeedbackWebFilterPreferenceRecord } from "../types";
-import { feedbackIssueListFiltersFromInput, type FeedbackIssueListFilters } from "../../contracts/issueList";
+import { defaultFeedbackIssueListFilters, feedbackIssueListFiltersFromInput, type FeedbackIssueListFilters } from "../../contracts/issueList";
 
 export type FeedbackIssueListUrlState = FeedbackIssueListFilters;
 
@@ -62,7 +62,7 @@ export function feedbackIssueListFilterQueryFromSearchParams(searchParams: URLSe
   if (state.cause !== "All") next.set("label", state.cause);
   if (state.impact !== "All") next.set("impact", state.impact);
   if (state.priority !== "All") next.set("priority", state.priority);
-  if (state.sort !== "updated-desc") next.set("sort", state.sort);
+  if (state.sort !== defaultFeedbackIssueListFilters.sort) next.set("sort", state.sort);
 
   return next.toString();
 }
@@ -84,7 +84,7 @@ export function feedbackIssueListFilterPreferenceRecordFromSearchParams(
   if (state.cause !== "All") values.label = state.cause;
   if (state.impact !== "All") values.impact = state.impact;
   if (state.priority !== "All") values.priority = state.priority;
-  if (state.sort !== "updated-desc") values.sort = state.sort;
+  if (state.sort !== defaultFeedbackIssueListFilters.sort) values.sort = state.sort;
 
   return Object.keys(values).length > 0 ? { values, version: 1 } : null;
 }

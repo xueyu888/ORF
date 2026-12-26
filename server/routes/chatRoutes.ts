@@ -27,6 +27,7 @@ import {
   getChatAttachmentContent,
   getChatBootstrap,
   getChatMessage,
+  getChatIssueDraft,
   getChatMessageContext,
   getChatUnreadTarget,
   getChatUnreadSummary,
@@ -219,6 +220,14 @@ async function uploadChatAttachmentFromRequest(request: FastifyRequest, input: {
 }
 
 export function registerChatRoutes(app: FastifyInstance) {
+  app.get("/api/chat/messages/:messageId/issue-draft", async (request, reply) => {
+    const actor = await chatActorFromRequest(request, reply);
+    if (!actor) return reply;
+    const { messageId } = z.object({ messageId: z.string().trim().min(1) }).parse(request.params);
+    reply.header("Cache-Control", "private, no-store");
+    return sendOutcome(reply, await getChatIssueDraft(messageId, actor));
+  });
+
   app.get("/api/chat/bootstrap", async (request, reply) => {
     const actor = await chatActorFromRequest(request, reply);
     if (!actor) return reply;

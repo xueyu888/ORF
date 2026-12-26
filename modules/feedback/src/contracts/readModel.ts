@@ -1,6 +1,7 @@
 import type {
   FeedbackActivityType,
   FeedbackCapabilities,
+  FeedbackChatSourceRef,
   FeedbackImpact,
   FeedbackPriority,
   FeedbackRelationType,
@@ -37,7 +38,22 @@ export type FeedbackWebProject = {
   updatedAt: string;
 };
 
+export type FeedbackProjectStats = {
+  resolved: number;
+  inProgress: number;
+  pendingVerification: number;
+  todo: number;
+  triage: number;
+  blocked: number;
+  cannotResolve: number;
+  unspecified: number;
+  adoptedTotal: number;
+  resolutionRate: number | null;
+};
+
 export type FeedbackReferenceSummary = {
+  issueNumber: number;
+  issueKey: string;
   id: string;
   title: string;
 };
@@ -73,6 +89,12 @@ export type FeedbackWebRelation = {
 };
 
 export type FeedbackWebIssue = {
+  issueNumber: number;
+  issueKey: string;
+  dueDate: string | null;
+  teamAdopted: boolean;
+  selfCloseEligible: boolean;
+  sourceRef?: (FeedbackChatSourceRef & { accessible: true }) | { accessible: false } | null;
   activity: FeedbackWebActivityItem[];
   assigneeUserId?: string | null;
   capabilities: FeedbackCapabilities;
@@ -216,3 +238,22 @@ function addOptionalUserId(userIds: Set<string>, userId: string | null | undefin
 export type FeedbackSubscription = {
   mode: FeedbackSubscriptionMode;
 };
+
+export type FeedbackInboxItem = FeedbackReferenceSummary & {
+  stage: FeedbackStage;
+  unread: boolean;
+  unreadCount: number;
+  latestAt: string;
+  actorUserId: string | null;
+  kinds: string[];
+  reasons: string[];
+  count: number;
+};
+
+export type FeedbackReferenceScope = { readonly storageScopeId: string };
+
+export interface IssueReferenceQueries {
+  getReferences(scope: FeedbackReferenceScope, ids: readonly string[]): Promise<readonly FeedbackReferenceSummary[]>;
+  getProjectStats(scope: FeedbackReferenceScope, ids: readonly string[]): Promise<Readonly<Record<string, FeedbackProjectStats>>>;
+  getParticipatedIssues(scope: FeedbackReferenceScope, userId: string, date: string): Promise<readonly FeedbackReferenceSummary[]>;
+}

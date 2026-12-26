@@ -49,6 +49,8 @@ import type {
   ChatDriveResourceSelectionRequest,
 } from "../features/chat/references/chatDriveResourceLinks";
 import { useChatTextReferences } from "../features/chat/references/chatReferenceCardRegistry";
+import { ChatReferenceCacheContext, createChatReferenceCache } from "../features/chat/references/chatReferenceCardProvider";
+import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import {
   renderChatSystemMessageBody,
   renderChatSystemReferenceCard,
@@ -455,7 +457,14 @@ export function ChatPage() {
     };
   }, [feedPrefetchChannelKey, prefetchChannelMessages]);
 
+  const sessionKey = JSON.stringify([bootstrap?.teamId, currentUser?.id, chatRealtimeRecoveryState.connectionEpoch]);
+  const issueRevision = sessionKey + readModelInvalidationKey(readModelInvalidations, "feedback");
+  const logRevision = sessionKey + readModelInvalidationKey(readModelInvalidations, "workLogs");
+  const issueCache = useMemo(() => createChatReferenceCache(issueRevision), [issueRevision]);
+  const logCache = useMemo(() => createChatReferenceCache(logRevision), [logRevision]);
+  const cardCaches = useMemo(() => new Map([["feedback", issueCache], ["workLog", logCache]]), [issueCache, logCache]);
   const resolvedTextReferences = useChatTextReferences({
+    revision: issueRevision,
     collectionResults,
     messages,
     searchResults,
@@ -710,6 +719,7 @@ export function ChatPage() {
   }
 
   return (
+    <ChatReferenceCacheContext.Provider value={cardCaches}>
     <div
       ref={chatPageRef}
       className={clsx("orf-chat-page", activePanel && "orf-chat-page-with-panel")}
@@ -927,5 +937,6 @@ export function ChatPage() {
         onOpenConversation={handleOpenConversation}
       />
     </div>
+    </ChatReferenceCacheContext.Provider>
   );
 }

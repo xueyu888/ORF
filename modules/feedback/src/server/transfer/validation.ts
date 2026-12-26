@@ -48,7 +48,7 @@ export function validateImportRecord(
   if (!record.title) errors.push({ field: "title", message: "标题不能为空", row });
   if (!record.description) errors.push({ field: "description", message: "正文不能为空", row });
   if (record.causeCategories.length === 0) errors.push({ field: "cause_categories", message: "分类不能为空", row });
-  if (!impactValues.has(record.impact)) errors.push({ field: "impact", message: "影响等级不合法", row });
+  if (record.impact && !impactValues.has(record.impact)) errors.push({ field: "impact", message: "影响等级不合法", row });
   if (record.priority && !priorityValues.has(record.priority)) errors.push({ field: "priority", message: "优先级不合法", row });
   if (record.assigneeUserId && !input.knownAssigneeUserIds.has(record.assigneeUserId)) {
     errors.push({ field: "assignee_user_id", message: "负责人必须是本团队已启用且绑定登录身份的成员", row });
@@ -65,7 +65,7 @@ export function importRecordFromCsvRow(row: ParsedCsvRow, fieldMap: CsvImportFie
     causeCategories: mappedCell(row, fieldMap, "cause_categories").split("|").map((value) => value.trim()).filter(Boolean),
     description: mappedCell(row, fieldMap, "description"),
     externalId: mappedCell(row, fieldMap, "feedback_id"),
-    impact: mappedCell(row, fieldMap, "impact") as FeedbackImpact,
+    impact: (mappedCell(row, fieldMap, "impact") || null) as FeedbackImpact | null,
     priority: (mappedCell(row, fieldMap, "priority") || null) as FeedbackPriority | null,
     projectId: mappedCell(row, fieldMap, "project_id") || null,
     sourceSystem: mappedCell(row, fieldMap, "export_version"),

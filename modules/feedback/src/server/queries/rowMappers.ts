@@ -1,5 +1,6 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import {
+  feedbackIssueKey,
   feedbackReportAttachmentDto,
   type FeedbackCapabilities,
 } from "../../contracts";
@@ -175,6 +176,11 @@ function buildFeedbackReadModelIssue(input: {
   const capabilities = viewer ? deriveFeedbackCapabilities({ feedback: snapshot, actor: viewer }) : emptyFeedbackCapabilities();
   return {
     id: item.id,
+    issueNumber: item.issueNumber,
+    issueKey: feedbackIssueKey(item.issueNumber),
+    dueDate: item.dueDate,
+    teamAdopted: item.teamAdopted,
+    selfCloseEligible: item.selfCloseEligible,
     capabilities,
     projectId: item.projectId,
     title: item.title,
@@ -209,6 +215,10 @@ function buildFeedbackReadModelIssue(input: {
 function emptyFeedbackCapabilities(): FeedbackCapabilities {
   return {
     verificationRole: null,
+    canAcceptTriage: false,
+    canRejectTriage: false,
+    canPause: false,
+    canCompleteSelf: false,
     canAcceptVerification: false,
     canChangeAssignee: false,
     canEditReport: false,

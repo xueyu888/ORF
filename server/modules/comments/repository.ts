@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { and, eq, inArray, or, type SQL } from "drizzle-orm";
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
+import type { OrfReadModel } from "@orf/contracts/types/realtime";
 import { attachmentNativeVideoContentType } from "@orf/contracts/domain/attachmentPreviewKind";
 import type {
   CommentAttachment,
@@ -347,10 +348,10 @@ async function getCommentThread(threadId: string): Promise<CommentThread | null>
   return (await mapCommentThreadRows(await loadCommentRows(rows)))[0] ?? null;
 }
 
-function publishCommentChanged(actor: CommentActor, target: CommentTarget, threadId: string) {
+function publishCommentChanged(actor: CommentActor, target: CommentTarget, threadId: string, additionalModels: readonly OrfReadModel[] = []) {
   publishOrfDataInvalidation({
     actorUserId: actor.id,
-    models: [target.adapter.invalidationModel],
+    models: [target.adapter.invalidationModel, ...additionalModels],
     reason: "comment.changed",
     target: { id: threadId, type: "comment" },
     teamId: target.storageScopeId,
@@ -477,6 +478,7 @@ class CommentTargetMutationRejected extends Error {
 type CommentFollowUp = {
   readonly commit: (input: CommentTargetMutationCommitInput) => Promise<CommentTargetMutationDecision>;
   readonly invalidationReason: OrfDataInvalidationReason;
+  readonly additionalModels?: readonly OrfReadModel[];
 };
 
 export async function createComment(input: CreateCommentInput, actor: CommentActor): Promise<CommentMutationOutcome> {
@@ -706,11 +708,11 @@ export async function commitCommentTargetMutation(
         target,
       }, committed.targetCommitResult);
     }
-    publishCommentChanged(actor, target, comment.commentThreadId);
+    publishCommentChanged(actor, target, comment.commentThreadId, followUp?.additionalModels);
   } else if (followUp) {
     publishOrfDataInvalidation({
       actorUserId: actor.id,
-      models: [target.adapter.invalidationModel],
+      models: [target.adapter.invalidationModel, ...(followUp.additionalModels ?? [])],
       reason: followUp.invalidationReason,
       target: { id: target.targetId, type: target.targetType },
       teamId: target.storageScopeId,

@@ -8,9 +8,11 @@ import type {
   ServerModuleHandle,
   ServerModuleHealth,
   ServerModuleRegistry,
+  ReferenceProvider,
 } from "@orf/module-protocol";
 import {
   type FeedbackReferenceSummary,
+  type IssueReferenceQueries,
 } from "../contracts";
 import {
   createFeedbackReferenceProvider,
@@ -65,7 +67,8 @@ interface FeedbackRequiredPorts extends FeedbackServerApplicationPorts {
   };
 }
 
-interface FeedbackServerHost extends ServerModuleRegistry<FastifyInstance, FeedbackReferenceDatabase> {
+interface FeedbackServerHost extends Omit<ServerModuleRegistry<FastifyInstance, FeedbackReferenceDatabase>, "references"> {
+  readonly references: { registerProvider(provider: ReferenceProvider<FeedbackReferenceDatabase> & IssueReferenceQueries): void };
   readonly ports: FeedbackRequiredPorts;
 }
 
@@ -88,7 +91,7 @@ export function registerFeedbackServerModule(host: FeedbackServerHost): Feedback
   const application = createFeedbackServerApplication(host.ports);
 
   try {
-    host.references.registerProvider(createFeedbackReferenceProvider());
+    host.references.registerProvider(createFeedbackReferenceProvider(host.ports.database));
     host.schemaGuards?.registerGuard(createFeedbackSchemaGuard());
     host.driveContexts.registerProvider(createFeedbackDriveContextProvider(host.ports.database));
     host.notificationKinds.registerProvider(createFeedbackNotificationPresentationProvider());

@@ -61,21 +61,23 @@ test("feedback daily digest list href uses the feedback route contribution link 
   );
 });
 
-test("feedback daily digest sorts by impact then oldest update and formats feedback links", () => {
+test("feedback daily digest sorts by priority then oldest update and formats feedback links", () => {
   const items = sortFeedbackDailyDigestItems([
-    { id: "fb-low", impact: "low", title: "低影响", updatedAt: "2026-08-03" },
-    { id: "fb-high-new", impact: "high", title: "高影响新", updatedAt: "2026-08-04" },
-    { id: "fb-high-old", impact: "high", title: "高影响旧", updatedAt: "2026-08-01" },
+    { id: "fb-none", priority: null, title: "待排期", updatedAt: "2026-08-01" },
+    { id: "fb-low", priority: "p3", title: "低优先级", updatedAt: "2026-08-03" },
+    { id: "fb-high-new", priority: "p1", title: "高优先级新", updatedAt: "2026-08-04" },
+    { id: "fb-high-old", priority: "p1", title: "高优先级旧", updatedAt: "2026-08-01" },
   ]);
 
-  assert.deepEqual(items.map((item) => item.id), ["fb-high-old", "fb-high-new", "fb-low"]);
+  assert.deepEqual(items.map((item) => item.id), ["fb-high-old", "fb-high-new", "fb-low", "fb-none"]);
   assert.equal(formatFeedbackDailyDigestBody({
     items,
   }), [
-    "你有 3 条待处理反馈。",
-    "1. [High] [高影响旧](/feedback/fb-high-old)",
-    "2. [High] [高影响新](/feedback/fb-high-new)",
-    "3. [Low] [低影响](/feedback/fb-low)",
+    "你有 4 条待处理反馈。",
+    "1. [P1] [高优先级旧](/feedback/fb-high-old)",
+    "2. [P1] [高优先级新](/feedback/fb-high-new)",
+    "3. [P3] [低优先级](/feedback/fb-low)",
+    "4. [未设置] [待排期](/feedback/fb-none)",
   ].join("\n"));
 });
 
@@ -83,14 +85,14 @@ test("feedback daily digest keeps two digit ordered list markers in the markdown
   const body = formatFeedbackDailyDigestBody({
     items: Array.from({ length: 22 }, (_, index) => ({
       id: `fb-${String(index + 1).padStart(2, "0")}`,
-      impact: "medium",
+      priority: "p2",
       title: `反馈标题 ${index + 1}`,
       updatedAt: `2026-08-${String(index + 1).padStart(2, "0")}`,
     })),
   });
 
-  assert.match(body, /^10\. \[Medium\] \[反馈标题 10\]\(\/feedback\/fb-10\)$/m);
-  assert.match(body, /^20\. \[Medium\] \[反馈标题 20\]\(\/feedback\/fb-20\)$/m);
-  assert.doesNotMatch(body, /^0\. \[Medium\]/m);
+  assert.match(body, /^10\. \[P2\] \[反馈标题 10\]\(\/feedback\/fb-10\)$/m);
+  assert.match(body, /^20\. \[P2\] \[反馈标题 20\]\(\/feedback\/fb-20\)$/m);
+  assert.doesNotMatch(body, /^0\. \[P2\]/m);
   assert.match(body, /^还有 2 条未展开。$/m);
 });

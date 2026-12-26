@@ -1,10 +1,41 @@
+import { feedbackNumberFromKey } from "./links";
 import { orfRichTextMarkdownToPlainText } from "@orf/rich-text/markdown";
 import type { FeedbackImpact, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
 import type { FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebProject, FeedbackWebUser } from "./readModel";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackResolutionLabel, feedbackStageLabel } from "./labels";
 
-export type FeedbackIssueListState = "assigned" | "open" | "verification" | "unread" | "triage" | "closed" | "all";
-export type FeedbackIssueSortKey = "updated-desc" | "created-desc" | "priority";
+const issueDateFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+});
+
+export function issueLocalDate(at: Date) {
+  return issueDateFormatter.format(at);
+}
+
+export function offsetIssueDate(date: string, days: number) {
+  const result = new Date(`${date}T00:00:00Z`);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result.toISOString().slice(0, 10);
+}
+
+export function issueDueWindow(now: Date, daysAhead: number) {
+  const today = issueLocalDate(now);
+  return { today, through: offsetIssueDate(today, daysAhead) };
+}
+
+export const feedbackIssueListStates = [
+  "all", "assigned", "open", "verification", "unread", "triage", "closed", "my_created", "my_subscribed", "legacy_review",
+] as const;
+export type FeedbackIssueListState = (typeof feedbackIssueListStates)[number];
+
+export type FeedbackIssueProjectionViewer = {
+  userId: string;
+  subscribedIssueIds: ReadonlySet<string>;
+  legacyMaxNumber: number;
+};
+
+export const feedbackIssueSortKeys = ["updated-desc", "created-desc", "priority"] as const;
+export type FeedbackIssueSortKey = (typeof feedbackIssueSortKeys)[number];
 export type FeedbackIssuePriorityFilter = "All" | "untriaged" | FeedbackPriority;
 
 export type FeedbackIssueListFilters = {
@@ -126,6 +157,9 @@ export type ParsedFeedbackIssueListQuery = {
   assigneeTerms: string[];
   authorTerms: string[];
   impactTerms: string[];
+  issueNumbers: number[];
+  unassigned: boolean;
+  dueTerms: string[];
   labelTerms: string[];
   priorityTerms: string[];
   projectTerms: string[];
@@ -141,7 +175,7 @@ export type FeedbackIssueListCursor = {
   sort: FeedbackIssueSortKey;
 };
 
-const queryQualifierPattern = /(?:^|\s)(is|status|assignee|owner|author|label|impact|priority|project|resolution|sort|stage):("[^"]+"|\S+)/gi;
+const queryQualifierPattern = /(?:^|\s)(is|status|assignee|owner|author|label|impact|priority|project|resolution|sort|stage|due):("[^"]+"|\S+)/gi;
 const impactValues = new Set<FeedbackImpact>(["low", "medium", "high", "critical"]);
 export const feedbackIssueListDefaultPageLimit = 40;
 const maxFeedbackIssueListPageLimit = 120;
@@ -156,7 +190,7 @@ export const defaultFeedbackIssueListFilters: FeedbackIssueListFilters = {
   projectId: "All",
   query: "",
   resolution: "All",
-  sort: "updated-desc",
+  sort: "priority",
   stage: "All",
 };
 
@@ -218,6 +252,7 @@ export function buildFeedbackIssueListProjection(input: {
   filters: FeedbackIssueListFilters;
   pagination?: FeedbackIssueListPagination | null;
   projectionFacts?: FeedbackIssueListProjectionFacts;
+  viewer?: FeedbackIssueProjectionViewer;
   projects?: readonly FeedbackWebProject[];
   users: readonly FeedbackWebUser[];
 }): FeedbackIssueListProjection {
@@ -236,13 +271,13 @@ export function buildFeedbackIssueListProjection(input: {
     };
   }
 
-  const filteredItems = filterFeedbackIssueListItems(items, input.filters);
+  const filteredItems = filterFeedbackIssueListItems(items, input.filters, input.viewer);
   const effectiveSort = feedbackIssueListEffectiveSort(input.filters);
   const page = paginateFeedbackIssueListItems(filteredItems, input.pagination ?? null, effectiveSort);
   return {
     assigneeOptions: feedbackIssueAssigneeOptions(items),
     authorOptions: feedbackIssueAuthorOptions(items),
-    counts: feedbackIssueListCountsForFilters(items, input.filters),
+    counts: feedbackIssueListCountsForFilters(items, input.filters, input.viewer),
     filters: input.filters,
     items: page.items,
     labelOptions: feedbackIssueLabelOptions(items),
@@ -285,7 +320,7 @@ export function buildFeedbackIssueListItems(input: {
       authorName: author.name,
       commentCount: commentSummary?.commentCount ?? feedbackIssueCommentCount(comments, feedback.id),
       feedback,
-      issueNumber: feedbackIssueDisplayId(feedback.id),
+      issueNumber: feedback.issueKey,
       labels: feedbackIssueLabels(feedback),
       lastActivityAt: latestText([feedback.updatedAt, threadActivityAt]) || feedback.updatedAt,
       preview: feedbackIssueBodyPreview(feedback.description),
@@ -294,18 +329,13 @@ export function buildFeedbackIssueListItems(input: {
   });
 }
 
-export function filterFeedbackIssueListItems(items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters) {
-  return filterFeedbackIssueListItemsWithSort(items, filters).items;
-}
-
-function filterFeedbackIssueListItemsWithSort(items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters) {
+export function filterFeedbackIssueListItems(
+  items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters, viewer?: FeedbackIssueProjectionViewer,
+) {
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
   const sort = parsedQuery.sort ?? filters.sort;
-  return {
-    items: filterFeedbackIssueListMatches(items, filters, parsedQuery, filters.listState)
-      .sort((left, right) => compareFeedbackIssueListItems(left, right, sort)),
-    sort,
-  };
+  return filterFeedbackIssueListMatches(items, filters, parsedQuery, filters.listState, viewer)
+    .sort((left, right) => compareFeedbackIssueListItems(left, right, sort));
 }
 
 export function feedbackIssueListEffectiveSort(filters: FeedbackIssueListFilters) {
@@ -343,22 +373,21 @@ function paginateFeedbackIssueListItems(
   };
 }
 
-export function feedbackIssueListCounts(items: readonly FeedbackIssueListItem[]) {
-  const counts = emptyFeedbackIssueListCounts(items.length);
+export function feedbackIssueListCounts(items: readonly FeedbackIssueListItem[], viewer?: FeedbackIssueProjectionViewer) {
+  const counts = emptyFeedbackIssueListCounts();
   for (const item of items) {
-    if (itemMatchesListState(item, "assigned")) counts.assigned += 1;
-    if (itemMatchesListState(item, "closed")) counts.closed += 1;
-    if (itemMatchesListState(item, "open")) counts.open += 1;
-    if (itemMatchesListState(item, "triage")) counts.triage += 1;
-    if (itemMatchesListState(item, "unread")) counts.unread += 1;
-    if (itemMatchesListState(item, "verification")) counts.verification += 1;
+    for (const state of feedbackIssueListStates) {
+      if (itemMatchesListState(item, state, viewer)) counts[state] += 1;
+    }
   }
   return counts;
 }
 
-export function feedbackIssueListCountsForFilters(items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters) {
+export function feedbackIssueListCountsForFilters(
+  items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters, viewer?: FeedbackIssueProjectionViewer,
+) {
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
-  return feedbackIssueListCounts(filterFeedbackIssueListMatches(items, filters, parsedQuery, "all"));
+  return feedbackIssueListCounts(filterFeedbackIssueListMatches(items, filters, parsedQuery, "all", viewer), viewer);
 }
 
 export function feedbackIssueAssigneeOptions(items: readonly FeedbackIssueListItem[]) {
@@ -390,9 +419,19 @@ function filterFeedbackIssueListMatches(
   filters: FeedbackIssueListFilters,
   parsedQuery: ParsedFeedbackIssueListQuery,
   listState: FeedbackIssueListState,
+  viewer?: FeedbackIssueProjectionViewer,
 ) {
-  return [...items]
-    .filter((item) => itemMatchesListState(item, listState))
+  const today = issueLocalDate(new Date());
+  return items
+    .filter((item) => itemMatchesListState(item, listState, viewer))
+    .filter((item) => parsedQuery.dueTerms.every((term) => {
+      const { dueDate, stage } = item.feedback;
+      if (term === "none") return dueDate === null;
+      if (!dueDate || stage === "closed") return false;
+      return term === "overdue" && dueDate < today;
+    }))
+    .filter((item) => parsedQuery.issueNumbers.every((number) => item.feedback.issueNumber === number))
+    .filter((item) => !parsedQuery.unassigned || !item.feedback.assigneeUserId)
     .filter((item) => filters.cause === "All" || labelMatches(item, filters.cause))
     .filter((item) => filters.impact === "All" || item.feedback.impact === filters.impact)
     .filter((item) => filters.priority === "All" || priorityMatches(item.feedback.priority, filters.priority))
@@ -401,9 +440,9 @@ function filterFeedbackIssueListMatches(
     .filter((item) => filters.stage === "All" || item.feedback.stage === filters.stage)
     .filter((item) => filters.assigneeUserId === "All" || item.feedback.assigneeUserId === filters.assigneeUserId)
     .filter((item) => filters.authorUserId === "All" || item.feedback.createdBy === filters.authorUserId)
-    .filter((item) => parsedQuery.stateTerms.length === 0 || parsedQuery.stateTerms.some((state) => itemMatchesListState(item, state)))
-    .filter((item) => parsedQuery.assigneeTerms.every((term) => personMatches(item.feedback.assigneeUserId ?? "", term)))
-    .filter((item) => parsedQuery.authorTerms.every((term) => personMatches(item.feedback.createdBy ?? "", term)))
+    .filter((item) => parsedQuery.stateTerms.length === 0 || parsedQuery.stateTerms.some((state) => itemMatchesListState(item, state, viewer)))
+    .filter((item) => parsedQuery.assigneeTerms.every((term) => personMatches(item.feedback.assigneeUserId, item.assigneeName, term, viewer)))
+    .filter((item) => parsedQuery.authorTerms.every((term) => personMatches(item.feedback.createdBy, item.authorName, term, viewer)))
     .filter((item) => parsedQuery.labelTerms.every((term) => labelMatches(item, term)))
     .filter((item) => parsedQuery.impactTerms.every((term) => impactMatches(item.feedback.impact, term)))
     .filter((item) => parsedQuery.priorityTerms.every((term) => priorityMatchesTerm(item.feedback.priority, term)))
@@ -418,6 +457,9 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
     assigneeTerms: [],
     authorTerms: [],
     impactTerms: [],
+    issueNumbers: [],
+    unassigned: false,
+    dueTerms: [],
     labelTerms: [],
     priorityTerms: [],
     projectTerms: [],
@@ -440,6 +482,14 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
     const value = unquoteQueryValue(match[2] ?? "");
     if (!value) continue;
 
+    if (qualifier === "due") {
+      parsed.dueTerms.push(value.toLowerCase());
+      continue;
+    }
+    if (qualifier === "is" && value.toLowerCase() === "unassigned") {
+      parsed.unassigned = true;
+      continue;
+    }
     if (qualifier === "is" || qualifier === "status") {
       const state = feedbackIssueListStateForQueryValue(value);
       if (state) parsed.stateTerms.push(state);
@@ -482,16 +532,26 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
   }
 
   textParts.push(query.slice(lastIndex));
-  parsed.text = textParts.join(" ").replace(/\s+/g, " ").trim();
+  parsed.text = textParts.join(" ").split(/\s+/).filter((token) => {
+    const number = feedbackNumberFromKey(token);
+    if (number === null) return Boolean(token);
+    parsed.issueNumbers.push(number);
+    return false;
+  }).join(" ");
   return parsed;
 }
 
-function itemMatchesListState(item: FeedbackIssueListItem, state: FeedbackIssueListState) {
+function itemMatchesListState(item: FeedbackIssueListItem, state: FeedbackIssueListState, viewer?: FeedbackIssueProjectionViewer) {
+  if (state === "my_created") return viewer?.userId === item.feedback.createdBy;
+  if (state === "my_subscribed") return viewer?.subscribedIssueIds.has(item.feedback.id) ?? false;
+  if (state === "legacy_review") {
+    return item.feedback.stage === "open" && item.feedback.priority === null && item.feedback.issueNumber <= (viewer?.legacyMaxNumber ?? 0);
+  }
   if (state === "all") return true;
   if (state === "assigned") return item.feedback.requiresAction && (item.feedback.stage === "open" || item.feedback.stage === "in_progress");
   if (state === "closed") return !isFeedbackIssueOpen(item.feedback);
   if (state === "open") return isFeedbackIssueOpen(item.feedback);
-  if (state === "triage") return isFeedbackIssueOpen(item.feedback) && item.feedback.priority === null;
+  if (state === "triage") return item.feedback.stage === "triage";
   if (state === "unread") return item.feedback.unread;
   return item.feedback.requiresAction && item.feedback.stage === "pending_verification";
 }
@@ -585,9 +645,9 @@ function projectMatches(item: FeedbackIssueListItem, term: string) {
   const normalizedTerm = normalizeSearchText(term);
   const projectId = item.feedback.projectId?.trim() || "";
   if (!projectId) {
-    return ["unassigned", "none", "未归属", "无项目"].some((value) => normalizeSearchText(value).includes(normalizedTerm));
+    return ["unassigned", "none", "null", "未归属", "无项目"].includes(normalizedTerm);
   }
-  return normalizeSearchText(projectId).includes(normalizedTerm);
+  return normalizeSearchText(projectId) === normalizedTerm || normalizeSearchText(item.projectName ?? "") === normalizedTerm;
 }
 
 function labelMatches(item: FeedbackIssueListItem, term: string) {
@@ -595,9 +655,11 @@ function labelMatches(item: FeedbackIssueListItem, term: string) {
   return item.labels.some((label) => normalizeSearchText(label.name).includes(normalizedTerm));
 }
 
-function personMatches(userId: string, term: string) {
+function personMatches(userId: string | null | undefined, name: string, term: string, viewer?: FeedbackIssueProjectionViewer) {
+  if (!userId) return false;
   const normalizedTerm = normalizeSearchText(term);
-  return normalizeSearchText(userId).includes(normalizedTerm);
+  if (normalizedTerm === "me") return userId === viewer?.userId;
+  return normalizeSearchText(userId) === normalizedTerm || normalizeSearchText(name) === normalizedTerm;
 }
 
 function impactMatches(impact: FeedbackImpact | null, term: string) {
@@ -616,7 +678,7 @@ function priorityMatchesTerm(priority: FeedbackPriority | null, term: string) {
   const normalizedTerm = normalizeSearchText(term);
   if (!normalizedTerm) return true;
   if (priority === null) {
-    return ["untriaged", "none", "null", "未分诊"].some((value) => normalizeSearchText(value).includes(normalizedTerm));
+    return ["untriaged", "none", "null", "未分诊", "无优先级"].some((value) => normalizeSearchText(value).includes(normalizedTerm));
   }
   return normalizeSearchText(priority).includes(normalizedTerm) || normalizeSearchText(feedbackPriorityLabel[priority]).includes(normalizedTerm);
 }
@@ -663,7 +725,7 @@ function feedbackIssueListImpactFilter(value: string | readonly string[] | null 
 
 function feedbackIssueListPriorityFilter(value: string | readonly string[] | null | undefined): FeedbackIssuePriorityFilter {
   const normalized = feedbackIssueListInputValue(value).toLowerCase();
-  if (normalized === "untriaged" || normalized === "none" || normalized === "null" || normalized === "未分诊") return "untriaged";
+  if (normalized === "untriaged" || normalized === "none" || normalized === "null" || normalized === "未分诊" || normalized === "无优先级") return "untriaged";
   return feedbackIssueListLabelKey(normalized, feedbackPriorityLabel) ?? "All";
 }
 
@@ -684,9 +746,12 @@ function feedbackIssueListLabelKey<T extends string>(value: string, labels: Reco
   return null;
 }
 
-function emptyFeedbackIssueListCounts(total = 0): FeedbackIssueListCounts {
+function emptyFeedbackIssueListCounts(): FeedbackIssueListCounts {
   return {
-    all: total,
+    all: 0,
+    my_created: 0,
+    my_subscribed: 0,
+    legacy_review: 0,
     assigned: 0,
     closed: 0,
     open: 0,
@@ -726,6 +791,9 @@ export function feedbackIssueListCursorFromText(value: string | null): FeedbackI
 
 export function feedbackIssueListStateForQueryValue(value: string): FeedbackIssueListState | null {
   const normalized = value.trim().toLowerCase();
+  if (normalized === "my_assigned") return "assigned";
+  if (normalized === "my_verification") return "verification";
+  if (normalized === "my_created" || normalized === "my_subscribed" || normalized === "legacy_review") return normalized;
   if (normalized === "assigned" || normalized === "todo" || normalized === "work") return "assigned";
   if (normalized === "open" || normalized === "opened") return "open";
   if (normalized === "verification" || normalized === "verify" || normalized === "review") return "verification";
@@ -788,7 +856,7 @@ function compareNumber(left: number, right: number) {
   return left === right ? 0 : left > right ? 1 : -1;
 }
 
-function priorityRank(priority: FeedbackPriority | null) {
+export function priorityRank(priority: FeedbackPriority | null) {
   if (priority === "p0") return 0;
   if (priority === "p1") return 1;
   if (priority === "p2") return 2;

@@ -4,6 +4,7 @@ import {
   feedbackActorRoleValues,
   feedbackActorStatusValues,
   feedbackCommandResolutionValues,
+  feedbackCreateIntentValues,
   feedbackImpactValues,
   feedbackPriorityValues,
   feedbackRelationTypeValues,
@@ -22,6 +23,7 @@ export * from "./labels";
 export * from "./membership";
 export * from "./dashboardSummary";
 export * from "./issueList";
+export * from "./issueViews";
 export * from "./notifications";
 export * from "./readModel";
 export * from "./reportAttachments";
@@ -37,6 +39,8 @@ export const feedbackActorStatusSchema = z.enum(feedbackActorStatusValues);
 export const feedbackRelationTypeSchema = z.enum(feedbackRelationTypeValues);
 export const feedbackSubscriptionModeSchema = z.enum(feedbackSubscriptionModeValues);
 export const feedbackSubscriptionMutationModeSchema = z.enum(feedbackSubscriptionMutationModeValues);
+export const feedbackCreateIntentSchema = z.enum(feedbackCreateIntentValues);
+export type FeedbackCreateIntent = z.infer<typeof feedbackCreateIntentSchema>;
 export const feedbackTransitionTypeSchema = z.enum(feedbackTransitionTypeValues);
 export const feedbackActivityTypeSchema = z.enum(feedbackActivityTypeValues);
 
@@ -45,6 +49,40 @@ export const feedbackUserIdSchema = z.string().trim().min(1);
 export const feedbackTeamIdSchema = z.string().trim().min(1);
 export const feedbackProjectIdSchema = z.string().trim().min(1);
 export const feedbackVersionSchema = z.number().int().nonnegative();
+
+export const feedbackChatSourceRefSchema = z.object({
+  kind: z.literal("chat_message"),
+  channelId: z.string().trim().min(1),
+  messageId: z.string().trim().min(1),
+}).strict();
+
+export type FeedbackChatSourceRef = Readonly<z.infer<typeof feedbackChatSourceRefSchema>>;
+
+export const createFeedbackBodySchema = z.object({
+  title: z.string().trim().min(1),
+  causeCategories: z.array(z.string().trim().min(1)).min(1).readonly(),
+  createIntent: feedbackCreateIntentSchema.optional(),
+  dueDate: z.iso.date().nullable().optional(),
+  sourceRef: feedbackChatSourceRefSchema.optional(),
+  postBackToChannel: z.boolean().optional(),
+  impact: feedbackImpactSchema.nullable().optional(),
+  priority: feedbackPrioritySchema.nullable().optional(),
+  description: z.string().trim().min(1),
+  assigneeUserId: feedbackUserIdSchema.nullable().optional(),
+  projectId: z.string().nullable().optional(),
+});
+
+export type FeedbackCreateInput = Readonly<z.infer<typeof createFeedbackBodySchema>>;
+
+export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
+  .pick({ title: true, causeCategories: true, dueDate: true, priority: true })
+  .partial()
+  .extend({
+    expectedVersion: feedbackVersionSchema,
+    projectId: feedbackProjectIdSchema.nullable().optional(),
+  }).strict();
+
+export type FeedbackUpdateMetadataInput = Readonly<z.infer<typeof updateFeedbackMetadataBodySchema>>;
 
 export const feedbackLifecycleSnapshotSchema = z.object({
   stage: feedbackStageSchema,
@@ -67,6 +105,9 @@ export const feedbackEntitySnapshotSchema = feedbackLifecycleSnapshotSchema.exte
   teamId: feedbackTeamIdSchema,
   projectId: feedbackProjectIdSchema.nullable().optional(),
   createdByUserId: feedbackUserIdSchema,
+  selfCloseEligible: z.boolean(),
+  teamAdopted: z.boolean(),
+  verificationSubmittedBy: feedbackUserIdSchema.nullable(),
   assigneeUserId: feedbackUserIdSchema.nullable(),
   priority: feedbackPrioritySchema.nullable(),
   impact: feedbackImpactSchema.nullable(),
@@ -83,38 +124,20 @@ const feedbackTransitionBaseSchema = z.object({
 
 const feedbackTransitionNoteSchema = z.string().trim().min(1);
 
-export const feedbackTransitionInputSchema = z.discriminatedUnion("type", [
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("start"),
-  }),
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("submit_verification"),
-    resolution: feedbackCommandResolutionSchema,
-    note: feedbackTransitionNoteSchema,
-    duplicateTargetFeedbackId: feedbackIdSchema.optional(),
-  }),
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("accept_verification"),
-    administrativeTakeover: administrativeTakeoverSchema.optional(),
-  }),
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("reject_verification"),
-    note: feedbackTransitionNoteSchema,
-    administrativeTakeover: administrativeTakeoverSchema.optional(),
-  }),
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("withdraw"),
-    note: feedbackTransitionNoteSchema,
-    administrativeTakeover: administrativeTakeoverSchema.optional(),
-  }),
-  feedbackTransitionBaseSchema.extend({
-    type: z.literal("reopen"),
-    note: feedbackTransitionNoteSchema,
-    administrativeTakeover: administrativeTakeoverSchema.optional(),
-  }),
-]);
-
 export const feedbackFollowUpTransitionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("accept_triage"),
+    startImmediately: z.boolean().optional(),
+    assigneeUserId: feedbackUserIdSchema.nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("reject_triage"),
+    resolution: z.enum(["not_needed", "duplicate"]),
+    duplicateTargetFeedbackId: feedbackIdSchema.optional(),
+    note: feedbackTransitionNoteSchema.optional(),
+  }),
+  z.object({ type: z.literal("complete_self"), resolution: z.literal("resolved") }),
+  z.object({ type: z.literal("pause") }),
   z.object({ type: z.literal("start") }),
   z.object({
     type: z.literal("submit_verification"),
@@ -143,6 +166,8 @@ export const feedbackFollowUpTransitionSchema = z.discriminatedUnion("type", [
   }),
 ]);
 
+export const feedbackTransitionInputSchema = feedbackTransitionBaseSchema.and(feedbackFollowUpTransitionSchema);
+
 export const feedbackFollowUpInputSchema = z.object({
   expectedVersion: feedbackVersionSchema,
   comment: z.object({
@@ -166,6 +191,10 @@ export const feedbackRelationDraftSchema = z.object({
 export const feedbackCapabilitiesSchema = z.object({
   canView: z.boolean(),
   verificationRole: z.enum(["reporter", "admin_takeover"]).nullable(),
+  canAcceptTriage: z.boolean(),
+  canRejectTriage: z.boolean(),
+  canPause: z.boolean(),
+  canCompleteSelf: z.boolean(),
   canStart: z.boolean(),
   canSubmitVerification: z.boolean(),
   canAcceptVerification: z.boolean(),

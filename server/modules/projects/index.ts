@@ -1,117 +1,193 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { localDateString } from "@orf/contracts/utils/date";
+import type { ProjectDetails, ProjectPatch, ProjectUpdate } from "@orf/contracts/types/orf";
 import { db } from "../../db/client";
-import { projects } from "../../db/schema";
+import { projects, projectUpdates, teamMembers, users } from "../../db/schema";
 import { publishOrfDataInvalidation } from "../../realtime/orfReadModelInvalidations";
 import { requireFeedbackReferenceProvider } from "../../references/feedbackReferenceRegistry";
 import { runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { makeId } from "../../recordId";
-import { localDateString } from "@orf/contracts/utils/date";
-import type { OrfProject } from "@orf/contracts/types/orf";
+import { canPatchProject, projectActorForTeam } from "./policy";
+
+type ProjectContext = { scope: RuntimeScope; user: { id: string } };
+export type ProjectReferenceCheck = (
+  tx: Pick<typeof db, "select">,
+  input: { projectId: string; storageScopeId: string },
+) => Promise<boolean>;
 
 const projectFields = {
   id: projects.id,
   name: projects.name,
+  summary: projects.summary,
+  status: projects.status,
+  leadUserId: projects.leadUserId,
+  targetDate: projects.targetDate,
+  archivedAt: projects.archivedAt,
   createdAt: projects.createdAt,
   updatedAt: projects.updatedAt,
 };
 
-export function listProjects(scope: RuntimeScope): Promise<OrfProject[]> {
+function projectFilter(scope: RuntimeScope, projectId: string) {
+  return and(eq(projects.teamId, runtimeScopeStorageId(scope)), eq(projects.id, projectId));
+}
+
+// Historical references need the complete directory even after archiving.
+export function listProjects(scope: RuntimeScope, includeArchived = true): Promise<ProjectDetails[]> {
   return db.select(projectFields).from(projects)
-    .where(eq(projects.teamId, runtimeScopeStorageId(scope)))
+    .where(and(eq(projects.teamId, runtimeScopeStorageId(scope)), includeArchived ? undefined : isNull(projects.archivedAt)))
     .orderBy(desc(projects.createdAt), desc(projects.id));
 }
 
 export async function findProject(scope: RuntimeScope, projectId: string) {
-  const id = projectId.trim();
-  if (!id) return null;
-  const [project] = await db.select({ id: projects.id, name: projects.name }).from(projects)
-    .where(and(eq(projects.teamId, runtimeScopeStorageId(scope)), eq(projects.id, id)))
-    .limit(1);
+  const [project] = await db.select(projectFields).from(projects).where(projectFilter(scope, projectId)).limit(1);
   return project ?? null;
 }
 
-export type DetachProjectReferences = (
-  tx: Pick<typeof db, "update">,
-  input: { projectId: string; storageScopeId: string; userId: string },
-) => Promise<void>;
-
-export interface CreateProjectInput {
-  name: string;
+export async function projectsWithIssueStats(scope: RuntimeScope, items: readonly ProjectDetails[]) {
+  if (!items.length) return [];
+  const stats = await requireFeedbackReferenceProvider().getProjectStats(
+    { storageScopeId: runtimeScopeStorageId(scope) },
+    items.map((project) => project.id),
+  );
+  return items.map((project) => ({ ...project, issueStats: stats[project.id] }));
 }
 
-export async function createProject(input: CreateProjectInput, context: { scope: RuntimeScope; userId: string }) {
-  const name = input.name.trim();
-  if (!name) return { status: "invalid" as const };
-
-  const storageScopeId = runtimeScopeStorageId(context.scope);
-  const existing = await db.select().from(projects).where(and(eq(projects.teamId, storageScopeId), eq(projects.name, name))).limit(1);
-  if (existing[0]) return { status: "duplicate" as const, project: existing[0] };
-
-  const now = localDateString(new Date());
-  const id = makeId("project");
-  const [project] = await db
-    .insert(projects)
-    .values({
-      id,
-      teamId: storageScopeId,
-      name,
-      createdAt: now,
-      updatedAt: now,
-      createdBy: context.userId,
-      updatedBy: context.userId,
-    })
-    .returning();
-
+function publishProjectChange(context: ProjectContext, id: string) {
   publishOrfDataInvalidation({
-    actorUserId: context.userId,
+    actorUserId: context.user.id,
     models: ["projects"],
     reason: "project.changed",
     target: { id, type: "project" },
-    teamId: storageScopeId,
+    teamId: runtimeScopeStorageId(context.scope),
   });
-
-  return { status: "ok" as const, project };
 }
 
-export async function deleteProject(
-  projectId: string,
-  context: { scope: RuntimeScope; userId: string },
-  detachReferences: DetachProjectReferences,
-) {
-  const nextProjectId = projectId.trim();
-  if (!nextProjectId) return { status: "notFound" as const };
+async function lockProjectMember(tx: Pick<typeof db, "select">, scope: RuntimeScope, userId: string) {
+  const teamId = runtimeScopeStorageId(scope);
+  const [member] = await tx.select({
+    id: users.id,
+    role: teamMembers.role,
+    teamId: teamMembers.teamId,
+    status: users.status,
+    authLinked: isNotNull(users.oryIdentityId).mapWith(Boolean),
+  }).from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
+    .for("share");
+  return projectActorForTeam(teamId, member);
+}
 
-  const storageScopeId = runtimeScopeStorageId(context.scope);
-  const deletedProject = await db.transaction(async (tx) => {
-    const [project] = await tx
-      .select(projectFields)
-      .from(projects)
-      .where(and(eq(projects.id, nextProjectId), eq(projects.teamId, storageScopeId)))
-      .limit(1)
-      .for("update");
-    if (!project) return null;
+export async function createProject(input: { name: string }, context: ProjectContext) {
+  const name = input.name.trim();
+  if (!name) return { status: "invalid" as const };
+  const teamId = runtimeScopeStorageId(context.scope);
+  const now = localDateString(new Date());
+  const outcome = await db.transaction(async (tx) => {
+    const actor = await lockProjectMember(tx, context.scope, context.user.id);
+    if (actor?.role !== "admin") return { status: "forbidden" as const };
+    const [project] = await tx.insert(projects).values({
+      id: makeId("project"),
+      teamId,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: actor.id,
+      updatedBy: actor.id,
+    }).onConflictDoNothing({ target: [projects.teamId, projects.name] }).returning();
+    if (project) return { status: "ok" as const, project };
+    const [existing] = await tx.select().from(projects).where(and(eq(projects.teamId, teamId), eq(projects.name, name))).limit(1);
+    return { status: "duplicate" as const, project: existing };
+  });
+  if (outcome.status === "ok") publishProjectChange(context, outcome.project.id);
+  return outcome;
+}
 
-    if (await requireFeedbackReferenceProvider().hasProjectReference(tx, { projectId: nextProjectId, storageScopeId })) {
-      return { status: "hasFeedback" as const, project };
+async function lockProject(tx: Pick<typeof db, "select">, scope: RuntimeScope, id: string) {
+  const [project] = await tx.select(projectFields).from(projects).where(projectFilter(scope, id)).for("update");
+  return project;
+}
+
+export async function patchProject(id: string, patch: ProjectPatch, context: ProjectContext) {
+  const { scope, user } = context;
+  const outcome = await db.transaction(async (tx) => {
+    const actor = await lockProjectMember(tx, scope, user.id);
+    if (!actor) return { status: "forbidden" as const };
+    const project = await lockProject(tx, scope, id);
+    if (!project) return { status: "notFound" as const };
+    if (!canPatchProject(project, actor, patch)) return { status: "forbidden" as const };
+    if (patch.leadUserId && !await lockProjectMember(tx, scope, patch.leadUserId)) return { status: "invalidLead" as const };
+    const { archived, ...fields } = patch;
+    const [updated] = await tx.update(projects).set({
+      ...fields,
+      archivedAt: archived === undefined ? undefined : archived ? project.archivedAt ?? new Date().toISOString() : null,
+      updatedBy: user.id,
+      updatedAt: localDateString(new Date()),
+    }).where(projectFilter(scope, id)).returning(projectFields);
+    return { status: "ok" as const, project: updated };
+  }).catch((error: unknown) => {
+    const cause = error instanceof Error ? error.cause ?? error : error;
+    if (cause instanceof Error && "code" in cause && cause.code === "23505") {
+      return { status: "duplicate" as const };
     }
+    throw error;
+  });
+  if (outcome.status === "ok") publishProjectChange(context, id);
+  return outcome;
+}
 
-    await detachReferences(tx, { projectId: nextProjectId, storageScopeId, userId: context.userId });
-    await tx.delete(projects).where(and(eq(projects.id, nextProjectId), eq(projects.teamId, storageScopeId)));
+function updateFilter(scope: RuntimeScope, projectId: string) {
+  return and(eq(projectUpdates.teamId, runtimeScopeStorageId(scope)), eq(projectUpdates.projectId, projectId));
+}
+
+export async function listProjectUpdates(scope: RuntimeScope, projectId: string): Promise<ProjectUpdate[] | null> {
+  if (!await findProject(scope, projectId)) return null;
+  return db.select().from(projectUpdates).where(updateFilter(scope, projectId))
+    .orderBy(desc(projectUpdates.createdAt), desc(projectUpdates.id));
+}
+
+export async function publishProjectUpdate(projectId: string, input: Pick<ProjectUpdate, "health" | "bodyMarkdown">, context: ProjectContext) {
+  const { scope, user } = context;
+  const outcome = await db.transaction(async (tx) => {
+    const actor = await lockProjectMember(tx, scope, user.id);
+    if (!actor) return { status: "forbidden" as const };
+    const project = await lockProject(tx, scope, projectId);
+    if (!project) return { status: "notFound" as const };
+    if (project.leadUserId !== actor.id) return { status: "forbidden" as const };
+    const now = new Date().toISOString();
+    const [update] = await tx.insert(projectUpdates).values({
+      id: makeId("project-update"),
+      teamId: runtimeScopeStorageId(scope),
+      projectId,
+      authorUserId: user.id,
+      health: input.health,
+      bodyMarkdown: input.bodyMarkdown,
+      createdAt: now,
+      updatedAt: now,
+    }).returning();
+    return { status: "ok" as const, update };
+  });
+  if (outcome.status === "ok") publishProjectChange(context, projectId);
+  return outcome;
+}
+
+export async function deleteProject(projectId: string, context: ProjectContext, referenceChecks: readonly ProjectReferenceCheck[]) {
+  const { scope, user } = context;
+  const reference = { projectId, storageScopeId: runtimeScopeStorageId(scope) };
+  const outcome = await db.transaction(async (tx) => {
+    const actor = await lockProjectMember(tx, scope, user.id);
+    if (actor?.role !== "admin") return { status: "forbidden" as const };
+    const project = await lockProject(tx, scope, projectId);
+    if (!project) return { status: "notFound" as const };
+    const [update] = await tx.select({ id: projectUpdates.id }).from(projectUpdates).where(updateFilter(scope, projectId)).limit(1);
+    if (update || await requireFeedbackReferenceProvider().hasProjectReference(tx, reference)) {
+      return { status: "inUse" as const, project };
+    }
+    for (const hasReference of referenceChecks) {
+      if (await hasReference(tx, reference)) return { status: "inUse" as const, project };
+    }
+    await tx.delete(projects).where(projectFilter(scope, projectId));
     return { status: "deleted" as const, project };
   });
-
-  if (!deletedProject) return { status: "notFound" as const };
-  if (deletedProject.status === "hasFeedback") {
-    return deletedProject;
-  }
-
-  publishOrfDataInvalidation({
-    actorUserId: context.userId,
-    models: ["projects"],
-    reason: "project.changed",
-    target: { id: nextProjectId, type: "project" },
-    teamId: storageScopeId,
-  });
-
-  return { status: "deleted" as const, project: deletedProject.project };
+  if (outcome.status === "deleted") publishProjectChange(context, projectId);
+  return outcome;
 }

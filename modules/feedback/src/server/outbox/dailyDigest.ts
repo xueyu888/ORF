@@ -1,4 +1,4 @@
-import type { FeedbackImpact } from "../../contracts/index";
+import { feedbackPriorityLabel, priorityRank, type FeedbackPriority } from "../../contracts";
 import { feedbackIssuePath, feedbackListPath } from "../../contracts/links";
 
 export type FeedbackDailyDigestClock = {
@@ -8,7 +8,7 @@ export type FeedbackDailyDigestClock = {
 
 export type FeedbackDailyDigestItem = {
   id: string;
-  impact: FeedbackImpact | null;
+  priority: FeedbackPriority | null;
   title: string;
   updatedAt: string;
 };
@@ -54,26 +54,10 @@ export function shouldRunFeedbackDailyDigest(input: {
   };
 }
 
-function impactRank(impact: FeedbackImpact | null) {
-  if (impact === null) return 4;
-  if (impact === "critical") return 0;
-  if (impact === "high") return 1;
-  if (impact === "medium") return 2;
-  return 3;
-}
-
-function impactLabel(impact: FeedbackImpact | null) {
-  if (impact === null) return "未设置";
-  if (impact === "critical") return "Critical";
-  if (impact === "high") return "High";
-  if (impact === "medium") return "Medium";
-  return "Low";
-}
-
 export function sortFeedbackDailyDigestItems(items: readonly FeedbackDailyDigestItem[]) {
   return [...items].sort((left, right) => {
-    const impactDelta = impactRank(left.impact) - impactRank(right.impact);
-    if (impactDelta !== 0) return impactDelta;
+    const priorityDelta = priorityRank(left.priority) - priorityRank(right.priority);
+    if (priorityDelta !== 0) return priorityDelta;
     const updatedDelta = left.updatedAt.localeCompare(right.updatedAt);
     if (updatedDelta !== 0) return updatedDelta;
     return left.id.localeCompare(right.id);
@@ -86,7 +70,7 @@ export function formatFeedbackDailyDigestBody(input: {
   const items = sortFeedbackDailyDigestItems(input.items);
   const lines = items.slice(0, 20).map((item, index) => {
     const title = item.title.replace(/\s+/g, " ").trim() || "未命名反馈";
-    return `${index + 1}. [${impactLabel(item.impact)}] [${title}](${feedbackIssuePath(item.id)})`;
+    return `${index + 1}. [${item.priority ? feedbackPriorityLabel[item.priority] : "未设置"}] [${title}](${feedbackIssuePath(item.id)})`;
   });
   const remainingCount = Math.max(items.length - lines.length, 0);
   const sections = [`你有 ${items.length} 条待处理反馈。\n${lines.join("\n")}`.trimEnd()];

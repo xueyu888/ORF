@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { objectiveFlowStatuses } from "../src/domain/orfLifecycle";
-import { normalizeWorkLogEntryInput } from "../server/workLogs/workLogEntryInput";
+import { normalizeWorkLogEntryInput, workLogIssueSnapshot } from "../server/workLogs/workLogEntryInput";
 import {
   canAttachObjectiveToWorkLog,
   canSelectObjectiveForWorkLog,
@@ -490,6 +490,7 @@ test("work log edits leave omitted history out of the write set, even when the c
     { preserveExistingClassification: true },
     { preserveExistingClassification: true, objectiveId: null, remainingEstimatePercent: null },
     { objectiveId: "obj-1" },
+    { objectiveId: "obj-1", issueId: "fb-1", remainingEstimatePercent: null },
     { categoryId: "builtin:leave" },
     { categoryId: "builtin:leave", objectiveId: null, remainingEstimatePercent: null },
   ]) {
@@ -509,6 +510,30 @@ test("work log edits leave omitted history out of the write set, even when the c
   const reclassified = { ...historical, categoryIdSnapshot: "builtin:leave", categoryNameSnapshot: "请假" };
   assert.equal(workLogEntryClassification(reclassified).title, "请假");
   assert.equal(workLogEntryClassification(historical).title, "历史目标");
+});
+
+test("日志问题关联独立于分类和旧目标，正文编辑保留快照，显式解除只清问题字段", () => {
+  const member = { name: "普通成员", role: "member", status: "active" } as const;
+  const linked = workLogIssueSnapshot({ id: "fb-1", issueNumber: 3, issueKey: "ORF-3", title: "原始标题" });
+  assert.deepEqual(linked, { issueId: "fb-1", issueKeySnapshot: "ORF-3", issueTitleSnapshot: "原始标题" });
+  const historical = {
+    ...linked, bodyMarkdown: "旧正文", objectiveTitleSnapshot: "旧目标", remainingEstimatePercent: 45,
+    categoryIdSnapshot: "builtin:leave", categoryNameSnapshot: "请假",
+  };
+  for (const issueId of [undefined, "fb-1", "fb-2", null]) {
+    const result = normalizeWorkLogEntryInput(member, { bodyMarkdown: "补充", issueId }, historical);
+    assert.equal(result.status, "ok");
+    assert.equal(result.newIssueId, issueId === "fb-2" ? "fb-2" : null);
+    assert.equal(result.categoryInput, null);
+    assert.equal(result.newObjectiveId, null);
+    assert.deepEqual(result.patch, issueId === null
+      ? { bodyMarkdown: "补充", issueId: null, issueKeySnapshot: null, issueTitleSnapshot: null }
+      : { bodyMarkdown: "补充" });
+  }
+  const created = normalizeWorkLogEntryInput(member, { bodyMarkdown: "新建", issueId: "fb-1", categoryId: "builtin:leave" });
+  assert.equal(created.status, "ok");
+  assert.equal(created.newIssueId, "fb-1");
+  assert.equal(created.categoryInput?.categoryId, "builtin:leave");
 });
 
 test("legacy work log clients still validate a new goal and can explicitly submit zero remaining", () => {

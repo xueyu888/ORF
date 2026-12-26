@@ -88,7 +88,7 @@ export type FeedbackImportRecord = {
   causeCategories: string[];
   description: string;
   externalId: string;
-  impact: FeedbackImpact;
+  impact: FeedbackImpact | null;
   priority: FeedbackPriority | null;
   projectId: string | null;
   sourceSystem: string;

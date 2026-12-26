@@ -81,7 +81,7 @@ type ChatSendInput = ChatMessageSendRequest & {
 
 type ChatSendResult = { channel: ChatChannel; message: ChatMessage };
 
-async function chatActorForPushRecipient(teamId: string, userId: string): Promise<ChatActor | null> {
+async function chatActorForMember(teamId: string, userId: string): Promise<ChatActor | null> {
   const scope = runtimeScope(teamId);
   const { rows } = await pool.query<{ id: string; name: string; role: string }>(
     `
@@ -186,7 +186,7 @@ const pushDisabledDeliveryResult = (): ChatPushDeliveryResult => ({
 });
 
 export async function deliverChatPushDelivery(claim: ChatPushDeliveryClaim): Promise<ChatPushDeliveryResult> {
-  const recipientActor = await chatActorForPushRecipient(claim.teamId, claim.recipientUserId);
+  const recipientActor = await chatActorForMember(claim.teamId, claim.recipientUserId);
   if (!recipientActor) return notApplicablePushDeliveryResult();
   const [channel, message] = await Promise.all([
     getVisibleChannel(recipientActor, claim.channelId),
@@ -360,6 +360,44 @@ export async function getChatMessage(
   const message = await getMessageById(actor, input.messageId);
   if (!message || message.channelId !== input.channelId) return { status: "notFound" };
   return ok({ message });
+}
+
+// Both the current audience of the message and current channel membership apply.
+async function readableIssueSource(actor: ChatActor, messageId: string, channelId?: string) {
+  if (!actor.canRead) return null;
+  const message = await getRawMessage(actor, messageId);
+  if (!message || message.deleted_at || (channelId && channelId !== message.channel_id)) return null;
+  if (!await hasReadableChannel(actor, message.channel_id)) return null;
+  return message;
+}
+
+export async function getChatIssueDraft(messageId: string, requester: ChatActor) {
+  const actor = await chatActorForMember(storageTeamId(requester), requester.id);
+  if (!actor) return { status: "forbidden" as const };
+  const source = await readableIssueSource(actor, messageId);
+  if (!source) return { status: "notFound" as const };
+  const [message] = await buildMessages([source], actor);
+  if (!message || message.deletedAt) return { status: "notFound" as const };
+  return {
+    status: "ok" as const,
+    sourceRef: { kind: "chat_message" as const, messageId, channelId: message.channelId },
+    source: { authorName: message.authorName, createdAt: message.createdAt, rootMessageId: message.rootMessageId },
+    visibility: "team" as const,
+    visibilityNotice: "问题对全团队可见。请确认后再复制聊天正文或附件。",
+    draft: {
+      description: message.body,
+      attachments: message.attachments.map(({ id, fileName, fileSize, mimeType }) => ({ id, fileName, fileSize, mimeType })),
+    },
+  };
+}
+
+export async function resolveChatIssueSource(
+  teamId: string, userId: string, source: { channelId: string; messageId: string },
+) {
+  const actor = await chatActorForMember(teamId, userId);
+  if (!actor) return null;
+  const message = await readableIssueSource(actor, source.messageId, source.channelId);
+  return message ? { actor, rootMessageId: message.root_message_id } : null;
 }
 
 export async function getChatThread(

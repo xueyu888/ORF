@@ -1,5 +1,6 @@
-import { date, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { UserStatus } from "@orf/contracts/types/orf";
+import { sql } from "drizzle-orm";
+import { check, date, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import type { ProjectDetails, ProjectUpdate, UserStatus } from "@orf/contracts/types/orf";
 import { teamRoleEnum } from "./enums";
 
 export const teams = pgTable("teams", {
@@ -65,6 +66,11 @@ export const projects = pgTable(
     id: text("id").primaryKey(),
     teamId: text("team_id").notNull(),
     name: text("name").notNull(),
+    summary: text("summary").notNull().default(""),
+    status: text("status").$type<ProjectDetails["status"]>().notNull().default("active"),
+    leadUserId: uuid("lead_user_id").references(() => users.id, { onDelete: "set null" }),
+    targetDate: date("target_date", { mode: "string" }),
+    archivedAt: timestamp("archived_at", { mode: "string", withTimezone: true }),
     createdAt: date("created_at", { mode: "string" }).notNull(),
     updatedAt: date("updated_at", { mode: "string" }).notNull(),
     createdBy: uuid("created_by"),
@@ -72,5 +78,24 @@ export const projects = pgTable(
   },
   (table) => ({
     teamNameUnique: uniqueIndex("projects_team_name_unique").on(table.teamId, table.name),
+    status: check("projects_status_check", sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
+  }),
+);
+
+export const projectUpdates = pgTable(
+  "project_updates",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+    projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+    authorUserId: uuid("author_user_id").references(() => users.id, { onDelete: "set null" }),
+    health: text("health").$type<ProjectUpdate["health"]>().notNull().default("on_track"),
+    bodyMarkdown: text("body_markdown").notNull(),
+    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
+  },
+  (table) => ({
+    health: check("project_updates_health_check", sql`${table.health} IN ('on_track', 'at_risk', 'off_track')`),
+    projectCreated: index("project_updates_project_created_idx").on(table.teamId, table.projectId, table.createdAt),
   }),
 );

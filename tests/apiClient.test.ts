@@ -62,6 +62,7 @@ function userPreferences(userId: string, overrides: Partial<UserPreferences> = {
 
 function chatBootstrap(overrides: Partial<ChatBootstrapResponse> = {}): ChatBootstrapResponse {
   return {
+    teamId: "team-1",
     channels: [],
     permissions: {
       canCreatePrivateChannel: false,

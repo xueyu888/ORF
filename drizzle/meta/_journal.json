@@ -729,6 +729,20 @@
       "when": 1792540800000,
       "tag": "0103_objective_decimal_points",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798243200104,
+      "tag": "0104_feedback_stage_triage_enum",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798243200105,
+      "tag": "0105_issue_driven_core_schema",
+      "breakpoints": true
     }
   ]
 }

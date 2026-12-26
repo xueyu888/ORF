@@ -4,14 +4,16 @@ import {
   buildFeedbackDashboardSummary,
   feedbackIssueListCursorForFeedback,
   feedbackIssueListCursorFromText,
-  feedbackIssueListEffectiveSort,
+  feedbackIssueListStates,
   type FeedbackDashboardSummary,
+  type FeedbackChatSourceRef,
   type FeedbackIssueListCounts,
   type FeedbackIssueListFilters,
   type FeedbackIssueListPagination,
   type FeedbackIssueSortKey,
 } from "../../contracts";
 import { feedback } from "../../infrastructure/database/schema";
+import { feedbackWorkflowColumns, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
 import { feedbackVerificationRecipients } from "../../domain/verification";
 import {
   feedbackListConditions,
@@ -39,6 +41,7 @@ import {
 import type {
   FeedbackListOptionRow,
   FeedbackListViewer,
+  FeedbackQueryDirectory,
   FeedbackReadModelDatabase,
   FeedbackReadModelIssue,
   FeedbackReadModelListOptionFacts,
@@ -59,36 +62,60 @@ export async function getFeedbackReadModelIssues(
   });
 }
 
-export async function getFeedbackReadModelListPage(
+export async function prepareIssueQuery(
   database: FeedbackReadModelDatabase,
   input: {
-    readonly filters?: FeedbackIssueListFilters | null;
-    readonly pagination?: FeedbackIssueListPagination | null;
+    readonly filters: FeedbackIssueListFilters;
+    readonly directory: FeedbackQueryDirectory;
     readonly teamId: string;
-    readonly viewer?: FeedbackReadModelViewer | null;
+    readonly viewer: FeedbackReadModelViewer | null;
   },
-): Promise<FeedbackReadModelListPage> {
-  const queryResult = await getFeedbackListQueryRows(database, {
-    filters: input.filters ?? null,
-    pagination: input.pagination ?? null,
-    teamId: input.teamId,
-    viewer: input.viewer ? await feedbackListViewer(database, input.viewer) : null,
-  });
-  const issues = await getFeedbackReadModelListPageIssues(database, {
-    feedbackRows: queryResult.feedbackRows,
-    teamId: input.teamId,
-    viewer: input.viewer ?? null,
-  });
-
+) {
+  const viewer = input.viewer ? await feedbackListViewer(database, input.viewer) : null;
   return {
-    facts: queryResult.facts,
+    ...input,
+    countsViewer: viewer,
+    conditions: feedbackListConditions(input.teamId, input.filters, viewer, input.directory),
+  };
+}
+
+export async function getFeedbackReadModelListPage(
+  database: FeedbackReadModelDatabase,
+  input: Awaited<ReturnType<typeof prepareIssueQuery>>,
+  pagination: FeedbackIssueListPagination | null,
+): Promise<FeedbackReadModelListPage> {
+  const { conditions, teamId } = input;
+  const [page, counts, totalCount, optionFacts] = await Promise.all([
+    getFeedbackListPageRows(database, { conditions: conditions.selected, pagination, sort: conditions.sort, teamId }),
+    getFeedbackListCounts(database, conditions.base, input.countsViewer),
+    countFeedbackRows(database, [eq(feedback.teamId, teamId)]),
+    getFeedbackListOptionFacts(database, conditions.base),
+  ]);
+  const issues = await getFeedbackReadModelListPageIssues(database, {
+    feedbackRows: page.feedbackRows,
+    teamId,
+    viewer: input.viewer,
+  });
+  return {
     issues,
+    facts: {
+      counts,
+      matchedCount: counts[input.filters.listState],
+      optionFacts,
+      pageInfo: page.pageInfo,
+      totalCount,
+    },
   };
 }
 
 export async function getFeedbackReadModelIssue(
   database: FeedbackReadModelDatabase,
-  input: { readonly feedbackId: string; readonly teamId: string; readonly viewer?: FeedbackReadModelViewer | null },
+  input: {
+    readonly feedbackId: string;
+    readonly teamId: string;
+    readonly viewer?: FeedbackReadModelViewer | null;
+    readonly canReadSource?: (userId: string, source: FeedbackChatSourceRef) => Promise<boolean>;
+  },
 ): Promise<FeedbackReadModelIssue | null> {
   const feedbackId = input.feedbackId.trim();
   if (!feedbackId) return null;
@@ -98,7 +125,16 @@ export async function getFeedbackReadModelIssue(
     teamId: input.teamId,
     viewer: input.viewer ?? null,
   });
-  return issue ?? null;
+  if (!issue) return null;
+  const source = feedbackRows[0].sourceRef;
+  if (!source) return { ...issue, sourceRef: null };
+  const accessible = input.viewer && await input.canReadSource?.(input.viewer.id, source);
+  return {
+    ...issue,
+    sourceRef: accessible
+      ? { kind: source.kind, channelId: source.channelId, messageId: source.messageId, accessible: true }
+      : { accessible: false },
+  };
 }
 
 export async function getFeedbackDashboardSummary(
@@ -188,6 +224,7 @@ async function feedbackListViewer(database: FeedbackReadModelDatabase, viewer: F
     stage: feedback.stage,
     assigneeUserId: feedback.assigneeUserId,
     createdByUserId: feedback.createdBy,
+    verificationSubmittedBy,
   }).from(feedback).where(and(eq(feedback.teamId, viewer.teamId), eq(feedback.stage, "pending_verification")));
   const verificationIds = pending
     .filter((issue) => feedbackVerificationRecipients(issue, viewer.members).includes(viewer.id))
@@ -195,44 +232,16 @@ async function feedbackListViewer(database: FeedbackReadModelDatabase, viewer: F
   return { id: viewer.id, verificationIds };
 }
 
-async function getFeedbackListQueryRows(
-  database: FeedbackReadModelDatabase,
-  input: {
-    readonly filters: FeedbackIssueListFilters | null;
-    readonly pagination: FeedbackIssueListPagination | null;
-    readonly teamId: string;
-    readonly viewer: FeedbackListViewer | null;
-  },
-) {
-  const sort = input.filters ? feedbackIssueListEffectiveSort(input.filters) : "updated-desc";
-  const page = await getFeedbackListPageRows(database, { ...input, sort });
-  const counts = await getFeedbackListCounts(database, input);
-  const totalCount = await countFeedbackRows(database, [eq(feedback.teamId, input.teamId)]);
-  const optionFacts = await getFeedbackListOptionFacts(database, input);
-
-  return {
-    feedbackRows: page.feedbackRows,
-    facts: {
-      counts,
-      matchedCount: input.filters ? counts[input.filters.listState] : counts.all,
-      optionFacts,
-      pageInfo: page.pageInfo,
-      totalCount,
-    },
-  };
-}
-
 async function getFeedbackListPageRows(
   database: FeedbackReadModelDatabase,
   input: {
-    readonly filters: FeedbackIssueListFilters | null;
+    readonly conditions: readonly SQL[];
     readonly pagination: FeedbackIssueListPagination | null;
     readonly sort: FeedbackIssueSortKey;
     readonly teamId: string;
-    readonly viewer: FeedbackListViewer | null;
   },
 ) {
-  const conditions = feedbackListConditions(input, { listState: input.filters?.listState ?? null });
+  const conditions = [...input.conditions];
   const cursor = feedbackIssueListCursorFromText(input.pagination?.cursor ?? null);
   if (cursor?.sort === input.sort) {
     const cursorRow = await getFeedbackListCursorRow(database, input.teamId, cursor.feedbackId);
@@ -242,7 +251,7 @@ async function getFeedbackListPageRows(
   }
 
   const query = database
-    .select()
+    .select(feedbackWorkflowColumns)
     .from(feedback)
     .where(and(...conditions))
     .orderBy(...feedbackListOrderBy(input.sort));
@@ -264,43 +273,19 @@ async function getFeedbackListPageRows(
 
 async function getFeedbackListCounts(
   database: FeedbackReadModelDatabase,
-  input: {
-    readonly filters: FeedbackIssueListFilters | null;
-    readonly teamId: string;
-    readonly viewer: FeedbackListViewer | null;
-  },
+  conditions: readonly SQL[],
+  viewer: FeedbackListViewer | null,
 ): Promise<FeedbackIssueListCounts> {
-  const [row] = await database
-    .select({
-      all: sql<number>`count(*)::int`,
-      assigned: countFeedbackRowsWhere(feedbackListStateCondition("assigned", input.viewer)),
-      closed: countFeedbackRowsWhere(feedbackListStateCondition("closed", input.viewer)),
-      open: countFeedbackRowsWhere(feedbackListStateCondition("open", input.viewer)),
-      triage: countFeedbackRowsWhere(feedbackListStateCondition("triage", input.viewer)),
-      unread: countFeedbackRowsWhere(feedbackListStateCondition("unread", input.viewer)),
-      verification: countFeedbackRowsWhere(feedbackListStateCondition("verification", input.viewer)),
-    })
-    .from(feedback)
-    .where(and(...feedbackListConditions(input, { listState: null })));
-
-  return {
-    all: numberFromCount(row?.all),
-    assigned: numberFromCount(row?.assigned),
-    closed: numberFromCount(row?.closed),
-    open: numberFromCount(row?.open),
-    triage: numberFromCount(row?.triage),
-    unread: numberFromCount(row?.unread),
-    verification: numberFromCount(row?.verification),
-  };
+  const columns = Object.fromEntries(feedbackIssueListStates.map((state) => [
+    state, countFeedbackRowsWhere(feedbackListStateCondition(state, viewer)),
+  ]));
+  const [row] = await database.select(columns).from(feedback).where(and(...conditions));
+  return Object.fromEntries(feedbackIssueListStates.map((state) => [state, numberFromCount(row?.[state])])) as FeedbackIssueListCounts;
 }
 
 async function getFeedbackListOptionFacts(
   database: FeedbackReadModelDatabase,
-  input: {
-    readonly filters: FeedbackIssueListFilters | null;
-    readonly teamId: string;
-    readonly viewer: FeedbackListViewer | null;
-  },
+  conditions: readonly SQL[],
 ): Promise<FeedbackReadModelListOptionFacts> {
   const optionRows: FeedbackListOptionRow[] = await database
     .select({
@@ -309,7 +294,7 @@ async function getFeedbackListOptionFacts(
       id: feedback.id,
     })
     .from(feedback)
-    .where(and(...feedbackListConditions(input, { listState: null })))
+    .where(and(...conditions))
     .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id));
   const causeRows = await getFeedbackCauseRows(database, optionRows.map((row) => row.id));
 

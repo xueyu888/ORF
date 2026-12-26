@@ -1,8 +1,9 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { and, eq } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
-import { deriveFeedbackCapabilities } from "../../domain";
+import { deriveFeedbackCapabilities, initialIssueState } from "../../domain";
 import {
   feedback,
   feedbackActivityEvents,
@@ -11,6 +12,7 @@ import {
 } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
+import { getFeedbackTriageRecipients } from "../outbox/recipients";
 import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import {
   invalidReportAttachment,
@@ -27,7 +29,6 @@ import type {
   FeedbackWriteDatabase,
   FeedbackWriteHost,
   UpdateFeedbackAssigneeWriteInput,
-  UpdateFeedbackAssigneeWriteResult,
   UpdateFeedbackMetadataWriteInput,
   UpdateFeedbackReportWriteInput,
 } from "./types";
@@ -64,17 +65,21 @@ export async function createFeedbackIssue(
   return database.transaction(async (tx): Promise<CreateFeedbackIssueWriteResult> => {
     const membership = await checkFeedbackAssignmentMembers(tx, actor, [assigneeUserId], listActiveMembers);
     if (membership.status !== "ok") return membership;
-    await tx.insert(feedback).values({
+    const createIntent = input.createIntent ?? "team";
+    const state = initialIssueState(membership.actor, createIntent, assigneeUserId);
+    if (!state) return { status: "forbidden" };
+    const [created] = await tx.insert(feedback).values({
       id,
       teamId,
       projectId,
       title,
       description,
-      stage: "open",
+      ...state,
       resolution: null,
-      impact: input.impact,
+      sourceRef: input.sourceRef ?? null,
+      dueDate: input.dueDate ?? null,
+      impact: input.impact ?? null,
       priority: input.priority ?? null,
-      assigneeUserId,
       createdBy: actor.id,
       updatedBy: actor.id,
       version: 0,
@@ -82,7 +87,7 @@ export async function createFeedbackIssue(
       updatedAt: createdAt,
       closedAt: null,
       closedByUserId: null,
-    });
+    }).returning({ issueNumber: feedback.issueNumber });
 
     await tx.insert(feedbackCauseCategories).values(
       causeCategories.map((category, index) => ({
@@ -127,14 +132,15 @@ export async function createFeedbackIssue(
       feedbackId: id,
       actorUserId: actor.id,
       activityType: "feedback.created",
-      payload: { title, assigneeUserId, projectId, priority: input.priority ?? null },
+      payload: { title, createIntent, stage: state.stage, assigneeUserId: state.assigneeUserId, projectId, priority: input.priority ?? null },
       createdAt,
     });
     await insertFeedbackNotificationDispatch(tx, {
       activityEventId,
       dispatch: input.notificationDispatch,
+      triageRecipients: state.stage === "triage" ? await getFeedbackTriageRecipients(tx, teamId, listActiveMembers) : undefined,
     });
-    return { status: "ok", feedbackId: id };
+    return { status: "ok", feedbackId: id, issueNumber: created.issueNumber };
   });
 }
 
@@ -182,11 +188,11 @@ export async function updateFeedbackIssueMetadata(
       payload.previousTitle = target.title;
       payload.nextTitle = nextTitle;
     }
-    if (input.impact !== undefined && input.impact !== target.impact) {
-      patch.impact = input.impact;
-      changedFields.push("impact");
-      payload.previousImpact = target.impact;
-      payload.nextImpact = input.impact;
+    if (input.dueDate !== undefined && input.dueDate !== target.dueDate) {
+      patch.dueDate = input.dueDate;
+      changedFields.push("dueDate");
+      payload.previousDueDate = target.dueDate;
+      payload.nextDueDate = input.dueDate;
     }
     if (input.priority !== undefined && input.priority !== target.priority) {
       patch.priority = input.priority;
@@ -300,53 +306,10 @@ export async function updateFeedbackIssueAssignee(
   input: UpdateFeedbackAssigneeWriteInput,
   actor: FeedbackWriteActor,
   listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
-): Promise<UpdateFeedbackAssigneeWriteResult> {
-  const teamId = normalizeTeamId(actor);
-  if (!teamId) return { status: "notFound" };
-  const nextAssigneeUserId = input.assigneeUserId?.trim() || null;
-
-  return database.transaction(async (tx): Promise<UpdateFeedbackAssigneeWriteResult> => {
-    const [target] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
-    if (!target || target.teamId !== teamId) return { status: "notFound" };
-    if (target.version !== input.expectedVersion) return { status: "conflict" };
-
-    const membership = await checkFeedbackAssignmentMembers(tx, actor, [nextAssigneeUserId], listActiveMembers);
-    if (membership.status !== "ok") return membership;
-    const capabilities = deriveFeedbackCapabilities({
-      actor: membership.actor,
-      feedback: entitySnapshot(target),
-    });
-    if (!capabilities.canChangeAssignee) return { status: "forbidden" };
-    if ((target.assigneeUserId ?? null) === nextAssigneeUserId) return { status: "ok", changed: false };
-
-    const updatedAt = feedbackNowIso();
-    await tx
-      .update(feedback)
-      .set({
-        assigneeUserId: nextAssigneeUserId,
-        updatedAt,
-        updatedBy: actor.id,
-        version: target.version + 1,
-      })
-      .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
-    const activityEventId = makeFeedbackActivityId();
-    await tx.insert(feedbackActivityEvents).values({
-      id: activityEventId,
-      teamId,
-      feedbackId: input.feedbackId,
-      actorUserId: actor.id,
-      activityType: "feedback.assignee.changed",
-      payload: {
-        previousAssigneeUserId: target.assigneeUserId,
-        nextAssigneeUserId,
-      },
-      createdAt: updatedAt,
-    });
-    await insertFeedbackNotificationDispatch(tx, {
-      activityEventId,
-      dispatch: input.notificationDispatch,
-    });
-
-    return { status: "ok", changed: true };
-  });
+): Promise<FeedbackCommandResult> {
+  return database.transaction((tx) => commitFeedbackFollowUp(tx, {
+    ...input,
+    assigneeUserId: input.assigneeUserId ?? null,
+    notificationDispatch: () => input.notificationDispatch ?? null,
+  }, actor, listActiveMembers));
 }

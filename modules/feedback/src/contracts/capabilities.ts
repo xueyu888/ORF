@@ -5,5 +5,5 @@ export {
 } from "./membership";
 
 export function feedbackTransitionAllowsReassignment(type: FeedbackTransitionType) {
-  return type === "start" || type === "reopen";
+  return type === "accept_triage" || type === "start" || type === "reopen";
 }

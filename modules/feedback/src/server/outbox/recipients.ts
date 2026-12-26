@@ -1,4 +1,6 @@
-import type { FeedbackNotificationEventPlan } from "../../contracts";
+import { isActiveFeedbackHuman, type FeedbackNotificationEventPlan } from "../../contracts";
+import type { FeedbackUserDirectoryPort } from "../applicationPorts";
+import type { FeedbackWriteClient } from "../commands/types";
 import type {
   FeedbackNotificationAttentionLevel,
   FeedbackNotificationDeliveryClass,
@@ -122,9 +124,6 @@ export function buildFeedbackNotificationDispatchDraft(
 ): FeedbackNotificationDispatchDraft | null {
   const mergedRecipients = mergeFeedbackNotificationDispatchRecipients(recipients);
   const recipientUserIds = notificationRecipientUserIds(mergedRecipients);
-  if (recipientUserIds.length === 0) {
-    return null;
-  }
   return {
     plan: {
       ...plan,
@@ -172,21 +171,28 @@ export async function getFeedbackOrdinaryNotificationDispatchRecipients(
   ]);
   const activeRelatedUserIdSet = new Set(activeRelatedUserIds);
 
-  return presentRecipients([
-    ...adminUserIds.map((userId) => feedbackNotificationRecipient({
-      deliveryClass: "mandatory",
-      reasons: ["administrator"],
-      userId,
-    })),
-    ...relatedCandidates
-      .filter((candidate) => activeRelatedUserIdSet.has(candidate.userId))
-      .map((candidate) => feedbackNotificationRecipient({
-        deliveryClass: "ordinary",
-        muted: mutedUserIds.has(candidate.userId),
-        reasons: [candidate.reason],
-        userId: candidate.userId,
-      })),
-  ]);
+  const admins = new Set(adminUserIds);
+  return presentRecipients(relatedCandidates
+    .filter((candidate) => activeRelatedUserIdSet.has(candidate.userId))
+    .map((candidate) => feedbackNotificationRecipient({
+      deliveryClass: admins.has(candidate.userId) && candidate.reason !== "participant" ? "mandatory" : "ordinary",
+      muted: mutedUserIds.has(candidate.userId),
+      reasons: [candidate.reason],
+      userId: candidate.userId,
+    })));
+}
+
+export async function getFeedbackTriageRecipients(
+  database: FeedbackWriteClient,
+  teamId: string,
+  listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
+): Promise<FeedbackNotificationDispatchRecipient[]> {
+  const members = await listActiveMembers({ storageScopeId: teamId }, database);
+  return members
+    .filter((member) => member.teamId === teamId && member.role === "admin" && isActiveFeedbackHuman(member))
+    .map(({ id }) => ({
+      userId: id, deliveryClass: "mandatory", attentionLevel: "action_required", reasons: ["administrator", "action_required"],
+    }));
 }
 
 export async function getFeedbackAssignmentNotificationDispatchRecipients(

@@ -1,6 +1,11 @@
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { feedbackIssueMarkdownLabel, parseFeedbackIssueLink } from "@orf/feedback-module/contracts";
+import {
+  feedbackIssueHref,
+  feedbackIssueMarkdownLabel,
+  feedbackReferencesInText,
+  parseFeedbackIssueLink,
+} from "@orf/feedback-module/contracts";
 import type { ChatUser } from "../../../types/orf";
 import {
   OrfRichTextMarkdownViewer,
@@ -117,6 +122,25 @@ function renderSystemMentionFragments(text: string, keyPrefix: string) {
   return nodes;
 }
 
+function renderChatText(text: string, keyPrefix: string, references: Map<string, ChatFeedbackReference>) {
+  // The Markdown viewer also calls renderPlainText for link labels. Never nest an anchor.
+  if (keyPrefix.includes("-label:")) return renderSystemMentionFragments(text, keyPrefix);
+  const nodes: ReactNode[] = [];
+  let start = 0;
+  for (const token of feedbackReferencesInText(text)) {
+    if (token.kind !== "key") continue;
+    if (token.index > start) nodes.push(...renderSystemMentionFragments(text.slice(start, token.index), `${keyPrefix}:${start}`));
+    nodes.push(
+      <Link key={`${keyPrefix}:issue:${token.index}`} title={references.get(token.id)?.title} to={feedbackIssueHref(token.id)}>
+        {token.value}
+      </Link>,
+    );
+    start = token.index + token.value.length;
+  }
+  if (start < text.length) nodes.push(...renderSystemMentionFragments(text.slice(start), `${keyPrefix}:${start}`));
+  return nodes;
+}
+
 function renderChatMention(reference: OrfMentionReference, usersById: Map<string, ChatUser>, key: string) {
   const user = usersById.get(reference.userId);
   const label = orfRichTextMentionLabel(user?.name ?? reference.label ?? "成员");
@@ -211,7 +235,7 @@ export function ChatMarkdown({ body, compact = false, commentImageAttachmentIds 
       renderAttachment={allowedCommentImageAttachmentIds.size > 0 ? renderAttachment : undefined}
       renderLink={renderLink}
       renderMention={(reference, key) => renderChatMention(reference, usersById, key)}
-      renderPlainText={renderSystemMentionFragments}
+      renderPlainText={(text, key) => renderChatText(text, key, feedbackById)}
       resolveLink={resolveLink}
       usersById={usersById}
     />

@@ -22,13 +22,16 @@ import {
   feedbackPriorityValues,
   feedbackRelationTypeValues,
   feedbackResolutionValues,
-  feedbackBaseStageValues,
+  feedbackStageValues,
   type FeedbackActivityType,
   type FeedbackImpact,
   type FeedbackPriority,
   type FeedbackRelationType,
   type FeedbackResolution,
   type FeedbackStage,
+  type FeedbackChatSourceRef,
+  type IssueSavedFilters,
+  type FeedbackIssueSortKey,
 } from "../../contracts/index";
 
 // The host owns these tables; feedback only declares the external keys required by its foreign-key contract.
@@ -37,7 +40,7 @@ const feedbackHostProjectKeys = pgTable("projects", { id: text("id").notNull() }
 const feedbackHostUserKeys = pgTable("users", { id: uuid("id").notNull() });
 const feedbackHostNotificationEventKeys = pgTable("notification_events", { id: text("id").notNull() });
 
-export const feedbackStageEnum = pgEnum("feedback_stage", feedbackBaseStageValues);
+export const feedbackStageEnum = pgEnum("feedback_stage", feedbackStageValues);
 export const feedbackResolutionEnum = pgEnum("feedback_resolution", feedbackResolutionValues);
 export const feedbackImpactEnum = pgEnum("feedback_impact", feedbackImpactValues);
 export const feedbackPriorityEnum = pgEnum("feedback_priority", feedbackPriorityValues);
@@ -56,8 +59,13 @@ export const feedback = pgTable(
     description: text("description").notNull(),
     stage: feedbackStageEnum("stage").$type<FeedbackStage>().notNull().default("open"),
     resolution: feedbackResolutionEnum("resolution").$type<FeedbackResolution>(),
-    // Keep the 0103 DDL contract while accepting nullable rows after the next migration.
-    impact: feedbackImpactEnum("impact").$type<FeedbackImpact | null>().notNull().default("medium"),
+    // The BEFORE INSERT trigger allocates this even for clients that omit it.
+    issueNumber: integer("issue_number").notNull().default(sql`null`),
+    dueDate: date("due_date", { mode: "string" }),
+    selfCloseEligible: boolean("self_close_eligible").notNull().default(false),
+    teamAdopted: boolean("team_adopted").notNull().default(true),
+    sourceRef: jsonb("source_ref").$type<FeedbackChatSourceRef>(),
+    impact: feedbackImpactEnum("impact").$type<FeedbackImpact>(),
     priority: feedbackPriorityEnum("priority").$type<FeedbackPriority>(),
     assigneeUserId: uuid("assignee_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
     createdBy: uuid("created_by")
@@ -71,13 +79,14 @@ export const feedback = pgTable(
     closedByUserId: uuid("closed_by_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
   },
   (table) => ({
+    teamNumber: uniqueIndex("feedback_team_number_unique").on(table.teamId, table.issueNumber),
     assigneeStage: index("feedback_assignee_stage_idx").on(table.teamId, table.assigneeUserId, table.stage),
     createdByStage: index("feedback_created_by_stage_idx").on(table.teamId, table.createdBy, table.stage),
     lifecycleInvariant: check(
       "feedback_lifecycle_invariant_check",
       sql`
         (
-          ${table.stage} in ('open', 'in_progress')
+          ${table.stage} in ('triage', 'open', 'in_progress')
           and ${table.resolution} is null
           and ${table.closedAt} is null
           and ${table.closedByUserId} is null
@@ -398,3 +407,24 @@ export const feedbackDailyDigestRuns = pgTable(
     teamDate: index("feedback_daily_digest_runs_team_date_idx").on(table.teamId, table.localDate),
   }),
 );
+
+export const feedbackIssueNumberCounters = pgTable("feedback_issue_number_counters", {
+  teamId: text("team_id").primaryKey().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+  nextNumber: integer("next_number").notNull(),
+  legacyMaxNumber: integer("legacy_max_number").notNull().default(0),
+});
+
+export const feedbackSavedViews = pgTable("feedback_saved_views", {
+  id: text("id").primaryKey(),
+  teamId: text("team_id").notNull().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+  ownerUserId: uuid("owner_user_id").notNull().references(() => feedbackHostUserKeys.id, { onDelete: "cascade" }),
+  scope: text("scope").notNull().default("personal"),
+  name: text("name").notNull(),
+  queryText: text("query_text").notNull().default(""),
+  filtersJson: jsonb("filters_json").$type<IssueSavedFilters>().notNull().default({}),
+  sortKey: text("sort_key").$type<FeedbackIssueSortKey>().notNull().default("priority"),
+  createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
+}, (table) => ({
+  owner: index("feedback_saved_views_owner_idx").on(table.teamId, table.ownerUserId),
+}));

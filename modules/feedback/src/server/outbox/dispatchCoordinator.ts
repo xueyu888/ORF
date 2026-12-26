@@ -256,6 +256,10 @@ function feedbackLifecycleActionRequiredUserId(
   command: FeedbackTransitionInput,
   input: { readonly assigneeUserId?: string | null },
 ) {
+  if (command.type === "accept_triage") {
+    if (command.startImmediately) return null;
+    return command.assigneeUserId === undefined ? input.assigneeUserId : command.assigneeUserId;
+  }
   if (command.type === "reject_verification" || command.type === "reopen") return input.assigneeUserId ?? null;
   return null;
 }

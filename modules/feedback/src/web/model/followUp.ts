@@ -1,11 +1,11 @@
 import type {
   FeedbackCommandResolution,
   FeedbackFollowUpTransition,
-  FeedbackTransitionInput,
 } from "../../contracts";
 import type { FeedbackWebIssue, FeedbackWebUser } from "../types";
 
-export type FeedbackFollowUpLifecycleChoice = "unchanged" | FeedbackTransitionInput["type"];
+export type FeedbackFollowUpLifecycleChoice =
+  | "unchanged" | "start" | "submit_verification" | "accept_verification" | "reject_verification" | "withdraw" | "reopen";
 
 export type FeedbackFollowUpDraft = {
   readonly adminReason: string;

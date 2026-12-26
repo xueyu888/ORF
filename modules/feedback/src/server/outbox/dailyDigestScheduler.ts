@@ -57,7 +57,7 @@ async function listOpenFeedbackDigestItems(database: FeedbackDailyDigestDatabase
   return database
     .select({
       id: feedback.id,
-      impact: feedback.impact,
+      priority: feedback.priority,
       assigneeUserId: feedback.assigneeUserId,
       title: feedback.title,
       teamId: feedback.teamId,
@@ -74,7 +74,7 @@ function groupDigestItemsByRecipient(items: readonly FeedbackDailyDigestItemRow[
     const key = `${item.teamId}:${item.assigneeUserId}`;
     grouped.set(key, [...(grouped.get(key) ?? []), {
       id: item.id,
-      impact: item.impact,
+      priority: item.priority,
       title: item.title,
       updatedAt: item.updatedAt,
     }]);

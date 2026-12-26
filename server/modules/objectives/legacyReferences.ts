@@ -1,14 +1,12 @@
 import { and, eq, or, sql } from "drizzle-orm";
-import { localDateString } from "@orf/contracts/utils/date";
 import { db } from "../../db/client";
 import { evidence, objectiveAlignmentRequests, objectiveLoot, objectiveTrialReviews, objectives, pointLedger, results, tasks } from "../../db/schema";
-import type { DetachProjectReferences } from "../projects";
+import type { ProjectReferenceCheck } from "../projects";
 
-// Keep the existing audit fields in the same transaction as the FK's SET NULL.
-export const detachObjectiveProjects: DetachProjectReferences = async (tx, { projectId, storageScopeId, userId }) => {
-  await tx.update(objectives)
-    .set({ projectId: null, updatedAt: localDateString(new Date()), updatedBy: userId })
-    .where(and(eq(objectives.teamId, storageScopeId), eq(objectives.projectId, projectId)));
+export const hasObjectiveProjectReference: ProjectReferenceCheck = async (tx, { projectId, storageScopeId }) => {
+  const [row] = await tx.select({ id: objectives.id }).from(objectives)
+    .where(and(eq(objectives.teamId, storageScopeId), eq(objectives.projectId, projectId))).limit(1);
+  return Boolean(row);
 };
 
 export async function hasObjectiveUserReference(storageScopeId: string, userId: string) {

@@ -5,12 +5,10 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyRequest } from "fastify";
+import { createFeedbackBodySchema } from "../../contracts";
 import {
-  createFeedbackBodySchema,
   createFeedbackMultipartFieldsSchema,
   normalizeOptionalId,
-  parseCauseCategories,
-  parsePriority,
 } from "./schemas";
 
 type MultipartFilePart = {
@@ -47,11 +45,7 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
     const body = createFeedbackBodySchema.parse(request.body);
     return {
       input: {
-        title: body.title,
-        causeCategories: body.causeCategories,
-        impact: body.impact,
-        priority: body.priority ?? null,
-        description: body.description,
+        ...body,
         assigneeUserId: normalizeOptionalId(body.assigneeUserId),
         projectId: normalizeOptionalId(body.projectId),
         attachments: [],
@@ -111,11 +105,7 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
     const body = createFeedbackMultipartFieldsSchema.parse(fields);
     return {
       input: {
-        title: body.title,
-        causeCategories: parseCauseCategories(body.causeCategories),
-        impact: body.impact,
-        priority: parsePriority(body.priority),
-        description: body.description,
+        ...body,
         assigneeUserId: normalizeOptionalId(body.assigneeUserId),
         projectId: normalizeOptionalId(body.projectId),
         attachments,

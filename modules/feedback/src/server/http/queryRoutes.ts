@@ -1,10 +1,16 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { z } from "zod";
 import {
   feedbackIssueListRequestFromInput,
   feedbackReferenceCardDataFromReadModel,
+  type FeedbackIssueListRequestInput,
 } from "../../contracts";
+import { buildFeedbackIssueCurrentViewCsv, feedbackIssueCsvExportFileName } from "../../contracts/currentViewCsv";
 import type { FeedbackServerApplication } from "../application";
-import { applicationActor, contentDispositionHeader } from "./responses";
+import type { FeedbackRequestContext } from "../applicationPorts";
+import { registerInboxRoutes } from "./inboxRoutes";
+import { registerIssueViewRoutes } from "./savedViewRoutes";
+import { applicationActor, contentDispositionHeader, requireActiveFeedbackTransferActor } from "./responses";
 import {
   feedbackParamsSchema,
   feedbackReferenceCardQuerySchema,
@@ -13,19 +19,49 @@ import {
   parseFeedbackReferenceQuery,
 } from "./schemas";
 
+function issueQuery(request: FastifyRequest, context: FeedbackRequestContext, defaultToAll = true) {
+  const input = request.query as FeedbackIssueListRequestInput;
+  const view = input.view ?? (defaultToAll ? "all" : undefined);
+  return {
+    ...feedbackIssueListRequestFromInput({ ...input, view }),
+    scope: context.scope,
+    viewerUserId: context.user.id,
+  };
+}
+
+const insightsQuerySchema = z.object({ days: z.enum(["14", "30"]).default("14") });
+
 export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: FeedbackServerApplication, mountPath: string) {
   app.get(mountPath, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
-
-    const listRequest = feedbackIssueListRequestFromInput(request.query as Record<string, string | string[] | null | undefined>);
-    return feedback.getIssueList({
-      filters: listRequest.filters,
-      pagination: listRequest.pagination,
-      scope: context.scope,
-      viewerUserId: context.user.id,
-    });
+    return feedback.getIssueList(issueQuery(request, context, mountPath === "/api/issues"));
   });
+
+  if (mountPath === "/api/issues") {
+    registerInboxRoutes(app, feedback);
+    registerIssueViewRoutes(app, feedback);
+
+    app.get(`${mountPath}/insights`, async (request, reply) => {
+      const context = await feedback.actor.requireUserScopeContext(request, reply);
+      if (!context) return reply;
+      const { days } = insightsQuerySchema.parse(request.query);
+      return feedback.getIssueInsights(issueQuery(request, context), days === "30" ? 30 : 14);
+    });
+
+    app.get(`${mountPath}/export.csv`, async (request, reply) => {
+      const context = await feedback.actor.requireUserScopeContext(request, reply);
+      if (!context || !requireActiveFeedbackTransferActor(reply, context)) return reply;
+      const query = issueQuery(request, context);
+      const { list } = await feedback.getIssueList({ ...query, pagination: null });
+      if (!list) throw new Error("Issue export requires a list projection");
+      const exportedAt = new Date().toISOString();
+      return reply
+        .header("Content-Disposition", contentDispositionHeader("attachment", feedbackIssueCsvExportFileName(exportedAt)))
+        .type("text/csv;charset=utf-8")
+        .send(buildFeedbackIssueCurrentViewCsv({ exportedAt, filters: list.filters, items: list.items }));
+    });
+  }
 
   app.get(`${mountPath}/assignees`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
@@ -90,6 +126,7 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
   });
 
   app.get(`${mountPath}/:feedbackId/reference`, async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
     const params = feedbackParamsSchema.parse(request.params);
     const query = feedbackReferenceCardQuerySchema.parse(request.query);
     const context = await feedback.actor.requireUserScopeContext(request, reply);
@@ -108,6 +145,7 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
   });
 
   app.get(`${mountPath}/:feedbackId`, async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
     const params = feedbackParamsSchema.parse(request.params);
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;

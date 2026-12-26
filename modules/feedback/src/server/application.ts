@@ -15,6 +15,10 @@ import type {
   FeedbackScope,
   FeedbackServerApplicationPorts,
 } from "./applicationPorts";
+import { listInbox, readInbox } from "./queries/inbox";
+import { createIssueViews } from "./queries/savedViews";
+import { queryIssueInsights } from "./queries/applicationQueries";
+import { getFeedbackRowsByIdOrKey } from "./queries/rowLoaders";
 import { recordFeedbackCommentCreatedActivity } from "./commands/activity";
 import {
   createFeedbackCommand,
@@ -108,6 +112,27 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
 
   getIssueList(scope: FeedbackReadModelScope): Promise<FeedbackIssueReadModelData> {
     return queryFeedbackIssueList(this.ports, scope);
+  }
+
+  getInbox(scope: FeedbackScope, userId: string, filter: "all" | "unread") {
+    return listInbox(this.ports, scope.storageScopeId, userId, filter);
+  }
+
+  markInboxRead(scope: FeedbackScope, userId: string, issueId?: string) {
+    return readInbox(this.ports, scope.storageScopeId, userId, issueId);
+  }
+
+  get issueViews() {
+    return createIssueViews(this.ports.database);
+  }
+
+  getIssueInsights(scope: FeedbackReadModelScope, days: 14 | 30) {
+    return queryIssueInsights(this.ports, scope, days);
+  }
+
+  async resolveIssueId(scope: FeedbackScope, idOrKey: string) {
+    const [issue] = await getFeedbackRowsByIdOrKey(this.ports.database, storageScopeIdFor(scope), idOrKey);
+    return issue?.id ?? null;
   }
 
   getDashboardSummary(scope: FeedbackScope) {

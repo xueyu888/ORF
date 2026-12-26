@@ -236,6 +236,31 @@ export interface OrfProject {
   updatedAt: string;
 }
 
+export const projectStatusValues = ["planned", "active", "paused", "completed", "canceled"] as const;
+export const projectUpdateHealthValues = ["on_track", "at_risk", "off_track"] as const;
+
+export interface ProjectDetails extends OrfProject {
+  summary: string;
+  status: typeof projectStatusValues[number];
+  leadUserId: string | null;
+  targetDate: string | null;
+  archivedAt: string | null;
+}
+
+export type ProjectPatch = Partial<Pick<ProjectDetails, "name" | "summary" | "status" | "leadUserId" | "targetDate">> & {
+  archived?: boolean;
+};
+
+export interface ProjectUpdate {
+  id: string;
+  projectId: string;
+  authorUserId: string | null;
+  health: typeof projectUpdateHealthValues[number];
+  bodyMarkdown: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Drive {
   id: string;
   fileName: string;
@@ -497,6 +522,9 @@ export interface WorkLogEntry {
   authorUserId: string;
   authorNameSnapshot: string;
   workDate: string;
+  issueId?: string | null;
+  issueKeySnapshot?: string | null;
+  issueTitleSnapshot?: string | null;
   objectiveId?: string | null;
   objectiveIdSnapshot?: string | null;
   objectiveTitleSnapshot?: string | null;
@@ -515,6 +543,10 @@ export interface WorkLogActivityItem extends WorkLogEntry {
   authorAvatarUrl?: string | null;
   authorCurrentName?: string | null;
 }
+
+export type IssueWorkLogSummary = Pick<WorkLogEntry,
+  "id" | "authorUserId" | "authorNameSnapshot" | "workDate" | "durationMinutes" | "createdAt" | "updatedAt"
+> & { bodyPreview: string };
 
 export interface WorkLogObjectiveOption {
   id: string;
@@ -1028,6 +1060,7 @@ export type ChatUnreadTarget =
     };
 
 export interface ChatBootstrap {
+  teamId: string;
   channels: ChatChannel[];
   settings: {
     attachmentMaxBytes: number;

@@ -1,11 +1,12 @@
-import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
 import { checkFeedbackAssignmentMembers } from "../membership";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { feedbackTransitionAllowsReassignment, type FeedbackCommandResult } from "../../contracts";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
-import { applyFeedbackTransition, deriveFeedbackCapabilities } from "../../domain";
+import { applyFeedbackAssignment, applyFeedbackTransition, triageAssignee } from "../../domain";
 import { feedback, feedbackActivityEvents } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId } from "../ids";
+import { getFeedbackTriageRecipients } from "../outbox/recipients";
 import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import { recordFeedbackCommentCreatedActivity } from "./activity";
 import {
@@ -28,54 +29,69 @@ export async function commitFeedbackFollowUp(
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
 
-  const [target] = await database.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+  const [target] = await database.select(feedbackWorkflowColumns).from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
   if (!target || target.teamId !== teamId) return { status: "notFound" };
   if (target.version !== input.expectedVersion) return { status: "conflict" };
-
-  if (target.stage === "triage") return { status: "forbidden" };
 
   const hasAssigneeCommand = input.assigneeUserId !== undefined;
   if (hasAssigneeCommand && input.transition && !feedbackTransitionAllowsReassignment(input.transition.type)) {
     return { status: "invalid", message: "请先单独改派负责人，再提交验证、验收、退回或关闭。" };
   }
-  const nextAssigneeUserId = hasAssigneeCommand ? input.assigneeUserId?.trim() || null : target.assigneeUserId;
-  const assigneeChanged = nextAssigneeUserId !== target.assigneeUserId;
+  let command = input.transition;
+  if (command?.type === "accept_triage" && hasAssigneeCommand) {
+    if (command.assigneeUserId !== undefined) return { status: "invalid", message: "请只指定一次负责人。" };
+    command = { ...command, assigneeUserId: input.assigneeUserId };
+  }
+  const requestedOwner = command?.type === "accept_triage"
+    ? triageAssignee(command, actor.id, target.assigneeUserId) : input.assigneeUserId;
   const membership = await checkFeedbackAssignmentMembers(
     database, actor,
-    input.transition?.type === "submit_verification" ? "verification" : hasAssigneeCommand ? [nextAssigneeUserId] : [],
+    command?.type === "submit_verification" ? "verification" : [requestedOwner ?? null],
     listActiveMembers,
   );
   if (membership.status !== "ok") return membership;
-  const snapshot = entitySnapshot(target);
-  if (hasAssigneeCommand && !deriveFeedbackCapabilities({ actor: membership.actor, feedback: snapshot }).canChangeAssignee) {
-    return { status: "forbidden" };
-  }
 
+  // Claim before start, reassign only after a legal reopen. Adoption owns its assignment.
+  let next = entitySnapshot(target);
+  if (hasAssigneeCommand && (!command || command.type === "start")) {
+    const assigned = applyFeedbackAssignment(next, membership.actor, requestedOwner ?? null);
+    if (!assigned.ok) return { status: "forbidden" };
+    next = assigned.value;
+  }
   const occurredAt = feedbackNowIso();
-  let transitionOutcome: ReturnType<typeof applyFeedbackTransition> | null = null;
-  if (input.transition) {
-    transitionOutcome = applyFeedbackTransition({
+  let verificationUserIds: readonly string[] | undefined;
+  if (command) {
+    const needsRelations = next.resolution === "duplicate" || ("resolution" in command && command.resolution === "duplicate");
+    const transition = applyFeedbackTransition({
       actor: membership.actor,
       verificationMembers: membership.members,
-      command: input.transition,
-      duplicateRelations: {
+      command,
+      duplicateRelations: needsRelations ? {
         duplicateTargetFeedbackIds: await duplicateTargetFeedbackIds(database, teamId, input.feedbackId),
-      },
-      feedback: snapshot,
+      } : undefined,
+      lastClosedFromTriage: command.type === "reopen" && target.teamAdopted &&
+        await closedFromTriage(database, teamId, target.id),
+      feedback: next,
       occurredAt,
     });
-    if (!transitionOutcome.ok) {
-      if (transitionOutcome.error.code === "no_independent_verifier") {
-        return { status: "invalid", message: transitionOutcome.error.message };
-      }
-      const status = domainErrorToCommandStatus(transitionOutcome.error.code);
+    if (!transition.ok) {
+      const status = domainErrorToCommandStatus(transition.error.code);
       if (status === "conflict" || status === "forbidden") return { status };
-      return { status: "invalid" };
+      return { status: "invalid", message: transition.error.message };
+    }
+    next = transition.value.feedback;
+    verificationUserIds = transition.value.verificationUserIds;
+    if (hasAssigneeCommand && command.type === "reopen") {
+      const assigned = applyFeedbackAssignment(next, membership.actor, requestedOwner ?? null);
+      if (!assigned.ok) return { status: "forbidden" };
+      next = assigned.value;
     }
   }
 
-  const hasFeedbackChange = assigneeChanged || Boolean(transitionOutcome?.ok);
-  if (!input.comment && !hasFeedbackChange) return { status: "invalid" };
+  const nextAssigneeUserId = next.assigneeUserId;
+  const assigneeChanged = nextAssigneeUserId !== target.assigneeUserId;
+  const hasFeedbackChange = assigneeChanged || Boolean(command);
+  if (!input.comment && !hasFeedbackChange) return hasAssigneeCommand ? { status: "ok", changed: false } : { status: "invalid" };
 
   const followUpId = input.comment?.messageId ?? makeFeedbackActivityId();
   let assigneeActivityEventId: string | null = null;
@@ -83,17 +99,16 @@ export async function commitFeedbackFollowUp(
   let lifecycleActivityEventId: string | null = null;
 
   if (hasFeedbackChange) {
-    const transitionFeedback = transitionOutcome?.ok ? transitionOutcome.value.feedback : null;
     await database
       .update(feedback)
       .set({
         ...(assigneeChanged && { assigneeUserId: nextAssigneeUserId }),
-        ...(transitionFeedback && {
-          stage: transitionFeedback.stage,
-          resolution: transitionFeedback.resolution,
-          closedAt: transitionFeedback.closedAt ?? null,
-          closedByUserId: transitionFeedback.closedByUserId ?? null,
-        }),
+        stage: next.stage,
+        resolution: next.resolution,
+        closedAt: next.closedAt ?? null,
+        closedByUserId: next.closedByUserId ?? null,
+        selfCloseEligible: next.selfCloseEligible,
+        teamAdopted: next.teamAdopted,
         updatedAt: occurredAt,
         updatedBy: actor.id,
         version: target.version + 1,
@@ -123,6 +138,7 @@ export async function commitFeedbackFollowUp(
       activityType: "feedback.assignee.changed",
       payload: {
         followUpId,
+        ...(!command && next.stage !== target.stage && { previousStage: target.stage, nextStage: next.stage }),
         previousAssigneeUserId: target.assigneeUserId,
         nextAssigneeUserId,
       },
@@ -131,41 +147,58 @@ export async function commitFeedbackFollowUp(
     assigneeActivityEventId = activityEventId;
   }
 
-  if (transitionOutcome?.ok && input.transition) {
+  if (command) {
     const activityEventId = makeFeedbackActivityId();
     await database.insert(feedbackActivityEvents).values({
       id: activityEventId,
       teamId,
       feedbackId: input.feedbackId,
       actorUserId: actor.id,
-      activityType: transitionOutcome.value.activityType,
+      activityType: "feedback.lifecycle.changed",
       payload: {
-        command: input.transition,
+        command,
         followUpId,
         previousStage: target.stage,
         previousResolution: target.resolution,
-        nextStage: transitionOutcome.value.feedback.stage,
-        nextResolution: transitionOutcome.value.feedback.resolution,
+        nextStage: next.stage,
+        nextResolution: next.resolution,
       },
       createdAt: occurredAt,
     });
     lifecycleActivityEventId = activityEventId;
   }
 
-  const nextLifecycle = transitionOutcome?.ok ? transitionOutcome.value.feedback : target;
   const primaryActivityEventId = commentActivityEventId ?? lifecycleActivityEventId ?? assigneeActivityEventId;
   if (!primaryActivityEventId) throw new Error("Feedback follow-up committed without an activity event");
   await insertFeedbackNotificationDispatch(database, {
     activityEventId: primaryActivityEventId,
+    triageRecipients: next.stage === "triage" && target.stage !== "triage"
+      ? await getFeedbackTriageRecipients(database, teamId, listActiveMembers) : undefined,
     dispatch: input.notificationDispatch?.({
       assigneeUserId: nextAssigneeUserId,
-      verificationUserIds: transitionOutcome?.ok ? transitionOutcome.value.verificationUserIds : undefined,
+      verificationUserIds,
       commentMessageId: input.comment?.messageId,
       commentThreadId: input.comment?.threadId,
-      resolution: nextLifecycle.resolution,
-      stage: nextLifecycle.stage,
+      resolution: next.resolution,
+      stage: next.stage,
     }) ?? null,
   });
 
   return { status: "ok", changed: true };
+}
+
+async function closedFromTriage(database: FeedbackWriteClient, teamId: string, feedbackId: string) {
+  const events = feedbackActivityEvents;
+  const [last] = await database
+    .select({ previousStage: sql<string>`${events.payload}->>'previousStage'` })
+    .from(events)
+    .where(and(
+      eq(events.teamId, teamId),
+      eq(events.feedbackId, feedbackId),
+      eq(events.activityType, "feedback.lifecycle.changed"),
+      sql`${events.payload}->>'nextStage' = 'closed'`,
+    ))
+    .orderBy(desc(events.sequence))
+    .limit(1);
+  return last?.previousStage === "triage";
 }

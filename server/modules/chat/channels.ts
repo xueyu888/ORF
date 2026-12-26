@@ -4,6 +4,9 @@ import type {
   ProjectChatChannel,
 } from "@orf/contracts/types/orf";
 import { publishChatChannelRealtime } from "../../chat/chatChannelRealtime";
+import { and, eq } from "drizzle-orm";
+import { chatChannels } from "../../db/schema";
+import type { ProjectReferenceCheck } from "../projects";
 import { pool } from "../../db/client";
 import { readChatSettings } from "../../settings/chatSettings";
 import {
@@ -30,6 +33,12 @@ import {
   listVisibleChannelRows,
   preparePublicChannels,
 } from "./shared";
+
+export const hasChatProjectReference: ProjectReferenceCheck = async (tx, { projectId, storageScopeId }) => {
+  const [row] = await tx.select({ id: chatChannels.id }).from(chatChannels)
+    .where(and(eq(chatChannels.teamId, storageScopeId), eq(chatChannels.projectId, projectId))).limit(1);
+  return Boolean(row);
+};
 
 async function findActiveDirectChannelIdByMemberIds(teamId: string, memberIds: string[], preferredName: string) {
   const orderedMemberIds = [...memberIds].sort();
@@ -76,6 +85,7 @@ export async function getChatBootstrap(actor: ChatActor): Promise<ChatBootstrap>
   const teamId = storageTeamId(actor);
   if (!actor.canRead) {
     return {
+      teamId,
       channels: [],
       settings,
       users: [],
@@ -93,6 +103,7 @@ export async function getChatBootstrap(actor: ChatActor): Promise<ChatBootstrap>
   const [users, channelRows] = await Promise.all([listActiveTeamUsers(teamId), listVisibleChannelRows(actor)]);
   const channels = await buildChannels(channelRows, actor);
   return {
+    teamId,
     channels,
     settings,
     users,

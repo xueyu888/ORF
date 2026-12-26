@@ -109,8 +109,18 @@ const objectiveManifest: TableColumnManifest = {
 
 const projectManifest: TableColumnManifest = {
   table: "projects",
-  notNull: ["id", "team_id", "name", "created_at", "updated_at"],
+  notNull: ["id", "team_id", "name", "created_at", "updated_at", "summary", "status"],
+  nullable: ["lead_user_id", "target_date", "archived_at"],
 };
+
+const projectUpdateAndLogManifests: readonly TableColumnManifest[] = [
+  {
+    table: "project_updates",
+    notNull: ["id", "team_id", "project_id", "health", "body_markdown", "created_at", "updated_at"],
+    nullable: ["author_user_id"],
+  },
+  { table: "work_log_entries", nullable: ["issue_id", "issue_key_snapshot", "issue_title_snapshot"] },
+];
 
 const evidenceManifest: TableColumnManifest = {
   table: "evidence",
@@ -255,6 +265,7 @@ const hostValidatedTableNames = Array.from(new Set([
   taskManifest,
   objectiveManifest,
   projectManifest,
+  ...projectUpdateAndLogManifests,
   evidenceManifest,
   ...notificationConversationManifests,
   ...systemChatNotificationManifests,
@@ -573,6 +584,7 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
     errors.push(
       ...validateObjectiveOwnedTaskSchema({ columns: columnsFor("tasks"), constraints: constraintsFor(["tasks"], "f") }),
       ...validateObjectiveProjectDisplaySchema({ columns: columnsFor("objectives"), constraints: [], projectTableColumns: columnsFor("projects") }),
+      ...validateTableManifestGroup(columnsResult.rows, projectUpdateAndLogManifests),
       ...validateTeamFeedbackEvidenceSchema({ columns: columnsFor("evidence"), constraints: [] }),
       ...validateCommentTargetSchema(enumsByName.comment_target_type ?? { labels: [] }),
       ...validateNotificationStreamEnum(enumsByName.notification_stream ?? { labels: [] }),

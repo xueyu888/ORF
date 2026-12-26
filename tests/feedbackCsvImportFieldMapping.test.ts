@@ -28,6 +28,23 @@ test("feedback CSV import preflight maps Chinese field headers", async () => {
   assert.deepEqual((inserted[0]?.summary as { records: Array<{ causeCategories: string[] }> }).records[0]?.causeCategories, ["技术问题", "体验问题"]);
 });
 
+test("feedback CSV accepts the new priority-only format and rejects invalid historical impact", async () => {
+  for (const impact of ["", "unknown"]) {
+    const { database, inserted } = fakeImportDatabase();
+    const csv = [
+      "export_version,feedback_id,title,description,cause_categories,priority" + (impact ? ",impact" : ""),
+      "orf.feedback.current_view.v1,ext-1,标题,正文,技术问题,p0" + (impact ? "," + impact : ""),
+    ].join("\n");
+    const result = await preflightFeedbackImport(database, {
+      actor: importActor(), body: Buffer.from(csv), fileName: "issues.csv",
+      knownAssigneeUserIds: new Set(), knownProjectIds: new Set(),
+    });
+    assert.equal(result.commitAvailable, !impact);
+    if (impact) assert.equal(result.errors[0]?.field, "impact");
+    else assert.equal((inserted[0].summary as { records: { impact: string | null }[] }).records[0].impact, null);
+  }
+});
+
 test("feedback CSV import preflight reports missing required mapped fields", async () => {
   const { database, inserted } = fakeImportDatabase();
   const preflight = await preflightFeedbackImport(database, {
@@ -166,7 +183,8 @@ test("feedback CSV import commit uses import write path without participant side
   assert.equal(result.createdFeedbackIds.length, 1);
   assert.match(result.report.content, /反馈导入结果报告/);
   const insertedRows = inserted.flatMap((value) => Array.isArray(value) ? value : [value]);
-  assert.ok(insertedRows.some((row) => row.title === "导入标题" && row.stage === "open"));
+  assert.ok(insertedRows.some((row) => row.title === "导入标题" && row.stage === "triage" &&
+    row.teamAdopted === false && row.selfCloseEligible === false));
   assert.ok(insertedRows.some((row) => row.category === "技术问题"));
   assert.ok(insertedRows.some((row) => row.externalId === "external-1" && row.importBatchId === "batch-1"));
   const activity = insertedRows.find((row) => row.activityType === "feedback.created");

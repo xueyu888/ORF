@@ -1,7 +1,7 @@
 import type {
-  FeedbackImpact,
+  FeedbackCreateInput,
   FeedbackFollowUpInput,
-  FeedbackPriority,
+  FeedbackUpdateMetadataInput,
   FeedbackRelationType,
   FeedbackSubscriptionMutationMode,
 } from "../contracts";
@@ -27,25 +27,11 @@ export class FeedbackWebApiError extends Error {
   }
 }
 
-export type CreateFeedbackInput = {
-  assigneeUserId?: string | null;
+export type CreateFeedbackInput = Omit<FeedbackCreateInput, "sourceRef" | "postBackToChannel"> & {
   attachments?: Array<{ file: File; id: string }>;
-  causeCategories: string[];
-  description: string;
-  impact: FeedbackImpact;
-  priority?: FeedbackPriority | null;
-  projectId?: string | null;
-  title: string;
 };
 
-export type UpdateFeedbackMetadataInput = {
-  causeCategories?: string[];
-  expectedVersion: number;
-  impact?: FeedbackImpact;
-  priority?: FeedbackPriority | null;
-  projectId?: string | null;
-  title?: string;
-};
+export type UpdateFeedbackMetadataInput = FeedbackUpdateMetadataInput;
 
 export type UpdateFeedbackReportInput = {
   description: string;
@@ -156,7 +142,9 @@ export async function createFeedback(input: CreateFeedbackInput): Promise<string
   const formData = new FormData();
   formData.set("title", input.title);
   formData.set("causeCategories", JSON.stringify(input.causeCategories));
-  formData.set("impact", input.impact);
+  if (input.createIntent) formData.set("createIntent", input.createIntent);
+  if (input.dueDate) formData.set("dueDate", input.dueDate);
+  if (input.impact) formData.set("impact", input.impact);
   formData.set("description", input.description);
   formData.set("priority", input.priority ?? "");
   formData.set("assigneeUserId", input.assigneeUserId ?? "");

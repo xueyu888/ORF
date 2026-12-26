@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { feedbackIssueIdsFromText } from "@orf/feedback-module/contracts";
+import { feedbackChatReferenceCardRegistration } from "../src/feedback/feedbackChatReferenceCardProvider";
+import { ChatMarkdown } from "../src/features/chat/chatMarkdown";
+import {
+  createChatReferenceCache,
+  defineChatReferenceCardRegistration,
+  resolveChatReferenceCard,
+} from "../src/features/chat/chatReferenceCardProvider";
 import {
   createFeedSnapshot,
   promoteReconciledLatestWindow,
@@ -55,6 +66,38 @@ function message(id: string, createdAt: string): ChatMessage {
     updatedAt: createdAt,
   };
 }
+
+test("聊天识别中文正文中的团队短编号，保留外部 #123、链接、代码及旧主键引用", () => {
+  const body = "请处理ORF-123，回复 orf-123。#123 #456 /feedback/fb-2 /issues/ORF-4";
+  assert.deepEqual(feedbackIssueIdsFromText(body), ["ORF-123", "fb-2", "ORF-4"]);
+  assert.deepEqual(feedbackIssueIdsFromText("ORF-0 ORF-01 xORF-1 ORF-2a ORF-3.2.1 ORF-2147483648 https://example.com/ORF-3"), []);
+  const html = renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(ChatMarkdown, {
+    body: "进展ORF-9详情 #123 [ORF-4](https://example.com) `ORF-8`",
+    feedbackItems: [{ id: "ORF-9", title: "问题标题" }],
+    usersById: new Map(),
+  })));
+  assert.match(html, /href="\/issues\/ORF-9"/);
+  assert.match(html, /title="问题标题"/);
+  assert.match(html, /#123/);
+  assert.doesNotMatch(html, /href="\/issues\/(ORF-4|ORF-8|ORF-123)"/);
+});
+
+test("仅单独发送的短编号展示问题卡片，通知和重新登录不复用旧内容", () => {
+  const issue = message("ORF-42", "2026-12-26T01:00:00Z");
+  const registrations = [defineChatReferenceCardRegistration(feedbackChatReferenceCardRegistration)];
+  const resolved = resolveChatReferenceCard(issue, registrations);
+  assert.deepEqual(resolved?.reference, { kind: "issue", feedbackId: "ORF-42" });
+  assert.equal(resolved?.registration.placeholder(resolved.reference).action?.href, "/issues/ORF-42");
+  assert.equal(resolveChatReferenceCard({ ...issue, body: "#42" }, registrations), null);
+  assert.equal(resolveChatReferenceCard({ ...issue, body: "处理 ORF-42" }, registrations), null);
+  assert.equal(resolveChatReferenceCard({ ...issue, source: "system" }, registrations), null);
+  assert.equal(resolveChatReferenceCard({ ...issue, deletedAt: issue.createdAt }, registrations), null);
+  const previous = createChatReferenceCache("team:user:1");
+  previous.cards.set("feedback:ORF-42", { cachedAt: Date.now(), status: "ready", model: { title: "旧账号标题" } });
+  assert.equal(createChatReferenceCache("team:other:1").cards.size, 0);
+  assert.equal(createChatReferenceCache("other:user:1").cards.size, 0);
+  assert.equal(createChatReferenceCache("team:user:2").cards.size, 0);
+});
 
 function withRequestAnimationFrame(run: () => void) {
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");

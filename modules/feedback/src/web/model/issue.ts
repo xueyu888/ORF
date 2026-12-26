@@ -3,7 +3,6 @@ import type { FeedbackWebCommentThread, FeedbackWebIssue } from "../types";
 export {
   feedbackIssueBodyPreview,
   feedbackIssueCommentCount,
-  feedbackIssueDisplayId,
   feedbackIssueStateLabel,
   isFeedbackIssueOpen,
 } from "../../contracts/issueList";

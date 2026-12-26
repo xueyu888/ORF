@@ -28,6 +28,7 @@ export type FeedbackIssueLabelIndexItem = FeedbackIssueLabel & {
 export type FeedbackIssueRelationSummary = {
   direction: "incoming" | "outgoing" | "undirected";
   id: string;
+  issueKey: string | null;
   relationId: string;
   title: string;
   type: FeedbackRelationType;
@@ -92,12 +93,13 @@ export function feedbackIssueRelationSummaries(input: {
   return input.feedback.relations.flatMap((relation) => {
     const targetId = feedbackRelationOtherFeedbackId(relation, input.feedback.id);
     if (!targetId) return [];
-    const target = feedbackById.get(targetId) ?? { id: targetId, title: targetId };
+    const target = feedbackById.get(targetId);
     return [{
       direction: relation.type === "related" ? "undirected" : relation.sourceFeedbackId === input.feedback.id ? "outgoing" : "incoming",
-      id: target.id,
+      id: targetId,
+      issueKey: target?.issueKey ?? null,
       relationId: relation.id,
-      title: target.title,
+      title: target?.title ?? targetId,
       type: relation.type,
     }];
   });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { feedbackImpactValues } from "./values";
+import { feedbackPriorityValues } from "./values";
 
 export const feedbackNotificationEventKindValues = [
   "feedback.assignee.changed",
@@ -35,7 +35,7 @@ const feedbackNotificationFeedbackSnapshotSchema = z.object({
 });
 const feedbackNotificationDigestItemSchema = z.object({
   id: feedbackNotificationNonEmptyTextSchema,
-  impact: z.enum(feedbackImpactValues).nullable(),
+  priority: z.enum(feedbackPriorityValues).nullable().default(null),
   title: feedbackNotificationNonEmptyTextSchema,
   updatedAt: feedbackNotificationTextSchema,
 });
