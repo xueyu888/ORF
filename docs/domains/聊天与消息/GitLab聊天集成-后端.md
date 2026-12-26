@@ -1,6 +1,6 @@
 # GitLab 聊天集成-后端
 
-> 状态：生效 | 权威范围：GitLab webhook 订阅管理、问题同步授权、provider 隔离、事件去重投递与 hook 收敛契约 | 代码入口：`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/gitlab-orf-chat/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-26
+> 状态：生效 | 权威范围：GitLab 共享集成底座、Webhook 收敛、频道订阅、项目仓库纳管、成员身份映射、Issue 双向同步与双评论区契约 | 代码入口：`server/integrations/gitlab/`、`server/integrations/gitlab-orf-chat/`、`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-26
 
 ## 目标
 
@@ -76,8 +76,8 @@ GitLab push、tag、merge request、issue、pipeline 是频道消息，不写入
 
 后端启动时随 optional integrations 注册：
 
-- 如果启用了 `GITLAB_ORF_CHAT_ENABLED` 且配置了 secret 或 signing token，注册 `/webhooks/gitlab/orf-chat`。
-- 如果同时配置了 `GITLAB_URL`、`GITLAB_ORF_CHAT_ACCESS_TOKEN`、`GITLAB_ORF_CHAT_WEBHOOK_URL` 和任一 webhook 验证 token，启动后立即收敛一次，并按间隔继续收敛。
+- 只要配置了 webhook secret 或 signing token，即注册共享入口 `/webhooks/gitlab/orf-chat`（同时服务项目仓库 Issue 双向同步、代码关联及聊天推送）；`GITLAB_ORF_CHAT_ENABLED` 仅控制是否向 ORF 聊天频道投递消息。
+- 只要配置了 `GITLAB_URL`、`GITLAB_ORF_CHAT_ACCESS_TOKEN`、`GITLAB_ORF_CHAT_WEBHOOK_URL` 和任一 webhook 验证 token，启动后即自动收敛一次 GitLab Hook，并按间隔继续收敛。
 - 手动执行一次收敛：`npm run gitlab:orf-chat:reconcile`。
 
 收敛只维护 GitLab webhook，不创建 ORF 频道，不写订阅。订阅事实只来自 ORF 频道订阅 API。
@@ -117,10 +117,15 @@ flowchart LR
     D --> CH["chat_messages（普通聊天消息结果）"]
 ```
 
-## 问题同步授权
+## 项目仓库纳管与问题双向同步
 
-通过校验的 Webhook 分别进入频道订阅与问题同步流程。频道订阅不授予问题同步权。管理员在 `/api/settings/gitlab/issue-sync-rules` 管理团队的组或项目规则，按 GitLab 实例 origin 隔离。同一实例、仓库和团队仅投递一次。默认 `minimal`，只有所有命中且启用的规则都为 `full` 时，才允许团队成员查看完整信息。
+通过校验的 Webhook 分别进入频道订阅、代码关联与 Issue 双向同步流程。共享 GitLab API、Webhook 签名校验、Hook 自动收敛（包含 `issues_events` 与 `note_events`）与成员身份映射归属 `server/integrations/gitlab/`，聊天频道订阅与消息投递归属 `server/integrations/gitlab-orf-chat/`。
 
-MR 标题、描述和可见提交消息按问题编号词边界解析，分支允许分隔符。只处理事件实际携带的提交。仓库 ID、实例、对象种类和外部编号共同区分代码对象。旧事件不覆盖较新状态，草稿标志独立于合并状态。首次关联、首次合并分别复用一条 `feedback.metadata.changed` 活动，永不自动关闭问题。
-
-最小模式下，关联表和接口的标题、分支、作者、仓库路径、URL 均为空，仅显示引用和状态。活动永不复制这些字段。新增、修改、停用或删除规则时，在同一团队写锁下重新计算授权，经问题模块公开端口清空降级或撤权仓库的五个历史字段。重新授权不能恢复已清除内容，须等待后续事件。列表徽标、详情关联和历史活动均按当前授权读取，撤权即隐藏。
+- **仓库纳管唯一事实源（`project_gitlab_repositories`）**：同团队内一个 ORF 项目可纳管 `0..N` 个 GitLab 仓库，单个 GitLab 仓库 `(team_id, instance_key, gitlab_project_id)` 最多归属一个 ORF 项目。纳管关系同时生效 **GitLab Issue 双向同步** 与 **MR/Commit 代码关联**；未纳管的新发现仓库在项目管理与设置页提示按需确认纳管。仓库绑定仅决定新同步问题的默认项目归属，不覆盖人工修改后的 `feedback.project_id`。
+- **成员身份映射（`gitlab_user_mappings`）**：同团队内按「手动绑定 → 已有映射 → 唯一邮箱 → 唯一姓名」解析 GitLab 用户与 ORF 成员，支持反向定位以回写负责人。未匹配的作者/关闭人由共享 GitLab Bot 代理身份满足外键并展示原始作者名；多负责人取首位匹配成员作为 ORF 主负责人，改派回写时保留其余协作者。
+- **Issue 双向同步（双向更新、单向创建）**：
+  - GitLab 新建或批量导入（默认导入当前 `opened` 历史问题）生成 ORF 原生问题，绑定 `feedback_gitlab_issues`（1:1 唯一），`selfCloseEligible = false`。有匹配负责人直接进入 `open`（`teamAdopted = true`），立即出现在「我负责的」；无负责人或未匹配进入 `triage`。
+  - ORF 侧修改标题、正文、负责人、关闭/重开在同事务记录 `dirty_fields` 与 `local_revision`，由后台同步器执行三方比对（Base / Local / Remote）异步写回 GitLab；同字段并发冲突进入 `conflict` 状态并支持一键选择保留 ORF 版本或采用 GitLab 版本。ORF 手建本地问题不反向创建 GitLab Issue。
+  - 状态仅交换 `opened` / `closed`：GitLab 关闭直接将未关闭 ORF 问题转为 `closed + resolved`；GitLab 重开恢复 `open`（未采纳且无负责人回 `triage`）；GitLab `opened` 编辑不回退 ORF 的 `in_progress` / `pending_verification`；ORF 侧关闭回声不覆盖 ORF 原有 `resolution`（如 `duplicate`）。
+- **双评论区隔离（`feedback_gitlab_notes`）**：详情页独立展示「GitLab 同步评论」（走统一 Token 回写并附作者署名及隐藏请求标记防重复，转义首行 `/` 快捷指令）与「ORF 内部跟进」（复用评论模块，永不回写 GitLab）。
+- **代码关联（`feedback_external_links`）**：已纳管仓库的 MR 标题/描述、分支和提交按问题编号词边界解析并挂接至对应 ORF 问题，不触发阶段变化；历史 `gitlab_issue_sync_rules` 与 `minimal/full` 脱敏链路已退出运行时（数据库旧表与列在 Expand 阶段物理保留以保证回滚兼容）。
