@@ -176,6 +176,73 @@ function user(overrides: Partial<ChatUser> = {}): ChatUser {
   };
 }
 
+test("a send confirmation or live delta awaits page verification without advertising recovery", () => {
+  const latest = replaceFeedMessages(undefined, [message()]);
+  const pending = createPendingChatMessage({
+    attachments: [],
+    author: user({ id: currentUserId }),
+    body: "1",
+    channelId: "channel-1",
+    pendingSend: { attachmentIds: [], body: "1", channelId: "channel-1", requireAcknowledgement: false },
+  });
+  const own = message({ id: pending.id, authorUserId: currentUserId, createdAt: "2026-07-11T00:02:00.000Z" });
+  const live = message({ id: "live", createdAt: "2026-07-11T00:03:00.000Z" });
+  const sending = { ...latest, messages: [...latest.messages, pending], pendingMessages: [pending] };
+  assert.equal(sending.unverifiedTailNeedsRecovery, false);
+  for (const snapshot of [applyFeedMessage(sending, own), applyFeedMessage(latest, live)]) {
+    assert.ok(snapshot);
+    assert.equal(snapshot.pendingMessages.length, 0);
+    assert.equal(snapshot.visiblePageSyncedThroughAt, latest.visiblePageSyncedThroughAt);
+    assert.equal(hasUnverifiedConfirmedTail(snapshot), true);
+    assert.equal(canLoadLatestFeedWindow(snapshot), true);
+    assert.equal(snapshot.hasNewerMessages, false);
+    assert.equal(snapshot.unverifiedTailNeedsRecovery, false);
+  }
+});
+
+test("an in-flight background page between two sends keeps the second confirmation without flashing recovery", () => {
+  const m0 = message({ id: "m0" });
+  const m1 = message({ id: "m1", authorUserId: currentUserId, createdAt: "2026-07-11T00:01:01.000Z" });
+  const m2 = message({ id: "m2", authorUserId: currentUserId, createdAt: "2026-07-11T00:01:02.000Z" });
+  const first = applyFeedMessage(replaceFeedMessages(undefined, [m0]), m1)!;
+  const inFlightPage = [m0, m1];
+  const second = applyFeedMessage(first, m2)!;
+  const selection = selectFresherLatestMessages(second, inFlightPage);
+  const flags = { latestPageSyncedMessageAt: selection.syncedPageThroughAt, versionIndex: selection.versionIndex };
+  const background = replaceFeedMessages(second, selection.messages, 80, flags);
+  assert.deepEqual(background.messages.map((item) => item.id), ["m0", "m1", "m2"]);
+  assert.equal(background.visiblePageSyncedThroughAt, m1.createdAt);
+  assert.equal(background.hasNewerMessages, false);
+  assert.equal(background.unverifiedTailNeedsRecovery, false);
+  assert.equal(hasUnverifiedConfirmedTail(background), true);
+  assert.equal(canLoadLatestFeedWindow(background), true);
+  assert.deepEqual(resolveComposerInteractionReadPlan({ ...background, interaction: "composer-focus" }), { kind: "flush-visible" });
+
+  const browsing = reconcileFeedLatestWindow(second, selection.messages, 80, flags);
+  assert.equal(browsing.mergedIntoVisibleWindow, true);
+  assert.equal(hasUnverifiedConfirmedTail(browsing.snapshot), true);
+  assert.equal(browsing.snapshot.unverifiedTailNeedsRecovery, false);
+
+  const caughtUp = replaceFeedMessages(background, [m0, m1, m2]);
+  assert.equal(caughtUp.unverifiedTailNeedsRecovery, false);
+  assert.equal(canLoadLatestFeedWindow(caughtUp), false);
+});
+
+test("opening or explicitly reloading latest requires coverage even on an otherwise current window", () => {
+  const initial = message();
+  const delta = message({ id: "delta", createdAt: "2026-07-11T00:01:01.000Z" });
+  const current = applyFeedMessage(replaceFeedMessages(undefined, [initial]), delta)!;
+  const flags = { latestPageSyncedMessageAt: initial.createdAt };
+  const requested = replaceFeedMessages(current, current.messages, 80, { ...flags, requireTailVerification: true });
+  assert.equal(requested.unverifiedTailNeedsRecovery, true);
+  const stale = replaceFeedMessages(requested, current.messages, 80, flags);
+  assert.equal(stale.unverifiedTailNeedsRecovery, true);
+  assert.equal(replaceFeedMessages(stale, current.messages).unverifiedTailNeedsRecovery, false);
+  const empty = replaceFeedMessages(undefined, []);
+  const firstDelta = applyFeedMessage(empty, delta)!;
+  assert.equal(replaceFeedMessages(firstDelta, [delta], 80, { latestPageSyncedMessageAt: "" }).unverifiedTailNeedsRecovery, false);
+});
+
 test("named thread mentions auto-follow only active channel members other than the author", () => {
   assert.deepEqual(resolveThreadMentionRecipientIds({
     authorUserId,
@@ -4082,7 +4149,23 @@ test("single incremental message never bridges disjoint historical window or cre
   });
   assert.equal(hasUnverifiedConfirmedTail(committedWithUnverifiedM301), true);
   assert.equal(canLoadLatestFeedWindow(committedWithUnverifiedM301), true);
-  const verifiedTail222To301 = replaceFeedMessages(undefined, Array.from({ length: 80 }, (_, i) => mkMsg(222 + i)), 80);
+  assert.equal(committedWithUnverifiedM301.unverifiedTailNeedsRecovery, true);
+  assert.equal(applyFeedMessage(committedWithUnverifiedM301, mkMsg(302))?.unverifiedTailNeedsRecovery, true);
+  // Overlap allows a merge, but a page ending at m300 still cannot verify m301.
+  const staleMerge = reconcileFeedLatestWindow(committedWithUnverifiedM301, Array.from({ length: 80 }, (_, i) => mkMsg(221 + i)));
+  assert.equal(staleMerge.mergedIntoVisibleWindow, true);
+  assert.equal(staleMerge.snapshot.messages.at(-1)?.id, "m301");
+  assert.equal(staleMerge.snapshot.visiblePageSyncedThroughAt, mkMsg(300).createdAt);
+  assert.equal(hasUnverifiedConfirmedTail(staleMerge.snapshot), true);
+  assert.equal(staleMerge.snapshot.unverifiedTailNeedsRecovery, true);
+  assert.equal(canLoadLatestFeedWindow(staleMerge.snapshot), true);
+  const page222To301 = Array.from({ length: 80 }, (_, i) => mkMsg(222 + i));
+  const mergedTail = reconcileFeedLatestWindow(staleMerge.snapshot, page222To301);
+  assert.equal(mergedTail.mergedIntoVisibleWindow, true);
+  assert.equal(mergedTail.snapshot.unverifiedTailNeedsRecovery, false);
+  assert.equal(canLoadLatestFeedWindow(mergedTail.snapshot), false);
+  const verifiedTail222To301 = replaceFeedMessages(committedWithUnverifiedM301, page222To301, 80);
+  assert.equal(verifiedTail222To301.unverifiedTailNeedsRecovery, false);
   assert.equal(hasUnverifiedConfirmedTail(verifiedTail222To301), false);
   assert.equal(canLoadLatestFeedWindow(verifiedTail222To301), false);
 
@@ -5801,6 +5884,10 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   const feedComponentSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
   const mainColumnSource = readFileSync(new URL("../src/features/chat/channels/ChatMainColumn.tsx", import.meta.url), "utf8");
   assert.match(feedStateSource, /canLoadLatest: displayedCanLoadLatest/);
+  assert.match(feedStateSource, /const loadLatestWindowForOpen =[\s\S]*?replaceFeedMessages\([^}]*requireTailVerification: true/);
+  assert.match(feedStateSource, /const reconciliation = commitLatest[\s\S]*?replaceFeedMessages\([^}]*requireTailVerification: explicitUserLatest/);
+  assert.match(feedStateSource, /displayedHasNewerMessages \|\|\s+activeFeedSnapshot\?\.unverifiedTailNeedsRecovery \|\|\s+\(!displayedMessagesLoading && !feedWindowReady\) \|\|\s+scrolledAwayFromLatest/);
+  assert.match(feedStateSource, /hasNewerMessages \|\| windowNotReady \|\| canLoadLatestFeedWindow\(snapshot\)/);
   assert.match(feedStateSource, /observeChatAuthoritativeMessages/);
   assert.match(feedStateSource, /collectChatMessageProtectedFields/);
   assert.match(chatPageSource, /canLoadLatest=\{canLoadLatest\}/);

@@ -133,9 +133,11 @@ export function useChatFeedAnchorController({
     readViewportSnapshot,
     requestScrollToLatest,
     runProgrammaticScroll,
+    scrolledAwayFromLatest,
     setFollowingLatest,
     subscribeLayoutChanges,
   } = useChatLatestScrollStickiness({
+    activeChannelId,
     appAttentionState,
     contentSelector: ".orf-chat-message-list",
     disabled: messagesLoading,
@@ -523,6 +525,7 @@ export function useChatFeedAnchorController({
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
     runProgrammaticScroll,
+    scrolledAwayFromLatest,
     setFollowingLatest,
     subscribeLayoutChanges,
   };

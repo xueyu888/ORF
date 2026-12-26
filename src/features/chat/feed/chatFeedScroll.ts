@@ -27,6 +27,16 @@ export function isChatFeedAtLatest(element: HTMLElement | null, threshold = chat
   return element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
 }
 
+export function resolveChatFeedScrolledAwayFromLatest(input: {
+  distanceFromBottom: number;
+  latestScrollPending: boolean;
+  mode: ChatFeedViewportMode;
+  previouslyAway: boolean;
+}) {
+  if (input.mode === "followingLatest" || input.latestScrollPending) return false;
+  return input.distanceFromBottom > (input.previouslyAway ? 48 : 180);
+}
+
 export function chatFeedViewportModeAfterScroll(input: {
   atLatest: boolean;
   currentMode: ChatFeedViewportMode;

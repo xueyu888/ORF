@@ -117,58 +117,60 @@ export function ChatMessageFeed({
   usersById,
 }: ChatMessageFeedProps) {
   return (
-    <div className="orf-chat-message-scroll" ref={scrollRef} onScroll={onScroll}>
-      {loadingMessages && messages.length > 0 && (
-        <div className="orf-chat-message-loading-chip" role="status">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          <span>同步消息</span>
-        </div>
-      )}
-      {loadingMessages && messages.length === 0 ? (
-        <div className="orf-chat-message-loading"><Loader2 className="h-5 w-5 animate-spin" /> 加载消息</div>
-      ) : (
-        <MessageList
-          canPin={canPin}
-          canDeleteAnyMessage={canDeleteAnyMessage}
-          currentUserId={currentUserId}
-          editingMessageId={editingMessageId}
-          feedbackItems={textReferences ?? feedbackItems}
-          focusMessageId={focusMessageId}
-          hasOlderMessages={hasOlderMessages}
-          loadingOlderMessages={loadingOlderMessages}
-          mentionableUsers={mentionableUsers}
-          messages={messages}
-          onAttachmentPreview={onAttachmentPreview}
-          onCancelEdit={onCancelEdit}
-          onClearUnread={onClearUnread}
-          onCopyLink={onCopyLink}
-          onCopyMessage={onCopyMessage}
-          onDelete={onDelete}
-          onDriveResourceLink={onDriveResourceLink}
-          onEdit={onEdit}
-          onJumpUnread={onJumpUnread}
-          onLoadOlder={onLoadOlder}
-          onMarkUnread={onMarkUnread}
-          onOpenThreadInbox={onOpenThreadInbox}
-          onPin={onPin}
-          onPollClose={onPollClose}
-          onPollVote={onPollVote}
-          onQuote={onQuote}
-          onReaction={onReaction}
-          onRemovePending={onRemovePending}
-          onRequestAcknowledgement={onRequestAcknowledgement}
-          onRetryPending={onRetryPending}
-          onSave={onSave}
-          onSaveEdit={onSaveEdit}
-          onThread={onThread}
-          reactionPickerMessageId={reactionPickerMessageId}
-          reactionPickerSignal={reactionPickerSignal}
-          renderMessageBody={renderMessageBody}
-          renderReferenceCard={renderReferenceCard}
-          unreadAnchor={unreadAnchor}
-          usersById={usersById}
-        />
-      )}
+    <div className="orf-chat-feed-stage">
+      <div className="orf-chat-message-scroll" ref={scrollRef} onScroll={onScroll}>
+        {loadingMessages && messages.length > 0 && (
+          <div className="orf-chat-message-loading-chip" role="status">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span>同步消息</span>
+          </div>
+        )}
+        {loadingMessages && messages.length === 0 ? (
+          <div className="orf-chat-message-loading"><Loader2 className="h-5 w-5 animate-spin" /> 加载消息</div>
+        ) : (
+          <MessageList
+            canPin={canPin}
+            canDeleteAnyMessage={canDeleteAnyMessage}
+            currentUserId={currentUserId}
+            editingMessageId={editingMessageId}
+            feedbackItems={textReferences ?? feedbackItems}
+            focusMessageId={focusMessageId}
+            hasOlderMessages={hasOlderMessages}
+            loadingOlderMessages={loadingOlderMessages}
+            mentionableUsers={mentionableUsers}
+            messages={messages}
+            onAttachmentPreview={onAttachmentPreview}
+            onCancelEdit={onCancelEdit}
+            onClearUnread={onClearUnread}
+            onCopyLink={onCopyLink}
+            onCopyMessage={onCopyMessage}
+            onDelete={onDelete}
+            onDriveResourceLink={onDriveResourceLink}
+            onEdit={onEdit}
+            onJumpUnread={onJumpUnread}
+            onLoadOlder={onLoadOlder}
+            onMarkUnread={onMarkUnread}
+            onOpenThreadInbox={onOpenThreadInbox}
+            onPin={onPin}
+            onPollClose={onPollClose}
+            onPollVote={onPollVote}
+            onQuote={onQuote}
+            onReaction={onReaction}
+            onRemovePending={onRemovePending}
+            onRequestAcknowledgement={onRequestAcknowledgement}
+            onRetryPending={onRetryPending}
+            onSave={onSave}
+            onSaveEdit={onSaveEdit}
+            onThread={onThread}
+            reactionPickerMessageId={reactionPickerMessageId}
+            reactionPickerSignal={reactionPickerSignal}
+            renderMessageBody={renderMessageBody}
+            renderReferenceCard={renderReferenceCard}
+            unreadAnchor={unreadAnchor}
+            usersById={usersById}
+          />
+        )}
+      </div>
       {canLoadLatest && (
         <button className="orf-chat-scroll-latest" type="button" onClick={onLoadLatest}>
           <ChevronDown className="h-4 w-4" />

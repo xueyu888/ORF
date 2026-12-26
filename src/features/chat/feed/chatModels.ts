@@ -130,6 +130,7 @@ export type ChatFeedSnapshot = {
   scrollAnchor: ChatFeedScrollAnchor | null;
   scrollTop: number;
   syncedAt?: string;
+  unverifiedTailNeedsRecovery: boolean;
   visiblePageSyncedThroughAt?: string | null;
   windowKind: ChatFeedWindowKind;
 };
@@ -597,6 +598,7 @@ export function createFeedSnapshot(input?: Partial<ChatFeedSnapshot>): ChatFeedS
     scrollAnchor: input?.scrollAnchor ?? null,
     scrollTop: input?.scrollTop ?? 0,
     syncedAt: input?.syncedAt,
+    unverifiedTailNeedsRecovery: input?.unverifiedTailNeedsRecovery ?? false,
     visiblePageSyncedThroughAt: input?.visiblePageSyncedThroughAt ?? null,
     windowKind: input?.windowKind ?? "latest",
   };
@@ -1144,6 +1146,7 @@ export function replaceFeedMessages(
   flags?: Partial<Pick<ChatFeedSnapshot, "hasNewerMessages" | "hasOlderMessages" | "latestPageSyncedMessageAt" | "windowKind">> & {
     actorUserId?: string;
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
+    requireTailVerification?: boolean;
     versionIndex?: Map<string, ChatMessage>;
   },
 ) {
@@ -1194,7 +1197,7 @@ export function replaceFeedMessages(
     windowKind === "latest" && !hasNewerMessages
       ? latestPageSyncedMessageAt
       : (latestConfirmedMessage(protectedMessages)?.createdAt ?? "");
-  return createFeedSnapshot({
+  const next = createFeedSnapshot({
     hasNewerMessages,
     hasOlderMessages: flags?.hasOlderMessages ?? protectedMessages.length >= pageSize,
     hasScrollPosition: snapshot?.hasScrollPosition ?? false,
@@ -1208,6 +1211,15 @@ export function replaceFeedMessages(
     visiblePageSyncedThroughAt,
     windowKind,
   });
+  // A background page can lag a live confirmation on an already synced latest window.
+  const requireTailVerification =
+    flags?.requireTailVerification ||
+    snapshot?.windowKind !== "latest" ||
+    snapshot.visiblePageSyncedThroughAt == null ||
+    snapshot.hasNewerMessages ||
+    snapshot.unverifiedTailNeedsRecovery;
+  next.unverifiedTailNeedsRecovery = requireTailVerification && hasUnverifiedConfirmedTail(next);
+  return next;
 }
 
 export function isFreshFeedSnapshot(snapshot: ChatFeedSnapshot | undefined, now = Date.now()) {
@@ -1503,21 +1515,20 @@ export function reconcileFeedLatestWindow(
     const preservedVisibleMessages = strippedCurrentMessages.map((message) => byId.get(message.id) ?? message);
     return preserveVisibleReconciliation(true, preservedVisibleMessages);
   }
-  return {
-    mergedIntoVisibleWindow: true,
-    snapshot: createFeedSnapshot({
-      ...current,
-      hasNewerMessages: false,
-      hasOlderMessages: current.hasOlderMessages || versionedLatestMessages.length >= pageSize || trimmed.droppedOlder,
-      latestPageSyncedMessageAt,
-      latestWindowMessages: [],
-      messages: trimmed.messages,
-      pendingMessages,
-      syncedAt: new Date().toISOString(),
-      visiblePageSyncedThroughAt: latestPageSyncedMessageAt,
-      windowKind: "latest",
-    }),
-  };
+  const next = createFeedSnapshot({
+    ...current,
+    hasNewerMessages: false,
+    hasOlderMessages: current.hasOlderMessages || versionedLatestMessages.length >= pageSize || trimmed.droppedOlder,
+    latestPageSyncedMessageAt,
+    latestWindowMessages: [],
+    messages: trimmed.messages,
+    pendingMessages,
+    syncedAt: new Date().toISOString(),
+    visiblePageSyncedThroughAt: latestPageSyncedMessageAt,
+    windowKind: "latest",
+  });
+  next.unverifiedTailNeedsRecovery = current.unverifiedTailNeedsRecovery && hasUnverifiedConfirmedTail(next);
+  return { mergedIntoVisibleWindow: true, snapshot: next };
 }
 
 export function promoteReconciledLatestWindow(snapshot: ChatFeedSnapshot | undefined) {

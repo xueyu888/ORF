@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   computeChatFeedScrollTopForAnchor,
   resolveChatFeedAnchorForLayoutToggle,
   resolveChatFeedProtectedMessageIdForAnchor,
+  resolveChatFeedScrolledAwayFromLatest,
   resolveChatFeedViewportModeAfterLayoutToggle,
   restoreChatFeedScrollAnchor,
 } from "../src/features/chat/feed/chatFeedScroll";
@@ -76,6 +79,58 @@ function makeMessage(id: string, createdAt: string, authorUserId = "user-author"
     updatedAt: createdAt,
   };
 }
+
+test("history distance uses hysteresis and never overrides following or a pending latest scroll", () => {
+  const browsing = { mode: "browsingHistory", latestScrollPending: false } as const;
+  let previouslyAway = false;
+  for (const [distanceFromBottom, expected] of [[180, false], [181, true], [180, true], [49, true], [48, false], [90, false]] as const) {
+    previouslyAway = resolveChatFeedScrolledAwayFromLatest({ ...browsing, distanceFromBottom, previouslyAway });
+    assert.equal(previouslyAway, expected);
+  }
+  const away = { ...browsing, distanceFromBottom: 500, previouslyAway: true };
+  assert.equal(resolveChatFeedScrolledAwayFromLatest({ ...away, mode: "followingLatest" }), false);
+  assert.equal(resolveChatFeedScrolledAwayFromLatest({ ...away, latestScrollPending: true }), false);
+});
+
+test("message side survives delivery and deletion, system actors stay left, and cards need no empty bubble", async () => {
+  // The feedback contribution imported by the item normally gets this constant from Vite.
+  const runtime = globalThis as typeof globalThis & { __ORF_CLIENT_VERSION__?: string };
+  const original = runtime.__ORF_CLIENT_VERSION__;
+  runtime.__ORF_CLIENT_VERSION__ ??= "test";
+  const { ChatMessageItem } = await import("../src/features/chat/feed/ChatMessageItem").finally(() => {
+    if (original === undefined) delete runtime.__ORF_CLIENT_VERSION__;
+  });
+  const noop = () => {};
+  const render = (message: ChatMessage, currentUserId?: string) => renderToStaticMarkup(createElement(ChatMessageItem, {
+    currentUserId, message, mentionableUsers: [], usersById: new Map(),
+    onAttachmentPreview: noop, onCancelEdit: noop, onCopyLink: noop, onCopyMessage: noop,
+    onDelete: noop, onEdit: noop, onReaction: noop, onSaveEdit: async () => {},
+    renderReferenceCard: () => createElement("section", {}, "卡片"),
+  }));
+  const own = makeMessage("1", "2026-07-11T00:00:00.000Z", "me");
+  const system = { ...own, source: "system" as const };
+  for (const item of [own, ...["sending", "failed", "unconfirmed"].map((sendStatus) => ({ ...own, sendStatus }))]) {
+    assert.match(render(item, "me"), /orf-chat-message-own.*data-chat-message-side="own"/);
+  }
+  assert.match(render({ ...own, deletedAt: own.createdAt }, "me"), /data-chat-message-side="own".*orf-chat-message-bubble orf-chat-message-deleted/);
+  assert.match(render(own, "someone"), /orf-chat-message-other.*data-chat-message-side="other"/);
+  assert.match(render(own), /data-chat-message-side="other"/);
+  assert.match(render(system, "me"), /data-chat-message-side="other"/);
+  assert.match(render({ ...system, system: { actorName: "本人", actorUserId: "me" } }, "me"), /data-chat-message-side="other".*系统事件/);
+  const card = render({ ...own, body: "   " }, "me");
+  assert.match(card, /<section>卡片<\/section>/);
+  assert.doesNotMatch(card, /orf-chat-message-bubble/);
+});
+
+test("latest action stays outside the scrollport and compact spacing is independent of toolbar height", () => {
+  const feed = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/styles/pages/chat.css", import.meta.url), "utf8");
+  assert.match(feed, /className="orf-chat-feed-stage">\s*<div className="orf-chat-message-scroll" ref=\{scrollRef\}/);
+  assert.match(feed, /<\/div>\s*\{canLoadLatest && \(\s*<button className="orf-chat-scroll-latest"/);
+  assert.match(css, /\.orf-chat-scroll-latest \{\s*position: absolute/);
+  assert.match(css, /\.orf-chat-message-compact \{\s*margin-top: var\(--orf-chat-compact-gap\);\s*padding-block: var\(--orf-chat-compact-py\)/);
+  assert.doesNotMatch(css, /margin-top:[^;]*--orf-chat-action-lift|\.orf-chat-message(?:-compact)? \{[^}]*min-height: var\(--orf-touch-target-size\)/);
+});
 
 test("chat scroll controller classifies programmatic scrolls as their own source", () => {
   const source = classifyChatScrollEvent({

@@ -145,27 +145,6 @@ function acknowledgementSummaryLabel(
     : `回执 ${acknowledgedCount}/${totalCount}，待回应：${visibleNames}`;
 }
 
-function MessageAuthorAvatar({
-  currentUserId,
-  message,
-  usersById,
-}: {
-  currentUserId?: string;
-  message: ChatMessage;
-  usersById: Map<string, ChatUser>;
-}) {
-  const author = chatMessageDisplayAuthor(message, usersById);
-  return (
-    <ChatPresenceAvatar
-      avatarUrl={author.avatarUrl}
-      className="orf-chat-message-avatar"
-      currentUserId={currentUserId}
-      name={author.name}
-      user={author.user}
-    />
-  );
-}
-
 function CollapsibleMessageText({
   body,
   commentImageAttachmentIds,
@@ -221,7 +200,7 @@ function CollapsibleMessageText({
   }, [body]);
 
   return (
-    <div className={clsx("orf-chat-message-text-wrap", overflowing && "orf-chat-message-text-overflow", expanded && "orf-chat-message-text-expanded")}>
+    <div className={clsx("orf-chat-message-bubble", overflowing && "orf-chat-message-text-overflow", expanded && "orf-chat-message-text-expanded")}>
       <div
         className="orf-chat-message-text"
         ref={contentRef}
@@ -494,6 +473,12 @@ export function ChatMessageItem({
     ? chatMessageDisplayBody(message, renderMessageBody)
     : message.body;
   const displayAuthor = chatMessageDisplayAuthor(message, usersById);
+  const isOwnMessage = Boolean(
+    currentUserId &&
+    !isSystemMessage &&
+    !displayAuthor.isAttributedSystemEvent &&
+    message.authorUserId === currentUserId,
+  );
 
   const quickReactions = quickChatReactionOptions.map((option) => (
     <button
@@ -561,6 +546,7 @@ export function ChatMessageItem({
     <article
       className={clsx(
         "orf-chat-message",
+        isOwnMessage ? "orf-chat-message-own" : "orf-chat-message-other",
         compact && "orf-chat-message-compact",
         onThread && "orf-chat-message-threadable",
         message.pinnedAt && "orf-chat-message-pinned",
@@ -569,6 +555,7 @@ export function ChatMessageItem({
         (sendStatus === "failed" || sendStatus === "unconfirmed") && "orf-chat-message-failed",
       )}
       data-chat-message-id={message.id}
+      data-chat-message-side={isOwnMessage ? "own" : "other"}
       data-chat-unread-message={firstUnread ? "true" : undefined}
       id={`chat-message-${message.id}`}
       onPointerDown={(event) => {
@@ -595,7 +582,13 @@ export function ChatMessageItem({
       {compact ? (
         <div className="orf-chat-message-compact-time" title={formatDateTime(message.createdAt)}>{formatTime(message.createdAt)}</div>
       ) : (
-        <MessageAuthorAvatar currentUserId={currentUserId} message={message} usersById={usersById} />
+        <ChatPresenceAvatar
+          avatarUrl={displayAuthor.avatarUrl}
+          className="orf-chat-message-avatar"
+          currentUserId={currentUserId}
+          name={displayAuthor.name}
+          user={displayAuthor.user}
+        />
       )}
       <div className="orf-chat-message-body">
         {(!compact || message.pinnedAt || message.editedAt) && (
@@ -619,7 +612,7 @@ export function ChatMessageItem({
           </div>
         )}
         {message.deletedAt ? (
-          <div className="orf-chat-message-deleted">消息已删除</div>
+          <div className="orf-chat-message-bubble orf-chat-message-deleted">消息已删除</div>
         ) : editing && canMutate ? (
           <div className="orf-chat-inline-edit">
             <ChatDraftEditor
@@ -645,7 +638,7 @@ export function ChatMessageItem({
           </div>
         ) : (
           <>
-            {!message.poll && visibleMessageBody !== null && !(referenceCard && !isSystemMessage && feedbackNumberFromKey(message.body)) && (
+            {!message.poll && visibleMessageBody?.trim() && !(referenceCard && !isSystemMessage && feedbackNumberFromKey(message.body)) && (
               <CollapsibleMessageText
                 body={visibleMessageBody}
                 commentImageAttachmentIds={commentImageAttachmentIdsFromChatSystemMetadata(message.system)}

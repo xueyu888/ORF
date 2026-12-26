@@ -48,7 +48,6 @@ import {
   canLoadLatestFeedWindow,
   chatMessagePageSize,
   createFeedSnapshot,
-  hasUnverifiedConfirmedTail,
   isFreshFeedSnapshot,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
@@ -250,6 +249,7 @@ export function useChatFeedState({
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
     runProgrammaticScroll,
+    scrolledAwayFromLatest,
     setFollowingLatest,
     subscribeLayoutChanges,
   } = useChatFeedAnchorController({
@@ -400,6 +400,7 @@ export function useChatFeedState({
       commitChatLatestPageSyncSeq(channelId, requestSeq);
       const snapshot = replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
         latestPageSyncedMessageAt: selection.syncedPageThroughAt,
+        requireTailVerification: true,
         versionIndex: selection.versionIndex,
       });
       feedCacheRef.current.set(channelId, snapshot);
@@ -463,6 +464,7 @@ export function useChatFeedState({
           mergedIntoVisibleWindow: true,
           snapshot: replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
             latestPageSyncedMessageAt: selection.syncedPageThroughAt,
+            requireTailVerification: explicitUserLatest,
             versionIndex: selection.versionIndex,
           }),
         }
@@ -1342,8 +1344,9 @@ export function useChatFeedState({
   const displayedCanLoadLatest = Boolean(
     activeChannelId && (
       displayedHasNewerMessages ||
-      hasUnverifiedConfirmedTail(activeFeedSnapshot) ||
-      (!displayedMessagesLoading && !feedWindowReady)
+      activeFeedSnapshot?.unverifiedTailNeedsRecovery ||
+      (!displayedMessagesLoading && !feedWindowReady) ||
+      scrolledAwayFromLatest
     ),
   );
   hasNewerMessagesRef.current = displayedHasNewerMessages;
