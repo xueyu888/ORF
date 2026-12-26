@@ -35,6 +35,16 @@ type UseChatPanelStateInput = {
   notify: (message: string) => void;
 };
 
+function collectRetainedCollectionIds(messageIds: Iterable<string>, field: "pin" | "save") {
+  let retainedIds: Set<string> | undefined;
+  for (const messageId of messageIds) {
+    if (!hasPendingChatFieldCollectionRetention(messageId, field)) continue;
+    if (!retainedIds) retainedIds = new Set();
+    retainedIds.add(messageId);
+  }
+  return retainedIds;
+}
+
 type ChatSearchInput = {
   query?: string;
   scope?: ChatSearchScope;
@@ -145,10 +155,14 @@ export function useChatPanelState({
         actorUserId: currentUserId,
       });
       observeChatAuthoritativeMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
+      const retainedPinIds = collectRetainedCollectionIds(
+        incomingMessages.map((message) => message.id),
+        "pin",
+      );
       setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
         actorUserId: currentUserId,
         excludeDeleted: true,
-        isFieldUnconfirmed: hasPendingChatFieldCollectionRetention,
+        isFieldUnconfirmed: retainedPinIds ? (messageId) => retainedPinIds.has(messageId) : undefined,
         protectedFieldsByMessageId,
         requirePinned: true,
       }));
@@ -188,10 +202,14 @@ export function useChatPanelState({
         actorUserId: currentUserId,
       });
       observeChatAuthoritativeMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
+      const retainedSaveIds = collectRetainedCollectionIds(
+        incomingMessages.map((message) => message.id),
+        "save",
+      );
       setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
         actorUserId: currentUserId,
         excludeDeleted: true,
-        isFieldUnconfirmed: hasPendingChatFieldCollectionRetention,
+        isFieldUnconfirmed: retainedSaveIds ? (messageId) => retainedSaveIds.has(messageId) : undefined,
         protectedFieldsByMessageId,
         requireSaved: true,
       }));
@@ -391,14 +409,22 @@ export function useChatPanelState({
       mutationFields: effectiveFields,
       reactionEmojiName,
     }));
+    const collectionKind = collectionKindRef.current;
+    const requirePinned = !isRollback && collectionKind === "pins" && (!isScopedMutation || effectiveFields.includes("pin"));
+    const requireSaved = !isRollback && collectionKind === "saved" && (!isScopedMutation || effectiveFields.includes("save"));
+    const retainedCollectionIds = requirePinned
+      ? collectRetainedCollectionIds(messagesById.keys(), "pin")
+      : requireSaved
+        ? collectRetainedCollectionIds(messagesById.keys(), "save")
+        : undefined;
     setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
       actorUserId: effectiveActorUserId,
       excludeDeleted: true,
-      isFieldUnconfirmed: hasPendingChatFieldCollectionRetention,
+      isFieldUnconfirmed: retainedCollectionIds ? (messageId) => retainedCollectionIds.has(messageId) : undefined,
       mutationFields: effectiveFields,
       reactionEmojiName,
-      requirePinned: !isRollback && collectionKindRef.current === "pins" && (!isScopedMutation || effectiveFields.includes("pin")),
-      requireSaved: !isRollback && collectionKindRef.current === "saved" && (!isScopedMutation || effectiveFields.includes("save")),
+      requirePinned,
+      requireSaved,
     }));
   }), [currentUserId]);
 

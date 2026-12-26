@@ -315,7 +315,8 @@ export function hasPendingChatFieldCollectionRetention(messageId: string, field:
   if (!state || state.pendingOptimistic.length === 0) return false;
   if (latestActiveFieldOptimistic(state) !== null) return true;
   return state.pendingOptimistic.some((entry) => (
-    field === "save" ? Boolean(entry.valueMessage.savedByCurrentUser) : Boolean(entry.valueMessage.pinnedAt)
+    entry.mutationSeq > state.latestConfirmedPatchSeq &&
+    (field === "save" ? Boolean(entry.valueMessage.savedByCurrentUser) : Boolean(entry.valueMessage.pinnedAt))
   ));
 }
 

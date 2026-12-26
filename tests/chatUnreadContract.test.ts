@@ -5128,6 +5128,18 @@ test("single incremental message never bridges disjoint historical window or cre
   }
   assert.equal(hasPendingChatFieldCollectionRetention(pinned180.id, "pin"), false);
   rapidRepinB.release();
+  // R38-P2-01: 3-click A(unpin) -> B(re-pin) -> C(unpin): once C confirms, superseded B no longer retains collection membership!
+  const triA = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const triB = beginChatFieldMutation(unpinned180, "pin", pinned180);
+  const triC = beginChatFieldMutation(pinned180, "pin", unpinned180);
+  const triCDecision = triC.resolveConfirm(unpinned180);
+  assert.equal(triCDecision.kind, "applyResponse");
+  assert.equal(hasPendingChatFieldCollectionRetention(pinned180.id, "pin"), false);
+  triC.release();
+  assert.equal(triA.resolveConfirm(unpinned180).kind, "ignore");
+  triA.release();
+  assert.equal(triB.resolveConfirm(pinned180).kind, "ignore");
+  triB.release();
   // R36-P2-04 & R37-P2-04: reaction-only observeChatAuthoritativeMessages does NOT advance pin/save leases OR record pin/save in trackedFields!
   resetChatMessageSyncTracker();
   const saved180 = { ...mkMsg(180), savedByCurrentUser: true };
@@ -5791,13 +5803,15 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(threadStateSource, /if \(!isThreadPanelActiveRef\.current\) return;/);
   assert.match(threadStateSource, /chatThreadSessionPendingReplies/);
   assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
-  assert.match(panelStateSource, /requirePinned: !isRollback && collectionKindRef\.current === "pins" && \(!isScopedMutation \|\| effectiveFields\.includes\("pin"\)\)/);
-  assert.match(panelStateSource, /requireSaved: !isRollback && collectionKindRef\.current === "saved" && \(!isScopedMutation \|\| effectiveFields\.includes\("save"\)\)/);
+  assert.match(panelStateSource, /const collectionKind = collectionKindRef\.current;/);
+  assert.match(panelStateSource, /const requirePinned = !isRollback && collectionKind === "pins" && \(!isScopedMutation \|\| effectiveFields\.includes\("pin"\)\);/);
+  assert.match(panelStateSource, /const requireSaved = !isRollback && collectionKind === "saved" && \(!isScopedMutation \|\| effectiveFields\.includes\("save"\)\);/);
   assert.doesNotMatch(panelStateSource, /reconcilePinnedCollection|reconcileSavedCollection|reconcileCollectionMessage/);
   assert.doesNotMatch(actionsSource, /reconcilePinnedCollection|reconcileSavedCollection/);
   assert.match(actionsSource, /const executeFieldMutation = useCallback/);
   assert.match(mutationsSource, /acknowledgeConfirmedSessionMessages\(response\.messages\)/);
-  assert.match(panelStateSource, /isFieldUnconfirmed: hasPendingChatFieldCollectionRetention/);
+  assert.match(panelStateSource, /collectRetainedCollectionIds/);
+  assert.doesNotMatch(panelStateSource, /isFieldUnconfirmed: hasPendingChatFieldCollectionRetention/);
   assert.match(threadStateSource, /subscribeChatThreadPendingReplies/);
   assert.match(feedStateSource, /subscribeChatFeedSnapshotChanges/);
   assert.match(trackerSource, /acknowledgeConfirmedSessionMessages/);
