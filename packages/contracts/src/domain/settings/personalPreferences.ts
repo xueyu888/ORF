@@ -9,7 +9,7 @@ export const displayPreferenceLimits = {
   workbenchZoomLevel: { max: 4, min: -2, shortcutStep: 1, step: 0.25 },
 } as const;
 export const sidebarLayoutLimits = {
-  expandedWidthPx: { default: 260, max: 560, min: 220 },
+  expandedWidthPx: { default: 244, max: 560, min: 220 },
 } as const;
 export const workbenchZoomLevelSchema = z.coerce.number().finite()
   .min(displayPreferenceLimits.workbenchZoomLevel.min)

@@ -181,7 +181,7 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     return updateFeedbackMetadataCommand(this.ports, feedbackId, input, actor);
   }
 
-  updateReport(feedbackId: string, input: FeedbackApplicationUpdateReportInput, actor: FeedbackApplicationActor): Promise<FeedbackCommandResult> {
+  updateReport(feedbackId: string, input: FeedbackApplicationUpdateReportInput, actor: FeedbackApplicationActor) {
     return updateFeedbackReportCommand(this.ports, feedbackId, input, actor);
   }
 

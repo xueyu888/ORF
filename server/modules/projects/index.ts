@@ -152,7 +152,7 @@ export async function publishProjectUpdate(projectId: string, input: Pick<Projec
     if (!actor) return { status: "forbidden" as const };
     const project = await lockProject(tx, scope, projectId);
     if (!project) return { status: "notFound" as const };
-    if (project.leadUserId !== actor.id) return { status: "forbidden" as const };
+    if (actor.role !== "admin" && project.leadUserId !== actor.id) return { status: "forbidden" as const };
     const now = new Date().toISOString();
     const [update] = await tx.insert(projectUpdates).values({
       id: makeId("project-update"),

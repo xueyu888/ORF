@@ -2,7 +2,12 @@ import {
   BarChart3,
   BellRing,
   CheckSquare,
-  Flag,
+  Plus,
+  FolderKanban,
+  Layers,
+  CircleDot,
+  ScanLine,
+  Bookmark,
   HardDrive,
   Inbox,
   LogOut,
@@ -32,7 +37,7 @@ export type NavigationPageItem = {
 export type QuickActionId =
   | "toggleAppearance"
   | "openAttention"
-  | "createObjective"
+  | "createIssue"
   | "logout";
 
 export type QuickActionItem = {
@@ -62,7 +67,7 @@ function webModuleNavigationItems(): NavigationPageItem[] {
   }));
 }
 
-export const navItems: readonly NavigationPageItem[] = [
+const legacyPages: readonly NavigationPageItem[] = [
   {
     label: "悬赏大厅",
     path: "/bounties",
@@ -77,6 +82,23 @@ export const navItems: readonly NavigationPageItem[] = [
     description: "管理我的目标、指标与行动项",
     keywords: ["挑战", "目标", "指标", "行动项", "任务", "tasks", "okr"],
   },
+  ...webModuleNavigationItems(),
+  {
+    label: "统计",
+    path: "/reports",
+    icon: BarChart3,
+    description: "查看团队产出与统计报表",
+    keywords: ["统计", "报表", "排行榜", "数据", "reports"],
+  },
+];
+
+export const navItems: readonly NavigationPageItem[] = [
+  { label: "收件箱", path: "/inbox", icon: Inbox, keywords: ["通知", "未读", "inbox"] },
+  { label: "我的工作", path: "/my-issues", icon: CircleDot, keywords: ["我负责的", "待我验证", "我的问题"] },
+  { label: "待分诊", path: "/triage", icon: ScanLine, keywords: ["采纳", "分诊", "triage"] },
+  { label: "全部问题", path: "/issues", icon: Layers, keywords: ["反馈", "issue", "问题"] },
+  { label: "已保存视图", path: "/issues?saved=1", icon: Bookmark },
+  { label: "全部项目", path: "/projects", icon: FolderKanban, keywords: ["项目", "projects"] },
   {
     label: "工作日志",
     path: "/work-logs",
@@ -97,14 +119,6 @@ export const navItems: readonly NavigationPageItem[] = [
     icon: HardDrive,
     description: "团队资源与云盘文件",
     keywords: ["团队资源", "云盘", "网盘", "文件", "资料", "drive", "resources"],
-  },
-  ...webModuleNavigationItems(),
-  {
-    label: "统计",
-    path: "/reports",
-    icon: BarChart3,
-    description: "查看团队产出与统计报表",
-    keywords: ["统计", "报表", "排行榜", "数据", "reports"],
   },
   {
     label: "系统管理",
@@ -155,6 +169,7 @@ const systemRootNavItems = navItems.filter((item) => item.path === "/system");
 
 export const quickPages: readonly NavigationPageItem[] = [
   ...workspaceNavItems,
+  ...legacyPages,
   ...personalNavigationPages,
   ...systemRootNavItems,
   ...systemManagementPages,
@@ -176,12 +191,11 @@ export const quickActions: readonly QuickActionItem[] = [
     label: "打开待我处理",
   },
   {
-    action: "createObjective",
-    description: "创建新的团队目标与悬赏挑战",
-    icon: Flag,
-    keywords: ["新建目标", "创建目标", "悬赏", "挑战", "objective", "create"],
-    label: "新建目标",
-    permission: "objective.create",
+    action: "createIssue",
+    description: "提交给团队或记给自己",
+    icon: Plus,
+    keywords: ["新建问题", "创建问题", "issue", "create"],
+    label: "新建问题",
   },
   {
     action: "logout",

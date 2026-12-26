@@ -522,6 +522,7 @@ export function useWorkLogDailyEditor({
           : null;
       const saveInput = {
         bodyMarkdown: submittedDraftInput.bodyMarkdown,
+        issueId: submittedDraft.issueId === editingEntry?.issueId ? undefined : submittedDraft.issueId,
         categoryId: submittedDraftInput.categoryId,
         categoryName: submittedDraftInput.categoryName,
         classificationSuggestion: classificationSuggestionForSave,

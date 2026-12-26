@@ -19,6 +19,7 @@ export type ChatReferenceCardAttachmentPreviewKind = AttachmentPreviewKind;
 export type ChatTextReferenceSummary = {
   readonly id: string;
   readonly title: string;
+  readonly statusLabel?: string;
 };
 
 export type ChatReferenceCardAttachment = {
@@ -478,7 +479,7 @@ export function mergeChatTextReferences(
   const byId = new Map<string, ChatTextReferenceSummary>();
   for (const group of groups) {
     for (const item of group) {
-      byId.set(item.id, { id: item.id, title: item.title });
+      byId.set(item.id, item);
     }
   }
   return Array.from(byId.values());

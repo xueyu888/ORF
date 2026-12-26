@@ -89,7 +89,7 @@ const groupTitles: Record<CommandPaletteGroupId, string> = {
   pages: "页面导航",
   actions: "快捷操作",
   entities: "目标 · 指标 · 任务",
-  feedback: "反馈",
+  feedback: "问题 · 项目 · 频道 · 资源",
 };
 
 const quickPagesByPath = new Map<string, NavigationPageItem>(
@@ -176,14 +176,14 @@ export function buildCommandPaletteSections(input: BuildCommandPaletteInput): Co
     normalizedQuery,
     normalizedQuery ? searchQueryEntitiesLimit : emptyQueryEntitiesLimit,
   );
-  const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery);
+  const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery, searchQueryEntitiesLimit);
 
   const groupEntries: Array<{ id: CommandPaletteGroupId; items: readonly CommandPaletteItem[] }> = [
+    { id: "feedback", items: feedbackItems },
     { id: "recent", items: recentItems },
     { id: "pages", items: pageItems },
     { id: "actions", items: actionItems },
     { id: "entities", items: entityItems },
-    { id: "feedback", items: feedbackItems },
   ];
 
   const groups: CommandPaletteGroup[] = groupEntries

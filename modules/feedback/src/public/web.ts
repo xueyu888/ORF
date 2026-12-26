@@ -1,23 +1,28 @@
-import { createElement, type ComponentType } from "react";
+import { createElement, useEffect, type ComponentType } from "react";
 import type {
   OrfWebModuleCommandSearch,
   OrfWebModuleContribution,
 } from "@orf/module-protocol";
 import { isActiveFeedbackHuman } from "../contracts/membership";
-import { matchPath } from "react-router-dom";
+import { matchPath, useNavigate, useSearchParams } from "react-router-dom";
 import {
   feedbackCreateBasePath,
   feedbackDetailPathTemplate,
-  feedbackIssuePath,
   feedbackLabelsPath,
   feedbackRootPath,
   issuesRootPath,
 } from "../contracts/links";
 import { FeedbackWebHostProvider, type FeedbackWebHost } from "../web/runtime";
 import { getFeedbackReferences } from "../web/api";
-import { FeedbackCreatePage } from "../web/pages/FeedbackCreatePage";
+import { IssueComposer } from "../web/IssueComposer";
+import { IssueStageGlyph } from "../web/IssueGlyphs";
+import { IssueInbox } from "../web/IssueInbox";
+import { personalViews, viewNames } from "../web/model/workbench";
+import { IssueWorkbench } from "../web/IssueWorkbench";
+import { openIssueComposer } from "../web/compose";
+import { issueShortcut } from "../web/shortcuts";
 import { FeedbackInboxPage } from "../web/pages/FeedbackInboxPage";
-import { FeedbackIssuePage } from "../web/pages/FeedbackIssuePage";
+import { IssueDetailPanel } from "../web/IssueDetailPanel";
 import { FeedbackLabelsPage } from "../web/pages/FeedbackLabelsPage";
 import type { FeedbackWebUser } from "../web/types";
 
@@ -25,27 +30,52 @@ type FeedbackWebCommandUser = Pick<FeedbackWebUser, "role" | "status" | "authLin
 
 interface FeedbackWebContribution extends OrfWebModuleContribution<FeedbackWebCommandUser> {
   readonly id: "feedback";
+  readonly personalViews: ReadonlyArray<{ key: string; label: string }>;
+  readonly IssueComposer: ComponentType;
+  readonly IssueStageGlyph: typeof IssueStageGlyph;
+  readonly ProjectIssues: ComponentType<{ projectId: string }>;
+  readonly openIssueComposer: typeof openIssueComposer;
+  readonly issueShortcut: typeof issueShortcut;
   readonly navigation: { readonly label: "反馈"; readonly path: typeof feedbackRootPath };
   readonly commands: readonly OrfWebModuleCommandSearch<FeedbackWebCommandUser>[];
   readonly actions: { readonly createPath: typeof feedbackCreateBasePath };
 }
 
-const feedbackPages = [
-  { id: "inbox", path: feedbackRootPath, title: "反馈", Page: FeedbackInboxPage },
-  { id: "create", path: feedbackCreateBasePath, title: "新建反馈", Page: FeedbackCreatePage },
-  { id: "labels", path: feedbackLabelsPath, title: "标签", Page: FeedbackLabelsPage },
-  { id: "detail", path: feedbackDetailPathTemplate, title: "详情", Page: FeedbackIssuePage },
-].flatMap((page) => [
-  { ...page, id: `feedback.${page.id}` },
-  {
-    ...page,
-    id: `issues.${page.id}`,
-    path: page.path.replace(feedbackRootPath, issuesRootPath).replace(":feedbackId", ":idOrKey"),
-  },
-]);
+function CreateFromLink() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  useEffect(() => {
+    // Wait for the shell composer to subscribe, including on a direct page load.
+    const frame = requestAnimationFrame(() => {
+      const projectId = params.get("project") ?? undefined;
+      openIssueComposer({ projectId });
+      navigate(projectId ? `/issues?project=${encodeURIComponent(projectId)}` : "/issues", { replace: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [navigate, params]);
+  return null;
+}
 
-const feedbackWebContribution: Omit<FeedbackWebContribution, "routes"> = {
+const feedbackPages = [
+  { id: "personal.inbox", path: "/inbox", title: "收件箱", Page: IssueInbox },
+  { id: "issues.mine", path: "/my-issues", title: "我的工作", Page: IssueWorkbench },
+  { id: "issues.triage", path: "/triage", title: "待分诊", Page: IssueWorkbench },
+  { id: "issues.inbox", path: issuesRootPath, title: "全部问题", Page: IssueWorkbench },
+  { id: "feedback.inbox", path: feedbackRootPath, title: "反馈", Page: FeedbackInboxPage },
+  ...[
+    { id: "create", path: feedbackCreateBasePath, title: "新建问题", Page: CreateFromLink },
+    { id: "labels", path: feedbackLabelsPath, title: "问题 / 标签", Page: FeedbackLabelsPage },
+    { id: "detail", path: feedbackDetailPathTemplate, title: "问题 / 详情", Page: IssueDetailPanel },
+  ].flatMap((page) => [
+    { ...page, id: `feedback.${page.id}` },
+    { ...page, id: `issues.${page.id}`, path: page.path.replace(feedbackRootPath, issuesRootPath).replace(":feedbackId", ":idOrKey") },
+  ]),
+];
+
+const feedbackWebContribution: Omit<FeedbackWebContribution, "routes" | "IssueComposer" | "ProjectIssues"> = {
   id: "feedback",
+  openIssueComposer, issueShortcut, IssueStageGlyph,
+  personalViews: personalViews.map((key) => ({ key, label: viewNames[key] })),
   navigation: {
     label: "反馈",
     path: feedbackRootPath,
@@ -63,10 +93,10 @@ const feedbackWebContribution: Omit<FeedbackWebContribution, "routes"> = {
           signal: options.signal,
         });
         return feedback.map((item) => ({
-          label: item.title,
-          path: feedbackIssuePath(item.id),
-          searchText: `${item.id} ${item.title}`,
-          type: "Feedback",
+          label: `${item.issueKey}  ${item.title}`,
+          path: `/issues/${item.issueKey}`,
+          searchText: `${item.issueKey} ${item.id} ${item.title}`,
+          type: "问题",
         }));
       },
     },
@@ -77,7 +107,7 @@ const feedbackWebContribution: Omit<FeedbackWebContribution, "routes"> = {
   breadcrumb(pathname: string) {
     const page = feedbackPages.find(({ path }) => matchPath(path, pathname));
     if (!page) return null;
-    return page.title === "反馈" ? page.title : `反馈 / ${page.title}`;
+    return page.title;
   },
   async preload() {
     return undefined;
@@ -92,6 +122,8 @@ function loadFeedbackWebStyle() {
   }
   feedbackWebStyleLoaded = true;
   void import("../web/feedback.css");
+  void import("../web/issueComposer.css");
+  void import("../web/issueWorkbench.css");
 }
 
 export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWebContribution {
@@ -103,6 +135,8 @@ export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWe
 
   return {
     ...feedbackWebContribution,
+    IssueComposer: withHost(IssueComposer),
+    ProjectIssues: ({ projectId }) => createElement(FeedbackWebHostProvider, { host, children: createElement(IssueWorkbench, { projectId }) }),
     routes: feedbackPages.map((page) => ({
       ...page,
       routePath: page.path.slice(1),

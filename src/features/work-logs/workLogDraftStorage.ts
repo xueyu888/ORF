@@ -63,6 +63,7 @@ function parseStoredDraft(value: unknown): WorkLogEditorDraft {
     classificationKind: cleanClassificationKind(value.classificationKind),
     editingEntryId: cleanNullableString(value.editingEntryId, 200),
     editingEntryWorkDateSnapshot: cleanNullableString(value.editingEntryWorkDateSnapshot, 32),
+    issueId: value.issueId === undefined ? undefined : cleanNullableString(value.issueId, 200),
     objectiveId: cleanString(value.objectiveId, 200).trim(),
     objectiveTitleSnapshot: cleanNullableString(value.objectiveTitleSnapshot, 200),
     preserveExistingClassification: value.preserveExistingClassification === true,

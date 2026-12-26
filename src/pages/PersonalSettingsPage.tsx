@@ -44,7 +44,11 @@ type DesktopLaunchAtLoginStatus = RequestStatus | "unsupported";
 type NativeNotificationTestResult = Awaited<ReturnType<typeof sendNativeChatNotification>>;
 
 const landingOptions = [
-  { label: "系统默认", value: "" },
+  { label: "我的工作（默认）", value: "" },
+  { label: "收件箱", value: "/inbox" },
+  { label: "待分诊", value: "/triage" },
+  { label: "全部问题", value: "/issues" },
+  { label: "全部项目", value: "/projects" },
   { label: "悬赏大厅", value: "/bounties" },
   { label: "我的挑战", value: "/tasks" },
   { label: "聊天", value: "/chat" },

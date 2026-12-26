@@ -65,7 +65,7 @@ function feedbackReferenceEyebrow(reference: ChatIssueReference) {
 function feedbackReferencePlaceholder(reference: ChatIssueReference): ChatReferenceCardModel {
   return {
     action: { href: feedbackReferenceHref(reference), label: feedbackReferenceActionLabel(reference) },
-    className: "orf-chat-feedback-reference-card",
+    className: reference.kind === "issue" ? "orf-chat-issue-card" : "orf-chat-feedback-reference-card",
     eyebrow: feedbackReferenceEyebrow(reference),
     icon: feedbackReferenceIcon(reference),
     status: "loading",
@@ -221,7 +221,7 @@ function feedbackReferenceModel(
     action: { href: feedbackReferenceHref(reference), label: feedbackReferenceActionLabel(reference) },
     badge: <FeedbackReferenceBadge data={data} reference={reference} />,
     body: feedbackReferenceBodyBlocks(reference, data),
-    className: "orf-chat-feedback-reference-card",
+    className: reference.kind === "issue" ? "orf-chat-issue-card" : "orf-chat-feedback-reference-card",
     eyebrow: reference.kind === "comment" ? `回复 · ${data.feedback.issueKey}` : data.feedback.issueKey,
     icon: feedbackReferenceIcon(reference),
     status: "ready",
@@ -267,7 +267,11 @@ export const feedbackChatReferenceCardRegistration: ChatReferenceCardRegistratio
     // The server coalesces permanent IDs and short keys. Return each requested lookup key.
     return references.flatMap((item) => [item.id, item.issueKey]
       .filter((id) => requested.has(id))
-      .map((id) => ({ id, title: item.title })));
+      .map((id) => ({
+        id,
+        title: item.title,
+        statusLabel: item.stage ? feedbackLifecycleLabel({ stage: item.stage, resolution: item.resolution ?? null }) : undefined,
+      })));
   },
   placeholder: feedbackReferencePlaceholder,
   provider: {

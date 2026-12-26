@@ -1,4 +1,4 @@
-import { BellRing, Flag, MessageSquarePlus, Search, Shield } from "lucide-react";
+import { BellRing, Plus, Search, Shield } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { type CSSProperties, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./Sidebar";
@@ -9,10 +9,10 @@ import { MobileBottomNav } from "./MobileBottomNav";
 import { isImeComposingEvent } from "./primitives/overlayUtils";
 import { Toasts } from "./Toasts";
 import { breadcrumb } from "./appShellBreadcrumb";
-import { orfAssetLibrary } from "../config/assetLibrary";
-import { hasPermission } from "../config/permissions";
+import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
+import { useIssueCounts } from "../feedback/useIssueCounts";
 import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
-import { requiredWebModuleAction, webModuleCanCreate, webModuleMatchesPath } from "../config/webModuleRegistry";
+import { webModuleCanCreate, webModuleMatchesPath } from "../config/webModuleRegistry";
 import { AttentionDrawer } from "../features/attention/AttentionDrawer";
 import { SystemBroadcastBanner } from "../features/notifications/components/SystemBroadcastBanner";
 import { ClientUpdateCenterDialog } from "../features/client-updates/ClientUpdateCenterDialog";
@@ -38,7 +38,7 @@ import {
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
 import type { MaterialViewportSize } from "../features/appearance/material/backgroundViewport";
 import { useAdaptiveMaterial } from "../features/appearance/material/useAdaptiveMaterial";
-import { WorkbenchNavigationControls, WorkbenchNavigationProvider, useWorkbenchNavigation } from "../features/workbench-navigation";
+import { WorkbenchNavigationControls, WorkbenchNavigationProvider } from "../features/workbench-navigation";
 import { useHorizontalPanelResize } from "../hooks/useHorizontalPanelResize";
 import { useVisualBackground } from "../hooks/useVisualBackground";
 import {
@@ -64,7 +64,7 @@ import {
 
 const shellMainMinimumWidthPx = 640;
 const desktopCompactSidebarBreakpointPx = 1180;
-const feedbackCreatePath = requiredWebModuleAction("feedback", "createPath");
+const { IssueComposer, issueShortcut, openIssueComposer } = feedbackWebContribution;
 
 function clampShellSidebarWidth(width: number, viewportWidth: number) {
   const { min, max } = sidebarLayoutLimits.expandedWidthPx;
@@ -148,11 +148,14 @@ export function AppShell() {
 
 function AppShellFrame() {
   const location = useLocation();
-  const workbenchNavigation = useWorkbenchNavigation();
-  const { currentUser, permissionRules } = useAuthSession();
+  const { currentUser } = useAuthSession();
   const { attentionState, dismissSystemBroadcast, systemBroadcasts } = useAttentionRealtime();
   const { notify } = useUiFeedbackActions();
   const currentUserId = currentUser?.id ?? null;
+  const counts = useIssueCounts(currentUserId);
+  const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
+  const projectId = location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
+  const createIssue = useCallback(() => openIssueComposer({ projectId }), [projectId]);
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileAttentionOpen, setMobileAttentionOpen] = useState(false);
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
@@ -329,7 +332,13 @@ function AppShellFrame() {
       if (event.defaultPrevented || isImeComposingEvent(event)) {
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      const shortcut = issueShortcut(event);
+      if (shortcut === "c" && canCreateFeedback) {
+        event.preventDefault();
+        createIssue();
+        return;
+      }
+      if (shortcut === "mod+k") {
         event.preventDefault();
         setCommandOpen(true);
         return;
@@ -353,7 +362,7 @@ function AppShellFrame() {
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [updateWorkbenchZoomPreference]);
+  }, [canCreateFeedback, createIssue, updateWorkbenchZoomPreference]);
 
   useEffect(() => {
     const handleOpenClientUpdateCenter = (event: Event) => {
@@ -365,7 +374,7 @@ function AppShellFrame() {
     return () => window.removeEventListener(clientUpdateCenterOpenEvent, handleOpenClientUpdateCenter);
   }, []);
 
-  const sidebarBackgroundUrl = sidebarBackground.status === "ready" ? sidebarBackground.url : orfAssetLibrary.sidebar.characterGuideBackground.src;
+  const sidebarBackgroundUrl = sidebarBackground.status === "ready" ? sidebarBackground.url : null;
   const sidebarBackgroundCrop = sidebarBackground.status === "ready"
     ? sidebarBackground.selection.crop
     : { ...defaultVisualBackgroundCrop, zoom: 1.03 };
@@ -405,16 +414,13 @@ function AppShellFrame() {
     unfocused: !windowFocused,
     viewport: viewportSize.workspace,
   });
-  const canCreateObjective = hasPermission(currentUser, permissionRules, "objective.create");
-  const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
   const isBountyHall = !isChatPage && shellDisplayPath.startsWith("/bounties");
   const isFeedbackPage = webModuleMatchesPath("feedback", shellDisplayPath);
-  const mobilePrimaryAction = isFeedbackPage
-    ? "feedback"
-    : isBountyHall || shellDisplayPath.startsWith("/tasks")
-      ? "objective"
-      : "none";
-  const titleParts = breadcrumb(shellDisplayPath).split(" / ");
+  const isWorkspace = /^\/(inbox|my-issues|triage|projects|issues)(\/|$)/.test(shellDisplayPath)
+    || /^\/feedback\/(?!labels$).+/.test(shellDisplayPath);
+  const savedIndex = shellDisplayPath === "/issues" && new URLSearchParams(location.search).get("saved") === "1";
+  const workbenchToolbar = !savedIndex && ["/my-issues", "/issues", "/triage"].includes(shellDisplayPath);
+  const titleParts = (savedIndex ? "已保存视图" : breadcrumb(shellDisplayPath)).split(" / ");
   const shellStyle = {
     "--orf-sidebar-width": `${visibleSidebarWidth}px`,
   } as CSSProperties;
@@ -428,7 +434,7 @@ function AppShellFrame() {
           data-chat-page={isChatPage ? "true" : "false"}
           data-feedback-page={isFeedbackPage ? "true" : "false"}
           data-page-scene={pageBackgroundScene ?? "none"}
-          data-mobile-primary-action={mobilePrimaryAction}
+          data-issue-workspace={isWorkspace}
           data-orf-appearance={appearanceMode}
           data-desktop-chrome={desktopChromeEnabled ? "true" : "false"}
           data-desktop-compact={autoCompactSidebar ? "true" : "false"}
@@ -439,6 +445,8 @@ function AppShellFrame() {
           style={shellStyle}
         >
           <Sidebar
+            counts={counts}
+            onToggleAppearance={handleToggleAppearanceMode}
             backgroundUrl={sidebarBackgroundUrl}
             backgroundCrop={sidebarBackgroundCrop}
             material={sidebarMaterial}
@@ -469,7 +477,10 @@ function AppShellFrame() {
               />
               <VisualMaterialLayer className="orf-topbar-material" material={topbarMaterial} role="topbar" />
               <WorkbenchNavigationControls />
-              <div className="orf-topbar-title" role="heading" aria-level={1}>
+              <div className="orf-topbar-title" data-section={
+                shellDisplayPath === "/my-issues" || shellDisplayPath === "/inbox" ? "个人焦点" :
+                  workbenchToolbar || savedIndex ? "团队问题" : undefined
+              } role="heading" aria-level={1}>
                 {isBountyHall && (
                   <span className="orf-topbar-title-icon" aria-hidden="true">
                     <Shield className="h-4 w-4" />
@@ -488,7 +499,7 @@ function AppShellFrame() {
                     type="button"
                     onClick={() => setCommandOpen(true)}
                     className="orf-search-trigger"
-                    aria-label="搜索页面、资源、目标、指标、任务、反馈"
+                    aria-label="搜索问题、项目、频道、资源或命令"
                     aria-keyshortcuts="Control+k Meta+k"
                     aria-haspopup="dialog"
                     aria-expanded={commandOpen}
@@ -514,30 +525,12 @@ function AppShellFrame() {
                     </span>
                   </button>
                 )}
-                {!isBountyHall && canCreateFeedback && (
-                  <Button
-                    aria-label="新建反馈"
-                    title="新建反馈"
-                    className="orf-topbar-action-button orf-topbar-feedback-action"
-                    size="sm"
-                    variant={isFeedbackPage ? "primary" : "secondary"}
-                    onClick={() => workbenchNavigation.open(feedbackCreatePath, { source: "user" })}
-                  >
-                    <MessageSquarePlus className="h-4 w-4" />
-                    <span className="orf-topbar-action-label">新建反馈</span>
-                  </Button>
-                )}
-                {canCreateObjective && (
-                  <Button
-                    aria-label="新建目标"
-                    title="新建目标"
-                    className="orf-topbar-action-button orf-topbar-objective-action"
-                    size="sm"
-                    variant={isFeedbackPage ? "secondary" : "primary"}
-                    onClick={() => workbenchNavigation.open("/tasks?create=objective", { source: "user" })}
-                  >
-                    <Flag className="h-4 w-4" />
-                    <span className="orf-topbar-action-label">新建目标</span>
+                {canCreateFeedback && (
+                  <Button aria-label="新建问题" aria-keyshortcuts="c" title="新建问题 (C)"
+                    className={workbenchToolbar ? "orf-topbar-action-button orf-mobile-create" : "orf-topbar-action-button"} size="sm" variant="primary" onClick={createIssue}>
+                    <Plus size={16} />
+                    <span className="orf-topbar-action-label">新建问题</span>
+                    <kbd className="orf-topbar-action-label">C</kbd>
                   </Button>
                 )}
                 <DesktopWindowControls enabled={desktopChromeEnabled} />
@@ -561,12 +554,14 @@ function AppShellFrame() {
               <Outlet />
             </main>
           </div>
+          <IssueComposer key={currentUserId} />
           <CommandMenu
             open={commandOpen}
             onClose={() => setCommandOpen(false)}
             onToggleAppearanceMode={handleToggleAppearanceMode}
           />
           <MobileBottomNav
+            inboxCount={counts.inbox}
             appearanceMode={appearanceMode}
             onOpenAttentionDrawer={() => setMobileAttentionOpen(true)}
             onOpenClientUpdateCenter={() => setClientUpdateCenter({ open: true })}

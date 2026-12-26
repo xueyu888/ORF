@@ -36,6 +36,8 @@ function likePatternForSearch(value: string) {
 const referenceFields = {
   id: feedback.id,
   title: feedback.title,
+  stage: feedback.stage,
+  resolution: feedback.resolution,
   issueNumber: feedback.issueNumber,
   issueKey: sql`${feedback.issueNumber}`.mapWith(feedbackIssueKey),
 };

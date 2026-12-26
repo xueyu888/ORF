@@ -69,6 +69,11 @@ function feedbackActivityFollowUpId(activity: FeedbackWebActivityItem) {
   return typeof followUpId === "string" ? followUpId.trim() : "";
 }
 
+export function feedbackTransitionNote(activity: FeedbackWebActivityItem) {
+  const command = activity.payload.command;
+  return command && typeof command === "object" && "note" in command && typeof command.note === "string" ? command.note : "";
+}
+
 function feedbackTimelineEntryAt(entry: FeedbackTimelineEntry) {
   return entry.kind === "comment"
     ? entry.comment.message.createdAt

@@ -20,7 +20,7 @@ export const issueSavedFiltersSchema = z.strictObject({
 export type IssueSavedFilters = z.infer<typeof issueSavedFiltersSchema>;
 
 const savedViewFields = z.strictObject({
-  scope: z.literal("personal"),
+  scope: z.enum(["personal", "team"]),
   name: term,
   queryText: z.string().trim(),
   filtersJson: issueSavedFiltersSchema,

@@ -48,7 +48,7 @@ export function feedbackCommentPath(input: {
 }
 
 export function isFeedbackPath(pathname: string) {
-  return [feedbackRootPath, issuesRootPath].some((root) => pathname === root || pathname.startsWith(`${root}/`));
+  return ["/inbox", "/my-issues", "/triage"].includes(pathname) || [feedbackRootPath, issuesRootPath].some((root) => pathname === root || pathname.startsWith(`${root}/`));
 }
 
 export type FeedbackIssueLinkTarget = {

@@ -130,9 +130,10 @@ function renderChatText(text: string, keyPrefix: string, references: Map<string,
   for (const token of feedbackReferencesInText(text)) {
     if (token.kind !== "key") continue;
     if (token.index > start) nodes.push(...renderSystemMentionFragments(text.slice(start, token.index), `${keyPrefix}:${start}`));
+    const issue = references.get(token.id);
     nodes.push(
-      <Link key={`${keyPrefix}:issue:${token.index}`} title={references.get(token.id)?.title} to={feedbackIssueHref(token.id)}>
-        {token.value}
+      <Link key={`${keyPrefix}:issue:${token.index}`} className="orf-chat-issue-token" title={issue?.title} to={feedbackIssueHref(token.id)}>
+        {token.value}{issue?.statusLabel && <span>{issue.statusLabel}</span>}
       </Link>,
     );
     start = token.index + token.value.length;

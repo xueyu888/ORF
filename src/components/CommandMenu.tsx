@@ -1,3 +1,4 @@
+import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { clsx } from "clsx";
 import {
   BellRing,
@@ -46,12 +47,13 @@ import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import type { LegacyCommandTargets } from "../domain/orfReadModel";
-import { apiJson, saveUserPreferences } from "../state/apiClient";
+import { apiJson, getChatBootstrap, searchDriveRequest, saveUserPreferences } from "../state/apiClient";
 import {
   getActiveAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
 } from "../state/authSessionGuard";
 import {
+  useDirectory,
   useAttentionRealtime,
   useAuthSession,
   useRealtimeInvalidations,
@@ -69,7 +71,7 @@ import {
 } from "./commandMenuModel";
 import { isImeComposingEvent, trapFocusInContainer, useModalOverlay } from "./primitives/overlayUtils";
 
-export const commandSearchPlaceholder = "搜索页面、目标、资源或命令…";
+export const commandSearchPlaceholder = "搜索问题、项目、频道或资源…";
 const mobileSheetMediaQuery = "(max-width: 640px)";
 
 function useIsCompactMobileSheet() {
@@ -164,6 +166,7 @@ export function CommandMenu({
   const workbenchNavigation = useWorkbenchNavigation();
   const { currentUser, logout, permissionRules } = useAuthSession();
   const { attentionState } = useAttentionRealtime();
+  const { projects } = useDirectory();
   const legacyTargets = useLegacyCommandTargets(open);
   const { notify } = useUiFeedbackActions();
   const isCompactMobile = useIsCompactMobileSheet();
@@ -198,10 +201,34 @@ export function CommandMenu({
   );
 
   const webModuleCommandSearches = useMemo(
-    () => registeredWebModuleCommandSearches.filter((search) => (
-      search.canSearch ? search.canSearch({ currentUser }) : true
-    )),
-    [currentUser],
+    () => [
+      ...registeredWebModuleCommandSearches.filter((search) => !search.canSearch || search.canSearch({ currentUser })),
+      {
+        minQueryLength: 1,
+        async search() {
+          return projects.map(({ id, name, summary }) => ({
+            type: "项目", label: name, path: `/projects/${id}`, searchText: `${name} ${summary}`,
+          }));
+        },
+      },
+      {
+        minQueryLength: 1,
+        async search() {
+          const { channels } = await getChatBootstrap();
+          return channels.map(({ id, displayName }) => ({
+            type: "频道", label: displayName, path: `/chat/${id}`, searchText: displayName,
+          }));
+        },
+      },
+      {
+        minQueryLength: 2,
+        async search(query: string, { signal }: { signal: AbortSignal }) {
+          const { nodes } = await searchDriveRequest({ query, limit: 6, signal });
+          return nodes.map(({ id, name }) => ({ type: "资源", label: name, path: `/resources/${id}`, searchText: name }));
+        },
+      },
+    ],
+    [currentUser, projects],
   );
 
   useEffect(() => {
@@ -235,12 +262,12 @@ export function CommandMenu({
     const controller = new AbortController();
     setSearchingWebModules(true);
     const timer = window.setTimeout(() => {
-      void Promise.all(
+      void Promise.allSettled(
         searches.map((search) => search.search(normalizedQuery, { limit: 8, signal: controller.signal })),
       )
         .then((results) => {
           if (!controller.signal.aborted) {
-            setWebModuleCommandItems(results.flat());
+            setWebModuleCommandItems(results.flatMap((result) => result.status === "fulfilled" ? result.value : []));
             setSearchingWebModules(false);
           }
         })
@@ -370,9 +397,9 @@ export function CommandMenu({
           onClose();
           setAttentionDrawerOpen(true);
           return;
-        case "createObjective":
-          workbenchNavigation.open("/tasks?create=objective", { source: "command" });
+        case "createIssue":
           onClose();
+          feedbackWebContribution.openIssueComposer();
           return;
         case "logout":
           onClose();
@@ -521,7 +548,7 @@ export function CommandMenu({
               aria-autocomplete="list"
               aria-controls={listboxId}
               aria-activedescendant={activeOptionDomId}
-              aria-label="搜索命令、页面、目标或反馈"
+              aria-label="搜索命令、页面或问题"
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -633,7 +660,7 @@ export function CommandMenu({
             {searchingWebModules && (
               <div className="orf-command-palette-status" role="status" aria-live="polite">
                 <Loader2 className="orf-command-palette-status-icon" aria-hidden="true" />
-                <span>正在检索反馈记录...</span>
+                <span>正在搜索…</span>
               </div>
             )}
 
@@ -644,7 +671,7 @@ export function CommandMenu({
                 </span>
                 <p className="orf-command-palette-empty-title">未找到匹配结果</p>
                 <p className="orf-command-palette-empty-description">
-                  没有匹配的页面、资源、目标、指标、任务或反馈。
+                  没有匹配的结果。
                 </p>
                 {query.trim().length > 0 && (
                   <button

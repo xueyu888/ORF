@@ -1,4 +1,5 @@
 import { workLogCommentBatchSize } from "../../domain/orfWorkLogs";
+import type { FeedbackReferenceSummary } from "@orf/feedback-module/contracts";
 import type {
   CommentThread,
   WorkLogActivityItem,
@@ -34,6 +35,11 @@ export type WorkLogEntrySaveInput = {
 
 export async function getWorkLogOptions() {
   return apiJson<WorkLogOptionsResponse>("/api/work-logs/options");
+}
+
+export async function getWorkLogParticipatedIssues(date: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ date });
+  return apiJson<{ issues: FeedbackReferenceSummary[] }>(`/api/work-logs/participated-issues?${query}`, { signal });
 }
 
 export async function getWorkLogComments(entryIds: readonly string[], signal: AbortSignal) {

@@ -1,5 +1,5 @@
 /* Layout for controls supplied by the host. Page surfaces belong to the module. */
-:is(.orf-feedback-workbench, .feedback-issue-inspector-body, .feedback-transfer-dialog) .orf-select-trigger {
+:is(.orf-feedback-workbench, .feedback-transfer-dialog) .orf-select-trigger {
   min-width: 0;
   border-radius: var(--orf-radius-sm);
   padding-inline: 10px;
@@ -33,7 +33,6 @@
   font-size: var(--orf-text-xs);
 }
 
-.feedback-create-body-field .orf-rich-text-footer:has(> .orf-comment-hint:only-child:empty),
 .feedback-issue-composer .orf-comment-hint:empty {
   display: none;
 }
@@ -42,31 +41,7 @@
   margin-left: auto;
 }
 
-.feedback-create-body-field {
-  --orf-rich-text-editor-min-height: min(240px, 40dvh);
-  --orf-rich-text-editor-max-height: min(640px, 60dvh);
-}
-
 @media (max-width: 960px) {
-  .orf-app-shell:has(.feedback-issue-detail-page) {
-    --orf-content-bg-bottom: 0px;
-  }
-
-  .orf-app-shell:has(.feedback-issue-detail-page) .orf-shell-body {
-    padding-bottom: 0;
-  }
-
-  .orf-app-shell:has(.feedback-issue-detail-page) .orf-mobile-bottom-nav {
-    display: none;
-  }
-
-  .feedback-issue-detail-page {
-    padding-bottom: var(--orf-safe-bottom);
-  }
-
-  .feedback-create-body-field {
-    --orf-rich-text-editor-min-height: min(160px, 40dvh);
-  }
 
   .feedback-issue-composer .orf-comment-composer {
     grid-template-columns: minmax(0, 1fr);

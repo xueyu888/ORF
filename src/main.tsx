@@ -1,6 +1,6 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { App } from "./App";
 import { AppErrorBoundary, fallbackContentForError } from "./components/AppFallback";
 import { ConfirmDialogProvider } from "./components/ConfirmDialog";
@@ -27,7 +27,6 @@ try {
         <AppErrorBoundary>
           <BrowserRouter>
             <Routes>
-              <Route path="/" element={<Navigate to="/bounties" replace />} />
               <Route path="chat/image-popout/:popoutId" element={<ChatImagePopoutPage />} />
               <Route path="drive/file-preview-popout/:popoutId" element={<DriveFilePreviewPopoutPage />} />
               <Route path="/*" element={<WorkbenchRuntime />} />

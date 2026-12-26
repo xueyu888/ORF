@@ -25,7 +25,7 @@ import {
   formatWorkLogProgressEstimate,
   workLogEntryTargetLabel,
 } from "../workLogEditorModel";
-import { WorkLogCommentButton, WorkLogMarkdown } from "./WorkLogEntryPrimitives";
+import { WorkLogCommentButton, WorkLogIssueLink, WorkLogMarkdown } from "./WorkLogEntryPrimitives";
 import {
   formatActivityTime,
   type WorkLogDayResourceItem,
@@ -297,6 +297,7 @@ export function WorkLogHistoryList({
               <div className="work-logs-history-entry-header">
                 <div className="work-logs-history-entry-meta">
                   <span>{workLogEntryTargetLabel(entry)}</span>
+                  <WorkLogIssueLink entry={entry} />
                   <time>{formatActivityTime(entry.updatedAt)}</time>
                 </div>
                 <div className="work-logs-history-actions">

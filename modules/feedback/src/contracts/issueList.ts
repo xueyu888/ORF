@@ -18,7 +18,7 @@ export function offsetIssueDate(date: string, days: number) {
   return result.toISOString().slice(0, 10);
 }
 
-export function issueDueWindow(now: Date, daysAhead: number) {
+export function issueDueWindow(now: Date, daysAhead = 7) {
   const today = issueLocalDate(now);
   return { today, through: offsetIssueDate(today, daysAhead) };
 }
@@ -421,13 +421,14 @@ function filterFeedbackIssueListMatches(
   listState: FeedbackIssueListState,
   viewer?: FeedbackIssueProjectionViewer,
 ) {
-  const today = issueLocalDate(new Date());
+  const { today, through } = issueDueWindow(new Date());
   return items
     .filter((item) => itemMatchesListState(item, listState, viewer))
     .filter((item) => parsedQuery.dueTerms.every((term) => {
       const { dueDate, stage } = item.feedback;
       if (term === "none") return dueDate === null;
       if (!dueDate || stage === "closed") return false;
+      if (term === "soon") return dueDate >= today && dueDate <= through;
       return term === "overdue" && dueDate < today;
     }))
     .filter((item) => parsedQuery.issueNumbers.every((number) => item.feedback.issueNumber === number))

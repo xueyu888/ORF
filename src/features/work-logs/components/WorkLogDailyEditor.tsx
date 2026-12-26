@@ -36,6 +36,7 @@ import {
   type WorkLogEditorDraftPatch,
 } from "../workLogEditorModel";
 import { WorkLogDayHistoryPanel } from "./WorkLogDayHistoryPanel";
+import { WorkLogIssuePicker } from "./WorkLogIssuePicker";
 import type { WorkLogViewMode } from "./shared";
 import { useWorkLogDailyEditor } from "./useWorkLogDailyEditor";
 
@@ -261,6 +262,13 @@ function WorkLogEditorCard({
           </DatePicker>
         </div>
       )}
+      <WorkLogIssuePicker
+        key={`${currentUserId}:${workDate}`}
+        date={workDate} disabled={disabled}
+        selectedId={draft.issueId || ""}
+        entry={editingEntry}
+        onChange={(issueId) => onChange({ issueId })}
+      />
       <div className="work-logs-draft-entry-header">
         <SelectMenu
           ariaLabel="日志归类"
@@ -304,6 +312,7 @@ function WorkLogEditorCard({
       {draft.objectiveTitleSnapshot && draft.editingEntryId && (
         <div className="work-logs-snapshot-note">
           历史目标：{draft.objectiveTitleSnapshot}
+          {editingEntry?.remainingEstimatePercent != null && ` · 历史剩余 ${editingEntry.remainingEstimatePercent}%`}
         </div>
       )}
       {draft.categoryNameSnapshot && !category && draft.classificationKind === "category" && (

@@ -59,6 +59,7 @@ export const feedbackChatSourceRefSchema = z.object({
 export type FeedbackChatSourceRef = Readonly<z.infer<typeof feedbackChatSourceRefSchema>>;
 
 export const createFeedbackBodySchema = z.object({
+  requestId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   title: z.string().trim().min(1),
   causeCategories: z.array(z.string().trim().min(1)).min(1).readonly(),
   createIntent: feedbackCreateIntentSchema.optional(),

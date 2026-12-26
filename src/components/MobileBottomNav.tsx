@@ -22,10 +22,10 @@ import { Sheet } from "./primitives";
 import { Avatar } from "./ui";
 
 const coreBottomNavConfig = [
-  { label: "悬赏大厅", shortLabel: "悬赏", path: "/bounties" },
-  { label: "我的挑战", shortLabel: "挑战", path: "/tasks" },
-  { label: "工作日志", shortLabel: "日志", path: "/work-logs" },
-  { label: "聊天", shortLabel: "聊天", path: "/chat" },
+  { shortLabel: "收件箱", path: "/inbox" },
+  { shortLabel: "问题", path: "/my-issues" },
+  { shortLabel: "聊天", path: "/chat" },
+  { shortLabel: "日志", path: "/work-logs" },
 ] as const;
 
 const coreBottomNavPaths = new Set<string>(coreBottomNavConfig.map((item) => item.path));
@@ -40,11 +40,13 @@ const coreBottomNavItems = coreBottomNavConfig
 const secondaryWorkspaceNavItems = navItems.filter((item) => !coreBottomNavPaths.has(item.path));
 
 export function MobileBottomNav({
+  inboxCount,
   appearanceMode: appearanceModeProp,
   onOpenAttentionDrawer,
   onOpenClientUpdateCenter,
   onToggleAppearanceMode,
 }: {
+  inboxCount: number;
   appearanceMode?: AppearanceMode;
   onOpenAttentionDrawer: () => void;
   onOpenClientUpdateCenter: () => void;
@@ -67,8 +69,9 @@ export function MobileBottomNav({
     return null;
   }
 
-  const isSecondaryRouteActive = visibleSecondaryItems.some((item) => location.pathname.startsWith(item.path))
-    || location.pathname.startsWith("/settings");
+  const issuePage = /^\/(?:my-issues|issues|triage|feedback)(?:\/|$)/.test(location.pathname);
+  const isSecondaryRouteActive = !issuePage && (visibleSecondaryItems.some((item) => location.pathname.startsWith(item.path))
+    || location.pathname.startsWith("/settings"));
   const attentionBadgeText = attentionState.count > 99 ? "99+" : String(attentionState.count);
   const avatarPreview = currentUser?.avatarUrl
     ? { alt: `${currentUser.name} 头像`, label: `${currentUser.name} 头像`, src: currentUser.avatarUrl }
@@ -90,7 +93,7 @@ export function MobileBottomNav({
         {visibleCoreItems.map((item) => {
           const badgeCount = item.path === "/chat"
             ? chatUnreadSummary.totalUnreadCount
-            : 0;
+            : item.path === "/inbox" ? inboxCount : 0;
           const badgeText = badgeCount > 99 ? "99+" : String(badgeCount);
           const ariaLabel = badgeCount > 0 ? `${item.label}，${badgeCount} 条未读` : item.label;
           return (
@@ -103,7 +106,7 @@ export function MobileBottomNav({
               onFocus={() => preloadRoute(item.path)}
               className={({ isActive }) => [
                 "orf-mobile-bottom-nav-item",
-                isActive ? "is-active" : "",
+                isActive || (item.path === "/my-issues" && issuePage) ? "is-active" : "",
               ].join(" ")}
             >
               <span className="orf-mobile-bottom-nav-icon" aria-hidden="true">

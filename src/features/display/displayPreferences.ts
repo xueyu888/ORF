@@ -18,7 +18,6 @@ const displayCssVariableNames = [
   "--orf-root-font-size",
   "--orf-row-height",
   "--orf-row-density-scale",
-  "--orf-sidebar-header-height",
   "--orf-tree-indent",
   "--orf-workbench-zoom-scale",
 ] as const;
@@ -64,7 +63,6 @@ export function displayPreferenceCssVariables(preferences: UserDisplayPreference
     "--orf-root-font-size": `${rootFontSize.toFixed(3)}px`,
     "--orf-row-height": `${(48 * scales.row).toFixed(2)}px`,
     "--orf-row-density-scale": String(scales.row),
-    "--orf-sidebar-header-height": `${(54 * scales.control).toFixed(2)}px`,
     "--orf-tree-indent": `${(28 * scales.generic).toFixed(2)}px`,
     "--orf-workbench-zoom-scale": String(workbenchZoomScale(preferences.workbenchZoomLevel)),
   } satisfies Record<(typeof displayCssVariableNames)[number], string>;

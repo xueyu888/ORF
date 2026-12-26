@@ -65,9 +65,9 @@
   --orf-safe-bottom: env(safe-area-inset-bottom, 0px);
   --orf-safe-left: env(safe-area-inset-left, 0px);
   --orf-safe-right: env(safe-area-inset-right, 0px);
-  --orf-sidebar-width: 260px;
-  --orf-sidebar-collapsed-width: 76px;
-  --orf-sidebar-header-height: 54px;
+  --orf-sidebar-width: 244px;
+  --orf-sidebar-collapsed-width: 68px;
+  --orf-sidebar-header-height: calc(48px * var(--orf-control-density-scale));
   --orf-topbar-height: var(--orf-sidebar-header-height);
   --orf-mobile-topbar-height: calc(56px + var(--orf-safe-top));
   --orf-mobile-bottom-nav-base-height: 60px;
@@ -103,6 +103,8 @@
   --orf-success-text: #117560;
   --orf-warning-text: #9a5605;
   --orf-danger-text: #b52f2a;
+  --orf-issue-verification: color-mix(in oklch, var(--orf-info-text) 78%, var(--orf-danger-text));
+  --orf-issue-urgent: color-mix(in oklch, var(--orf-danger-text) 76%, var(--orf-warning-text));
   --orf-focus-outline: 2px solid var(--orf-accent);
   --orf-focus-ring: 0 0 0 3px color-mix(in srgb, var(--orf-accent) 22%, transparent);
   --orf-shadow-xs: 0 1px 2px rgba(15, 25, 32, 0.06);
@@ -250,6 +252,7 @@
 
 :root[data-orf-display-contrast="high"],
 :root[data-orf-display-contrast="high"] .orf-main-content[data-page-skin="true"] {
+  --orf-border-subtle: color-mix(in srgb, var(--orf-text-primary) 19%, transparent);
   --orf-border: color-mix(in srgb, var(--orf-text-primary) 28%, transparent);
   --orf-border-strong: color-mix(in srgb, var(--orf-text-primary) 48%, transparent);
   --orf-text-secondary: color-mix(in srgb, var(--orf-text-primary) 88%, transparent);

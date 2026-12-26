@@ -1,0 +1,292 @@
+import { CalendarDays, Check, CircleUserRound, Layers3, MessageSquareText, Paperclip, Tag, Trash2, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  canCreateTeamFeedback,
+  feedbackPriorityLabel,
+  feedbackPrioritySchema,
+  feedbackPriorityValues,
+  teamFeedbackCauseOptions,
+  type FeedbackCreateIntent,
+} from "../contracts";
+import { FeedbackWebApiError } from "./api";
+import { createComposedIssue, getChatDraft, onIssueComposerOpen, type IssueChatDraft, type IssueComposerInput } from "./compose";
+import { useFeedbackAssigneeOptions } from "./hooks";
+import { IssuePriorityGlyph, IssueStageGlyph } from "./IssueGlyphs";
+import { IssueChoices, IssuePicker } from "./IssueProperties";
+import {
+  clearStoredFeedbackCreateDraft, feedbackCreateDraftStorageKey, newRequestId,
+  readStoredFeedbackCreateDraft, writeStoredFeedbackCreateDraft,
+} from "./model/createDraftStorage";
+import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
+import { useIssueDraft } from "./useIssueDraft";
+
+const labels = teamFeedbackCauseOptions();
+const intents: { value: FeedbackCreateIntent; title: string; detail: string }[] = [
+  { value: "team", title: "提交给团队", detail: "待分诊" },
+  { value: "personal", title: "记给自己", detail: "直达待办" },
+  { value: "triage_direct", title: "直接排入待办", detail: "" },
+];
+
+export function IssueComposer() {
+  const session = useFeedbackWebHost().useSession();
+  const { currentUser, notify } = session;
+  const [active, setActive] = useState<{ input: IssueComposerInput; userId: string; open: boolean } | null>(null);
+
+  useLayoutEffect(() => onIssueComposerOpen((input) => {
+    if (!canCreateTeamFeedback(currentUser)) {
+      notify("需要启用中的团队成员身份才能新建问题");
+      return;
+    }
+    setActive({ input, userId: currentUser.id, open: true });
+  }), [currentUser, notify]);
+  useEffect(() => { setActive((old) => old?.userId === currentUser?.id ? old : null); }, [currentUser?.id]);
+
+  if (!active || !currentUser || currentUser.id !== active.userId) return null;
+  const storageKey = feedbackCreateDraftStorageKey(currentUser.id, active.input);
+  return <ComposerForm key={storageKey} session={session} input={active.input} storageKey={storageKey} open={active.open}
+    onClose={(preserve) => setActive(preserve ? { ...active, open: false } : null)}
+    onContinue={(input) => setActive({ ...active, input })} />;
+}
+
+type Property = "优先级" | "负责人" | "项目" | "标签" | "截止日期";
+
+function ComposerForm({ session, input, open, onClose, onContinue, storageKey }: {
+  session: FeedbackWebSession;
+  input: IssueComposerInput;
+  open: boolean;
+  onClose: (preserve: boolean) => void;
+  onContinue: (input: IssueComposerInput) => void;
+  storageKey: string;
+}) {
+  const { currentUser, notify, projects, projectsLoaded } = session;
+  const { Dialog, CommentDraftFields, UserAvatar } = useFeedbackWebHost().components;
+  const user = currentUser!;
+  const assignees = useFeedbackAssigneeOptions([], user);
+  const titleInput = useRef<HTMLInputElement>(null);
+  const request = useRef<AbortController | null>(null);
+  const [restored] = useState(() => readStoredFeedbackCreateDraft(storageKey));
+  const [requestId, setRequestId] = useState(() => restored?.requestId || newRequestId());
+  const [title, setTitle] = useState(restored?.title ?? "");
+  const editor = useIssueDraft(restored?.body ?? "");
+  const [intent, setIntent] = useState<FeedbackCreateIntent>(restored?.createIntent === "triage_direct" && user.role !== "admin"
+    ? "team" : restored?.createIntent ?? "team");
+  const [priority, setPriority] = useState(restored ? restored.priority : input.priority ?? null);
+  const [assigneeId, setAssigneeId] = useState(restored?.assigneeUserId ?? input.assigneeUserId ?? "");
+  const [projectId, setProjectId] = useState(restored?.projectId ?? input.projectId ?? "");
+  const [causes, setCauses] = useState<string[]>(restored?.causes ?? [restored?.cause || labels[0]]);
+  const [dueDate, setDueDate] = useState(restored?.dueDate ?? "");
+  const [droppedFiles, setDroppedFiles] = useState(restored?.droppedAttachmentCount ?? 0);
+  const missingFiles = Math.max(0, droppedFiles - editor.attachments.length);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [source, setSource] = useState<IssueChatDraft>();
+  const [copyText, setCopyText] = useState(false);
+  const [copyFiles, setCopyFiles] = useState(false);
+  const [postBack, setPostBack] = useState(false);
+  const [continuous, setContinuous] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [picker, setPicker] = useState<{ title: Property; anchor: HTMLElement }>();
+  const assigneeUserId = intent === "personal" ? user.id : assigneeId;
+  const assignee = assignees.find((person) => person.id === assigneeUserId);
+  const project = projects.find((item) => item.id === projectId);
+  const hasContent = Boolean(title || editor.body || droppedFiles);
+  const { chatMessageId } = input;
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    if (chatMessageId) {
+      void getChatDraft(chatMessageId, controller.signal).then((draft) => {
+        if (!controller.signal.aborted) setSource(draft);
+      }).catch(() => {
+        if (!controller.signal.aborted) setError("无法读取原消息，请确认它仍存在且你有权访问。");
+      });
+    }
+    return () => {
+      controller.abort();
+      request.current?.abort();
+    };
+  }, [open, chatMessageId]);
+
+  useEffect(() => {
+    if (!open) return;
+    setSaveFailed(!writeStoredFeedbackCreateDraft(storageKey, {
+      requestId, createIntent: intent, assigneeUserId: assigneeId, body: editor.body, title,
+      priority, dueDate, projectId, causes, droppedAttachmentCount: missingFiles + editor.attachments.length,
+    }));
+  }, [open, storageKey, requestId, intent, assigneeId, editor.body, editor.attachments.length, title, priority, dueDate, projectId, causes, missingFiles]);
+
+  function clear() {
+    clearStoredFeedbackCreateDraft(storageKey, requestId);
+    setRequestId(newRequestId());
+    setTitle("");
+    editor.reset();
+    setDroppedFiles(0);
+    setCopyText(false);
+    setCopyFiles(false);
+    setPostBack(false);
+    setError("");
+    titleInput.current?.focus();
+  }
+
+  function dismiss() {
+    if (request.current) return;
+    setPicker(undefined);
+    setSource(undefined);
+    setCopyText(false);
+    setCopyFiles(false);
+    setPostBack(false);
+    setError("");
+    onClose(hasContent);
+  }
+
+  async function submit() {
+    if (request.current || (chatMessageId && !source)) return;
+    if (!title.trim()) {
+      titleInput.current?.focus();
+      return setError("请输入问题标题");
+    }
+    if (projectId && !project) return setError(projectsLoaded ? "项目已不可用，请重新选择" : "正在加载项目");
+    if (assigneeUserId && !assignee) return setError("请确认负责人仍是有效成员");
+    if (!causes.length) return setError("请至少选择一个标签");
+    const includeFiles = copyFiles && source && source.draft.attachments.length > 0;
+    if (!editor.body.trim() && !(copyText && source?.draft.description) && !includeFiles) return setError("请填写描述或粘贴截图");
+    const controller = new AbortController();
+    request.current = controller;
+    setSaving(true);
+    setError("");
+    try {
+      const result = await createComposedIssue({
+        requestId, title: title.trim(), createIntent: intent, priority, projectId: projectId || null,
+        dueDate: dueDate || null, description: editor.body.trim(), assigneeUserId: assigneeUserId || null,
+        causeCategories: causes, attachments: editor.attachments,
+      }, controller.signal, source ? { source, copyText, copyFiles, postBack } : undefined);
+      if (controller.signal.aborted) return;
+      clearStoredFeedbackCreateDraft(storageKey, requestId);
+      window.dispatchEvent(new Event("orf:issues-changed"));
+      notify(result.postBackWarning ? `${result.issueKey} · ${result.postBackWarning}`
+        : result.replayed ? `${result.issueKey} 已创建，未重复提交` : `已创建问题 ${result.issueKey}`);
+      if (!continuous) onClose(false);
+      else {
+        clear();
+        if (source) onContinue({ projectId, priority, assigneeUserId });
+      }
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      setError(reason instanceof FeedbackWebApiError
+        ? reason.status === 413 ? "附件过大，请移除部分附件" : `创建失败，请检查权限和填写内容（${reason.status}）`
+        : "网络或附件读取失败，草稿已保留，请重试。");
+    } finally {
+      request.current = null;
+      setSaving(false);
+    }
+  }
+
+  function property(title: Property, icon: ReactNode, value?: string, disabled?: boolean) {
+    return <button type="button" aria-label={title} disabled={disabled} title={value || title}
+      onClick={(event) => setPicker({ title, anchor: event.currentTarget })}>
+      {icon}<span>{value || title}</span>
+    </button>;
+  }
+
+  function picked(value: string) {
+    switch (picker?.title) {
+      case "优先级": setPriority(value ? feedbackPrioritySchema.parse(value) : null); break;
+      case "负责人": setAssigneeId(value); break;
+      case "项目": setProjectId(value); break;
+      case "标签":
+        setCauses((list) => list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
+        return;
+      case "截止日期": setDueDate(value); break;
+    }
+    setPicker(undefined);
+  }
+
+  if (!open) return null;
+  return (
+    <Dialog open size="lg" title="新建问题" subtitle="" bodyClassName="issue-compose" onClose={dismiss}
+      footer={<div className="issue-compose-actions">
+        <label><input type="checkbox" role="switch" checked={continuous} disabled={saving}
+          onChange={(event) => setContinuous(event.target.checked)} />连续创建</label>
+        <button type="button" disabled={saving} onClick={dismiss}>取消</button>
+        <button type="button" disabled={saving || Boolean(chatMessageId && !source)} onClick={() => void submit()}>
+          {saving ? "创建中…" : "创建问题"}<kbd>{/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} ↵</kbd>
+        </button>
+      </div>}>
+      <fieldset disabled={saving} onKeyDownCapture={(event) => {
+        if (picker || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          void submit();
+        }
+      }}>
+        <div className="issue-compose-intents" role="group" aria-label="创建方式">
+          {intents.map(({ value, title, detail }) => (value !== "triage_direct" || user.role === "admin") && (
+            <button type="button" key={value} aria-pressed={intent === value} onClick={() => setIntent(value)}>
+              <IssueStageGlyph stage={value === "team" ? "triage" : "open"} size={14} />
+              <span>{title}{detail && <small>{detail}</small>}</span>
+            </button>
+          ))}
+        </div>
+        {chatMessageId && <aside className="issue-compose-source">
+          <strong><MessageSquareText size={14} />目标问题将对团队可见</strong>
+          {source ? <>
+            <p>{source.source.authorName} · {source.draft.description || "附件消息"}</p>
+            {source.draft.attachments.length > 0 && <p>附件 · {source.draft.attachments.map((item) => item.fileName).join("、")}</p>}
+            <div>
+              {source.draft.description && <label><input type="checkbox" checked={copyText} onChange={(event) => setCopyText(event.target.checked)} />复制原正文</label>}
+              {source.draft.attachments.length > 0 && <label>
+                <input type="checkbox" checked={copyFiles} onChange={(event) => setCopyFiles(event.target.checked)} />复制附件（{source.draft.attachments.length}）</label>}
+              <label><input type="checkbox" checked={postBack} onChange={(event) => setPostBack(event.target.checked)} />
+                创建后回发问题卡片至原{source.source.rootMessageId ? "话题" : "频道"}</label>
+            </div>
+          </> : !error && <p>正在获取聊天来源…</p>}
+        </aside>}
+        <input className="issue-compose-title" ref={titleInput} aria-label="问题标题" data-autofocus="true" placeholder="问题标题"
+          value={title} onChange={(event) => setTitle(event.target.value)} />
+        <CommentDraftFields autoGrow draft={editor.draft} currentUserId={user.id} idleHint="" mentionableUsers={[]}
+          onDraftChange={editor.setDraft} onUploadAttachment={editor.upload} placeholder="添加描述，支持 Markdown 或直接粘贴截图…"
+          showSubmitButton={false} submitOnEnter={false} />
+        {editor.attachments.length > 0 && <div className="issue-compose-files">
+          {editor.attachments.map(({ id, file, previewUrl }) => <button key={id} type="button"
+            aria-label={`移除附件 ${file.name}`} title={`移除附件 ${file.name}`} onClick={() => editor.removeAttachment(id)}>
+            {file.type.startsWith("image/") ? <img alt="" src={previewUrl} /> : <Paperclip size={14} />}
+            <span>{file.name}</span><X size={14} />
+          </button>)}
+        </div>}
+        <div className="issue-compose-properties">
+          {property("优先级", <IssuePriorityGlyph priority={priority} size={14} />, priority ? feedbackPriorityLabel[priority] : "")}
+          {property("负责人", assignee ? <UserAvatar name={assignee.name} frame={false} avatarUrl={assignee.avatarUrl}
+            className="issue-compose-avatar" /> : <CircleUserRound size={14} />, assignee?.name, intent === "personal")}
+          {property("项目", <Layers3 size={14} />, project?.name)}
+          {property("标签", <Tag size={14} />, causes.length > 1 ? `${causes[0]} +${causes.length - 1}` : causes[0])}
+          {property("截止日期", <CalendarDays size={14} />, dueDate)}
+        </div>
+        {picker && <IssuePicker {...picker} onClose={() => setPicker(undefined)}>
+          {picker.title === "截止日期" ? (
+            <div className="issue-compose-date">
+              <input type="date" aria-label="截止日期" autoFocus value={dueDate} onChange={(event) => picked(event.target.value)} />
+              <button type="button" onClick={() => picked("")}>清除日期</button>
+            </div>
+          ) : <IssueChoices searchable={picker.title !== "优先级"} onPick={picked}
+            options={picker.title === "项目" ? [{ label: "不归属项目", value: "", selected: !projectId },
+              ...projects.map((item) => ({ value: item.id, label: item.name, selected: item.id === projectId }))]
+              : picker.title === "负责人" ? [{ label: "未指派", value: "", selected: !assigneeUserId },
+                ...assignees.map((item) => ({ value: item.id, label: item.name, selected: item.id === assigneeUserId }))]
+              : picker.title === "标签" ? labels.map((label) => ({ value: label, label, selected: causes.includes(label) }))
+              : [null, ...feedbackPriorityValues].map((value) => ({
+                value: value ?? "", label: value ? feedbackPriorityLabel[value] : "无优先级",
+                icon: <IssuePriorityGlyph priority={value} />, selected: value === priority,
+              }))} />}
+        </IssuePicker>}
+        {error && <p role="alert">{error}</p>}
+        {hasContent && <div className="issue-compose-saved" role="status">
+          <Check size={13} />{saveFailed ? "本机存储不可用，请勿刷新页面" : missingFiles ? `已恢复草稿，${missingFiles} 个附件需重新选择`
+            : editor.attachments.length ? "文字已保存，刷新后需重选附件" : "草稿已保存在本机"}
+          <button type="button" onClick={clear}><Trash2 size={13} />清空草稿</button>
+        </div>}
+      </fieldset>
+    </Dialog>
+  );
+}

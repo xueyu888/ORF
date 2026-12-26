@@ -52,6 +52,8 @@ export type FeedbackProjectStats = {
 };
 
 export type FeedbackReferenceSummary = {
+  stage?: FeedbackStage;
+  resolution?: FeedbackResolution | null;
   issueNumber: number;
   issueKey: string;
   id: string;
@@ -240,11 +242,13 @@ export type FeedbackSubscription = {
 };
 
 export type FeedbackInboxItem = FeedbackReferenceSummary & {
+  resolution: FeedbackResolution | null;
   stage: FeedbackStage;
   unread: boolean;
   unreadCount: number;
   latestAt: string;
   actorUserId: string | null;
+  actor?: FeedbackWebUserSummary;
   kinds: string[];
   reasons: string[];
   count: number;

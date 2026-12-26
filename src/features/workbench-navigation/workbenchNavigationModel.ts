@@ -8,6 +8,7 @@ export type WorkbenchRouteKey =
   | "bounties"
   | "chat"
   | "feedback"
+  | "projects"
   | "reports"
   | "resources"
   | "settings"
@@ -79,6 +80,7 @@ export function workbenchRouteKeyFromHref(href: string): WorkbenchRouteKey | nul
   const pathname = normalized.split(/[?#]/, 1)[0] || "/";
   if (pathname === "/bounties" || pathname.startsWith("/bounties/")) return "bounties";
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "chat";
+  if (/^\/projects(?:\/[^/]+)?$/.test(pathname)) return "projects";
   if (isFeedbackPath(pathname)) return "feedback";
   if (pathname === "/reports" || pathname.startsWith("/reports/")) return "reports";
   if (pathname === "/resources" || pathname.startsWith("/resources/")) return "resources";

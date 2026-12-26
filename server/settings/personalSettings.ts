@@ -40,7 +40,7 @@ import {
 } from "./communityBackgrounds";
 import { ensurePrivateSettingsStorage, privateUserSettingsDirectory } from "./settingsStorage";
 
-const allowedLandingPaths = new Set(["/bounties", "/tasks", "/chat", "/feedback", "/reports"]);
+const allowedLandingPaths = new Set(["/my-issues", "/inbox", "/triage", "/issues", "/projects", "/bounties", "/tasks", "/chat", "/feedback", "/reports"]);
 const maxPersonalBackgroundsPerUser = 20;
 let personalSettingsMutationQueue: Promise<void> = Promise.resolve();
 

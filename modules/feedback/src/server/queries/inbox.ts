@@ -23,7 +23,7 @@ async function inboxEvents(ports: FeedbackServerApplicationPorts, teamId: string
     sql`${events.feedbackId} = any(${sql.param(ids)}::text[])`)).as("grouped_events");
   const [issues, activity] = await Promise.all([
     ports.database.select({
-      id: feedback.id, title: feedback.title, stage: feedback.stage, issueNumber: feedback.issueNumber,
+      id: feedback.id, title: feedback.title, stage: feedback.stage, resolution: feedback.resolution, issueNumber: feedback.issueNumber,
       seen: feedbackUserViews.lastSeenSequence, mode: feedbackSubscriptions.mode,
     }).from(feedback)
       .leftJoin(feedbackUserViews, and(eq(feedbackUserViews.feedbackId, feedback.id),
@@ -60,7 +60,7 @@ export async function listInbox(ports: FeedbackServerApplicationPorts, teamId: s
     if (!item) {
       item = {
         id: issue.id, title: issue.title, issueKey: feedbackIssueKey(issue.issueNumber), issueNumber: issue.issueNumber,
-        stage: issue.stage, latestAt: receipt.deliveredAt.toISOString(), actorUserId: receipt.actorUserId,
+        stage: issue.stage, resolution: issue.resolution, latestAt: receipt.deliveredAt.toISOString(), actorUserId: receipt.actorUserId,
         count: 0, unreadCount: 0, unread: false, kinds: [], reasons: [],
       };
       groups.set(issue.id, item);
@@ -74,6 +74,11 @@ export async function listInbox(ports: FeedbackServerApplicationPorts, teamId: s
     for (const reason of receipt.reasons) if (!item.reasons.includes(reason)) item.reasons.push(reason);
   }
   const items = [...groups.values()];
+  if (items.some((item) => item.actorUserId)) {
+    const users = await ports.userDirectory.listScopedUsers({ storageScopeId: teamId });
+    const actors = new Map(users.map(({ id, name, avatarUrl }) => [id, { id, name, avatarUrl }]));
+    for (const item of items) if (item.actorUserId) item.actor = actors.get(item.actorUserId);
+  }
   return { items, unreadCount: items.filter((item) => item.unread).length };
 }
 

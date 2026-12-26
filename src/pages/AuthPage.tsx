@@ -2,7 +2,6 @@ import "../styles/pages/auth.css";
 import { Check, Eye, EyeOff, LockKeyhole, Mail, Trash2, User } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 import brandLogo from "../assets/brand/orf-mark.png";
 import { VisualBackgroundSlot } from "../components/VisualBackgroundSlot";
 import { Button, IconButton } from "../components/ui";
@@ -20,8 +19,7 @@ import {
   savedCredentialAccountInitial,
   type SavedCredentialAccount,
 } from "../features/auth/credentialMemory";
-import { readLastWorkbenchLocationHref } from "../features/workbench-navigation";
-import { getUserPreferences, getVisualBackgrounds } from "../state/apiClient";
+import { getVisualBackgrounds } from "../state/apiClient";
 import { useAuthSession, useUiFeedbackActions } from "../state/OrfProvider";
 import {
   defaultVisualBackgroundCrop,
@@ -68,8 +66,7 @@ const passwordRequirement = "密码至少 8 位";
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function AuthPage() {
-  const navigate = useNavigate();
-  const { authReady, currentUser, isApproved, isAuthenticated, loginWithPassword, registerWithPassword } = useAuthSession();
+  const { authReady, loginWithPassword, registerWithPassword } = useAuthSession();
   const { notify } = useUiFeedbackActions();
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
   const [cachedHero] = useState<AuthHeroOption | null>(() => {
@@ -132,30 +129,6 @@ export function AuthPage() {
     window.addEventListener("resize", updateViewportSize);
     return () => window.removeEventListener("resize", updateViewportSize);
   }, []);
-
-  useEffect(() => {
-    const authenticatedUserId = currentUser?.id;
-    if (!authReady || !isAuthenticated || !isApproved || !authenticatedUserId) {
-      return;
-    }
-
-    let cancelled = false;
-    void getUserPreferences({ userId: authenticatedUserId })
-      .then((preferences) => {
-        if (!cancelled) {
-          navigate(readLastWorkbenchLocationHref(authenticatedUserId) ?? preferences.defaultLandingPath ?? "/tasks");
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          navigate(readLastWorkbenchLocationHref(authenticatedUserId) ?? "/tasks");
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, currentUser?.id, isApproved, isAuthenticated, navigate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -285,12 +258,6 @@ export function AuthPage() {
       setSavedCredentialAccounts(next.accounts);
       setSelectedSavedAccountId("");
     }
-
-    const authenticatedUserId = result.user.id;
-    const landingPath = await getUserPreferences({ force: true, userId: authenticatedUserId })
-      .then((preferences) => readLastWorkbenchLocationHref(authenticatedUserId) ?? preferences.defaultLandingPath ?? "/tasks")
-      .catch(() => readLastWorkbenchLocationHref(authenticatedUserId) ?? "/tasks");
-    navigate(landingPath);
   };
 
   const title = mode === "login" ? "登录" : "创建账号";

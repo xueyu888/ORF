@@ -732,3 +732,28 @@ test("work log team report model aligns totals and preserves chronological mobil
   assert.equal(atFuture.previousCell?.date, "2026-12-04");
   assert.equal(atFuture.nextCell, null);
 });
+
+test("日志草稿关联问题和取消关联独立于历史目标、历史进度与分类", () => {
+  const existing = {
+    id: "log", workDate: "2026-12-26", bodyMarkdown: "旧正文",
+    issueId: "fb-original", issueKeySnapshot: "ORF-3", issueTitleSnapshot: "历史问题",
+    objectiveIdSnapshot: "old", objectiveTitleSnapshot: "历史目标", remainingEstimatePercent: 60,
+  } as WorkLogEntry;
+  const editing = createWorkLogEditorSession({
+    userId: "author", workDate: existing.workDate, draft: workLogEditorDraftFromEntry(existing),
+  });
+  const changed = applyWorkLogEditorSessionDraftPatch(editing, { bodyMarkdown: "补充说明", issueId: "fb-current" });
+  assert.equal(canonicalWorkLogEditorDraft(changed.draft).issueId, "fb-current");
+  assert.equal(changed.draft.objectiveTitleSnapshot, "历史目标");
+  assert.equal(changed.draft.preserveExistingClassification, true);
+  assert.equal(canonicalWorkLogEditorDraft(changed.draft).remainingEstimatePercent, 60);
+  const unlinked = applyWorkLogEditorSessionDraftPatch(changed, { issueId: null });
+  assert.equal(unlinked.draft.issueId, null);
+  assert.equal(unlinked.draft.preserveExistingClassification, true);
+  assert.equal(canonicalWorkLogEditorDraft(unlinked.draft).remainingEstimatePercent, 60);
+  const fresh = applyWorkLogEditorDraftPatch(blankWorkLogEditorDraft(), { issueId: "fb-current" });
+  const restored = parseStoredWorkLogEditorDraft(JSON.stringify({ version: 1, draft: fresh }));
+  assert.equal(restored?.draft.issueId, "fb-current");
+  assert.equal(restored?.draft.objectiveId, "");
+  assert.equal(restored?.draft.progressEstimatePercent, null);
+});

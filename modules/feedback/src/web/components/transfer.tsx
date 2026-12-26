@@ -86,7 +86,7 @@ export function FeedbackTransferMenu({
           }}
         >
           <FileUp aria-hidden="true" />
-          <span>导入反馈</span>
+          <span>导入问题</span>
         </button>
       </Popover>
       {importOpen && (
@@ -100,7 +100,7 @@ export function FeedbackTransferMenu({
   );
 }
 
-function FeedbackImportDialog({
+export function FeedbackImportDialog({
   notify,
   onClose,
   onCommitted,
@@ -132,7 +132,7 @@ function FeedbackImportDialog({
       } else if (!response.preflight.commitAvailable) {
         notify(response.preflight.commitBlockedReason ?? "导入文件已识别");
       } else {
-        notify(`导入预检通过：${response.preflight.summary.newRecords} 条新反馈`);
+        notify(`导入预检通过：${response.preflight.summary.newRecords} 条新问题`);
       }
     } catch (error) {
       notify(error instanceof Error ? error.message : "导入预检失败");
@@ -147,7 +147,7 @@ function FeedbackImportDialog({
     try {
       const response = await commitFeedbackImport(preflight.batchId);
       downloadTextFile(response.result.report);
-      notify(`导入完成：${response.result.createdFeedbackIds.length} 条新反馈`);
+      notify(`导入完成：${response.result.createdFeedbackIds.length} 条新问题`);
       await onCommitted();
       onClose();
     } catch (error) {
@@ -161,8 +161,8 @@ function FeedbackImportDialog({
     <Dialog
       open
       size="lg"
-      title="导入反馈"
-      subtitle="上传反馈 CSV，先完成预检，再确认写入。"
+      title="导入问题"
+      subtitle="上传问题 CSV，先完成预检，再确认写入。"
       bodyClassName="feedback-transfer-dialog"
       onClose={onClose}
       closeOnBackdropClick={false}

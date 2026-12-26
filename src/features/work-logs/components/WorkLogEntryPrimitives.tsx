@@ -1,10 +1,20 @@
 import { ExternalLink, MessageCircle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../components/ui";
-import type { WorkLogReportDayCell } from "../../../types/orf";
+import type { WorkLogEntry, WorkLogReportDayCell } from "../../../types/orf";
 import { OrfRichTextMarkdownViewer } from "../../rich-text/OrfRichTextMarkdownViewer";
 import { formatWorkLogDurationMinutes, formatWorkLogProgressEstimate } from "../workLogEditorModel";
 import { formatActivityTime } from "./shared";
+
+export function WorkLogIssueLink({ entry }: { entry: WorkLogEntry }) {
+  if (!entry.issueId) return null;
+  return (
+    <Link className="work-logs-issue-link" to={`/issues/${encodeURIComponent(entry.issueKeySnapshot || entry.issueId)}`}
+      title={entry.issueTitleSnapshot || undefined}>
+      {entry.issueKeySnapshot || "关联问题"}
+    </Link>
+  );
+}
 
 export function WorkLogCommentButton({
   count,

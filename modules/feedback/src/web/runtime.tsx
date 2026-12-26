@@ -61,6 +61,7 @@ export type FeedbackSelectProps<Value extends string> = {
 };
 
 export type FeedbackWebHost = {
+  chatMessageTargetPath: (target: { channelId: string; messageId: string; threadRootMessageId?: string | null }) => string;
   components: {
     CommentBodyText: ComponentType<{
       attachments?: FeedbackWebAttachment[];
@@ -117,6 +118,7 @@ export type FeedbackWebHost = {
       align: "end";
       anchorRef: RefObject<HTMLElement | null>;
       className: string;
+      minWidth?: number;
       role: "menu";
     }>;
     SelectMenu: <Value extends string>(props: FeedbackSelectProps<Value> & { ariaLabel: string }) => ReactNode;

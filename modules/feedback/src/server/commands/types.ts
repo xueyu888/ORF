@@ -48,7 +48,7 @@ export type CreateFeedbackIssueWriteInput = Omit<FeedbackCreateInput, "postBackT
 };
 
 export type CreateFeedbackIssueWriteResult =
-  | { status: "ok"; feedbackId: string; issueNumber: number }
+  | { status: "ok"; feedbackId: string; issueNumber: number; replayed?: true }
   | { status: "notFound" }
   | { status: "forbidden" }
   | { status: "invalidAssignee" }
@@ -59,6 +59,7 @@ export type UpdateFeedbackMetadataWriteInput = FeedbackUpdateMetadataInput & {
 };
 
 export type UpdateFeedbackReportWriteInput = {
+  readonly reportAttachments?: readonly FeedbackCreateReportAttachmentInput[];
   readonly description: string;
   readonly expectedVersion: number;
   readonly feedbackId: string;

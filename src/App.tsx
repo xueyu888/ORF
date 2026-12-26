@@ -1,4 +1,4 @@
-import { Suspense, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
@@ -8,6 +8,7 @@ import { canShowFrontend, canShowFrontendPath, type FrontendVisibilityKey } from
 import { systemManagementPages } from "./config/navigation";
 import { registeredWebModuleRoutes } from "./config/webModuleRegistry";
 import { readLastWorkbenchLocationHref } from "./features/workbench-navigation";
+import { getUserPreferences } from "./state/apiClient";
 import { useAuthSession } from "./state/contexts";
 import {
   AuthPage,
@@ -26,6 +27,8 @@ import {
   WorkLogsPage,
 } from "./routing/routeModules";
 
+const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
+
 export function App() {
   return (
     <Routes>
@@ -36,6 +39,9 @@ export function App() {
           <Route path="tasks" element={<LazyRoute><ChallengePlanPage /></LazyRoute>} />
           <Route path="tasks/objectives/:objectiveId/loot" element={<LazyRoute><LootSubmitPage /></LazyRoute>} />
         </Route>
+        <Route index element={<WorkbenchHome />} />
+        <Route path="projects" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
+        <Route path="projects/:projectId" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
         <Route path="work-logs" element={<LazyRoute><WorkLogsPage /></LazyRoute>} />
         <Route path="drive" element={<Navigate to="/resources" replace />} />
         <Route path="resources" element={<LazyRoute><DrivePage /></LazyRoute>} />
@@ -93,19 +99,36 @@ export function App() {
             }
           />
         </Route>
-        <Route path="*" element={<Navigate to="/bounties" replace />} />
+        <Route path="*" element={<Navigate to="/my-issues" replace />} />
       </Route>
     </Routes>
   );
 }
 
+function WorkbenchHome() {
+  const { currentUser } = useAuthSession();
+  const userId = currentUser?.id;
+  const last = readLastWorkbenchLocationHref(userId);
+  const [home, setHome] = useState<{ userId: string; path: string }>();
+  useEffect(() => {
+    if (!userId || last) return;
+    let active = true;
+    const resolve = (path?: string | null) => {
+      if (active) setHome({ userId, path: path ?? "/my-issues" });
+    };
+    void getUserPreferences({ userId }).then((preferences) => resolve(preferences.defaultLandingPath), () => resolve());
+    return () => { active = false; };
+  }, [last, userId]);
+  const path = last ?? (home && home.userId === userId ? home.path : null);
+  return path ? <Navigate to={path} replace /> : <RoutePendingFallback />;
+}
+
 function AuthRoute() {
-  const { authConnectionError, authReady, currentUser, isAuthenticated, isApproved } = useAuthSession();
+  const { authConnectionError, authReady, isAuthenticated } = useAuthSession();
   if (authReady && !isAuthenticated && authConnectionError) {
     return <BackendUnavailableScreen detail={authConnectionError} />;
   }
-  const lastWorkbenchHref = readLastWorkbenchLocationHref(currentUser?.id);
-  return authReady && isAuthenticated && isApproved ? <Navigate to={lastWorkbenchHref ?? "/bounties"} replace /> : <LazyRoute><AuthPage /></LazyRoute>;
+  return authReady && isAuthenticated ? <Navigate to="/" replace /> : <LazyRoute><AuthPage /></LazyRoute>;
 }
 
 function RequireAuth() {
@@ -212,11 +235,11 @@ function approvalStateCopy(status: string) {
 
 function RequireFrontendVisibility({ children, visibilityKey }: { children: ReactNode; visibilityKey: FrontendVisibilityKey }) {
   const { currentUser } = useAuthSession();
-  return canShowFrontend(currentUser, visibilityKey) ? children : <Navigate to="/bounties" replace />;
+  return canShowFrontend(currentUser, visibilityKey) ? children : <Navigate to="/my-issues" replace />;
 }
 
 function SystemManagementIndexRedirect() {
   const { currentUser } = useAuthSession();
-  const target = systemManagementPages.find((item) => canShowFrontendPath(currentUser, item.path))?.path ?? "/bounties";
+  const target = systemManagementPages.find((item) => canShowFrontendPath(currentUser, item.path))?.path ?? "/my-issues";
   return <Navigate to={target} replace />;
 }

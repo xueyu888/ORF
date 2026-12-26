@@ -5,7 +5,7 @@ import {
   updateFeedbackMetadataBodySchema,
 } from "../../contracts";
 import type { FeedbackServerApplication } from "../application";
-import { readCreateFeedbackBody, readFeedbackImportUpload } from "./multipart";
+import { readCreateFeedbackBody, readFeedbackImportUpload, readUpdateReportBody } from "./multipart";
 import {
   applicationActor,
   requireActiveFeedbackTransferActor,
@@ -21,7 +21,6 @@ import {
   parseFeedbackImportReferenceMappings,
   removeFeedbackRelationBodySchema,
   updateFeedbackAssigneeBodySchema,
-  updateFeedbackReportBodySchema,
   updateFeedbackSubscriptionBodySchema,
 } from "./schemas";
 
@@ -93,8 +92,8 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
         return reply.code(413).send({ error: "Feedback attachments exceed the configured total size limit" });
       }
       if (outcome.status !== "ok") return sendFeedbackCommandOutcome(reply, outcome);
-      const { feedbackId, issueKey, issueNumber, postBackWarning } = outcome;
-      return { feedbackId, issueKey, issueNumber, postBackWarning };
+      const { feedbackId, issueKey, issueNumber, postBackWarning, replayed } = outcome;
+      return { feedbackId, issueKey, issueNumber, postBackWarning, replayed };
     } finally {
       await parsed.dispose();
     }
@@ -122,10 +121,16 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
   });
 
   app.patch(`${mountPath}/:feedbackId/report`, async (request, reply) => {
-    const body = updateFeedbackReportBodySchema.parse(request.body);
     const target = await getTarget(request, reply);
     if (!target) return reply;
-    return sendFeedbackCommandOutcome(reply, await feedback.updateReport(target.feedbackId, body, target.actor));
+    const parsed = await readUpdateReportBody(request, await feedback.getReportAttachmentMaxBytes());
+    try {
+      const result = await feedback.updateReport(target.feedbackId, parsed.input, target.actor);
+      if (result.status === "tooLarge") return reply.code(413).send({ error: "问题附件超过大小限制" });
+      return sendFeedbackCommandOutcome(reply, result);
+    } finally {
+      await parsed.dispose();
+    }
   });
 
   app.put(`${mountPath}/:feedbackId/assignee`, async (request, reply) => {

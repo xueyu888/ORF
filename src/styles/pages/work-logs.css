@@ -179,6 +179,92 @@
   color: var(--orf-text-muted);
 }
 
+.work-logs-issues {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: var(--orf-text-xs);
+  color: var(--orf-text-muted);
+}
+
+.work-logs-issues .orf-select-menu, .work-logs-issues .orf-select-trigger {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.work-logs-expand-issues {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  min-height: 28px;
+  border: none;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.work-logs-expand-issues:hover { color: var(--orf-text-primary); }
+
+.work-logs-issue-choices {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.work-logs-issue-choices button, .work-logs-issues-retry, .work-logs-issue-link {
+  display: inline-flex;
+  flex-shrink: 0;
+  min-height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-pill);
+  color: var(--orf-text-secondary);
+  font-size: var(--orf-text-xs);
+  background: var(--orf-surface-control);
+  padding-inline: 10px;
+  cursor: pointer;
+}
+
+.work-logs-issue-choices button { justify-self: start; }
+.work-logs-issue-choices b, .work-logs-issue-link {
+  color: var(--orf-text-muted);
+  font-family: var(--orf-font-mono);
+  font-weight: var(--orf-weight-medium);
+  white-space: nowrap;
+}
+
+.work-logs-issue-choices button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.work-logs-issue-choices button:hover, .work-logs-issue-link:hover, .work-logs-issues-retry:hover {
+  background: var(--orf-bg-row-hover);
+  color: var(--orf-text-primary);
+}
+
+.work-logs-issue-choices button[aria-pressed="true"] {
+  border-color: var(--orf-accent-border);
+  color: var(--orf-accent-text);
+  background: var(--orf-accent-soft);
+}
+
+@media (max-width: 960px) {
+  .work-logs-issue-choices button, .work-logs-issues-retry, .work-logs-expand-issues,
+  .work-logs-issue-link, .work-logs-issues .orf-select-trigger {
+    min-height: var(--orf-touch-target-size);
+  }
+}
+
 .work-logs-category-select {
   flex: 1;
 }

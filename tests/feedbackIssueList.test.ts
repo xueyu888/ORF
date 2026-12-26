@@ -7,6 +7,7 @@ import { matchRoutes } from "react-router-dom";
 import {
   buildFeedbackIssueCurrentViewCsv,
   createFeedbackWebContribution,
+  issueShortcut,
   deriveFeedbackCapabilities,
   feedbackActorFixture,
   feedbackEntityFixture,
@@ -101,11 +102,17 @@ function issueQueryApp(t: TestContext) {
       return { rows: [["primary", "fb-1", "c1", 12], ["old", "fb-1", "c0", 7]] };
     }
     if (text.includes('left join "feedback_subscriptions"') && text.includes('= any(')) {
-      return { rows: [["fb-1", "标题", "open", 123, 8, "muted"]] };
+      return { rows: [["fb-1", "标题", "open", null, 123, 8, "muted"]] };
     }
     if (text.startsWith('insert into "feedback" ')) return { rows: [[124]] };
     if (text.includes('"feedback_saved_views"')) {
-      if (params.includes("user-owner")) return { rows: [] };
+      if (params.includes("team-view")) {
+        const includesTeam = text.startsWith("select") || params.slice(-2)[0] === "team";
+        if (!includesTeam) return { rows: [] };
+        if (text.startsWith("delete")) return { rows: [["team-view"]] };
+        return { rows: [["team-view", "team-1", "user-creator", "team", "近期", "due:soon", {}, "priority", "2026-07-01", "2026-07-02"]] };
+      }
+      if (params.includes("user-owner") && !text.startsWith("insert")) return { rows: [] };
       if (text.startsWith("delete")) return { rows: [["view-1"]] };
       return { rows: [[
         "view-1", "team-1", "user-creator", "personal", "测试", "assignee:me", { stage: "open" }, "priority", "2026-07-01", "2026-07-02",
@@ -222,6 +229,8 @@ test("收件箱按问题合并直接通知，过滤本人和静音动态，已�
   assert.equal(unread.unreadCount, 1);
   assert.equal(unread.items.length, 1);
   assert.equal(unread.items[0].unreadCount, 2);
+  assert.equal(unread.items[0].actor.name, "处理人");
+  assert.equal(unread.items[0].resolution, null);
   assert.deepEqual(unread.items[0].reasons, ["mention", "assignee"]);
   assert.equal((await get("/api/inbox?filter=all")).items[0].count, 3);
   for (const url of ["/api/inbox/ORF-123/read", "/api/inbox/read-all"]) {
@@ -334,7 +343,7 @@ test("列表、导出与趋势按同一组稳定 ID 过滤，趋势保留重开�
   assert.deepEqual(insights.workload, [{ userId: "user-owner", todo: 1, inProgress: 1, pendingVerification: 2 }]);
 });
 
-test("已保存视图 CRUD 对读取和变更都限制登录团队及创建者", async (t) => {
+test("个人视图只有同团队的创建者可以读写", async (t) => {
   const { get, app, viewer, statements } = issueQueryApp(t);
   const url = "/api/issues/views";
   const id = "view-1";
@@ -348,16 +357,17 @@ test("已保存视图 CRUD 对读取和变更都限制登录团队及创建者",
   ]);
   assert.equal((await get(url)).views[0].id, id);
   assert.equal((await get(`${url}/${id}`)).view.id, id);
-  assert.deepEqual(statements.at(-1)?.params, ["team-1", "user-creator", id]);
+  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-creator", "team", id]);
+  assert.match(statements.at(-1)!.text, /"team_id" = .* and .*"scope" = .* and .*"owner_user_id" = .* or .*"scope" = .* and .*"id" = /);
 
   const modify = () => app.inject({ method: "PATCH", url: `${url}/${id}`, payload: { name: "编辑" } });
   const remove = () => app.inject({ method: "DELETE", url: `${url}/${id}` });
   viewer.user.id = "user-owner";
   assert.deepEqual((await get(url)).views, []);
   assert.equal((await modify()).statusCode, 404);
-  assert.deepEqual(statements.at(-1)?.params.slice(-3), ["team-1", "user-owner", id]);
+  assert.deepEqual(statements.at(-1)?.params.slice(-4), ["team-1", "personal", "user-owner", id]);
   assert.equal((await remove()).statusCode, 404);
-  assert.deepEqual(statements.at(-1)?.params, ["team-1", "user-owner", id]);
+  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-owner", id]);
 
   viewer.user.id = "user-creator";
   assert.equal((await modify()).statusCode, 200);
@@ -1082,3 +1092,80 @@ function readModelForList(list: ReturnType<typeof buildFeedbackIssueListProjecti
     users,
   };
 }
+
+test("团队视图全员可读，成员不能新建、改写、降为私有、提升个人视图或删除", async (t) => {
+  const { get, app, viewer, statements } = issueQueryApp(t);
+  const base = "/api/issues/views";
+  const url = base + "/team-view";
+  const create = () => app.inject({ method: "POST", url: base, payload: { scope: "team", name: "近期" } });
+  const edit = () => app.inject({ method: "PATCH", url, payload: { name: "本周" } });
+  const remove = () => app.inject({ method: "DELETE", url });
+  viewer.user.id = "user-owner";
+  assert.equal((await get(url)).view.scope, "team");
+  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-owner", "team", "team-view"]);
+  assert.equal((await create()).statusCode, 403);
+  assert.equal((await edit()).statusCode, 404);
+  assert.equal((await remove()).statusCode, 404);
+  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-owner", "team-view"]);
+  assert.equal((await app.inject({ method: "PATCH", url, payload: { scope: "personal" } })).statusCode, 404);
+  assert.equal((await app.inject({ method: "PATCH", url: base + "/view-1", payload: { scope: "team" } })).statusCode, 404);
+  viewer.user.role = "admin";
+  assert.equal((await app.inject({ method: "GET", url: base + "/view-1" })).statusCode, 404);
+  assert.equal((await app.inject({ method: "DELETE", url: base + "/view-1" })).statusCode, 404);
+  assert.equal((await create()).statusCode, 200);
+  assert.deepEqual(statements.at(-1)?.params.slice(1, 5), ["team-1", "user-owner", "team", "近期"]);
+  assert.equal((await edit()).statusCode, 200);
+  assert.deepEqual(statements.at(-1)?.params.slice(-5), ["team-1", "personal", "user-owner", "team", "team-view"]);
+  assert.equal((await remove()).statusCode, 200);
+  assert.equal(createIssueViewSchema.safeParse({ name: "公开", scope: "public" }).success, false);
+});
+
+test("due:soon 按北京日历从今天到第七天，排除逾期、未设日期和已关闭", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T16:00:00Z") });
+  const items = buildFeedbackIssueListItems({
+    users, projects, feedback: [
+      feedback({ id: "yesterday", dueDate: "2026-12-30" }),
+      feedback({ id: "today", dueDate: "2026-12-31" }),
+      feedback({ id: "last", stage: "pending_verification", dueDate: "2027-01-07" }),
+      feedback({ id: "later", dueDate: "2027-01-08" }),
+      feedback({ id: "none", dueDate: null }),
+      feedback({ id: "resolved", stage: "closed", dueDate: "2027-01-02" }),
+    ],
+  });
+  assert.deepEqual(filterFeedbackIssueListItems(items, filters({ query: "due:soon", listState: "all" }))
+    .map(({ feedback }) => feedback.id).sort(), ["last", "today"]);
+  const { app, statements } = issueQueryApp(t);
+  for (const route of ["", "/export.csv", "/insights"]) {
+    statements.length = 0;
+    assert.equal((await app.inject({ method: "GET", url: "/api/issues" + route + "?q=due:soon" })).statusCode, 200);
+    const query = statements.find(({ text }) => text.includes('"due_date" between'));
+    assert.ok(query, route);
+    assert.match(query.text, /"stage" <> 'closed' and .*"due_date" between/);
+    assert.deepEqual(query.params.slice(-2), ["2026-12-31", "2027-01-07"]);
+  }
+});
+
+test("全局快捷键避开输入、富文本、弹层和输入法组合态，并区分切换与连续按键", () => {
+  const shortcut = (key: string, overrides = {}, tag = "", modal = false) => issueShortcut({
+    key, target: {
+      closest: (selector: string) => tag && selector.includes(tag) ? {} : null,
+      ownerDocument: { querySelector: () => modal ? {} : null },
+    }, ...overrides,
+  } as unknown as KeyboardEvent);
+  for (const key of ["c", "j", "k", "a", "s", "p", "l", "f", "e", "Enter", "Escape"]) {
+    assert.equal(shortcut(key), key.toLowerCase());
+    for (const tag of ["input", "textarea", "select", "contenteditable", "textbox", "combobox", "dialog", "listbox"]) {
+      assert.equal(shortcut(key, {}, tag), null);
+    }
+    for (const state of [{ defaultPrevented: true }, { isComposing: true }, { keyCode: 229 }, { altKey: true }]) {
+      assert.equal(shortcut(key, state), null);
+    }
+    assert.equal(shortcut(key, {}, "", true), null);
+  }
+  assert.equal(shortcut("k", { metaKey: true }), "mod+k");
+  assert.equal(shortcut("k", { ctrlKey: true }), "mod+k");
+  assert.equal(shortcut("k", { ctrlKey: true }, "input"), null);
+  assert.equal(shortcut("c", { ctrlKey: true }), null);
+  assert.equal(shortcut("c", { repeat: true }), null);
+  assert.equal(shortcut("j", { repeat: true }), "j");
+});

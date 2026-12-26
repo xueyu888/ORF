@@ -32,6 +32,9 @@ export function breadcrumb(pathname: string) {
     return moduleBreadcrumb;
   }
 
+  if (pathname === "/projects") return "全部项目";
+  if (pathname.startsWith("/projects/")) return "项目 / 交付概览";
+
   if (/^\/chat(?:\/.*)?\/?$/.test(pathname)) {
     return "聊天";
   }

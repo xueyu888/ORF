@@ -13,6 +13,7 @@ export function FeedbackFollowUpControls({
   assigneeOptions,
   assigneeValue,
   canChangeAssignee,
+  claimOnly,
   duplicateTargetFeedbackId,
   duplicateTargets,
   lifecycleChoice,
@@ -29,6 +30,7 @@ export function FeedbackFollowUpControls({
   readonly assigneeOptions: readonly FeedbackAssigneeOption[];
   readonly assigneeValue: string;
   readonly canChangeAssignee: boolean;
+  readonly claimOnly: boolean;
   readonly duplicateTargetFeedbackId: string;
   readonly duplicateTargets: readonly { readonly id: string; readonly title: string }[];
   readonly lifecycleChoice: FeedbackFollowUpLifecycleChoice;
@@ -54,12 +56,12 @@ export function FeedbackFollowUpControls({
       />
       {canChangeAssignee && (
         <SelectMenu
-          ariaLabel="设置本次跟进处理人"
+          ariaLabel="设置本次跟进负责人"
           searchable
           value={assigneeValue}
           options={[
-            { value: "unchanged", label: "保持处理人" },
-            { value: "unassigned", label: "未指派" },
+            { value: "unchanged", label: "保持负责人" },
+            ...(!claimOnly ? [{ value: "unassigned", label: "未指派" }] : []),
             ...assigneeOptions.map((item) => ({ value: item.id, label: item.name })),
           ]}
           onChange={onAssigneeChange}
@@ -75,11 +77,11 @@ export function FeedbackFollowUpControls({
       )}
       {lifecycleChoice === "submit_verification" && resolution === "duplicate" && (
         <FeedbackSelect
-          label="重复反馈"
+          label="重复问题"
           searchable
           value={duplicateTargetFeedbackId}
           options={[
-            { value: "", label: "选择已关联反馈" },
+            { value: "", label: "选择已关联问题" },
             ...duplicateTargets.map((target) => ({ value: target.id, label: target.title })),
           ]}
           onChange={onDuplicateTargetChange}

@@ -1,11 +1,12 @@
 import { clsx } from "clsx";
-import { Bookmark, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, Link as LinkIcon, type LucideIcon, MessagesSquare, MoreHorizontal, Pin, Quote, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
+import { Bookmark, CirclePlus, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, Link as LinkIcon, type LucideIcon, MessagesSquare, MoreHorizontal, Pin, Quote, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Popover } from "../../../components/primitives/Popover";
 import { Sheet } from "../../../components/primitives/Sheet";
 import { actionButtonClassName, Button, IconButton } from "../../../components/ui";
 import type { ChatAttachment, ChatMessage, ChatUser } from "../../../types/orf";
-import { formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
+import { feedbackWebContribution } from "../../../feedback/feedbackWebContribution";
+import { feedbackNumberFromKey, formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
 import type { ChatAttachmentPreviewHandler } from "../preview/chatAttachmentPreview";
 import type { ChatDriveResourceLinkTarget } from "../references/chatDriveResourceLinks";
 import { orfRichTextMarkdownToPortableMarkdown } from "../../rich-text/orfRichTextMarkdown";
@@ -15,7 +16,7 @@ import { navigateChatMenu } from "../channels/ChatActionMenu";
 import { ChatPresenceAvatar } from "../channels/ChatPresenceAvatar";
 import { ChatReactionEmoji } from "./ChatReactionEmoji";
 import { ChatReactionPicker } from "./ChatReactionPicker";
-import { useChatMobileViewport } from "../channels/useChatMobileViewport";
+import { chatMobileViewportQuery, useChatMobileViewport } from "../channels/useChatMobileViewport";
 import { canonicalChatReactionName, isVisibleChatReactionEmoji, labelChatReactionEmoji, preferredReactionName, quickChatReactionOptions } from "./chatReactions";
 import { ChatDraftEditor } from "../composer/ChatDraftEditor";
 import { ChatWebLinkTitle } from "../references/ChatWebLinkTitle";
@@ -409,10 +410,17 @@ export function ChatMessageItem({
   const moreMenuId = useId();
   const emojiAnchorRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLButtonElement | null>(null);
+  const hold = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const cancelHold = useCallback(() => {
+    if (hold.current) window.clearTimeout(hold.current.timer);
+    hold.current = null;
+  }, []);
+  useEffect(() => cancelHold, [cancelHold, message.id, editing, message.deletedAt]);
   const sendStatus = chatMessageSendStatus(message);
   const isSystemMessage = message.source === "system";
   const canMutate = !isSystemMessage && !sendStatus && message.authorUserId === currentUserId && !message.deletedAt;
   const canUseServerActions = !sendStatus && !message.deletedAt;
+  const convertToIssue = () => feedbackWebContribution.openIssueComposer({ chatMessageId: message.id });
   const canDeleteMessage = !isSystemMessage && (canMutate || (canDeleteAnyMessage && canUseServerActions));
   const visibleReactions = message.reactions.filter((reaction) => isVisibleChatReactionEmoji(reaction.emojiName));
   const acknowledgement = message.acknowledgement ?? null;
@@ -462,7 +470,7 @@ export function ChatMessageItem({
     }
   };
   const handleOpenThreadClick = (event: MouseEvent<HTMLElement>) => {
-    if (!onThread) return;
+    if (!onThread || moreOpen) return;
     if (editing || message.deletedAt || sendStatus) return;
     if (isInteractiveMessageTarget(event.target) || hasSelectedMessageText(event.currentTarget)) return;
     onThread(message.rootMessageId ?? message.id);
@@ -507,6 +515,9 @@ export function ChatMessageItem({
         { id: "reply", icon: Reply, label: "回复", onSelect: () => onThread(message.id, { focusComposer: true }) },
         { id: "thread", icon: MessagesSquare, label: "查看话题", onSelect: () => onThread(message.id) },
       );
+    }
+    if (!isSystemMessage) {
+      actions.push({ id: "issue", icon: CirclePlus, label: "转为问题", onSelect: convertToIssue });
     }
     if (onQuote && visibleMessageBody?.trim()) {
       actions.push({
@@ -560,6 +571,22 @@ export function ChatMessageItem({
       data-chat-message-id={message.id}
       data-chat-unread-message={firstUnread ? "true" : undefined}
       id={`chat-message-${message.id}`}
+      onPointerDown={(event) => {
+        cancelHold();
+        if (event.pointerType !== "touch" || !event.isPrimary || !canUseServerActions || editing || overlay
+          || isInteractiveMessageTarget(event.target) || !window.matchMedia(chatMobileViewportQuery).matches) return;
+        const timer = window.setTimeout(() => setOverlay("first"), 460);
+        hold.current = { timer, x: event.clientX, y: event.clientY };
+      }}
+      onPointerMove={(event) => {
+        const start = hold.current;
+        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancelHold();
+      }}
+      onPointerCancel={cancelHold}
+      onPointerUp={cancelHold}
+      onContextMenu={(event) => {
+        if (hold.current && !isInteractiveMessageTarget(event.target)) event.preventDefault();
+      }}
       onClick={onThread ? handleOpenThreadClick : undefined}
       onDoubleClick={onThread ? handleReplyToThreadDoubleClick : undefined}
       onKeyDown={onThread ? handleOpenThreadKeyDown : undefined}
@@ -618,7 +645,7 @@ export function ChatMessageItem({
           </div>
         ) : (
           <>
-            {!message.poll && visibleMessageBody !== null && (
+            {!message.poll && visibleMessageBody !== null && !(referenceCard && !isSystemMessage && feedbackNumberFromKey(message.body)) && (
               <CollapsibleMessageText
                 body={visibleMessageBody}
                 commentImageAttachmentIds={commentImageAttachmentIdsFromChatSystemMetadata(message.system)}
@@ -724,6 +751,7 @@ export function ChatMessageItem({
             {onThread && !message.rootMessageId && (
               <IconButton icon={Reply} label={message.replyCount > 0 ? "打开回复" : "回复"} onClick={() => onThread(message.id, { focusComposer: true })} />
             )}
+            {!isSystemMessage && <IconButton icon={CirclePlus} label="转为问题" onClick={convertToIssue} />}
             <div className="orf-chat-message-more-anchor">
               <button
                 type="button"

@@ -41,7 +41,7 @@ export type FeedbackApplicationActor = FeedbackAuthenticatedUser & {
 };
 
 export type FeedbackApplicationCreateOutcome =
-  | { readonly status: "ok"; readonly feedbackId: string; readonly issueNumber: number; readonly issueKey: string; readonly postBackWarning?: string }
+  | { readonly status: "ok"; readonly feedbackId: string; readonly issueNumber: number; readonly issueKey: string; readonly postBackWarning?: string; readonly replayed?: true }
   | { readonly status: "notFound" }
   | { readonly status: "forbidden" }
   | { readonly status: "invalid" }
@@ -52,6 +52,7 @@ export type FeedbackApplicationCreateOutcome =
 export type FeedbackApplicationUpdateMetadataInput = FeedbackUpdateMetadataInput;
 
 export type FeedbackApplicationUpdateReportInput = {
+  readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
   readonly description: string;
   readonly expectedVersion: number;
 };
@@ -98,7 +99,7 @@ export async function createFeedbackCommand(
   const project = projectId ? await ports.projectDirectory.getById(actor.scope, projectId) : null;
   if (projectId && !project) return { status: "invalidProject" };
 
-  const draft = createFeedbackDraft();
+  const draft = createFeedbackDraft(input.requestId ? { teamId, userId: actor.id, requestId: input.requestId } : undefined);
   const uploadMaxBytes = await ports.limits.readReportAttachmentMaxBytes();
   const report = await ports.reportAttachments.prepareReport({
     actorUserId: actor.id,
@@ -144,6 +145,10 @@ export async function createFeedbackCommand(
       return created;
     }
 
+    if (created.replayed) {
+      await deletePreparedReportAttachments(ports, report.report.attachments);
+      return { ...created, issueKey: feedbackIssueKey(created.issueNumber) };
+    }
     committed = true;
     await publishFeedbackChangedAfterCommit(ports, {
       actorUserId: actor.id,
@@ -206,16 +211,34 @@ export async function updateFeedbackReportCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateReportInput,
   actor: FeedbackApplicationActor,
-): Promise<FeedbackCommandResult> {
-  const result = await updateFeedbackIssueReport(ports.database, {
-    description: input.description,
-    expectedVersion: input.expectedVersion,
+): Promise<FeedbackCommandResult | { status: "tooLarge" }> {
+  const prepared = input.attachments?.length ? await ports.reportAttachments.prepareReport({
+    actorUserId: actor.id,
     feedbackId,
-  }, feedbackWriteActor(actor));
-  if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    description: input.description,
+    attachments: input.attachments,
+    createdAt: new Date().toISOString(),
+    uploadMaxBytes: await ports.limits.readReportAttachmentMaxBytes(),
+    scope: actor.scope,
+  }) : null;
+  if (prepared && prepared.status !== "ok") return prepared;
+  const attachments = prepared?.report.attachments ?? [];
+  let committed = false;
+  try {
+    const result = await updateFeedbackIssueReport(ports.database, {
+      description: prepared?.report.description ?? input.description,
+      reportAttachments: reportAttachmentsForWrite(attachments),
+      expectedVersion: input.expectedVersion,
+      feedbackId,
+    }, feedbackWriteActor(actor));
+    if (result.status === "ok" && result.changed) {
+      committed = true;
+      await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    }
+    return result;
+  } finally {
+    if (!committed && attachments.length) await deletePreparedReportAttachments(ports, attachments);
   }
-  return result;
 }
 
 export async function updateFeedbackAssigneeCommand(

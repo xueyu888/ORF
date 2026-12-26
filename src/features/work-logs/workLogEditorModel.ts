@@ -16,6 +16,7 @@ export type WorkLogEditorDraft = {
   classificationKind: WorkLogClassificationKind;
   editingEntryId: string | null;
   editingEntryWorkDateSnapshot: string | null;
+  issueId?: string | null;
   objectiveId: string;
   objectiveTitleSnapshot?: string | null;
   preserveExistingClassification?: boolean;
@@ -29,6 +30,7 @@ export type WorkLogEditorDraftPatch = Partial<
     | "categoryId"
     | "categoryName"
     | "classificationKind"
+    | "issueId"
     | "objectiveId"
     | "preserveExistingClassification"
     | "progressEstimatePercent"
@@ -230,6 +232,7 @@ export function workLogEditorDraftHasContent(draft: WorkLogEditorDraft) {
   return Boolean(
     draft.editingEntryId ||
       workLogBodyMarkdownHasUserContent(draft.bodyMarkdown) ||
+      draft.issueId ||
       draft.categoryId.trim() ||
       draft.categoryName.trim() ||
       draft.objectiveId.trim() ||
@@ -365,6 +368,7 @@ export function workLogEditorDraftFromEntry(entry: WorkLogEntry): WorkLogEditorD
     classificationKind: classification.kind,
     editingEntryId: entry.id,
     editingEntryWorkDateSnapshot: entry.workDate,
+    issueId: entry.issueId,
     objectiveId: classification.kind === "objective" ? entry.objectiveIdSnapshot ?? "" : "",
     objectiveTitleSnapshot: entry.objectiveTitleSnapshot,
     preserveExistingClassification,
@@ -397,6 +401,7 @@ export function canonicalWorkLogEditorDraft(draft: WorkLogEditorDraft) {
   const preservesExistingClassification = workLogEditorDraftPreservesExistingClassification(draft);
   return {
     bodyMarkdown: draft.bodyMarkdown.trim(),
+    ...(draft.issueId ? { issueId: draft.issueId } : {}),
     categoryId:
       draft.classificationKind === "category"
         ? draft.categoryId.trim() || null
@@ -665,7 +670,7 @@ export function buildWorkLogClassificationChoices(
       ? {
           value: "uncategorized",
           label: "未归类",
-          description: "不关联目标的日常工作",
+          description: "不指定分类的日常工作",
           alwaysVisible: true,
         }
       : {

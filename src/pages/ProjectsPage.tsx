@@ -1,0 +1,250 @@
+import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, File, FolderKanban, Layers, Pencil, Plus } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
+import { Dialog } from "../components/primitives/Dialog";
+import { UserAvatar } from "../components/UserAvatar";
+import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
+import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
+import { ProjectHealthDot, ProjectMark, ProjectStatusGlyph, projectHealthLabel, projectStatusLabel } from "../features/projects/ProjectGlyphs";
+import { useAuthSession, useDirectory, useUiFeedbackActions } from "../state/contexts";
+import { apiJson } from "../state/api/httpClient";
+import type { ProjectWithStats } from "../state/useProjects";
+import { projectStatusValues, projectUpdateHealthValues, type ProjectPatch, type ProjectUpdate } from "../types/orf";
+import "../styles/pages/projects.css";
+
+const { ProjectIssues, IssueStageGlyph } = feedbackWebContribution;
+const filters = { active: "活跃", all: "全部", archived: "已归档" };
+const tabs = [
+  { id: "issues", label: "问题", icon: Layers },
+  { id: "resources", label: "资源", icon: File },
+  { id: "activity", label: "动态", icon: Activity },
+];
+
+function Lead({ id }: { id: string | null }) {
+  const { members } = useDirectory();
+  const lead = members.find((member) => member.id === id);
+  return <span className="pj-lead">
+    {lead && <UserAvatar name={lead.name} avatarUrl={lead.avatarUrl} size="sm" frame={false} />}
+    {lead?.name ?? (id ? "原负责人" : "未指定")}
+  </span>;
+}
+
+function Status({ project }: { project: ProjectWithStats }) {
+  return <span className="pj-status"><ProjectStatusGlyph status={project.status} />
+    {project.archivedAt ? "已归档" : projectStatusLabel[project.status]}</span>;
+}
+
+function Distribution({ issueStats: stats }: ProjectWithStats) {
+  const parts = [
+    [stats.resolved, "已解决", "success-text"], [stats.pendingVerification, "待验证", "info-text"],
+    [stats.inProgress, "处理中", "warning-text"], [stats.todo, "待办", "border-strong"],
+  ] as const;
+  const summary = parts.map(([count, name]) => `${name} ${count}`).join(" · ");
+  return <div className="pj-stats">
+    <div>已采纳问题解决比例 <strong>{stats.resolutionRate === null ? "—" :
+      `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong></div>
+    <div className="pj-bar" title={summary} aria-label={summary} role="img">
+      {parts.map(([count, name, tone]) => count > 0 &&
+        <i key={name} style={{ flex: count, background: `var(--orf-${tone})` }} />)}
+    </div>
+    <small>待分诊 {stats.triage} · 阻塞 {stats.blocked} · 无法解决 {stats.cannotResolve}
+      {stats.unspecified > 0 && ` · 历史未注明 ${stats.unspecified}`}</small>
+  </div>;
+}
+
+export default function ProjectsPage() {
+  const { projectId } = useParams();
+  const { projects, projectsLoaded, createProject } = useDirectory();
+  const { isAdmin, currentUser } = useAuthSession();
+  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [saving, setSaving] = useState(false);
+  const filter = params.get("filter") ?? "active";
+  const [archive, setArchive] = useState<ProjectWithStats[] | null>(null);
+  const [error, setError] = useState("");
+  const loadArchive = !!projectId || filter !== "active";
+  useEffect(() => {
+    setError("");
+    if (!loadArchive) return;
+    const controller = new AbortController();
+    void apiJson<{ projects: ProjectWithStats[] }>("/api/projects?includeArchived=true", { signal: controller.signal })
+      .then(({ projects }) => setArchive(projects.filter((p) => p.archivedAt)))
+      .catch(() => { if (!controller.signal.aborted) setError("暂时无法加载归档项目"); });
+    return () => controller.abort();
+  }, [loadArchive, projects]);
+  const list = filter === "archived" ? archive ?? [] : filter === "all" ? [...projects, ...archive ?? []] :
+    projects.filter((project) => project.status === "active");
+  const project = projects.find((item) => item.id === projectId) ?? archive?.find((item) => item.id === projectId);
+  const loading = !projectsLoaded || (loadArchive && !archive && !error);
+  if (projectId) return project ? <ProjectOverview key={`${currentUser?.id}-${project.id}`} project={project} /> :
+    <div className="pj-empty">{loading ? "正在加载项目…" : error || "项目不存在或不可见"}<Link to="/projects">查看全部项目</Link></div>;
+
+  async function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = String(new FormData(event.currentTarget).get("name")).trim();
+    if (!name || saving) return;
+    setSaving(true);
+    const created = await createProject({ name });
+    setSaving(false);
+    if (created) navigate(`/projects/${created.id}`, { replace: true });
+  }
+
+  return <section className="pj-root">
+    <header className="pj-filter">
+      {Object.entries(filters).map(([key, label]) => <button key={key} aria-pressed={filter === key}
+        onClick={() => setParams({ filter: key })}>{label}{key === filter && <small>{list.length}</small>}</button>)}
+      {isAdmin && <button className="pj-action" onClick={() => setParams({ filter, new: "1" })}><Plus size={15} />新建项目</button>}
+    </header>
+    <div className="pj-scroll">
+      {error && <div role="alert">{error}</div>}
+      {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
+        <div className="pj-name"><ProjectMark id={p.id} size={22} />
+          <div><strong>{p.name}</strong><p>{p.summary || "尚未填写交付说明"}</p></div></div>
+        <Status project={p} />
+        <Lead id={p.leadUserId} />
+        <span className="pj-date"><CalendarDays size={14} />{p.targetDate || "未设日期"}</span>
+        <Distribution {...p} />
+        <ChevronRight className="pj-chevron" size={15} />
+      </Link>)}
+      {!list.length && !error && <div className="pj-empty"><FolderKanban size={32} strokeWidth={1.25} />
+        {loading ? "加载中…" : filter === "archived" ? "还没有归档的项目" : filter === "active" ? "暂无进行中的项目" : "还没有项目"}</div>}
+    </div>
+    <Dialog title="新建项目" open={isAdmin && params.has("new")} onClose={() => setParams({ filter })} size="sm">
+      <form className="pj-form" onSubmit={create}>
+        <label>项目名称<input required autoFocus name="name" placeholder="例如，知识库检索升级" /></label>
+        <button type="submit" className="pj-action" disabled={saving}>创建项目</button>
+      </form>
+    </Dialog>
+  </section>;
+}
+
+function ProjectOverview({ project }: { project: ProjectWithStats }) {
+  const { isAdmin, currentUser } = useAuthSession();
+  const { members, refreshProjects, projects } = useDirectory();
+  const { notify } = useUiFeedbackActions();
+  const [params, setParams] = useSearchParams();
+  const [modal, setModal] = useState<"edit" | "progress" | "archive" | null>(null);
+  const [updates, setUpdates] = useState<ProjectUpdate[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [issues, setIssues] = useState<FeedbackIssueReadModelData["feedback"]>([]);
+  const tab = params.get("tab") ?? "issues";
+  const canMaintain = isAdmin || currentUser?.id === project.leadUserId;
+  const endpoint = `/api/projects/${encodeURIComponent(project.id)}`;
+  const latest = updates[0];
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError("");
+    void apiJson<{ updates: ProjectUpdate[] }>(endpoint + "/updates", { signal })
+      .then((response) => setUpdates(response.updates))
+      .catch(() => { if (!signal.aborted) setError("暂时无法读取项目进展"); });
+    if (tab === "activity") {
+      const query = new URLSearchParams({ project: project.id, sort: "updated-desc", limit: "20" });
+      void apiJson<FeedbackIssueReadModelData>(`/api/issues?${query}`, { signal })
+        .then((result) => setIssues(result.feedback))
+        .catch(() => { if (!signal.aborted) setError("暂时无法加载问题动态"); });
+    }
+    return () => controller.abort();
+  }, [endpoint, projects, project.id, tab]);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const data = new FormData(event.currentTarget);
+    const value = (key: string) => String(data.get(key) ?? "").trim();
+    const patch: ProjectPatch = modal === "archive" ? { archived: !project.archivedAt } : {
+      summary: value("summary"), targetDate: value("date") || null, status: value("status") as ProjectWithStats["status"],
+      ...(isAdmin ? { leadUserId: value("lead") || null, name: value("name") } : {}),
+    };
+    setSaving(true);
+    try {
+      if (modal === "progress") {
+        const { update } = await apiJson<{ update: ProjectUpdate }>(endpoint + "/updates", {
+          method: "POST", body: JSON.stringify({ health: value("health"), bodyMarkdown: value("progress") }),
+        });
+        setUpdates((previous) => [update, ...previous.filter((item) => item.id !== update.id)]);
+      } else {
+        await apiJson(endpoint, { method: "PATCH", body: JSON.stringify(patch) });
+      }
+      setModal(null);
+      notify(modal === "progress" ? "项目进展已发布" : "项目已更新");
+      await refreshProjects().catch(() => notify("保存成功，刷新项目目录失败"));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "保存失败，请重试");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function progress(update: ProjectUpdate) {
+    return <article className="pj-progress" key={update.id}>
+      <div><ProjectHealthDot health={update.health} /><strong>{projectHealthLabel[update.health]}</strong>
+        <span>{members.find((m) => m.id === update.authorUserId)?.name ?? "原成员"}</span>
+        <time>{update.createdAt.slice(0, 10)}</time></div>
+      <p>{update.bodyMarkdown}</p>
+    </article>;
+  }
+
+  const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
+  return <section className="pj-root">
+    <header className="pj-overview">
+      <div className="pj-title"><ProjectMark id={project.id} size={24} /><h2>{project.name}</h2><Status project={project} />
+        {canMaintain && <button onClick={() => setModal("edit")} aria-label="编辑项目"><Pencil size={15} /></button>}
+        {isAdmin && <button onClick={() => setModal("archive")} aria-label={archiveAction} title={archiveAction}>
+          {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
+      </div>
+      <p>{project.summary || "尚未填写交付说明"}</p>
+      <div className="pj-meta"><Lead id={project.leadUserId} /><span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span></div>
+      <section className="pj-latest">
+        <div><span>最新项目进展</span>{canMaintain && <button onClick={() => setModal("progress")}><Plus size={14} />发布进展</button>}</div>
+        {latest ? progress(latest) : <p>{error || "还没有发布进展"}</p>}
+      </section>
+    </header>
+    <nav className="pj-tabs">
+      {tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-pressed={tab === id} onClick={() => {
+        const next = new URLSearchParams(params);
+        next.set("tab", id);
+        setParams(next);
+      }}><Icon size={15} />{label}</button>)}
+    </nav>
+    {tab === "resources" ? <div className="pj-scroll pj-content">
+      <RelatedResourcesPanel contextId={project.id} contextType="project" title="项目资源" canEdit notify={notify} />
+    </div> : tab === "activity" ? <div className="pj-scroll pj-content">
+      {error && <p role="alert">{error}</p>}
+      <h3>进展记录</h3>
+      {updates.map(progress)}
+      {!updates.length && <p>暂无更新</p>}
+      <h3>最近更新的问题</h3>
+      {issues.map((issue) => <Link key={issue.id} to={`/issues/${issue.issueKey}`} className="pj-node">
+        <IssueStageGlyph stage={issue.stage} resolution={issue.resolution} /><code>{issue.issueKey}</code>
+        <span>{issue.title}</span><time>{issue.updatedAt.slice(0, 10)}</time>
+      </Link>)}
+    </div> : <div className="pj-issues"><ProjectIssues projectId={project.id} /></div>}
+    <Dialog open={!!modal} title={modal === "edit" ? "编辑交付信息" : modal === "progress" ? "发布项目进展" : archiveAction}
+      onClose={() => setModal(null)} size="sm">
+      <form onSubmit={save} className="pj-form">
+        {modal === "archive" ? <p>{project.archivedAt ? "恢复后，项目将重新出现在项目目录中。" : "归档后，保留全部问题、资源和进展记录。"}</p> :
+          modal === "progress" ? <>
+            <label>健康度<select name="health" defaultValue={latest?.health}>
+              {projectUpdateHealthValues.map((value) => <option key={value} value={value}>{projectHealthLabel[value]}</option>)}
+            </select></label>
+            <label>进展、风险或下一步<textarea name="progress" required autoFocus rows={4} /></label>
+          </> : <>
+            {isAdmin && <label>项目名称<input name="name" defaultValue={project.name} required /></label>}
+            <label>交付说明<textarea autoFocus rows={3} name="summary" defaultValue={project.summary} /></label>
+            <label>状态<select name="status" defaultValue={project.status}>
+              {projectStatusValues.map((value) => <option key={value} value={value}>{projectStatusLabel[value]}</option>)}
+            </select></label>
+            {isAdmin && <label>负责人<select name="lead" defaultValue={project.leadUserId ?? ""}>
+              <option value="">未指定</option>
+              {members.filter((m) => m.authLinked).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select></label>}
+            <label>目标日期<input type="date" name="date" defaultValue={project.targetDate ?? ""} /></label>
+          </>}
+        <button className="pj-action" type="submit" disabled={saving}>{modal === "progress" ? "发布进展" : modal === "archive" ? archiveAction : "保存"}</button>
+      </form>
+    </Dialog>
+  </section>;
+}

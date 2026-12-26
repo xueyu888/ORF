@@ -73,11 +73,12 @@ test("聊天识别中文正文中的团队短编号，保留外部 #123、链接
   assert.deepEqual(feedbackIssueIdsFromText("ORF-0 ORF-01 xORF-1 ORF-2a ORF-3.2.1 ORF-2147483648 https://example.com/ORF-3"), []);
   const html = renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(ChatMarkdown, {
     body: "进展ORF-9详情 #123 [ORF-4](https://example.com) `ORF-8`",
-    feedbackItems: [{ id: "ORF-9", title: "问题标题" }],
+    feedbackItems: [{ id: "ORF-9", title: "问题标题", statusLabel: "处理中" }],
     usersById: new Map(),
   })));
   assert.match(html, /href="\/issues\/ORF-9"/);
   assert.match(html, /title="问题标题"/);
+  assert.match(html, /ORF-9<span>处理中<\/span>/);
   assert.match(html, /#123/);
   assert.doesNotMatch(html, /href="\/issues\/(ORF-4|ORF-8|ORF-123)"/);
 });

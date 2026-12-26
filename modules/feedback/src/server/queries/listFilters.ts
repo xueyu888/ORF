@@ -2,7 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
   feedbackImpactLabel,
-  issueLocalDate,
+  issueDueWindow,
   feedbackImpactValues,
   feedbackPriorityLabel,
   feedbackResolutionLabel,
@@ -81,9 +81,10 @@ export function feedbackListConditions(
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
   for (const number of parsedQuery.issueNumbers) conditions.push(eq(feedback.issueNumber, number));
   if (parsedQuery.unassigned) conditions.push(isNull(feedback.assigneeUserId));
-  const today = issueLocalDate(new Date());
+  const { today, through } = issueDueWindow(new Date());
   for (const term of parsedQuery.dueTerms) {
     if (term === "none") conditions.push(isNull(feedback.dueDate));
+    else if (term === "soon") conditions.push(sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} between ${today} and ${through}`);
     else if (term === "overdue") conditions.push(sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} < ${today}`);
     else conditions.push(sql`false`);
   }

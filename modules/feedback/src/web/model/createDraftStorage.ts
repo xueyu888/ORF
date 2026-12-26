@@ -1,142 +1,58 @@
-const feedbackCreateDraftSchemaVersion = 1;
-const feedbackCreateDraftStoragePrefix = "orf.feedback.createDraft.v1";
-const feedbackPendingAttachmentPattern = /!\[[^\]\n]*\]\(orf-pending-attachment:[A-Za-z0-9_-]+\)/g;
+import { z } from "zod";
+import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import { createFeedbackBodySchema, feedbackCreateIntentSchema, feedbackPrioritySchema } from "../../contracts";
+import type { IssueComposerInput } from "../compose";
 
-export type FeedbackCreateDraftScope = {
-  readonly projectContextId?: string | null;
-  readonly userId: string;
-};
+const storedDraft = z.object({
+  schemaVersion: z.literal(1),
+  requestId: createFeedbackBodySchema.shape.requestId.catch(undefined),
+  title: z.string(),
+  body: z.string(),
+  assigneeUserId: z.string(),
+  projectId: z.string(),
+  causes: z.array(z.string()).optional(),
+  cause: z.string().optional(),
+  priority: feedbackPrioritySchema.nullable().default(null),
+  dueDate: z.string().default(""),
+  createIntent: feedbackCreateIntentSchema.default("team"),
+  droppedAttachmentCount: z.number().default(0),
+});
 
-export type FeedbackCreateDraftInput = {
-  readonly assigneeUserId: string;
-  readonly body: string;
-  readonly cause: string;
-  readonly pendingAttachmentCount?: number;
-  readonly projectId: string;
-  readonly title: string;
-};
-
-export type StoredFeedbackCreateDraft = {
-  readonly assigneeUserId: string;
-  readonly body: string;
-  readonly cause: string;
-  readonly droppedAttachmentCount: number;
-  readonly projectId: string;
-  readonly schemaVersion: typeof feedbackCreateDraftSchemaVersion;
-  readonly title: string;
-  readonly updatedAt: string;
-};
-
-export function feedbackCreateDraftStorageKey(scope: FeedbackCreateDraftScope) {
-  const userId = normalizeStorageSegment(scope.userId);
-  const projectContextId = normalizeStorageSegment(scope.projectContextId) || "default";
-  return `${feedbackCreateDraftStoragePrefix}.${encodeURIComponent(userId)}.${encodeURIComponent(projectContextId)}`;
+export function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function readStoredFeedbackCreateDraft(scope: FeedbackCreateDraftScope): StoredFeedbackCreateDraft | null {
-  const storage = feedbackCreateDraftBrowserStorage();
-  if (!storage) return null;
+export function feedbackCreateDraftStorageKey(userId: string, input: IssueComposerInput) {
+  const context = input.chatMessageId ? `chat:${input.chatMessageId}` : input.projectId || "default";
+  return `orf.feedback.createDraft.v1.${encodeURIComponent(userId)}.${encodeURIComponent(context)}`;
+}
 
+export function readStoredFeedbackCreateDraft(key: string) {
   try {
-    return parseStoredFeedbackCreateDraft(storage.getItem(feedbackCreateDraftStorageKey(scope)));
+    return storedDraft.parse(JSON.parse(window.localStorage.getItem(key) ?? "null"));
   } catch {
     return null;
   }
 }
 
-export function writeStoredFeedbackCreateDraft(scope: FeedbackCreateDraftScope, draft: FeedbackCreateDraftInput) {
-  const storage = feedbackCreateDraftBrowserStorage();
-  if (!storage) return;
-
-  const stored = storedFeedbackCreateDraftFromInput(draft);
-  const key = feedbackCreateDraftStorageKey(scope);
+export function writeStoredFeedbackCreateDraft(key: string, input: Omit<z.output<typeof storedDraft>, "schemaVersion">) {
+  // Only the user's own text is saved. Source previews, consent and chat files never enter local storage.
+  const body = replaceOrfAttachmentMarkdownTokens(input.body, (ref, token) => ref.kind === "pending" ? "" : token);
+  const draft = { ...input, schemaVersion: 1, body };
   try {
-    if (!feedbackCreateDraftHasRecoverableContent(stored)) {
-      storage.removeItem(key);
-      return;
-    }
-    storage.setItem(key, JSON.stringify(stored));
+    if (!draft.title.trim() && !body.trim() && !draft.droppedAttachmentCount) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(draft));
+    return true;
   } catch {
-    // 本机草稿是体验兜底；存储不可用时不能阻塞反馈创建。
+    return false;
   }
 }
 
-export function clearStoredFeedbackCreateDraft(scope: FeedbackCreateDraftScope) {
-  const storage = feedbackCreateDraftBrowserStorage();
+export function clearStoredFeedbackCreateDraft(key: string, requestId: string) {
+  if (readStoredFeedbackCreateDraft(key)?.requestId !== requestId) return;
   try {
-    storage?.removeItem(feedbackCreateDraftStorageKey(scope));
+    window.localStorage.removeItem(key);
   } catch {
-    // 本机草稿清理失败不影响正式反馈状态。
+    // A failed cleanup cannot duplicate the issue because the stored request id is stable.
   }
-}
-
-function storedFeedbackCreateDraftFromInput(input: FeedbackCreateDraftInput): StoredFeedbackCreateDraft {
-  const cleanedBody = stripPendingAttachmentReferences(input.body);
-  return {
-    assigneeUserId: stringField(input.assigneeUserId),
-    body: cleanedBody.body,
-    cause: stringField(input.cause),
-    droppedAttachmentCount: Math.max(cleanedBody.count, Math.max(0, input.pendingAttachmentCount ?? 0)),
-    projectId: stringField(input.projectId),
-    schemaVersion: feedbackCreateDraftSchemaVersion,
-    title: stringField(input.title),
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-function feedbackCreateDraftHasRecoverableContent(draft: StoredFeedbackCreateDraft) {
-  return Boolean(
-    draft.title.trim()
-      || draft.body.trim()
-      || draft.droppedAttachmentCount > 0
-  );
-}
-
-function parseStoredFeedbackCreateDraft(raw: string | null): StoredFeedbackCreateDraft | null {
-  if (!raw) return null;
-  const parsed = JSON.parse(raw) as Partial<StoredFeedbackCreateDraft>;
-  if (parsed.schemaVersion !== feedbackCreateDraftSchemaVersion) return null;
-
-  const draft: StoredFeedbackCreateDraft = {
-    assigneeUserId: stringField(parsed.assigneeUserId),
-    body: stringField(parsed.body),
-    cause: stringField(parsed.cause),
-    droppedAttachmentCount: Math.max(0, Number(parsed.droppedAttachmentCount) || 0),
-    projectId: stringField(parsed.projectId),
-    schemaVersion: feedbackCreateDraftSchemaVersion,
-    title: stringField(parsed.title),
-    updatedAt: stringField(parsed.updatedAt),
-  };
-
-  return feedbackCreateDraftHasRecoverableContent(draft) ? draft : null;
-}
-
-function stripPendingAttachmentReferences(value: string) {
-  let count = 0;
-  const body = stringField(value)
-    .replace(feedbackPendingAttachmentPattern, () => {
-      count += 1;
-      return "";
-    })
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { body, count };
-}
-
-function feedbackCreateDraftBrowserStorage() {
-  if (typeof window === "undefined") return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeStorageSegment(value: string | null | undefined) {
-  return stringField(value).trim();
-}
-
-function stringField(value: unknown) {
-  return typeof value === "string" ? value : "";
 }

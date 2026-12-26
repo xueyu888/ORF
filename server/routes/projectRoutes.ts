@@ -88,7 +88,7 @@ export function registerProjectRoutes(app: FastifyInstance, referenceChecks: rea
     const { projectId } = projectParamsSchema.parse(request.params);
     const result = await publishProjectUpdate(projectId, projectUpdateSchema.parse(request.body), context);
     if (result.status === "notFound") return reply.code(404).send({ error: "Project not found" });
-    if (result.status === "forbidden") return reply.code(403).send({ error: "仅项目负责人可发布项目进展" });
+    if (result.status === "forbidden") return reply.code(403).send({ error: "仅项目负责人或管理员可发布项目进展" });
     return { update: result.update };
   });
 

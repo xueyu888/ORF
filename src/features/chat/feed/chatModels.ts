@@ -35,10 +35,7 @@ export type ChatDraft = {
   text: string;
 };
 
-export type ChatFeedbackReference = {
-  readonly id: string;
-  readonly title: string;
-};
+export type { ChatTextReferenceSummary as ChatFeedbackReference } from "../references/chatReferenceCardProvider";
 
 export type ChatSendInput = {
   attachments: ChatAttachment[];

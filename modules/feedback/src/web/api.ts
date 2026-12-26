@@ -27,13 +27,14 @@ export class FeedbackWebApiError extends Error {
   }
 }
 
-export type CreateFeedbackInput = Omit<FeedbackCreateInput, "sourceRef" | "postBackToChannel"> & {
+export type CreateFeedbackInput = FeedbackCreateInput & {
   attachments?: Array<{ file: File; id: string }>;
 };
 
 export type UpdateFeedbackMetadataInput = FeedbackUpdateMetadataInput;
 
 export type UpdateFeedbackReportInput = {
+  attachments?: CreateFeedbackInput["attachments"];
   description: string;
   expectedVersion: number;
 };
@@ -138,9 +139,12 @@ export async function getFeedbackAttachmentSettings() {
   return response.data;
 }
 
-export async function createFeedback(input: CreateFeedbackInput): Promise<string> {
+export async function createFeedback(input: CreateFeedbackInput, signal?: AbortSignal) {
   const formData = new FormData();
   formData.set("title", input.title);
+  if (input.requestId) formData.set("requestId", input.requestId);
+  if (input.sourceRef) formData.set("sourceRef", JSON.stringify(input.sourceRef));
+  if (input.postBackToChannel) formData.set("postBackToChannel", "true");
   formData.set("causeCategories", JSON.stringify(input.causeCategories));
   if (input.createIntent) formData.set("createIntent", input.createIntent);
   if (input.dueDate) formData.set("dueDate", input.dueDate);
@@ -153,11 +157,11 @@ export async function createFeedback(input: CreateFeedbackInput): Promise<string
     formData.set(`attachment:${attachment.id}`, attachment.file);
   }
 
-  const response = await apiJson<{ feedbackId: string }>("/api/feedback", {
+  return apiJson<{ feedbackId: string; issueKey: string; postBackWarning?: string; replayed?: true }>("/api/feedback", {
     method: "POST",
     body: formData,
+    signal,
   });
-  return response.feedbackId;
 }
 
 export async function submitFeedbackFollowUp(feedbackId: string, input: FeedbackFollowUpInput): Promise<void> {
@@ -175,10 +179,17 @@ export async function updateFeedbackMetadata(feedbackId: string, input: UpdateFe
 }
 
 export async function updateFeedbackReport(feedbackId: string, input: UpdateFeedbackReportInput): Promise<void> {
-  await apiRequest(`/api/feedback/${encodeURIComponent(feedbackId)}/report`, {
-    method: "PATCH",
-    body: JSON.stringify(input),
-  });
+  const url = `/api/feedback/${encodeURIComponent(feedbackId)}/report`;
+  const { attachments, ...report } = input;
+  if (!attachments?.length) {
+    await apiRequest(url, { method: "PATCH", body: JSON.stringify(report) });
+    return;
+  }
+  const body = new FormData();
+  body.set("expectedVersion", String(input.expectedVersion));
+  body.set("description", input.description);
+  for (const { file, id } of attachments) body.set(`attachment:${id}`, file);
+  await apiRequest(url, { method: "PATCH", body });
 }
 
 export async function addFeedbackRelation(feedbackId: string, input: AddFeedbackRelationInput): Promise<void> {

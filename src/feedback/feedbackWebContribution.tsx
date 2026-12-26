@@ -1,3 +1,4 @@
+import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
 import { Inbox } from "lucide-react";
 import {
   canCreateTeamFeedback,
@@ -41,6 +42,7 @@ import type { CommentAttachment } from "../types/orf";
 import { feedbackChatReferenceCardRegistration } from "./feedbackChatReferenceCardProvider";
 
 const feedbackWebHost: FeedbackWebHost = {
+  chatMessageTargetPath,
   components: {
     CommentBodyText: FeedbackCommentBodyText,
     CommentComposer: FeedbackCommentComposer,

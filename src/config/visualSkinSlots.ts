@@ -22,7 +22,7 @@ export const visualSkinSlots = [
   { scene: "page_chat_background", label: "聊天", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_resources_background", label: "资源", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_settings_background", label: "个人设置", group: "页面", kind: "page", previewShape: "page" },
-  { scene: "page_feedback_background", label: "反馈", group: "页面", kind: "page", previewShape: "page" },
+  { scene: "page_feedback_background", label: "问题与项目", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_reports_background", label: "统计", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_system_background", label: "系统管理", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_loot_background", label: "目标战利品", group: "页面", kind: "page", previewShape: "page" },
@@ -36,6 +36,7 @@ export function visualSkinSlotByScene(scene: VisualBackgroundScene) {
 }
 
 export function pageVisualBackgroundSceneForPath(pathname: string): PageVisualBackgroundScene | null {
+  if (pathname.startsWith("/projects")) return "page_feedback_background";
   if (pathname.startsWith("/chat")) return "page_chat_background";
   if (pathname.startsWith("/tasks/objectives/") && pathname.endsWith("/loot")) return "page_loot_background";
   if (pathname.startsWith("/bounties")) return "page_bounties_background";

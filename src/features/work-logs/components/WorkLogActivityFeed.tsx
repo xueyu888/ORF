@@ -21,7 +21,7 @@ import {
   formatWorkLogProgressEstimate,
 } from "../workLogEditorModel";
 import { workLogActivityCollapsedLimit } from "../workLogReadModelConfig";
-import { WorkLogCommentButton, WorkLogMarkdown } from "./WorkLogEntryPrimitives";
+import { WorkLogCommentButton, WorkLogIssueLink, WorkLogMarkdown } from "./WorkLogEntryPrimitives";
 import {
   activityDateLabel,
   formatActivityTime,
@@ -199,6 +199,7 @@ function WorkLogActivityCard({
           ) : (
             <span>{classification.title}</span>
           )}
+          <WorkLogIssueLink entry={entry} />
           {entry.durationMinutes !== null &&
             entry.durationMinutes !== undefined && (
               <em className="work-logs-duration-pill">

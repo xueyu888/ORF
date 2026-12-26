@@ -458,7 +458,13 @@ export function ChatPage() {
   }, [feedPrefetchChannelKey, prefetchChannelMessages]);
 
   const sessionKey = JSON.stringify([bootstrap?.teamId, currentUser?.id, chatRealtimeRecoveryState.connectionEpoch]);
-  const issueRevision = sessionKey + readModelInvalidationKey(readModelInvalidations, "feedback");
+  const [issueChange, setIssueChange] = useState(0);
+  useEffect(() => {
+    const invalidate = () => setIssueChange((version) => version + 1);
+    window.addEventListener("orf:issues-changed", invalidate);
+    return () => window.removeEventListener("orf:issues-changed", invalidate);
+  }, []);
+  const issueRevision = sessionKey + readModelInvalidationKey(readModelInvalidations, "feedback") + ":" + issueChange;
   const logRevision = sessionKey + readModelInvalidationKey(readModelInvalidations, "workLogs");
   const issueCache = useMemo(() => createChatReferenceCache(issueRevision), [issueRevision]);
   const logCache = useMemo(() => createChatReferenceCache(logRevision), [logRevision]);

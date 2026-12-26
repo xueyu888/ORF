@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
 import { ExternalLink, File, FileText, Folder, Image, Link2, Loader2, Search, Unlink, Upload, X } from "lucide-react";
 import { Link } from "react-router-dom";
+import { hasPermission } from "../../config/permissions";
+import { useAuthSession } from "../../state/contexts";
 import {
   addDriveContextLinkRequest,
   deleteDriveContextLinkRequest,
@@ -34,7 +36,16 @@ type RelatedResourcesPanelProps = {
   title?: string;
 };
 
-export function RelatedResourcesPanel({
+export function RelatedResourcesPanel(props: RelatedResourcesPanelProps) {
+  const { currentUser, permissionRules } = useAuthSession();
+  if (!hasPermission(currentUser, permissionRules, "chat.read")) {
+    return props.hideWhenEmpty ? null : <p>当前账号没有查看云盘资源的权限</p>;
+  }
+  const canEdit = props.canEdit && hasPermission(currentUser, permissionRules, "chat.write");
+  return <RelatedResources {...props} canEdit={canEdit} />;
+}
+
+function RelatedResources({
   canEdit = false,
   className,
   compact = false,

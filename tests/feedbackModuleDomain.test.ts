@@ -30,6 +30,7 @@ import {
   canonicalizeFeedbackRelation,
   commitFeedbackFollowUp,
   deriveFeedbackCapabilities,
+  issueActions,
   feedbackActorFixture,
   feedbackEntityFixture,
   feedbackNotificationPublisher,
@@ -152,6 +153,32 @@ function fakeFeedbackFollowUpDatabase(target: FeedbackFollowUpRow) {
 }
 
 describe("feedback module domain", () => {
+  it("shows the same server-authorized actions in issue rows, boards and details", () => {
+    function actions(actor: typeof owner, data: Partial<FeedbackEntitySnapshot>) {
+      const feedback = feedbackEntityFixture(data);
+      return issueActions({ ...feedback, capabilities: deriveFeedbackCapabilities({ feedback, actor }) });
+    }
+    const triage = { stage: "triage", teamAdopted: false } as const;
+    assert.deepEqual(actions(admin, triage).map(({ id, stage }) => [id, stage]), [
+      ["accept_triage", "open"], ["accept_and_start", "in_progress"], ["duplicate", "closed"], ["reject_triage", "closed"],
+    ]);
+    assert.deepEqual(actions(reporter, triage).map(({ id }) => id), ["withdraw"]);
+    assert.deepEqual(actions(owner, triage), []);
+    assert.deepEqual(actions({ ...admin, authLinked: false }, triage), []);
+    assert.deepEqual(actions(owner, {}).map(({ id }) => id), ["start", "submit_verification"]);
+    assert.deepEqual(actions(owner, { stage: "in_progress" }).map(({ id }) => id), ["submit_verification", "pause"]);
+    const personal = { assigneeUserId: reporter.id, selfCloseEligible: true };
+    assert.equal(actions(reporter, personal)[0].id, "complete_self");
+    assert.equal(actions(reporter, { ...personal, selfCloseEligible: false }).some(({ id }) => id === "complete_self"), false);
+    assert.deepEqual(actions(owner, pending), []);
+    assert.deepEqual(actions(reporter, pending).map(({ id }) => id), ["accept_verification", "reject_verification"]);
+    assert.deepEqual(actions(admin, { ...pending, assigneeUserId: admin.id }), []);
+    for (const teamAdopted of [true, false]) {
+      const closed = { stage: "closed", teamAdopted, closedAt: occurredAt, closedByUserId: reporter.id, resolution: "not_needed" } as const;
+      assert.deepEqual(actions(reporter, closed).map(({ id, stage }) => [id, stage]), [["reopen", teamAdopted ? "open" : "triage"]]);
+    }
+  });
+
   it("enforces lifecycle invariants as the single stage/resolution source", () => {
     assert.deepEqual(
       validateFeedbackLifecycle({

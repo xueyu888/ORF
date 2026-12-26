@@ -1,5 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { hasPermission } from "../../config/permissions";
 import {
   attentionToastIntentFromNotification,
   attentionToastIntentFromWorkLogReminder,
@@ -112,7 +113,8 @@ const AttentionRealtimeContext = createContext<AttentionRealtimeContextValue | n
 export function AttentionRealtimeProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { authReady, authUserId, currentUser, isApproved, isAuthenticated } = useAuthSession();
+  const { authReady, authUserId, currentUser, isApproved, isAuthenticated, permissionRules } = useAuthSession();
+  const canReadChat = hasPermission(currentUser, permissionRules, "chat.read");
   const appAttentionState = useAppAttentionState();
 
   const [readModelInvalidations, setReadModelInvalidations] = useState<OrfReadModelInvalidation[]>([]);
@@ -299,7 +301,7 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     const requestUserId = currentUser?.id ?? null;
     const settledRealtimeEventIds = new Set(chatRealtimeAttentionIntentsRef.current.map((intent) => intent.eventId));
     let synchronizedCursor: Awaited<ReturnType<typeof resolveChatSyncCheckpoint>> | null = null;
-    if (requestUserId) {
+    if (requestUserId && canReadChat) {
       const storedCursor = readChatSyncCursor(requestUserId);
       synchronizedCursor = await resolveChatSyncCheckpoint({ fetchPage: getChatSync, storedCursor });
       if (!isCurrentSession(generation, requestUserId)) return;
@@ -317,7 +319,7 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       chatRealtimeAttentionIntentsRef.current = remainingIntents;
       setChatRealtimeAttentionIntents(remainingIntents);
     }
-  }, [currentUser?.id, isCurrentSession, refreshChatUnreadSummary, refreshNotifications]);
+  }, [canReadChat, currentUser?.id, isCurrentSession, refreshChatUnreadSummary, refreshNotifications]);
 
   const reserveChatNotification = useCallback((messageId: string) => {
     const messageIds = notifiedChatMessageIdsRef.current;

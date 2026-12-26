@@ -9,6 +9,7 @@ import { createFeedbackBodySchema } from "../../contracts";
 import {
   createFeedbackMultipartFieldsSchema,
   normalizeOptionalId,
+  updateFeedbackReportBodySchema,
 } from "./schemas";
 
 type MultipartFilePart = {
@@ -54,6 +55,26 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
     };
   }
 
+  return readReportMultipart(request, uploadMaxBytes, (fields) => {
+    const body = createFeedbackMultipartFieldsSchema.parse(fields);
+    return {
+      ...body,
+      assigneeUserId: normalizeOptionalId(body.assigneeUserId),
+      projectId: normalizeOptionalId(body.projectId),
+    };
+  });
+}
+
+export async function readUpdateReportBody(request: FastifyRequest, uploadMaxBytes: number) {
+  if (!request.headers["content-type"]?.includes("multipart/form-data")) {
+    return { input: updateFeedbackReportBodySchema.parse(request.body), dispose: async () => undefined };
+  }
+  return readReportMultipart(request, uploadMaxBytes, (fields) => updateFeedbackReportBodySchema.parse({
+    ...fields, expectedVersion: /^\d+$/.test(fields.expectedVersion) ? Number(fields.expectedVersion) : undefined,
+  }));
+}
+
+async function readReportMultipart<T>(request: FastifyRequest, uploadMaxBytes: number, parse: (fields: Record<string, string>) => T) {
   const fields: Record<string, string> = {};
   const attachments: Array<{ body: Readable; clientId: string; fileName: string; mimeType: string }> = [];
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "orf-feedback-upload-"));
@@ -102,14 +123,8 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
       });
     }
 
-    const body = createFeedbackMultipartFieldsSchema.parse(fields);
     return {
-      input: {
-        ...body,
-        assigneeUserId: normalizeOptionalId(body.assigneeUserId),
-        projectId: normalizeOptionalId(body.projectId),
-        attachments,
-      },
+      input: { ...parse(fields), attachments },
       dispose: () => rm(temporaryDirectory, { force: true, recursive: true }),
     };
   } catch (error) {

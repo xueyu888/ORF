@@ -26,3 +26,6 @@ export {
 export {
   feedbackIssueTimelineEntries,
 } from "../web/model/timeline";
+
+export { issueShortcut } from "../web/shortcuts";
+export { issueActions } from "../web/model/issueActions";

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { OrfProject } from "../types/orf";
+import type { FeedbackProjectStats } from "@orf/feedback-module/contracts";
+import type { OrfProject, ProjectDetails } from "../types/orf";
 import { apiJson, apiRequest } from "./api/httpClient";
 import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "./authSessionGuard";
 import { businessMutationFailureMessage } from "./orfProviderMutationMessages";
 import { useDirectorySynchronization } from "./useDirectorySynchronization";
 
-const emptyProjects: OrfProject[] = [];
+export type ProjectWithStats = ProjectDetails & { issueStats: FeedbackProjectStats };
+
+const emptyProjects: ProjectWithStats[] = [];
 
 type ProjectDirectoryOptions = {
   connectionEpoch: number;
@@ -16,12 +19,12 @@ type ProjectDirectoryOptions = {
 };
 
 export function useProjects({ connectionEpoch, invalidationKey, isAdmin, notify, userId }: ProjectDirectoryOptions) {
-  const [projects, setProjects] = useState<OrfProject[] | null>(null);
+  const [projects, setProjects] = useState<ProjectWithStats[] | null>(null);
   const requestVersion = useRef(0);
   const refreshProjects = useCallback(async () => {
     const session = getActiveAuthSessionSnapshot();
     const version = ++requestVersion.current;
-    const response = await apiJson<{ projects: OrfProject[] }>("/api/projects");
+    const response = await apiJson<{ projects: ProjectWithStats[] }>("/api/projects");
     if (isAuthSessionSnapshotCurrent(session) && version === requestVersion.current) {
       setProjects(response.projects);
     }

@@ -1,0 +1,274 @@
+.orf-primitive-dialog-backdrop:has(.issue-compose) {
+  background: color-mix(in srgb, var(--orf-text-primary) 16%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.orf-primitive-dialog:has(.issue-compose) {
+  width: min(600px, 100%);
+  border: 1px solid var(--orf-border-strong);
+  background: var(--orf-surface-modal);
+  backdrop-filter: blur(28px);
+  border-radius: var(--orf-radius-md);
+  box-shadow: var(--orf-shadow-sm);
+  font-size: var(--orf-text-sm);
+}
+
+.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header {
+  position: absolute;
+  z-index: 2;
+  right: 14px;
+  top: 12px;
+  padding: 0;
+  border: none;
+}
+
+.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-heading {
+  display: none;
+}
+
+.orf-primitive-dialog-body.issue-compose {
+  padding: 14px 20px 18px;
+}
+
+.issue-compose fieldset {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  margin: 0;
+}
+
+.issue-compose-intents,
+.issue-compose-intents button,
+.issue-compose-actions,
+.issue-compose-actions button,
+.issue-compose-properties,
+.issue-compose-properties button,
+.issue-compose-date,
+.issue-compose-saved,
+.issue-compose-saved button,
+.issue-compose-source :is(div, strong),
+.issue-compose-files,
+.issue-compose-files button,
+.issue-compose-source label,
+.issue-compose-actions label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.issue-compose-intents {
+  width: max-content;
+  max-width: calc(100% - 34px);
+  background: var(--orf-surface-control);
+  padding: 3px;
+  border-radius: var(--orf-radius-sm);
+  gap: 1px;
+}
+
+.issue-compose-intents button,
+.issue-compose-properties button,
+.issue-compose-saved button,
+.issue-compose-date button,
+.issue-compose-actions button {
+  cursor: pointer;
+  padding: 0 9px;
+  border: none;
+  min-height: 28px;
+  border-radius: var(--orf-radius-xs);
+  background: transparent;
+  color: var(--orf-text-secondary);
+  font-size: var(--orf-text-xs);
+  line-height: 1.4;
+  font-weight: var(--orf-weight-medium);
+  transition: background var(--orf-duration-fast) var(--orf-ease-standard);
+}
+
+.issue-compose-intents small {
+  display: block;
+  font-size: var(--orf-text-2xs);
+  color: var(--orf-text-muted);
+}
+
+@media (min-width: 961px) {
+  .issue-compose-intents small { display: inline; margin-left: 6px; }
+}
+
+.issue-compose-intents button:hover,
+.issue-compose-properties button:not(:disabled):hover,
+.issue-compose-saved button:hover,
+.issue-compose-date button:hover,
+.issue-compose-actions button:hover {
+  background: var(--orf-bg-row-hover);
+  color: var(--orf-text-primary);
+}
+
+.issue-compose-intents button[aria-pressed=true] {
+  background: var(--orf-surface-panel-solid);
+  color: var(--orf-text-primary);
+  box-shadow: var(--orf-shadow-xs), inset 0 0 0 1px var(--orf-border);
+}
+
+.issue-compose .issue-compose-title {
+  display: block;
+  margin: 18px 0 0;
+  width: 100%;
+  padding: 0;
+  min-height: 30px;
+  color: var(--orf-text-primary);
+  font-size: 18px;
+  font-weight: var(--orf-weight-semibold);
+  letter-spacing: -.015em;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  outline: none;
+}
+
+.issue-compose :is(input, textarea)::placeholder { color: var(--orf-text-faint); }
+.issue-compose .orf-rich-text-editor,
+.issue-compose .orf-rich-text-editor:focus-within:has(textarea.orf-rich-text-editor-content:focus) {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.issue-compose .orf-rich-text-editor-content {
+  min-height: 106px;
+  max-height: 36dvh;
+  padding: 6px 0;
+  font-size: var(--orf-text-base);
+}
+
+.issue-compose .orf-rich-text-toolbar {
+  order: 2;
+  padding: 3px 0;
+  border: none;
+  gap: 1px;
+}
+
+.issue-compose .orf-rich-text-tool-button {
+  width: 26px;
+  height: 26px;
+  border-radius: var(--orf-radius-xs);
+}
+
+.issue-compose .orf-rich-text-tool-button svg { width: 14px; height: 14px; }
+.issue-compose .orf-rich-text-footer:has(.orf-comment-hint:empty) { display: none; }
+.issue-compose .orf-rich-text-footer { order: 3; }
+.issue-compose-properties, .issue-compose-files {
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.issue-compose-properties button, .issue-compose-files button {
+  border: 1px solid var(--orf-border);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  max-width: 150px;
+  padding-inline: 8px;
+}
+
+.issue-compose-properties button:disabled { cursor: default; }
+.issue-compose-properties button > span:last-child, .issue-compose-files button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issue-compose-properties .issue-compose-avatar { width: 16px; height: 16px; min-width: 16px; font-size: 10px; }
+.issue-compose-files button {
+  border-radius: var(--orf-radius-xs);
+  min-height: 28px;
+  color: var(--orf-text-muted);
+  font-size: var(--orf-text-xs);
+  cursor: pointer;
+  background: var(--orf-surface-control);
+}
+.issue-compose-files button:hover { color: var(--orf-danger-text); }
+.issue-compose-files :is(img, svg) { flex-shrink: 0; }
+.issue-compose-files img { width: 28px; height: 28px; object-fit: cover; }
+.issue-compose-date { flex-wrap: wrap; padding: 6px; }
+.issue-compose-date input {
+  width: 100%;
+  color: var(--orf-text-primary);
+  font: inherit;
+  padding: 5px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-xs);
+  background: var(--orf-surface-panel);
+}
+
+.issue-compose [role=alert], .issue-compose-saved {
+  font-size: var(--orf-text-xs);
+  color: var(--orf-danger-text);
+  margin: 10px 0 0;
+}
+
+.issue-compose-saved { color: var(--orf-text-muted); }
+.issue-compose-saved button { margin-left: auto; flex-shrink: 0; }
+.issue-compose-source {
+  margin-top: 14px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-sm);
+  padding: 10px 12px;
+  font-size: var(--orf-text-xs);
+  color: var(--orf-text-secondary);
+  background: var(--orf-surface-control);
+}
+
+.issue-compose-source strong { font-weight: var(--orf-weight-semibold); color: var(--orf-text-primary); }
+.issue-compose-source p { margin-block: 6px; max-height: 112px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-compose-source div { gap: 4px 14px; flex-wrap: wrap; }
+.issue-compose-actions { width: 100%; justify-content: end; gap: 10px; }
+.issue-compose-actions label, .issue-compose-source label { font-size: var(--orf-text-xs); color: var(--orf-text-secondary); cursor: pointer; }
+.issue-compose-actions input, .issue-compose-source input { accent-color: var(--orf-accent); margin: 0; }
+.issue-compose-actions input[role="switch"] {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  padding-inline: 2px;
+  width: 28px;
+  height: 16px;
+  cursor: pointer;
+  border-radius: var(--orf-radius-pill);
+  background: var(--orf-text-faint);
+}
+.issue-compose-actions input[role="switch"]::before {
+  content: "";
+  border-radius: 50%;
+  width: 12px;
+  height: 12px;
+  background: var(--orf-surface-panel-solid);
+  transition: transform var(--orf-duration-fast) var(--orf-ease-standard);
+}
+.issue-compose-actions input[role="switch"]:checked { background: var(--orf-accent); }
+.issue-compose-actions input[role="switch"]:checked::before { background: var(--orf-on-accent); transform: translateX(12px); }
+.issue-compose-actions button { padding-inline: 12px; min-height: 32px; font-size: var(--orf-text-sm); }
+.issue-compose-actions button:last-child { color: var(--orf-on-accent); background: var(--orf-accent); }
+.issue-compose-actions button:last-child:hover { background: var(--orf-accent-hover); }
+.issue-compose-actions button:disabled { opacity: .65; cursor: wait; }
+.issue-compose-actions kbd { font: inherit; opacity: .87; font-size: var(--orf-text-2xs); }
+
+@media (max-width: 960px) {
+  .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header { top: 9px; right: 5px; }
+  .orf-primitive-dialog-body.issue-compose { padding: 10px 14px; }
+  .issue-compose-intents { max-width: calc(100% - 40px); }
+  .issue-compose-intents button { padding-inline: 6px; }
+  .issue-compose .orf-rich-text-editor-content { font-size: 16px; min-height: 108px; }
+  .issue-compose .orf-rich-text-tool-button { width: 44px; height: 44px; }
+  .issue-compose-properties button, .issue-compose-files button, .issue-compose-intents button, .issue-compose-source label,
+  .issue-compose-actions :is(button, label), .issue-compose-saved button, .issue-compose-date :is(input, button) {
+    min-height: var(--orf-touch-target-size);
+  }
+  .issue-compose-actions kbd { display: none; }
+  .issue-compose-actions { justify-content: space-between; }
+  .issue-compose-actions label { margin-right: auto; }
+}
+
+@media (max-width: 640px) {
+  .orf-primitive-dialog:has(.issue-compose) { border-radius: var(--orf-radius-sheet) var(--orf-radius-sheet) 0 0; }
+  .issue-compose-intents { width: calc(100% - 40px); }
+  .issue-compose-intents button { flex: 1; justify-content: center; padding-inline: 3px; }
+  .issue-compose-intents button svg { display: none; }
+  .issue-compose-intents button span { white-space: nowrap; }
+  .issue-compose-properties button { flex: 1 0 26%; justify-content: center; max-width: none; }
+}

@@ -1,36 +1,36 @@
-import { Eye, Info, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
+import { ChevronRight, Plus, SunMoon, Eye, Info, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
 import {
   useCallback,
   useEffect,
   useRef,
   useState,
 } from "react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation, useSearchParams } from "react-router-dom";
 import brandLogo from "../assets/brand/orf-mark.png";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { navItems } from "../config/navigation";
 import type { VisualBackgroundCrop } from "../domain/settings/visualBackgrounds";
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
 import type { AdaptiveMaterial } from "../features/appearance/material/materialTokens";
-import { AttentionWorkbar } from "../features/attention/AttentionWorkbar";
+import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
+import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { useAttentionRealtime, useAuthSession } from "../state/contexts";
+import { useAttentionRealtime, useAuthSession, useDirectory } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { registerOverlayEscape } from "./primitives/overlayUtils";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Avatar } from "./ui";
 
-const navItemByLabel = new Map(navItems.map((item) => [item.label, item]));
+const navByPath = new Map(navItems.map((item) => [item.path, item]));
 const sidebarGroups = [
-  { title: "工作区", labels: ["悬赏大厅", "我的挑战", "工作日志", "聊天", "资源"] },
-  { title: "协作与统计", labels: ["反馈", "统计"] },
-  { title: "系统", labels: ["系统管理"] },
-].map((group) => ({
-  ...group,
-  items: group.labels.map((label) => navItemByLabel.get(label)).filter((item) => item !== undefined),
-}));
-
+  { title: "个人焦点", paths: ["/inbox", "/my-issues"] },
+  { title: "团队问题", paths: ["/triage", "/issues", "/issues?saved=1"] },
+  { title: "项目", paths: ["/projects"] },
+  { title: "团队协作", paths: ["/chat", "/work-logs", "/resources"] },
+];
 export function Sidebar({
+  counts,
+  onToggleAppearance,
   backgroundCrop,
   backgroundUrl,
   collapsed,
@@ -39,7 +39,9 @@ export function Sidebar({
   onOpenClientUpdateCenter,
 }: {
   backgroundCrop: VisualBackgroundCrop;
-  backgroundUrl: string;
+  backgroundUrl: string | null;
+  onToggleAppearance: () => void;
+  counts: { inbox: number; triage: number; verification: number };
   collapsed: boolean;
   material: AdaptiveMaterial;
   onCollapsedChange: (collapsed: boolean) => void;
@@ -47,10 +49,12 @@ export function Sidebar({
 }) {
   const { currentUser, logout } = useAuthSession();
   const { chatUnreadSummary } = useAttentionRealtime();
-  const visibleGroups = sidebarGroups
-    .map((group) => ({ ...group, items: group.items.filter((item) => canShowFrontendPath(currentUser, item.path)) }))
-    .filter((group) => group.items.length > 0);
-  const backgroundImageUrl = backgroundUrl;
+  const { projects } = useDirectory();
+  const location = useLocation();
+  const [params] = useSearchParams();
+  const [expanded, setExpanded] = useState(true);
+  const badges = new Map([["/inbox", counts.inbox], ["/triage", counts.triage], ["/chat", chatUnreadSummary.totalUnreadCount]]);
+  const system = navByPath.get("/system");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
@@ -86,22 +90,19 @@ export function Sidebar({
     }
   }, [currentUser?.avatarUrl]);
 
-  if (!backgroundImageUrl) {
-    throw new Error("Sidebar background image URL is missing");
-  }
-
   return (
     <aside
       className={[
         "orf-sidebar",
         collapsed ? "orf-sidebar-collapsed" : "orf-sidebar-expanded",
       ].join(" ")}
+      data-wallpaper={Boolean(backgroundUrl)}
       aria-label="主导航"
     >
       <VisualBackgroundSlot
         frameClassName="orf-sidebar-background-frame"
         imageClassName="orf-sidebar-background-image"
-        imageUrl={backgroundImageUrl}
+        imageUrl={backgroundUrl}
         crop={backgroundCrop}
       />
       <VisualMaterialLayer className="orf-sidebar-material" material={material} role="sidebar" />
@@ -110,7 +111,7 @@ export function Sidebar({
           <div className="orf-sidebar-logo">
             <img className="orf-sidebar-logo-image" src={brandLogo} alt="" aria-hidden="true" />
           </div>
-          <div className="orf-sidebar-label orf-sidebar-brand-title">ORF Flow</div>
+          <div className="orf-sidebar-label orf-sidebar-brand-title">ORF</div>
         </div>
         <button
           className="orf-sidebar-toggle orf-sidebar-icon"
@@ -124,26 +125,55 @@ export function Sidebar({
       </div>
 
       <nav className="orf-sidebar-nav">
-        {visibleGroups.map((group) => (
-          <div key={group.title} className="orf-sidebar-section">
-            <div className="orf-sidebar-group-title">{group.title}</div>
-            <div className="orf-sidebar-group-list">
-              {group.items.map((item) => (
-                <SidebarLink
-                  key={item.path}
-                  item={item}
-                  onIntent={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
-                  unreadCount={item.path === "/chat" ? chatUnreadSummary.totalUnreadCount : 0}
-                />
-              ))}
+        {sidebarGroups.map(({ title, paths }) => (
+          <section key={title} className="orf-sidebar-section">
+            <div className="orf-sidebar-group-title">
+              {title}
+              {title === "项目" && currentUser?.role === "admin" && (
+                <NavLink to="/projects?new=1" aria-label="新建项目" title="新建项目"><Plus size={15} /></NavLink>
+              )}
             </div>
-          </div>
+            <div className="orf-sidebar-group-list">
+              {title === "项目" && !collapsed && projects.filter((project) => project.status === "active").map((project) => (
+                <NavLink key={project.id} to={`/projects/${project.id}`} title={project.name}
+                  className={({ isActive }) => `orf-sidebar-link orf-sidebar-link-${isActive ? "active" : "inactive"}`}>
+                  <ProjectMark id={project.id} size={14} />
+                  <span className="truncate">{project.name}</span>
+                </NavLink>
+              ))}
+              {paths.map((path) => {
+                const item = navByPath.get(path);
+                if (!item || !canShowFrontendPath(currentUser, path.split("?")[0])) return null;
+                const mine = path === "/my-issues";
+                const saved = path.includes("?");
+                return (
+                  <div className="orf-nav-entry" key={path}>
+                    <SidebarLink item={item} unreadCount={badges.get(path)}
+                      active={saved ? params.has("saved") : path === "/issues" && params.has("saved") ? false : undefined}
+                      onIntent={() => void preloadRouteExperience(path, { userId: currentUser?.id })} />
+                    {mine && !collapsed && <>
+                      <button type="button" className="orf-nav-expand" aria-label="我的工作子视图"
+                        aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><ChevronRight size={14} /></button>
+                      {expanded && <div className="orf-nav-slices">
+                        {feedbackWebContribution.personalViews.map(({ key, label }) => (
+                          <NavLink key={key} to={`/my-issues?view=${key}`}
+                            className={location.pathname === path && (params.get("view") || feedbackWebContribution.personalViews[0].key) === key ? "selected" : ""}>
+                            {label}
+                            {key === "verification" && counts.verification > 0 &&
+                              <span className="orf-sidebar-chat-badge">{counts.verification}</span>}
+                          </NavLink>
+                        ))}
+                      </div>}
+                    </>}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         ))}
       </nav>
-
-      <AttentionWorkbar collapsed={collapsed} />
-
       <div className="orf-sidebar-footer">
+        {system && canShowFrontendPath(currentUser, system.path) && <SidebarLink item={system} />}
         <div ref={userMenuRef} className="orf-sidebar-user-wrap">
           <div className="orf-sidebar-user" title={currentUser?.name ?? "User"}>
             <button
@@ -163,6 +193,10 @@ export function Sidebar({
           </div>
           {userMenuOpen && (
             <div className="orf-sidebar-user-menu" role="menu" aria-label="用户菜单">
+              <button className="orf-sidebar-user-menu-item" role="menuitem" type="button"
+                onClick={() => { closeUserMenu(); onToggleAppearance(); }}>
+                <SunMoon size={16} />切换外观
+              </button>
               {avatarPreview && (
                 <button
                   type="button"
@@ -225,20 +259,23 @@ export function Sidebar({
 
 function SidebarLink({
   item,
+  active,
   label = item.label,
   onIntent,
   unreadCount = 0,
 }: {
   item: (typeof navItems)[number];
+  active?: boolean;
   label?: string;
   onIntent?: () => void;
   unreadCount?: number;
 }) {
   const visibleUnreadCount = Math.max(0, unreadCount);
   const unreadBadgeText = visibleUnreadCount > 99 ? "99+" : String(visibleUnreadCount);
-  const ariaLabel = visibleUnreadCount > 0 ? `${label}，${visibleUnreadCount} 条未读聊天消息` : label;
+  const ariaLabel = visibleUnreadCount > 0 ? `${label}，${visibleUnreadCount} 条` : label;
   return (
     <NavLink
+      end={item.path === "/projects"}
       to={item.path}
       title={ariaLabel}
       aria-label={ariaLabel}
@@ -247,7 +284,7 @@ function SidebarLink({
       className={({ isActive }) =>
         [
           "orf-sidebar-link",
-          isActive ? "orf-sidebar-link-active" : "orf-sidebar-link-inactive",
+          (active ?? isActive) ? "orf-sidebar-link-active" : "orf-sidebar-link-inactive",
         ].join(" ")
       }
     >

@@ -1,7 +1,7 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { checkFeedbackAssignmentMembers } from "../membership";
-import { and, eq } from "drizzle-orm";
+import { and, eq, max } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
 import { deriveFeedbackCapabilities, initialIssueState } from "../../domain";
 import {
@@ -25,6 +25,8 @@ import type {
   CreateFeedbackIssueWriteInput,
   CreateFeedbackIssueWriteResult,
   FeedbackCreateDraft,
+  FeedbackCreateReportAttachmentInput,
+  FeedbackWriteClient,
   FeedbackWriteActor,
   FeedbackWriteDatabase,
   FeedbackWriteHost,
@@ -33,9 +35,9 @@ import type {
   UpdateFeedbackReportWriteInput,
 } from "./types";
 
-export function createFeedbackDraft(): FeedbackCreateDraft {
+export function createFeedbackDraft(request?: Parameters<typeof makeFeedbackId>[0]): FeedbackCreateDraft {
   return {
-    id: makeFeedbackId(),
+    id: makeFeedbackId(request),
     createdAt: feedbackNowIso(),
   };
 }
@@ -87,7 +89,14 @@ export async function createFeedbackIssue(
       updatedAt: createdAt,
       closedAt: null,
       closedByUserId: null,
-    }).returning({ issueNumber: feedback.issueNumber });
+    }).onConflictDoNothing({ target: feedback.id }).returning({ issueNumber: feedback.issueNumber });
+    if (!created) {
+      // The PK arbitrates concurrent retries. Never emit another event or attach a second set of files.
+      const [existing] = await tx.select({ issueNumber: feedback.issueNumber }).from(feedback)
+        .where(and(eq(feedback.id, id), eq(feedback.teamId, teamId), eq(feedback.createdBy, actor.id)));
+      if (!existing) return { status: "forbidden" };
+      return { status: "ok", feedbackId: id, issueNumber: existing.issueNumber, replayed: true };
+    }
 
     await tx.insert(feedbackCauseCategories).values(
       causeCategories.map((category, index) => ({
@@ -98,25 +107,9 @@ export async function createFeedbackIssue(
       })),
     );
 
-    if (reportAttachments.length > 0) {
-      await tx.insert(feedbackReportAttachments).values(
-        reportAttachments.map((attachment, index) => ({
-          id: attachment.id,
-          teamId,
-          feedbackId: id,
-          objectKey: attachment.objectKey,
-          fileName: attachment.fileName,
-          mimeType: attachment.mimeType,
-          fileSize: attachment.fileSize,
-          width: attachment.width ?? null,
-          height: attachment.height ?? null,
-          sortOrder: index,
-          createdBy: actor.id,
-          createdAt,
-          sourceCommentAttachmentId: attachment.sourceCommentAttachmentId ?? null,
-        })),
-      );
-    }
+    await appendReportAttachments(tx, reportAttachments, {
+      teamId, feedbackId: id, createdBy: actor.id, createdAt,
+    });
 
     await upsertFeedbackParticipants(tx, {
       teamId,
@@ -260,6 +253,18 @@ export async function updateFeedbackIssueMetadata(
   });
 }
 
+async function appendReportAttachments(
+  tx: FeedbackWriteClient,
+  attachments: readonly FeedbackCreateReportAttachmentInput[],
+  context: { teamId: string; feedbackId: string; createdBy: string; createdAt: string },
+  startAt = 0,
+) {
+  if (!attachments.length) return;
+  await tx.insert(feedbackReportAttachments).values(
+    attachments.map((attachment, index) => ({ ...attachment, ...context, sortOrder: startAt + index })),
+  );
+}
+
 export async function updateFeedbackIssueReport(
   database: FeedbackWriteDatabase,
   input: UpdateFeedbackReportWriteInput,
@@ -268,7 +273,8 @@ export async function updateFeedbackIssueReport(
   const teamId = normalizeTeamId(actor);
   const description = input.description.trim();
   if (!teamId) return { status: "notFound" };
-  if (!description) return { status: "invalid" };
+  const attachments = input.reportAttachments ?? [];
+  if (!description || attachments.some(invalidReportAttachment)) return { status: "invalid" };
 
   return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
     const [target] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
@@ -279,9 +285,16 @@ export async function updateFeedbackIssueReport(
       feedback: entitySnapshot(target),
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
-    if (description === target.description) return { status: "ok", changed: false };
+    if (!attachments.length && description === target.description) return { status: "ok", changed: false };
 
     const updatedAt = feedbackNowIso();
+    if (attachments.length) {
+      const [last] = await tx.select({ order: max(feedbackReportAttachments.sortOrder) }).from(feedbackReportAttachments)
+        .where(and(eq(feedbackReportAttachments.teamId, teamId), eq(feedbackReportAttachments.feedbackId, target.id)));
+      await appendReportAttachments(tx, attachments, {
+        teamId, feedbackId: target.id, createdBy: actor.id, createdAt: updatedAt,
+      }, (last?.order ?? -1) + 1);
+    }
     await tx.update(feedback).set({
       description,
       updatedAt,

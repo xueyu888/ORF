@@ -1,3 +1,4 @@
+import { issueActions } from "./issueActions";
 import type {
   FeedbackCommandResolution,
   FeedbackFollowUpTransition,
@@ -39,13 +40,12 @@ export type FeedbackFollowUpLifecycleOption = {
 
 export function feedbackFollowUpLifecycleOptions(feedback: FeedbackWebIssue): FeedbackFollowUpLifecycleOption[] {
   const options: FeedbackFollowUpLifecycleOption[] = [{ label: "保持状态", value: "unchanged" }];
-  const capabilities = feedback.capabilities;
-  if (capabilities.canStart) options.push({ label: "开始处理", value: "start" });
-  if (capabilities.canSubmitVerification) options.push({ label: "提交验证", value: "submit_verification" });
-  if (capabilities.canAcceptVerification) options.push({ label: "确认关闭", value: "accept_verification" });
-  if (capabilities.canRejectVerification) options.push({ label: "退回处理中", value: "reject_verification" });
-  if (capabilities.canWithdraw) options.push({ label: "撤回反馈", value: "withdraw" });
-  if (capabilities.canReopen) options.push({ label: "重新打开", value: "reopen" });
+  for (const { id, label } of issueActions(feedback)) {
+    if (id === "start" || id === "submit_verification" || id === "accept_verification" ||
+        id === "reject_verification" || id === "withdraw" || id === "reopen") {
+      options.push({ label, value: id });
+    }
+  }
   return options;
 }
 
@@ -78,7 +78,7 @@ export function feedbackFollowUpTransition(input: {
     return { error: "这次状态变更需要填写跟进说明" };
   }
   if (input.draft.lifecycle === "submit_verification" && input.draft.resolution === "duplicate" && !input.draft.duplicateTargetFeedbackId) {
-    return { error: "请先添加并选择重复反馈关系" };
+    return { error: "请先添加并选择重复问题关系" };
   }
 
   if (input.draft.lifecycle === "start") return { transition: { type: "start" } };
