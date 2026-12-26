@@ -19,12 +19,10 @@ type MaterialPolicyInput = {
 };
 
 type RoleMaterialParameters = {
-  opacity: number;
-  opacityMin: number;
-  opacityMax: number;
+  opacityAtMidExposure: number;
+  protectedOpacity: number;
   opacityExposureResponse: number;
   opacityComplexityResponse: number;
-  opacityExtremeResponse: number;
   blur: number;
   blurMin: number;
   blurMax: number;
@@ -37,12 +35,10 @@ type RoleMaterialParameters = {
 
 const roleParameters: Record<PersistentMaterialRole, RoleMaterialParameters> = {
   sidebar: {
-    opacity: 0.26,
-    opacityMin: 0.12,
-    opacityMax: 0.34,
-    opacityExposureResponse: 0.2,
+    opacityAtMidExposure: 0.24,
+    protectedOpacity: 0.66,
+    opacityExposureResponse: 0.12,
     opacityComplexityResponse: 0.06,
-    opacityExtremeResponse: 0.035,
     blur: 0,
     blurMin: 0,
     blurMax: 0,
@@ -53,28 +49,24 @@ const roleParameters: Record<PersistentMaterialRole, RoleMaterialParameters> = {
     shadow: 0.12,
   },
   topbar: {
-    opacity: 0.35,
-    opacityMin: 0.18,
-    opacityMax: 0.56,
-    opacityExposureResponse: 0.24,
-    opacityComplexityResponse: 0.14,
-    opacityExtremeResponse: 0.08,
+    opacityAtMidExposure: 0.38,
+    protectedOpacity: 0.72,
+    opacityExposureResponse: 0.16,
+    opacityComplexityResponse: 0.04,
     blur: 18,
     blurMin: 12,
     blurMax: 30,
     blurComplexityResponse: 9,
     blurExposureResponse: 3,
     unfocusedOffset: 0.045,
-    darkToneOffset: 0.035,
+    darkToneOffset: 0.02,
     shadow: 0.1,
   },
   workspace: {
-    opacity: 0.41,
-    opacityMin: 0.22,
-    opacityMax: 0.58,
+    opacityAtMidExposure: 0.28,
+    protectedOpacity: 0.64,
     opacityExposureResponse: 0.21,
-    opacityComplexityResponse: 0.14,
-    opacityExtremeResponse: 0.08,
+    opacityComplexityResponse: 0.1,
     blur: 17,
     blurMin: 12,
     blurMax: 30,
@@ -94,13 +86,22 @@ function mixChannel(base: number, environment: number, amount: number) {
   return Math.round(base + (environment - base) * amount);
 }
 
-function backdropTone(input: MaterialPolicyInput) {
-  if (input.preferences.tone === "soft-light") return "soft-light" as const;
-  if (input.preferences.tone === "soft-dark") return "soft-dark" as const;
-  const { darkPixelShare, lightPixelShare, luminanceP50 } = input.analysis;
-  if (luminanceP50 < 0.46 || darkPixelShare > lightPixelShare + 0.18) return "soft-dark" as const;
-  if (luminanceP50 > 0.56 || lightPixelShare > darkPixelShare + 0.18) return "soft-light" as const;
-  return input.appearance === "dark" ? "soft-dark" as const : "soft-light" as const;
+function backdropTone(input: MaterialPolicyInput): AdaptiveMaterial["backdropTone"] {
+  if (input.preferences.tone !== "auto") return input.preferences.tone;
+  // The sidebar always uses light text. Wallpaper changes tint strength, never foreground polarity.
+  return input.role === "sidebar" || input.appearance === "dark" ? "soft-dark" : "soft-light";
+}
+
+// Linear luminance percentiles are not encoded RGB values. A small bright or dark
+// patch should have much less influence than a predominantly mismatched image.
+function contrastProtection(tone: AdaptiveMaterial["backdropTone"], analysis: BackgroundAnalysis) {
+  const { luminanceP10, luminanceP50, luminanceP90 } = analysis;
+  const dark = tone === "soft-dark";
+  const median = dark ? (luminanceP50 - 0.38) / 0.52 : (0.62 - luminanceP50) / 0.52;
+  const tail = dark
+    ? (luminanceP90 - 0.68) / 0.32
+    : (0.14 - luminanceP10) / 0.14 * clamp((0.55 - luminanceP50) / 0.25, 0, 1);
+  return 0.8 * clamp(median, 0, 1) ** 4 + 0.2 * clamp(tail, 0, 1) ** 2;
 }
 
 export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMaterial {
@@ -108,14 +109,21 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
   const tone = backdropTone(input);
   const exposure = clamp(input.preferences.exposure, 0, 1);
   const overlayStrength = clamp(input.preferences.overlayStrength, 0, 1);
+  const shadowOpacity = role.shadow * overlayStrength;
   const blurStrength = clamp(input.preferences.blurStrength, 0, 1);
   const environmentStrength = clamp(
     0.1 + exposure * 0.24 + input.analysis.saturation * 0.08,
-    0.1,
-    0.42,
+    0.12,
+    0.38,
   );
   const baseRgb = tone === "soft-dark" ? [17, 22, 28] as const : [246, 249, 248] as const;
-  const tintRgb = baseRgb.map((channel, index) => mixChannel(channel, input.analysis.tintRgb[index] ?? channel, environmentStrength));
+  const protection = input.preferences.tone === "auto" ? contrastProtection(tone, input.analysis) : 0;
+  // Keep the OKLab-derived hue, but don't let neutral white lighten a protective
+  // dark tint (or neutral black darken a light tint) on a reversed background.
+  const environment = input.analysis.tintRgb;
+  const neutral = tone === "soft-dark" ? Math.min(...environment) : Math.max(...environment) - 255;
+  const tintRgb = baseRgb.map((channel, index) =>
+    mixChannel(channel, environment[index] - neutral * protection, environmentStrength));
   const tintColor = `rgb(${tintRgb[0]} ${tintRgb[1]} ${tintRgb[2]})`;
   const mustReduce = input.preferences.reduceTransparency || input.capabilities.highContrast;
   const fallback = !input.hasBackground || !input.capabilities.backdropFilter;
@@ -131,23 +139,20 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
       noiseOpacity: 0,
       borderLightOpacity: (tone === "soft-dark" ? 0.1 : 0.42) * (mustReduce ? 1 : overlayStrength),
       borderDarkOpacity: (tone === "soft-dark" ? 0.3 : 0.12) * (mustReduce ? 1 : overlayStrength),
-      shadowOpacity: role.shadow,
+      shadowOpacity,
       transparency,
     };
   }
 
-  const extremeShare = input.analysis.darkPixelShare + input.analysis.lightPixelShare;
-  const adaptiveTintOpacity = clamp(
-    role.opacity
-      - exposure * role.opacityExposureResponse
-      + input.analysis.complexity * role.opacityComplexityResponse
-      + extremeShare * role.opacityExtremeResponse
-      + (input.unfocused ? role.unfocusedOffset : 0)
-      + (tone === "soft-dark" ? role.darkToneOffset : 0),
-    role.opacityMin,
-    role.opacityMax,
-  );
-  const tintOpacity = adaptiveTintOpacity * overlayStrength;
+  const normalOpacity = role.opacityAtMidExposure
+    + (0.5 - exposure) * role.opacityExposureResponse
+    + input.analysis.complexity * role.opacityComplexityResponse
+    + (tone === "soft-dark" ? role.darkToneOffset : 0)
+    + (input.unfocused ? role.unfocusedOffset : 0);
+  // Interpolate rather than clamping at a ceiling so exposure remains effective
+  // even at the extremes. Overlay strength scales the single resulting tint.
+  const protectedOpacity = role.protectedOpacity - exposure * 0.04;
+  const tintOpacity = (normalOpacity + (protectedOpacity - normalOpacity) * protection) * overlayStrength;
   const adaptiveBlurRadius = clamp(
     role.blur
       + input.analysis.complexity * role.blurComplexityResponse
@@ -165,7 +170,7 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
     noiseOpacity: clamp(0.008 + input.analysis.complexity * 0.012, 0.008, 0.02) * overlayStrength,
     borderLightOpacity: (tone === "soft-dark" ? 0.14 : 0.48) * overlayStrength,
     borderDarkOpacity: (tone === "soft-dark" ? 0.34 : 0.13) * overlayStrength,
-    shadowOpacity: role.shadow,
+    shadowOpacity,
     transparency,
   };
 }

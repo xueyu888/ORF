@@ -1,10 +1,10 @@
 import { BellRing, Flag, MessageSquarePlus, Search, Shield } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
-import { type CSSProperties, useCallback, useEffect, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./Sidebar";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Button } from "./ui";
-import { CommandMenu } from "./CommandMenu";
+import { CommandMenu, commandSearchPlaceholder } from "./CommandMenu";
 import { GlobalModals } from "./GlobalModals";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { isImeComposingEvent } from "./primitives/overlayUtils";
@@ -37,6 +37,7 @@ import {
   useAppearanceMode,
 } from "../features/appearance/appearanceMode";
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
+import type { MaterialViewportSize } from "../features/appearance/material/backgroundViewport";
 import { useAdaptiveMaterial } from "../features/appearance/material/useAdaptiveMaterial";
 import { WorkbenchNavigationControls, WorkbenchNavigationProvider, useWorkbenchNavigation } from "../features/workbench-navigation";
 import { useHorizontalPanelResize } from "../hooks/useHorizontalPanelResize";
@@ -63,7 +64,6 @@ import {
 } from "../utils/personalPreferences";
 
 const shellMainMinimumWidthPx = 640;
-const shellCollapsedSidebarWidthPx = 76;
 const desktopCompactSidebarBreakpointPx = 1180;
 const feedbackCreatePath = requiredWebModuleAction("feedback", "createPath");
 
@@ -71,6 +71,71 @@ function clampShellSidebarWidth(width: number, viewportWidth: number) {
   const { min, max } = sidebarLayoutLimits.expandedWidthPx;
   const availableMax = Math.max(min, Math.min(max, viewportWidth - shellMainMinimumWidthPx));
   return Math.round(Math.min(Math.max(width, min), availableMax));
+}
+
+function measureMaterialViewport(element: Element): MaterialViewportSize {
+  const { width, height } = element.getBoundingClientRect();
+  return { width: Math.round(width), height: Math.round(height) };
+}
+
+function sameViewportSize(a: MaterialViewportSize, b: MaterialViewportSize) {
+  return a.width === b.width && a.height === b.height;
+}
+
+// The same frames that display the wallpaper determine which pixels to sample.
+// Their size includes density, safe areas, the current sidebar and the bottom bar.
+function useShellViewports(shellRef: RefObject<HTMLDivElement | null>) {
+  const [viewports, setViewports] = useState(() => {
+    const initial = { width: window.innerWidth, height: window.innerHeight };
+    return { width: initial.width, sidebar: initial, topbar: initial, workspace: initial };
+  });
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    const sidebar = shell.querySelector(".orf-sidebar-material");
+    const topbar = shell.querySelector(".orf-topbar-material");
+    const workspace = shell.querySelector(".orf-workspace-material");
+    if (!sidebar || !topbar || !workspace) return;
+
+    let frame: number | null = null;
+    const measure = () => {
+      frame = null;
+      const next = {
+        width: window.innerWidth,
+        sidebar: measureMaterialViewport(sidebar),
+        topbar: measureMaterialViewport(topbar),
+        workspace: measureMaterialViewport(workspace),
+      };
+      setViewports((current) => (
+        current.width === next.width
+        && sameViewportSize(current.sidebar, next.sidebar)
+        && sameViewportSize(current.topbar, next.topbar)
+        && sameViewportSize(current.workspace, next.workspace)
+          ? current
+          : next
+      ));
+    };
+    const scheduleMeasure = () => {
+      if (frame === null) frame = window.requestAnimationFrame(measure);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleMeasure);
+    if (observer) {
+      observer.observe(sidebar);
+      observer.observe(topbar);
+      observer.observe(workspace);
+    } else {
+      measure();
+      window.addEventListener("resize", scheduleMeasure);
+    }
+    return () => {
+      observer?.disconnect();
+      if (!observer) window.removeEventListener("resize", scheduleMeasure);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [shellRef]);
+
+  return viewports;
 }
 
 export function AppShell() {
@@ -94,7 +159,8 @@ function AppShellFrame() {
   const [desktopChromeEnabled, setDesktopChromeEnabled] = useState(() => isDesktopShellAvailable());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(sidebarLayoutLimits.expandedWidthPx.default);
-  const [viewportSize, setViewportSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const shellRef = useRef<HTMLDivElement>(null);
+  const viewportSize = useShellViewports(shellRef);
   const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
   const appearanceMode = useAppearanceMode();
   const [displayPreferences, setDisplayPreferences] = useState<UserDisplayPreferences>(defaultUserDisplayPreferences);
@@ -184,46 +250,6 @@ function AppShellFrame() {
   }, [desktopChromeEnabled, displayPreferences]);
 
   useEffect(() => {
-    let debounceTimer: number | null = null;
-    let rafId: number | null = null;
-
-    const commitViewportSize = () => {
-      rafId = null;
-      const nextWidth = window.innerWidth;
-      const nextHeight = window.innerHeight;
-      setViewportSize((current) => (
-        current.width === nextWidth && current.height === nextHeight
-          ? current
-          : { width: nextWidth, height: nextHeight }
-      ));
-    };
-
-    const scheduleViewportSizeUpdate = () => {
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-      debounceTimer = window.setTimeout(() => {
-        debounceTimer = null;
-        if (rafId !== null) {
-          window.cancelAnimationFrame(rafId);
-        }
-        rafId = window.requestAnimationFrame(commitViewportSize);
-      }, 120);
-    };
-
-    window.addEventListener("resize", scheduleViewportSizeUpdate, { passive: true });
-    return () => {
-      window.removeEventListener("resize", scheduleViewportSizeUpdate);
-      if (debounceTimer !== null) {
-        window.clearTimeout(debounceTimer);
-      }
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
     const handleFocus = () => setWindowFocused(true);
     const handleBlur = () => setWindowFocused(false);
     window.addEventListener("focus", handleFocus);
@@ -263,8 +289,9 @@ function AppShellFrame() {
   }, [currentUserId, notify]);
 
   const visibleSidebarWidth = clampShellSidebarWidth(sidebarWidth, viewportSize.width);
-  const compactDesktopChrome = desktopChromeEnabled && viewportSize.width < desktopCompactSidebarBreakpointPx;
-  const effectiveSidebarCollapsed = sidebarCollapsed || compactDesktopChrome;
+  const autoCompactSidebar = (desktopChromeEnabled || viewportSize.width >= 961)
+    && viewportSize.width < desktopCompactSidebarBreakpointPx;
+  const effectiveSidebarCollapsed = sidebarCollapsed || autoCompactSidebar;
   const createSidebarWidthResolver = useCallback(() => {
     const startWidth = visibleSidebarWidth;
     return (deltaX: number) => clampShellSidebarWidth(startWidth + deltaX, viewportSize.width);
@@ -348,18 +375,16 @@ function AppShellFrame() {
     : defaultVisualMaterialPreferences;
   const topbarSelection = topbarBackground.status === "ready" ? topbarBackground.selection : null;
   const pageSelection = pageBackgroundScene && pageBackground.status === "ready" ? pageBackground.selection : null;
-  const actualSidebarWidth = effectiveSidebarCollapsed ? shellCollapsedSidebarWidthPx : visibleSidebarWidth;
-  const shellBodyWidth = Math.max(1, viewportSize.width - actualSidebarWidth);
   const highContrast = displayPreferences.contrast === "high";
   const sidebarMaterial = useAdaptiveMaterial({
     appearance: appearanceMode,
     crop: sidebarBackgroundCrop,
     highContrast,
-    imageUrl: sidebarBackgroundUrl,
+    imageUrl: viewportSize.sidebar.width > 0 ? sidebarBackgroundUrl : null,
     preferences: sidebarMaterialPreferences,
     role: "sidebar",
     unfocused: !windowFocused,
-    viewport: { width: actualSidebarWidth, height: viewportSize.height },
+    viewport: viewportSize.sidebar,
   });
   const topbarMaterial = useAdaptiveMaterial({
     appearance: appearanceMode,
@@ -369,7 +394,7 @@ function AppShellFrame() {
     preferences: topbarSelection?.material ?? defaultVisualMaterialPreferences,
     role: "topbar",
     unfocused: !windowFocused,
-    viewport: { width: shellBodyWidth, height: 60 },
+    viewport: viewportSize.topbar,
   });
   const workspaceMaterial = useAdaptiveMaterial({
     appearance: appearanceMode,
@@ -379,7 +404,7 @@ function AppShellFrame() {
     preferences: pageSelection?.material ?? defaultVisualMaterialPreferences,
     role: "workspace",
     unfocused: !windowFocused,
-    viewport: { width: shellBodyWidth, height: Math.max(1, viewportSize.height - 60) },
+    viewport: viewportSize.workspace,
   });
   const canCreateObjective = hasPermission(currentUser, permissionRules, "objective.create");
   const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
@@ -390,6 +415,7 @@ function AppShellFrame() {
     : isBountyHall || shellDisplayPath.startsWith("/tasks")
       ? "objective"
       : "none";
+  const titleParts = breadcrumb(shellDisplayPath).split(" / ");
   const shellStyle = {
     "--orf-sidebar-width": `${visibleSidebarWidth}px`,
   } as CSSProperties;
@@ -397,6 +423,7 @@ function AppShellFrame() {
   return (
     <ChatFloatingImagePreviewProvider>
         <div
+          ref={shellRef}
           className="orf-app-shell"
           data-bounty-hall={isBountyHall ? "true" : "false"}
           data-chat-page={isChatPage ? "true" : "false"}
@@ -405,7 +432,7 @@ function AppShellFrame() {
           data-mobile-primary-action={mobilePrimaryAction}
           data-orf-appearance={appearanceMode}
           data-desktop-chrome={desktopChromeEnabled ? "true" : "false"}
-          data-desktop-compact={compactDesktopChrome ? "true" : "false"}
+          data-desktop-compact={autoCompactSidebar ? "true" : "false"}
           data-orf-display-contrast={displayPreferences.contrast}
           data-orf-display-density={displayPreferences.density}
           data-sidebar-collapsed={effectiveSidebarCollapsed ? "true" : "false"}
@@ -443,61 +470,75 @@ function AppShellFrame() {
               />
               <VisualMaterialLayer className="orf-topbar-material" material={topbarMaterial} role="topbar" />
               <WorkbenchNavigationControls />
-              <div className="orf-topbar-title orf-text-primary" role="heading" aria-level={1}>
+              <div className="orf-topbar-title" role="heading" aria-level={1}>
                 {isBountyHall && (
                   <span className="orf-topbar-title-icon" aria-hidden="true">
                     <Shield className="h-4 w-4" />
                   </span>
                 )}
-                <span>{breadcrumb(shellDisplayPath)}</span>
-              </div>
-              {attentionState.count > 0 && (
-                <button
-                  type="button"
-                  className="orf-mobile-topbar-attention"
-                  data-level={attentionState.level}
-                  aria-label={`待我处理，${attentionState.count} 条提醒`}
-                  aria-expanded={mobileAttentionOpen}
-                  aria-haspopup="dialog"
-                  onClick={() => setMobileAttentionOpen(true)}
-                >
-                  <BellRing className="h-4 w-4" aria-hidden="true" />
-                  <span className="orf-mobile-topbar-attention-badge">
-                    {attentionState.count > 99 ? "99+" : String(attentionState.count)}
+                {titleParts.slice(0, -1).map((part, index) => (
+                  <span className="orf-topbar-breadcrumb-parent" key={index}>
+                    {part}<span className="orf-topbar-breadcrumb-separator"> / </span>
                   </span>
-                </button>
-              )}
-              <div className="orf-topbar-search">
-                <Search className="orf-topbar-search-icon orf-text-muted h-3.5 w-3.5" aria-hidden="true" />
-                <button
-                  onClick={() => setCommandOpen(true)}
-                  className="orf-search-trigger"
-                  aria-label="搜索页面、资源、目标、指标、任务、反馈"
-                >
-                  <span className="orf-search-trigger-label">搜索页面、资源、目标、指标、任务、反馈</span>
-                </button>
+                ))}
+                <span className="orf-topbar-breadcrumb-current">{titleParts.at(-1)}</span>
               </div>
-              {!isBountyHall && canCreateFeedback && (
-                <Button
-                  className="orf-topbar-action-button orf-topbar-feedback-action"
-                  size="sm"
-                  variant={isFeedbackPage ? "primary" : "secondary"}
-                  onClick={() => workbenchNavigation.open(feedbackCreatePath, { source: "user" })}
-                >
-                  <MessageSquarePlus className="h-4 w-4" />
-                  新建反馈
-                </Button>
-              )}
               <div className="orf-topbar-actions">
+                <div className="orf-topbar-search">
+                  <button
+                    type="button"
+                    onClick={() => setCommandOpen(true)}
+                    className="orf-search-trigger"
+                    aria-label="搜索页面、资源、目标、指标、任务、反馈"
+                    aria-keyshortcuts="Control+k Meta+k"
+                    aria-haspopup="dialog"
+                    aria-expanded={commandOpen}
+                  >
+                    <Search className="orf-topbar-search-icon" aria-hidden="true" />
+                    <span className="orf-search-trigger-label">{commandSearchPlaceholder}</span>
+                    <kbd className="orf-search-trigger-kbd">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>
+                  </button>
+                </div>
+                {attentionState.count > 0 && (
+                  <button
+                    type="button"
+                    className="orf-mobile-topbar-attention"
+                    data-level={attentionState.level}
+                    aria-label={`待我处理，${attentionState.count} 条提醒`}
+                    aria-expanded={mobileAttentionOpen}
+                    aria-haspopup="dialog"
+                    onClick={() => setMobileAttentionOpen(true)}
+                  >
+                    <BellRing className="h-5 w-5" aria-hidden="true" />
+                    <span className="orf-mobile-topbar-attention-badge">
+                      {attentionState.count > 99 ? "99+" : String(attentionState.count)}
+                    </span>
+                  </button>
+                )}
+                {!isBountyHall && canCreateFeedback && (
+                  <Button
+                    aria-label="新建反馈"
+                    title="新建反馈"
+                    className="orf-topbar-action-button orf-topbar-feedback-action"
+                    size="sm"
+                    variant={isFeedbackPage ? "primary" : "secondary"}
+                    onClick={() => workbenchNavigation.open(feedbackCreatePath, { source: "user" })}
+                  >
+                    <MessageSquarePlus className="h-4 w-4" />
+                    <span className="orf-topbar-action-label">新建反馈</span>
+                  </Button>
+                )}
                 {canCreateObjective && (
                   <Button
+                    aria-label="新建目标"
+                    title="新建目标"
                     className="orf-topbar-action-button orf-topbar-objective-action"
                     size="sm"
                     variant={isFeedbackPage ? "secondary" : "primary"}
                     onClick={() => workbenchNavigation.open("/tasks?create=objective", { source: "user" })}
                   >
                     <Flag className="h-4 w-4" />
-                    新建目标
+                    <span className="orf-topbar-action-label">新建目标</span>
                   </Button>
                 )}
                 <DesktopWindowControls enabled={desktopChromeEnabled} />

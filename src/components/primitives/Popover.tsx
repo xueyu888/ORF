@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { registerOverlayEscape } from "./overlayUtils";
+import { listFocusableElements, registerOverlayEscape } from "./overlayUtils";
 
 export type PopoverProps = {
   align?: "start" | "end";
@@ -31,6 +31,7 @@ export type PopoverProps = {
 
 type PopoverCoordinates = {
   left: number;
+  inModal: boolean;
   maxHeight: number;
   minWidth: number;
   placement: "bottom" | "top";
@@ -63,17 +64,17 @@ export function Popover({
     if (!anchor || typeof window === "undefined") return;
 
     const anchorRect = anchor.getBoundingClientRect();
-    const effectiveMinWidth = minWidth ?? Math.max(anchorRect.width, 180);
-    const popoverWidth = popoverRef.current?.offsetWidth ?? effectiveMinWidth;
-    const popoverHeight = popoverRef.current?.offsetHeight ?? Math.min(maxHeight, 240);
+    const effectiveMinWidth = Math.min(minWidth ?? Math.max(anchorRect.width, 180), window.innerWidth - 2 * viewportPadding);
+    const popoverWidth = Math.max(popoverRef.current?.offsetWidth ?? 0, effectiveMinWidth);
+    const popoverHeight = Math.min(maxHeight, popoverRef.current?.offsetHeight ?? 240);
 
     const belowSpace = window.innerHeight - (anchorRect.bottom + offset) - viewportPadding;
     const aboveSpace = anchorRect.top - offset - viewportPadding;
 
     let placement: "bottom" | "top" = preferredPlacement;
-    if (preferredPlacement === "bottom" && belowSpace < Math.min(popoverHeight, 180) && aboveSpace > belowSpace) {
+    if (preferredPlacement === "bottom" && belowSpace < popoverHeight && aboveSpace > belowSpace) {
       placement = "top";
-    } else if (preferredPlacement === "top" && aboveSpace < Math.min(popoverHeight, 180) && belowSpace > aboveSpace) {
+    } else if (preferredPlacement === "top" && aboveSpace < popoverHeight && belowSpace > aboveSpace) {
       placement = "bottom";
     }
 
@@ -90,13 +91,24 @@ export function Popover({
       Math.max(viewportPadding, window.innerWidth - viewportPadding - popoverWidth),
     );
 
-    setCoords({
+    const next: PopoverCoordinates = {
       left,
+      inModal: Boolean(anchor.closest('[aria-modal="true"]')),
       maxHeight: clampedMaxHeight,
       minWidth: effectiveMinWidth,
       placement,
       top,
-    });
+    };
+    setCoords((current) => (
+      current?.left === next.left
+      && current.top === next.top
+      && current.minWidth === next.minWidth
+      && current.maxHeight === next.maxHeight
+      && current.placement === next.placement
+      && current.inModal === next.inModal
+        ? current
+        : next
+    ));
   }, [align, anchorRef, maxHeight, minWidth, offset, preferredPlacement, viewportPadding]);
 
   useLayoutEffect(() => {
@@ -105,7 +117,17 @@ export function Popover({
       return;
     }
     updatePosition();
-  }, [open, updatePosition]);
+  }, [children, open, updatePosition]);
+
+  const positioned = open && coords !== null;
+  useLayoutEffect(() => {
+    if (positioned) popoverRef.current?.querySelector<HTMLElement>('[data-autofocus="true"]')?.focus();
+  }, [positioned]);
+
+  const closeToAnchor = useCallback(() => {
+    anchorRef.current?.focus({ preventScroll: true });
+    onCloseRef.current();
+  }, [anchorRef]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -116,19 +138,22 @@ export function Popover({
         onCloseRef.current();
       }
     };
-    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
-    const syncPosition = () => updatePosition();
+    const unregisterEscape = registerOverlayEscape(closeToAnchor);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(updatePosition);
+    if (popoverRef.current) observer?.observe(popoverRef.current);
+    if (anchorRef.current) observer?.observe(anchorRef.current);
 
-    document.addEventListener("pointerdown", handlePointerDown);
-    window.addEventListener("resize", syncPosition);
-    window.addEventListener("scroll", syncPosition, true);
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
     return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
+      observer?.disconnect();
+      document.removeEventListener("pointerdown", handlePointerDown, true);
       unregisterEscape();
-      window.removeEventListener("resize", syncPosition);
-      window.removeEventListener("scroll", syncPosition, true);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [anchorRef, open, updatePosition]);
+  }, [anchorRef, closeToAnchor, open, updatePosition]);
 
   if (!open || typeof document === "undefined") {
     return null;
@@ -136,9 +161,11 @@ export function Popover({
 
   const style: CSSProperties = {
     left: coords?.left ?? -9999,
-    maxHeight: coords?.maxHeight,
+    maxHeight: coords?.maxHeight ?? maxHeight,
     minWidth: coords?.minWidth,
     top: coords?.top ?? -9999,
+    // A portal opened inside a modal shares its layer, in DOM opening order.
+    zIndex: coords?.inModal ? "var(--orf-layer-modal)" : undefined,
   };
 
   return createPortal(
@@ -149,6 +176,17 @@ export function Popover({
       aria-label={ariaLabel}
       data-placement={coords?.placement ?? preferredPlacement}
       className={clsx("orf-primitive-popover", className)}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab" || event.defaultPrevented) return;
+        const items = listFocusableElements(event.currentTarget);
+        const boundary = event.shiftKey ? items[0] : items[items.length - 1];
+        if (!boundary || boundary === document.activeElement) {
+          // Let native Tab and the parent dialog continue from the trigger.
+          closeToAnchor();
+        } else {
+          event.stopPropagation();
+        }
+      }}
       style={style}
     >
       {children}

@@ -232,7 +232,7 @@ export function WorkbenchNavigationControls() {
     <div className="orf-workbench-history-controls" aria-label="工作位置历史">
       <button
         type="button"
-        className="orf-workbench-history-button"
+        className="orf-workbench-history-button orf-workbench-history-back"
         aria-label="回到上一个工作位置"
         title="回到上一个工作位置 (Alt+←)"
         disabled={!navigation.canGoBack}
@@ -242,7 +242,7 @@ export function WorkbenchNavigationControls() {
       </button>
       <button
         type="button"
-        className="orf-workbench-history-button"
+        className="orf-workbench-history-button orf-workbench-history-forward"
         aria-label="前进到下一个工作位置"
         title="前进到下一个工作位置 (Alt+→)"
         disabled={!navigation.canGoForward}

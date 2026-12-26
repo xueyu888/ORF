@@ -1,17 +1,8 @@
 import { clsx } from "clsx";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
-import type { CSSProperties, MouseEvent, ReactNode, RefObject } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { localDateString } from "../utils/date";
-
-type PopoverPosition = {
-  left: number;
-  maxHeight: number;
-  minWidth: number;
-  placement: "bottom" | "top";
-  top: number;
-};
+import { Popover } from "./primitives/Popover";
 
 export type DateCell = {
   date: Date;
@@ -75,200 +66,106 @@ export function DatePicker({
   value: string;
 }) {
   const [open, setOpen] = useState(false);
-  const [displayMonth, setDisplayMonth] = useState(() => monthForValue(value));
-  const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const dialogId = useId();
 
-  const updatePopoverPosition = () => {
-    const trigger = rootRef.current;
-    if (!trigger || typeof window === "undefined") return;
-
-    const viewportPadding = 12;
-    const popoverGap = 7;
-    const triggerRect = trigger.getBoundingClientRect();
-    const fallbackWidth = 284;
-    const popoverWidth = popoverRef.current?.offsetWidth ?? fallbackWidth;
-    const fallbackHeight = 350;
-    const popoverHeight = popoverRef.current?.offsetHeight ?? fallbackHeight;
-    const belowTop = triggerRect.bottom + popoverGap;
-    const belowSpace = window.innerHeight - belowTop - viewportPadding;
-    const aboveSpace = triggerRect.top - popoverGap - viewportPadding;
-    const placement = belowSpace < Math.min(popoverHeight, 220) && aboveSpace > belowSpace ? "top" : "bottom";
-    const maxHeight = Math.max(240, Math.min(360, placement === "top" ? aboveSpace : belowSpace));
-    const top = placement === "top"
-      ? Math.max(viewportPadding, triggerRect.top - popoverGap - Math.min(popoverHeight, maxHeight))
-      : Math.min(belowTop, window.innerHeight - viewportPadding - Math.min(popoverHeight, maxHeight));
-    const left = Math.min(
-      Math.max(viewportPadding, triggerRect.left),
-      Math.max(viewportPadding, window.innerWidth - viewportPadding - popoverWidth),
-    );
-
-    setPopoverPosition({
-      left,
-      maxHeight,
-      minWidth: fallbackWidth,
-      placement,
-      top,
-    });
-  };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
-        setOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    const syncPosition = () => updatePopoverPosition();
-
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("resize", syncPosition);
-    window.addEventListener("scroll", syncPosition, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("resize", syncPosition);
-      window.removeEventListener("scroll", syncPosition, true);
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (open) setDisplayMonth(monthForValue(value));
-  }, [open, value]);
-
-  useLayoutEffect(() => {
-    if (open) {
-      updatePopoverPosition();
-    } else {
-      setPopoverPosition(null);
-    }
-  }, [displayMonth, open]);
-
-  const openPicker = () => {
+  function selectDate(nextValue: string) {
     if (disabled) return;
-    if (!open) updatePopoverPosition();
-    setOpen((current) => !current);
-  };
-
-  const selectDate = (nextValue: string) => {
-    if (disabled) return;
+    triggerRef.current?.focus({ preventScroll: true });
     setOpen(false);
     if (nextValue !== value) onChange(nextValue);
-  };
-
-  const stopEvents = stopPropagation
-    ? {
-      onClick: (event: MouseEvent) => event.stopPropagation(),
-      onDoubleClick: (event: MouseEvent) => event.stopPropagation(),
-    }
-    : {};
+  }
 
   return (
     <div
-      ref={rootRef}
       className={clsx("orf-date-picker", open && "orf-date-picker-open", className)}
       data-no-row-edit={stopPropagation ? "true" : undefined}
-      {...stopEvents}
+      onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
+      onDoubleClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
     >
       <button
+        ref={triggerRef}
         aria-controls={open ? dialogId : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-label={ariaLabel}
         className={clsx("orf-date-trigger", triggerClassName)}
         disabled={disabled}
-        onClick={openPicker}
-        role="button"
+        onClick={() => setOpen((current) => !current)}
         title={title}
         type="button"
       >
         {children}
       </button>
-      <DatePopover
+      <Popover
+        anchorRef={triggerRef}
         ariaLabel={ariaLabel}
-        dialogId={dialogId}
-        displayMonth={displayMonth}
-        min={min}
-        onDisplayMonthChange={setDisplayMonth}
-        onSelect={selectDate}
+        className="orf-date-popover"
+        id={dialogId}
+        maxHeight={440}
+        minWidth={0}
+        viewportPadding={5}
+        onClose={() => setOpen(false)}
         open={open}
-        popoverRef={popoverRef}
-        position={popoverPosition}
-        value={value}
-      />
+      >
+        <Calendar min={min} value={value} onSelect={selectDate} />
+      </Popover>
     </div>
   );
 }
 
-function DatePopover({
-  ariaLabel,
-  dialogId,
-  displayMonth,
-  min,
-  onDisplayMonthChange,
-  onSelect,
-  open,
-  popoverRef,
-  position,
-  value,
-}: {
-  ariaLabel: string;
-  dialogId: string;
-  displayMonth: Date;
+function Calendar({ min, onSelect, value }: {
   min?: string;
-  onDisplayMonthChange: (date: Date) => void;
   onSelect: (value: string) => void;
-  open: boolean;
-  popoverRef: RefObject<HTMLDivElement | null>;
-  position: PopoverPosition | null;
   value: string;
 }) {
-  if (!open || typeof document === "undefined") return null;
-
-  const cells = buildDateGrid(displayMonth, value, min);
+  const [cursor, setCursor] = useState(() => parseDateOnly(value));
+  const activeDayRef = useRef<HTMLButtonElement>(null);
+  const focusDay = useRef(false);
+  const cells = buildDateGrid(cursor, value, min);
   const todayValue = localDateString(new Date());
-  const todayDisabled = Boolean(min && todayValue < min);
-  const style: CSSProperties = {
-    left: position?.left ?? -9999,
-    maxHeight: position?.maxHeight,
-    minWidth: position?.minWidth,
-    top: position?.top ?? -9999,
-  };
+  const cursorValue = localDateString(cursor);
+  const active = cells.find((cell) => !cell.disabled && cell.value === cursorValue)
+    ?? cells.find((cell) => !cell.disabled && cell.inMonth);
 
-  return createPortal(
-    <div
-      ref={popoverRef}
-      aria-label={ariaLabel}
-      className={clsx("orf-date-popover", position?.placement === "top" && "orf-date-popover-top")}
-      id={dialogId}
-      role="dialog"
-      style={style}
-    >
+  useLayoutEffect(() => {
+    if (focusDay.current) activeDayRef.current?.focus();
+    focusDay.current = false;
+  }, [cursor]);
+
+  function moveDay(event: KeyboardEvent<HTMLDivElement>) {
+    if (!active) return;
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const next = new Date(active.date);
+    next.setDate(next.getDate() + step);
+    if (min && localDateString(next) < min) return;
+    focusDay.current = true;
+    setCursor(next);
+  }
+
+  return (
+    <>
       <div className="orf-date-header">
         <button
+          data-autofocus={!active || undefined}
           aria-label="上个月"
           className="orf-date-nav"
-          onClick={() => onDisplayMonthChange(addMonths(displayMonth, -1))}
+          onClick={() => setCursor(addMonths(cursor, -1))}
           type="button"
         >
           <ChevronLeft aria-hidden="true" />
         </button>
         <div className="orf-date-title">
           <CalendarDays aria-hidden="true" />
-          <span>{monthLabel(displayMonth)}</span>
+          <span>{monthLabel(cursor)}</span>
         </div>
         <button
           aria-label="下个月"
           className="orf-date-nav"
-          onClick={() => onDisplayMonthChange(addMonths(displayMonth, 1))}
+          onClick={() => setCursor(addMonths(cursor, 1))}
           type="button"
         >
           <ChevronRight aria-hidden="true" />
@@ -277,10 +174,13 @@ function DatePopover({
       <div className="orf-date-weekdays" aria-hidden="true">
         {["一", "二", "三", "四", "五", "六", "日"].map((day) => <span key={day}>{day}</span>)}
       </div>
-      <div className="orf-date-grid" role="grid" aria-label={monthLabel(displayMonth)}>
+      <div className="orf-date-grid" role="grid" aria-label={monthLabel(cursor)} onKeyDown={moveDay}>
         {cells.map((cell) => (
           <button
             key={cell.value}
+            ref={cell === active ? activeDayRef : undefined}
+            data-autofocus={cell === active || undefined}
+            tabIndex={cell === active ? 0 : -1}
             aria-current={cell.isToday ? "date" : undefined}
             aria-label={`${cell.value}${cell.disabled ? "，不可选择" : ""}`}
             aria-selected={cell.isSelected}
@@ -302,28 +202,19 @@ function DatePopover({
       <div className="orf-date-footer">
         <button
           className="orf-date-today"
-          disabled={todayDisabled}
-          onClick={() => {
-            onDisplayMonthChange(monthForValue(todayValue));
-            onSelect(todayValue);
-          }}
+          disabled={Boolean(min && todayValue < min)}
+          onClick={() => onSelect(todayValue)}
           type="button"
         >
           今天
         </button>
       </div>
-    </div>,
-    document.body,
+    </>
   );
 }
 
 function addMonths(value: Date, amount: number) {
   return new Date(value.getFullYear(), value.getMonth() + amount, 1);
-}
-
-function monthForValue(value: string) {
-  const parsed = parseDateOnly(value);
-  return new Date(parsed.getFullYear(), parsed.getMonth(), 1);
 }
 
 function parseDateOnly(value: string) {

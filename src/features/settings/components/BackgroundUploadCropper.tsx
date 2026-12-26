@@ -393,11 +393,12 @@ function fitPreviewRect(ratio: number, surfaceSize: ElementSize, limits: Preview
   return fitted;
 }
 
+const fallbackTopbarHeight = 54;
 const fallbackPreviewFrameRatios: Record<VisualSkinPreviewShape, number> = {
   login: 16 / 9,
   page: 16 / 9,
   sidebar: 260 / 900,
-  topbar: (1600 - 260) / 60,
+  topbar: (1600 - 260) / fallbackTopbarHeight,
 };
 
 function useRuntimePreviewFrameRatio(previewShape: VisualSkinPreviewShape) {
@@ -483,7 +484,7 @@ function measureRuntimePreviewFrameRatio(previewShape: VisualSkinPreviewShape) {
   }
 
   const sidebarWidth = readVisibleElementRect(".orf-sidebar-background-frame")?.width ?? readVisibleElementRect(".orf-sidebar")?.width ?? 0;
-  const topbarHeight = readVisibleElementRect(".orf-topbar-skin-frame")?.height ?? readVisibleElementRect(".orf-topbar")?.height ?? readCssPixelVariable("--orf-topbar-height", 60);
+  const topbarHeight = readVisibleElementRect(".orf-topbar-skin-frame")?.height ?? readVisibleElementRect(".orf-topbar")?.height ?? readCssPixelVariable("--orf-topbar-height", fallbackTopbarHeight);
   const bodyWidth = Math.max(1, window.innerWidth - sidebarWidth);
   const visiblePageHeight = Math.max(1, window.innerHeight - topbarHeight);
   return clampAspectRatio(bodyWidth / visiblePageHeight, fallbackPreviewFrameRatios.page);

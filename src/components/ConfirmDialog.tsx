@@ -1,24 +1,17 @@
-import { AlertTriangle, HelpCircle, X } from "lucide-react";
+import { AlertTriangle, HelpCircle } from "lucide-react";
 import {
   createContext,
-  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useCallback,
   useContext,
-  useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
-import {
-  isImeComposingEvent,
-  lockBodyScroll,
-  registerOverlayEscape,
-  trapFocusInContainer,
-} from "./primitives/overlayUtils";
-import { Button, IconButton } from "./ui";
+import { Dialog } from "./primitives/Dialog";
+import { Button } from "./ui";
 
 export type ConfirmDialogOptions = {
   cancelLabel?: string;
@@ -29,7 +22,6 @@ export type ConfirmDialogOptions = {
 };
 
 type ConfirmDialogRequest = ConfirmDialogOptions & {
-  returnFocusTo: HTMLElement | null;
   resolve: (confirmed: boolean) => void;
 };
 
@@ -59,13 +51,7 @@ export function ConfirmDialogProvider({
 
   const confirm = useCallback((options: ConfirmDialogOptions) => new Promise<boolean>((resolve) => {
     requestRef.current?.resolve(false);
-    const nextRequest = {
-      ...options,
-      resolve,
-      returnFocusTo: typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null,
-    };
+    const nextRequest = { ...options, resolve };
     requestRef.current = nextRequest;
     setRequest(nextRequest);
   }), []);
@@ -82,19 +68,12 @@ export function ConfirmDialogProvider({
     current?.resolve(false);
   }, []);
 
-  useEffect(() => {
-    if (!request) return undefined;
-    return registerOverlayEscape(() => close(false));
-  }, [close, request]);
-
   const value = useMemo(() => ({ confirm }), [confirm]);
 
   return (
     <ConfirmDialogContext.Provider value={value}>
       {children}
-      {request && typeof document !== "undefined"
-        ? createPortal(<ConfirmDialog request={request} onClose={close} />, document.body)
-        : null}
+      {request && <ConfirmDialog request={request} onClose={close} />}
     </ConfirmDialogContext.Provider>
   );
 }
@@ -112,67 +91,34 @@ function ConfirmDialog({
   onClose: (confirmed: boolean) => void;
   request: ConfirmDialogRequest;
 }) {
-  const dialogRef = useRef<HTMLElement | null>(null);
+  const descriptionId = useId();
   const danger = request.tone === "danger";
   const Icon = danger ? AlertTriangle : HelpCircle;
-  const descriptionId = "orf-confirm-dialog-description";
-  const titleId = "orf-confirm-dialog-title";
-
-  useEffect(() => {
-    const releaseScrollLock = lockBodyScroll();
-    const focusFrame = window.requestAnimationFrame(() => {
-      dialogRef.current
-        ?.querySelector<HTMLElement>(".orf-confirm-dialog-confirm")
-        ?.focus({ preventScroll: true });
-    });
-    return () => {
-      window.cancelAnimationFrame(focusFrame);
-      releaseScrollLock();
-      if (request.returnFocusTo?.isConnected) {
-        request.returnFocusTo.focus();
-      }
-    };
-  }, [request.returnFocusTo]);
-
-  const keepFocusInsideDialog = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (isImeComposingEvent(event)) return;
-    trapFocusInContainer(event, dialogRef.current);
-  };
+  const cancel = () => onClose(false);
 
   return (
-    <div
-      className="orf-confirm-dialog-backdrop"
-      role="presentation"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose(false);
-      }}
-    >
-      <section
-        aria-describedby={descriptionId}
-        aria-labelledby={titleId}
-        aria-modal="true"
-        className="orf-confirm-dialog"
-        data-tone={danger ? "danger" : "default"}
-        onKeyDown={keepFocusInsideDialog}
-        ref={dialogRef}
-        role="alertdialog"
-        tabIndex={-1}
-      >
-        <header className="orf-confirm-dialog-header">
-          <span className="orf-confirm-dialog-icon" aria-hidden="true"><Icon /></span>
-          <div>
-            <span>确认操作</span>
-            <h2 id={titleId}>{request.title}</h2>
-          </div>
-          <IconButton icon={X} label="关闭确认框" size="sm" onClick={() => onClose(false)} />
-        </header>
-        <div className="orf-confirm-dialog-description" id={descriptionId}>{request.description}</div>
-        <footer className="orf-confirm-dialog-actions">
-          <Button type="button" variant="secondary" onClick={() => onClose(false)}>
+    <Dialog
+      open
+      mobileBottomSheet
+      role="alertdialog"
+      size="sm"
+      ariaDescribedBy={descriptionId}
+      closeLabel="关闭确认框"
+      onClose={cancel}
+      title={request.title}
+      subtitle={
+        <span className="orf-confirm-dialog-intent" data-tone={request.tone}>
+          <Icon className="h-4 w-4" aria-hidden="true" />
+          确认操作
+        </span>
+      }
+      footer={
+        <>
+          <Button type="button" variant="secondary" onClick={cancel}>
             {request.cancelLabel ?? "取消"}
           </Button>
           <Button
-            autoFocus
+            data-autofocus="true"
             className="orf-confirm-dialog-confirm"
             type="button"
             variant={danger ? "danger" : "primary"}
@@ -180,8 +126,10 @@ function ConfirmDialog({
           >
             {request.confirmLabel ?? "确认"}
           </Button>
-        </footer>
-      </section>
-    </div>
+        </>
+      }
+    >
+      <div className="orf-confirm-dialog-description" id={descriptionId}>{request.description}</div>
+    </Dialog>
   );
 }

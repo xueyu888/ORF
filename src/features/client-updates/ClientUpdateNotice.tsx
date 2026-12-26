@@ -1,5 +1,6 @@
 import { Download, ExternalLink, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Dialog } from "../../components/primitives/Dialog";
 import { Button, IconButton } from "../../components/ui";
 import type { ClientUpdateDecision } from "./clientUpdateModel";
 import {
@@ -129,76 +130,63 @@ export function ClientUpdateNotice() {
     }
   };
 
+  const dismissPrompt = () => {
+    rememberPromptDismissedVersion(release.version);
+    setPromptDismissedVersions(readPromptDismissedVersions());
+  };
+
+  const installAction = (
+    <Button
+      type="button"
+      size="sm"
+      disabled={openingUrl !== null || installing}
+      onClick={() => void installUpdate()}
+    >
+      <Download className="h-3.5 w-3.5" />
+      {installing ? "正在更新" : asset ? "立即更新" : "打开发布页"}
+    </Button>
+  );
+  const releaseAction = (
+    <Button
+      type="button"
+      size="sm"
+      variant="secondary"
+      disabled={openingUrl !== null}
+      onClick={() => void openUrl(secondaryUrl)}
+    >
+      <ExternalLink className="h-3.5 w-3.5" />
+      发布说明
+    </Button>
+  );
+
   return (
     <>
-      {showUpdatePrompt && (
-        <section aria-labelledby="orf-client-update-dialog-title" aria-modal="true" className="orf-client-update-dialog-backdrop" role="dialog">
-          <div className="orf-client-update-dialog">
-            <header className="orf-client-update-dialog-header">
-              <div className="orf-client-update-dialog-icon" aria-hidden="true">
-                <RefreshCw className="h-5 w-5" />
-              </div>
-              <div className="min-w-0">
-                <p className="orf-client-update-dialog-kicker">发现新版本</p>
-                <h2 id="orf-client-update-dialog-title">ORF 客户端 {release.version} 可以更新</h2>
-              </div>
-              <IconButton
-                type="button"
-                icon={X}
-                label="稍后提醒"
-                size="sm"
-                onClick={() => {
-                  rememberPromptDismissedVersion(release.version);
-                  setPromptDismissedVersions(readPromptDismissedVersions());
-                }}
-              />
-            </header>
-            <div className="orf-client-update-dialog-body">
-              <p className="orf-client-update-dialog-summary">
-                {clientUpdatePromptSummary(decision, runtime)}
-              </p>
-              <p className="orf-client-update-dialog-meta">
-                {dateLabel}
-                {asset ? ` · ${asset.name}` : " · 打开发布页下载"}
-              </p>
-              <ClientUpdateInstallProgressView progress={installProgress} />
-              {installMessage && <p className="orf-client-update-dialog-message">{installMessage}</p>}
-            </div>
-            <footer className="orf-client-update-dialog-actions">
-              <Button
-                type="button"
-                size="sm"
-                disabled={openingUrl !== null || installing}
-                onClick={() => void installUpdate()}
-              >
-                <Download className="h-3.5 w-3.5" />
-                {installing ? "正在更新" : asset ? "立即更新" : "打开发布页"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                disabled={openingUrl !== null}
-                onClick={() => void openUrl(secondaryUrl)}
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                发布说明
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  rememberPromptDismissedVersion(release.version);
-                  setPromptDismissedVersions(readPromptDismissedVersions());
-                }}
-              >
-                稍后再说
-              </Button>
-            </footer>
-          </div>
-        </section>
-      )}
+      <Dialog
+        open={showUpdatePrompt}
+        mobileBottomSheet
+        title={`ORF 客户端 ${release.version} 可以更新`}
+        subtitle="发现新版本"
+        closeLabel="稍后提醒"
+        closeOnBackdropClick={false}
+        onClose={dismissPrompt}
+        footer={
+          <>
+            <Button type="button" size="sm" variant="ghost" onClick={dismissPrompt}>稍后再说</Button>
+            {releaseAction}
+            {installAction}
+          </>
+        }
+      >
+        <p className="orf-client-update-dialog-summary">
+          {clientUpdatePromptSummary(decision, runtime)}
+        </p>
+        <p className="orf-client-update-dialog-meta">
+          {dateLabel}
+          {asset ? ` · ${asset.name}` : " · 打开发布页下载"}
+        </p>
+        <ClientUpdateInstallProgressView progress={installProgress} />
+        {installMessage && <p className="orf-client-update-dialog-message">{installMessage}</p>}
+      </Dialog>
       <section className="orf-client-update-notice" aria-live="polite">
         <div className="orf-client-update-icon" aria-hidden="true">
           <RefreshCw className="h-4 w-4" />
@@ -213,25 +201,8 @@ export function ClientUpdateNotice() {
           {installMessage && <div className="orf-client-update-message">{installMessage}</div>}
         </div>
         <div className="orf-client-update-actions">
-          <Button
-            type="button"
-            size="sm"
-            disabled={openingUrl !== null || installing}
-            onClick={() => void installUpdate()}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {installing ? "正在更新" : asset ? "立即更新" : "打开发布页"}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={openingUrl !== null}
-            onClick={() => void openUrl(secondaryUrl)}
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            发布说明
-          </Button>
+          {installAction}
+          {releaseAction}
           <IconButton
             type="button"
             icon={X}

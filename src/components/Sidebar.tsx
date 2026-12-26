@@ -1,5 +1,6 @@
 import { Eye, Info, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -21,9 +22,9 @@ import { Avatar } from "./ui";
 
 const navItemByLabel = new Map(navItems.map((item) => [item.label, item]));
 const sidebarGroups = [
-  { title: "work", labels: ["悬赏大厅", "我的挑战", "工作日志", "聊天", "资源"] },
-  { title: "report", labels: ["反馈", "统计"] },
-  { title: "admin", labels: ["系统管理"] },
+  { title: "工作区", labels: ["悬赏大厅", "我的挑战", "工作日志", "聊天", "资源"] },
+  { title: "协作与统计", labels: ["反馈", "统计"] },
+  { title: "系统", labels: ["系统管理"] },
 ].map((group) => ({
   ...group,
   items: group.labels.map((label) => navItemByLabel.get(label)).filter((item) => item !== undefined),
@@ -53,6 +54,11 @@ export function Sidebar({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeUserMenu = useCallback(() => {
+    userMenuTriggerRef.current?.focus({ preventScroll: true });
+    setUserMenuOpen(false);
+  }, []);
   const avatarPreview = currentUser?.avatarUrl
     ? { alt: `${currentUser.name} 头像`, label: `${currentUser.name} 头像`, src: currentUser.avatarUrl }
     : null;
@@ -65,14 +71,14 @@ export function Sidebar({
         setUserMenuOpen(false);
       }
     };
-    const unregisterEscape = registerOverlayEscape(() => setUserMenuOpen(false));
+    const unregisterEscape = registerOverlayEscape(closeUserMenu);
 
     window.addEventListener("pointerdown", closeOnPointerDown);
     return () => {
       window.removeEventListener("pointerdown", closeOnPointerDown);
       unregisterEscape();
     };
-  }, [userMenuOpen]);
+  }, [closeUserMenu, userMenuOpen]);
 
   useEffect(() => {
     if (!currentUser?.avatarUrl) {
@@ -141,6 +147,7 @@ export function Sidebar({
         <div ref={userMenuRef} className="orf-sidebar-user-wrap">
           <div className="orf-sidebar-user" title={currentUser?.name ?? "User"}>
             <button
+              ref={userMenuTriggerRef}
               type="button"
               className="orf-sidebar-user-profile"
               aria-haspopup="menu"
@@ -162,7 +169,7 @@ export function Sidebar({
                   className="orf-sidebar-user-menu-item"
                   role="menuitem"
                   onClick={() => {
-                    setUserMenuOpen(false);
+                    closeUserMenu();
                     setAvatarPreviewOpen(true);
                   }}
                 >
@@ -188,7 +195,7 @@ export function Sidebar({
                 className="orf-sidebar-user-menu-item"
                 role="menuitem"
                 onClick={() => {
-                  setUserMenuOpen(false);
+                  closeUserMenu();
                   onOpenClientUpdateCenter();
                 }}
               >
@@ -197,7 +204,7 @@ export function Sidebar({
               </button>
               <button
                 type="button"
-                className="orf-sidebar-user-menu-item"
+                className="orf-sidebar-user-menu-item orf-sidebar-logout"
                 role="menuitem"
                 onClick={() => {
                   setUserMenuOpen(false);

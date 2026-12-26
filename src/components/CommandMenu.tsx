@@ -65,14 +65,9 @@ import {
   type CommandPaletteIconKind,
   type CommandPaletteItem,
 } from "./commandMenuModel";
-import {
-  captureActiveElement,
-  isImeComposingEvent,
-  lockBodyScroll,
-  registerOverlayEscape,
-  trapFocusInContainer,
-} from "./primitives/overlayUtils";
+import { isImeComposingEvent, trapFocusInContainer, useModalOverlay } from "./primitives/overlayUtils";
 
+export const commandSearchPlaceholder = "搜索页面、目标、资源或命令…";
 const mobileSheetMediaQuery = "(max-width: 640px)";
 
 function useIsCompactMobileSheet() {
@@ -152,15 +147,13 @@ export function CommandMenu({
   const isCompactMobile = useIsCompactMobileSheet();
 
   const listboxId = useId();
-  const dialogRef = useRef<HTMLElement | null>(null);
+  const dialogRef = useModalOverlay(open, onClose);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const optionRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const onCloseRef = useRef(onClose);
   const navigationOriginRef = useRef<"keyboard" | "pointer">("keyboard");
   const lastKeyboardNavAtRef = useRef(0);
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
-  onCloseRef.current = onClose;
 
   const [query, setQuery] = useState("");
   const [activeItemId, setActiveItemId] = useState<string | null>(null);
@@ -179,7 +172,7 @@ export function CommandMenu({
       dialogRef.current = node;
       drag.ref.current = node;
     },
-    [drag.ref],
+    [dialogRef, drag.ref],
   );
 
   const webModuleCommandSearches = useMemo(
@@ -195,40 +188,14 @@ export function CommandMenu({
     }
   }, [currentUser]);
 
-  // Reset transient palette state, capture trigger focus, lock body scroll, and restore focus on close.
   useEffect(() => {
-    if (!open) return undefined;
-
-    const returnFocusTo = captureActiveElement();
-    const unlockScroll = lockBodyScroll();
-
+    if (!open) return;
     setQuery("");
     setActiveItemId(null);
     setWebModuleCommandItems([]);
     setSearchingWebModules(false);
     navigationOriginRef.current = "keyboard";
     lastPointerPosRef.current = null;
-
-    inputRef.current?.focus({ preventScroll: true });
-    const focusFrame = window.requestAnimationFrame(() => {
-      if (inputRef.current && document.activeElement !== inputRef.current) {
-        inputRef.current.focus({ preventScroll: true });
-      }
-    });
-
-    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
-    return () => {
-      window.cancelAnimationFrame(focusFrame);
-      unregisterEscape();
-      unlockScroll();
-      if (
-        returnFocusTo
-        && returnFocusTo !== document.body
-        && returnFocusTo.isConnected
-      ) {
-        returnFocusTo.focus({ preventScroll: true });
-      }
-    };
   }, [open]);
 
   // Async module command search (e.g. feedback issues).
@@ -395,8 +362,10 @@ export function CommandMenu({
   );
 
   const moveHighlight = useCallback(
-    (delta: 1 | -1) => {
-      const nextId = cycleActiveItemId(flatItems, activeItem?.id ?? activeItemId, delta);
+    (direction: 1 | -1 | "Home" | "End") => {
+      const nextId = typeof direction === "number"
+        ? cycleActiveItemId(flatItems, activeItem?.id ?? activeItemId, direction)
+        : flatItems[direction === "Home" ? 0 : flatItems.length - 1]?.id;
       if (!nextId) return;
       navigationOriginRef.current = "keyboard";
       lastKeyboardNavAtRef.current = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -423,6 +392,13 @@ export function CommandMenu({
         return;
       }
 
+      if (event.key === "Home" || event.key === "End") {
+        if (event.target === inputRef.current && query.length > 0) return;
+        event.preventDefault();
+        moveHighlight(event.key);
+        return;
+      }
+
       if (event.key === "Enter") {
         const target = event.target;
         if (target instanceof HTMLButtonElement) {
@@ -439,7 +415,7 @@ export function CommandMenu({
         trapFocusInContainer(event, dialogRef.current);
       }
     },
-    [activeItem, executeItem, moveHighlight],
+    [activeItem, executeItem, moveHighlight, query],
   );
 
   const handleOptionPointerSync = useCallback((itemId: string, clientX?: number, clientY?: number) => {
@@ -497,7 +473,6 @@ export function CommandMenu({
           aria-label="全局命令搜索"
           tabIndex={-1}
           className={clsx(
-            "orf-card",
             !isCompactMobile && "orf-draggable-floating",
             "orf-command-menu-dialog",
             "orf-command-palette-dialog",
@@ -517,6 +492,7 @@ export function CommandMenu({
             <Search className="orf-command-palette-search-icon" aria-hidden="true" />
             <input
               ref={inputRef}
+              data-autofocus="true"
               type="text"
               role="combobox"
               aria-expanded={true}
@@ -531,7 +507,7 @@ export function CommandMenu({
               value={query}
               onChange={(event) => handleQueryChange(event.target.value)}
               className="orf-text-primary orf-command-menu-input"
-              placeholder="搜索页面、资源、目标、指标、任务、反馈"
+              placeholder={commandSearchPlaceholder}
             />
             {query.length > 0 && (
               <button
@@ -591,18 +567,12 @@ export function CommandMenu({
                           type="button"
                           role="option"
                           aria-selected={isActive}
-                          data-active={isActive ? "true" : "false"}
                           data-tone={item.tone ?? "default"}
                           tabIndex={-1}
                           onMouseEnter={() => handleOptionPointerSync(item.id)}
                           onMouseMove={(event) => handleOptionPointerSync(item.id, event.clientX, event.clientY)}
                           onClick={() => executeItem(item)}
-                          className={clsx(
-                            "orf-command-menu-item",
-                            "orf-command-palette-item",
-                            isActive && "is-active",
-                            item.tone === "danger" && "is-danger",
-                          )}
+                          className="orf-command-menu-item orf-command-palette-item"
                         >
                           <span className="orf-command-palette-item-main">
                             <span className="orf-command-palette-item-icon" aria-hidden="true">

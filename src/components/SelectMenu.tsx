@@ -1,8 +1,8 @@
 import { clsx } from "clsx";
 import { Check, ChevronDown, Search } from "lucide-react";
-import type { CSSProperties, ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { Popover } from "./primitives/Popover";
+import { isImeComposingEvent } from "./primitives/overlayUtils";
 
 export type SelectOption<Value extends string> = {
   value: Value;
@@ -10,14 +10,6 @@ export type SelectOption<Value extends string> = {
   description?: string;
   disabled?: boolean;
   alwaysVisible?: boolean;
-};
-
-type PopoverPosition = {
-  left: number;
-  maxHeight: number;
-  minWidth: number;
-  placement: "bottom" | "top";
-  top: number;
 };
 
 type SelectControlProps<Value extends string> = {
@@ -103,131 +95,93 @@ function SelectControl<Value extends string>({
   selectedValues: ReadonlySet<Value>;
 }) {
   const [open, setOpen] = useState(false);
-  const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null);
+  const [activeValue, setActiveValue] = useState<Value | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
   const visibleOptions = searchable ? filterSelectOptions(options, searchQuery) : options;
-
-  const updateSearchQuery = useCallback((query: string) => {
-    setSearchQuery(query);
-    onSearchQueryChange?.(query);
-  }, [onSearchQueryChange]);
-
-  const updatePopoverPosition = () => {
-    const trigger = rootRef.current;
-    if (!trigger || typeof window === "undefined") return;
-
-    const viewportPadding = 12;
-    const popoverGap = 7;
-    const triggerRect = trigger.getBoundingClientRect();
-    const fallbackWidth = searchable ? Math.max(triggerRect.width, 188) : variant === "filter" ? Math.max(triggerRect.width, 144) : 108;
-    const popoverWidth = popoverRef.current?.offsetWidth ?? fallbackWidth;
-    const searchHeight = searchable ? 46 : 0;
-    const fallbackHeight = Math.min(360, Math.max(132, options.length * 32 + 12 + searchHeight));
-    const popoverHeight = popoverRef.current?.offsetHeight ?? fallbackHeight;
-    const belowTop = triggerRect.bottom + popoverGap;
-    const belowSpace = window.innerHeight - belowTop - viewportPadding;
-    const aboveSpace = triggerRect.top - popoverGap - viewportPadding;
-    const placement = belowSpace < Math.min(popoverHeight, 180) && aboveSpace > belowSpace ? "top" : "bottom";
-    const maxHeight = Math.max(searchable ? 156 : 112, Math.min(searchable ? 360 : 320, placement === "top" ? aboveSpace : belowSpace));
-    const top = placement === "top"
-      ? Math.max(viewportPadding, triggerRect.top - popoverGap - Math.min(popoverHeight, maxHeight))
-      : Math.min(belowTop, window.innerHeight - viewportPadding - Math.min(popoverHeight, maxHeight));
-    const left = Math.min(
-      Math.max(viewportPadding, triggerRect.left),
-      Math.max(viewportPadding, window.innerWidth - viewportPadding - popoverWidth),
-    );
-
-    setPopoverPosition({
-      left,
-      maxHeight,
-      minWidth: fallbackWidth,
-      placement,
-      top,
-    });
-  };
-
-  useEffect(() => {
-    if (!open) return;
-
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (!rootRef.current?.contains(target) && !popoverRef.current?.contains(target)) {
-        setOpen(false);
-      }
-    };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
-    const syncPosition = () => updatePopoverPosition();
-
-    document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
-    window.addEventListener("resize", syncPosition);
-    window.addEventListener("scroll", syncPosition, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
-      window.removeEventListener("resize", syncPosition);
-      window.removeEventListener("scroll", syncPosition, true);
-    };
-  }, [open, options.length, searchable, variant]);
-
-  useEffect(() => {
-    if (!open && searchQuery) {
-      updateSearchQuery("");
-    }
-  }, [open, searchQuery, updateSearchQuery]);
-
-  useEffect(() => {
-    if (!open || !searchable) return;
-    const frame = window.requestAnimationFrame(() => searchInputRef.current?.focus());
-    return () => window.cancelAnimationFrame(frame);
-  }, [open, searchable]);
+  const enabled = visibleOptions.filter((option) => !option.disabled);
+  const query = normalizeSelectSearchText(searchQuery);
+  const active = enabled.find((option) => option.value === activeValue)
+    ?? (query
+      ? enabled.find((option) => selectOptionMatchesSearch(option, query))
+      : enabled.find((option) => selectedValues.has(option.value)) ?? enabled[0]);
+  const activeId = open && active ? `${menuId}-option-${visibleOptions.indexOf(active)}` : undefined;
 
   useLayoutEffect(() => {
-    if (open) {
-      updatePopoverPosition();
-    } else {
-      setPopoverPosition(null);
-    }
-  }, [open, searchable, searchQuery, selectedLabel, variant, visibleOptions.length]);
+    if (!activeId) return;
+    const frame = requestAnimationFrame(() => activeOptionRef.current?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [activeId, searchQuery]);
+
+  function updateSearchQuery(query: string) {
+    setActiveValue(null);
+    setSearchQuery(query);
+    onSearchQueryChange?.(query);
+  }
+
+  function closeMenu() {
+    setOpen(false);
+    if (searchQuery) updateSearchQuery("");
+    else setActiveValue(null);
+  }
 
   function selectOption(option: SelectOption<Value>) {
     if (option.disabled || disabled) return;
-    if (!multiselect) {
-      updateSearchQuery("");
+    if (multiselect) {
+      setActiveValue(option.value);
+    } else {
+      triggerRef.current?.focus({ preventScroll: true });
       setOpen(false);
+      updateSearchQuery("");
     }
     onSelect(option.value);
   }
 
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (disabled || isImeComposingEvent(event) || event.defaultPrevented) return;
+    const { key } = event;
+    if (open && (key === "Enter" || (key === " " && !searchable))) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (active) selectOption(active);
+      return;
+    }
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Home" && key !== "End") return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(true);
+    if (!enabled.length) return;
+    if (key === "Home" || ((!open || !active) && key === "ArrowDown")) {
+      setActiveValue(enabled[0].value);
+    } else if (key === "End" || !open || !active) {
+      setActiveValue(enabled[enabled.length - 1].value);
+    } else {
+      const step = key === "ArrowDown" ? 1 : -1;
+      const next = (enabled.indexOf(active) + step + enabled.length) % enabled.length;
+      setActiveValue(enabled[next].value);
+    }
+  }
+
   return (
     <div
-      ref={rootRef}
       className={clsx("orf-select-menu", multiselect && "orf-select-menu-multi", `orf-select-menu-${variant}`, open && "orf-select-menu-open", disabled && "orf-select-menu-disabled", className)}
       data-no-row-edit={stopPropagation ? "true" : undefined}
       onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
       onDoubleClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
+      onKeyDown={handleKeyDown}
     >
       <button
+        ref={triggerRef}
         aria-controls={open ? menuId : undefined}
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-label={ariaLabel}
         className={clsx("orf-select-trigger", variant === "filter" && "orf-floating-control")}
         disabled={disabled}
-        onClick={() => {
-          if (!open) {
-            updatePopoverPosition();
-          }
-          setOpen((current) => !current);
-        }}
+        onClick={() => open ? closeMenu() : setOpen(true)}
         title={title}
         type="button"
       >
@@ -235,24 +189,75 @@ function SelectControl<Value extends string>({
         <span className="orf-select-value">{selectedLabel}</span>
         <ChevronDown className="orf-select-chevron" aria-hidden="true" />
       </button>
-      <SelectPopover
-        ariaLabel={ariaLabel}
-        menuId={menuId}
-        multiselect={multiselect}
-        onSelect={selectOption}
-        onSearchQueryChange={updateSearchQuery}
-        open={open}
-        options={options}
-        popoverRef={popoverRef}
-        position={popoverPosition}
-        searchable={searchable}
-        searchInputRef={searchInputRef}
-        searchPlaceholder={searchPlaceholder}
-        searchQuery={searchQuery}
-        selectedValues={selectedValues}
-        visibleOptions={visibleOptions}
-        variant={variant}
-      />
+      {open && (
+        <Popover
+          anchorRef={triggerRef}
+          className={clsx("orf-select-popover", `orf-select-popover-${variant}`, searchable && "orf-select-popover-searchable")}
+          maxHeight={searchable ? 360 : 320}
+          minWidth={searchable ? 188 : variant === "chip" ? 108 : undefined}
+          onClose={closeMenu}
+          open
+          role="presentation"
+        >
+          {searchable && (
+            <label className="orf-select-search">
+              <Search className="h-4 w-4" aria-hidden="true" />
+              <input
+                role="combobox"
+                aria-autocomplete="list"
+                aria-activedescendant={activeId}
+                aria-controls={menuId}
+                aria-expanded="true"
+                aria-label={`搜索${ariaLabel}`}
+                autoComplete="off"
+                data-autofocus="true"
+                placeholder={searchPlaceholder}
+                type="search"
+                value={searchQuery}
+                onChange={(event) => updateSearchQuery(event.target.value)}
+              />
+            </label>
+          )}
+          <div
+            id={menuId}
+            className="orf-select-options"
+            role="listbox"
+            aria-activedescendant={searchable ? undefined : activeId}
+            aria-label={ariaLabel}
+            aria-multiselectable={multiselect || undefined}
+            data-autofocus={!searchable || undefined}
+            tabIndex={-1}
+          >
+            {visibleOptions.map((option, index) => {
+              const selected = selectedValues.has(option.value);
+              return (
+                <button
+                  key={option.value}
+                  id={`${menuId}-option-${index}`}
+                  ref={active === option ? activeOptionRef : undefined}
+                  aria-selected={selected}
+                  className={clsx("orf-select-option", selected && "orf-select-option-selected", active === option && "orf-select-option-active")}
+                  data-select-option-value={option.value}
+                  disabled={option.disabled}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => selectOption(option)}
+                  role="option"
+                  tabIndex={-1}
+                  type="button"
+                >
+                  <span className="orf-select-option-rune" aria-hidden="true" />
+                  <span className="orf-select-option-copy">
+                    <span className="orf-select-option-label">{option.label}</span>
+                    {option.description && <span className="orf-select-option-description">{option.description}</span>}
+                  </span>
+                  {selected && <Check className="orf-select-option-check" aria-hidden="true" />}
+                </button>
+              );
+            })}
+            {searchable && !hasSelectOptionSearchMatch(options, searchQuery) && <div className="orf-select-empty">没有匹配项</div>}
+          </div>
+        </Popover>
+      )}
     </div>
   );
 }
@@ -291,110 +296,4 @@ function selectOptionMatchesSearch<Value extends string>(option: SelectOption<Va
 
 function normalizeSelectSearchText(value: string) {
   return value.trim().toLocaleLowerCase();
-}
-
-function SelectPopover<Value extends string>({
-  ariaLabel,
-  menuId,
-  onSelect,
-  onSearchQueryChange,
-  open,
-  options,
-  popoverRef,
-  position,
-  searchable,
-  searchInputRef,
-  searchPlaceholder,
-  searchQuery,
-  selectedValues,
-  visibleOptions,
-  variant,
-  multiselect = false,
-}: {
-  ariaLabel: string;
-  menuId: string;
-  multiselect?: boolean;
-  onSelect: (option: SelectOption<Value>) => void;
-  onSearchQueryChange: (query: string) => void;
-  open: boolean;
-  options: Array<SelectOption<Value>>;
-  popoverRef: RefObject<HTMLDivElement | null>;
-  position: PopoverPosition | null;
-  searchable: boolean;
-  searchInputRef: RefObject<HTMLInputElement | null>;
-  searchPlaceholder: string;
-  searchQuery: string;
-  selectedValues: ReadonlySet<Value>;
-  visibleOptions: Array<SelectOption<Value>>;
-  variant: "filter" | "chip";
-}) {
-  if (!open || typeof document === "undefined") return null;
-
-  const style: CSSProperties = {
-    left: position?.left ?? -9999,
-    maxHeight: position?.maxHeight,
-    minWidth: position?.minWidth,
-    top: position?.top ?? -9999,
-  };
-
-  return createPortal(
-    <div
-      ref={popoverRef}
-      id={menuId}
-      className={clsx(
-        "orf-select-popover",
-        `orf-select-popover-${variant}`,
-        searchable && "orf-select-popover-searchable",
-        position?.placement === "top" && "orf-select-popover-top",
-      )}
-      style={style}
-    >
-      {searchable && (
-        <label className="orf-select-search">
-          <Search className="h-4 w-4" aria-hidden="true" />
-          <input
-            ref={searchInputRef}
-            aria-label={`搜索${ariaLabel}`}
-            autoComplete="off"
-            placeholder={searchPlaceholder}
-            type="search"
-            value={searchQuery}
-            onChange={(event) => onSearchQueryChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                onSearchQueryChange("");
-              }
-            }}
-          />
-        </label>
-      )}
-      <div className="orf-select-options" role="listbox" aria-label={ariaLabel} aria-multiselectable={multiselect ? true : undefined}>
-        {visibleOptions.map((option) => {
-          const selectedOption = selectedValues.has(option.value);
-          return (
-            <button
-              key={option.value}
-              aria-selected={selectedOption}
-              className={clsx("orf-select-option", selectedOption && "orf-select-option-selected")}
-              data-select-option-value={option.value}
-              disabled={option.disabled}
-              onClick={() => onSelect(option)}
-              role="option"
-              type="button"
-            >
-              <span className="orf-select-option-rune" aria-hidden="true" />
-              <span className="orf-select-option-copy">
-                <span className="orf-select-option-label">{option.label}</span>
-                {option.description && <span className="orf-select-option-description">{option.description}</span>}
-              </span>
-              {selectedOption && <Check className="orf-select-option-check" aria-hidden="true" />}
-            </button>
-          );
-        })}
-        {searchable && !hasSelectOptionSearchMatch(options, searchQuery) && <div className="orf-select-empty">没有匹配项</div>}
-      </div>
-    </div>,
-    document.body,
-  );
 }

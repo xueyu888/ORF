@@ -1,17 +1,12 @@
 import { clsx } from "clsx";
 import { X } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef } from "react";
+import { type ReactNode, useId } from "react";
 import { createPortal } from "react-dom";
 import { IconButton } from "../ui";
-import {
-  captureActiveElement,
-  focusFirstInteractiveElement,
-  lockBodyScroll,
-  registerOverlayEscape,
-  trapFocusInContainer,
-} from "./overlayUtils";
+import { trapFocusInContainer, useModalOverlay } from "./overlayUtils";
 
 export type DialogProps = {
+  ariaDescribedBy?: string;
   ariaLabel?: string;
   backdropClassName?: string;
   bodyClassName?: string;
@@ -36,6 +31,7 @@ export type DialogProps = {
 };
 
 export function Dialog({
+  ariaDescribedBy,
   ariaLabel,
   backdropClassName,
   bodyClassName,
@@ -58,35 +54,8 @@ export function Dialog({
   title,
   unstyled = false,
 }: DialogProps) {
-  const panelRef = useRef<HTMLElement | null>(null);
+  const panelRef = useModalOverlay(open, onClose, closeOnEscape);
   const titleId = useId();
-  const onCloseRef = useRef(onClose);
-  const closeOnEscapeRef = useRef(closeOnEscape);
-  onCloseRef.current = onClose;
-  closeOnEscapeRef.current = closeOnEscape;
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const returnFocusTo = captureActiveElement();
-    const unlockScroll = lockBodyScroll();
-    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current(), {
-      isEnabled: () => closeOnEscapeRef.current,
-    });
-    const frame = window.requestAnimationFrame(() => {
-      if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
-        focusFirstInteractiveElement(panelRef.current);
-      }
-    });
-
-    return () => {
-      window.cancelAnimationFrame(frame);
-      unregisterEscape();
-      unlockScroll();
-      if (returnFocusTo && returnFocusTo !== document.body && returnFocusTo.isConnected) {
-        returnFocusTo.focus({ preventScroll: true });
-      }
-    };
-  }, [open]);
 
   if (!open || typeof document === "undefined") {
     return null;
@@ -118,6 +87,7 @@ export function Dialog({
         )}
         role={role}
         aria-modal="true"
+        aria-describedby={ariaDescribedBy}
         aria-label={labelText}
         aria-labelledby={!labelText && title ? titleId : undefined}
         tabIndex={-1}

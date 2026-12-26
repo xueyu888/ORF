@@ -67,10 +67,12 @@ export function Button({
   return (
     <button
       {...props}
+      aria-busy={loading || props["aria-busy"]}
       disabled={props.disabled || loading}
       className={actionButtonClassName({ className, size, variant })}
     >
-      {loading ? "处理中..." : children}
+      {loading && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+      {children ?? (loading && "处理中...")}
     </button>
   );
 }
@@ -87,12 +89,13 @@ export function IconButton({
   return (
     <button
       {...props}
+      aria-busy={loading || props["aria-busy"]}
       aria-label={label}
       disabled={props.disabled || loading}
       title={label}
       className={actionButtonClassName({ className, iconOnly: true, size, variant })}
     >
-      {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Icon className="h-4 w-4" />}
+      {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Icon className="h-4 w-4" aria-hidden="true" />}
     </button>
   );
 }
@@ -136,5 +139,5 @@ export function EmptyState({ title, description }: { title: string; description:
 }
 
 export function SkeletonBlock({ className }: { className?: string }) {
-  return <div className={clsx("orf-control orf-surface-muted orf-skeleton-block animate-pulse", className)} />;
+  return <div className={clsx("orf-control orf-surface-muted orf-skeleton-block", className)} />;
 }

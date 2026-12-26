@@ -106,7 +106,7 @@ export function MobileBottomNav({
                 isActive ? "is-active" : "",
               ].join(" ")}
             >
-              <span className="orf-mobile-bottom-nav-icon">
+              <span className="orf-mobile-bottom-nav-icon" aria-hidden="true">
                 <item.icon className="h-5 w-5" />
                 {badgeCount > 0 && <span className="orf-mobile-bottom-nav-badge">{badgeText}</span>}
               </span>
@@ -125,7 +125,7 @@ export function MobileBottomNav({
           aria-haspopup="dialog"
           onClick={() => setMoreOpen(true)}
         >
-          <span className="orf-mobile-bottom-nav-icon">
+          <span className="orf-mobile-bottom-nav-icon" aria-hidden="true">
             <Menu className="h-5 w-5" />
           </span>
           <span className="orf-mobile-bottom-nav-label">更多</span>

@@ -39,6 +39,7 @@ export function SystemBroadcastBanner({
       <button
         type="button"
         className="orf-system-broadcast-track"
+        title={broadcastText}
         onClick={() => {
           onDismiss(broadcast.id);
           navigate(broadcast.targetHref);
@@ -55,7 +56,7 @@ export function SystemBroadcastBanner({
         aria-label="关闭广播"
         onClick={() => onDismiss(broadcast.id)}
       >
-        <X className="h-4 w-4" />
+        <X className="h-4 w-4" aria-hidden="true" />
       </button>
     </section>
   );

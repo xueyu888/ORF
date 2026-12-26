@@ -1,6 +1,7 @@
-import { ExternalLink, Sparkles, X } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Button, IconButton } from "../../components/ui";
+import { Dialog } from "../../components/primitives/Dialog";
+import { Button } from "../../components/ui";
 import { orfClientCurrentVersion } from "./clientUpdateConfig";
 import { getClientRelease } from "./clientUpdateApi";
 import { compareReleaseVersions, type ClientReleaseInfo } from "./clientUpdateModel";
@@ -55,34 +56,16 @@ export function ClientReleaseNotesDialog() {
   };
 
   return (
-    <div className="orf-client-release-notes-backdrop" role="presentation" onMouseDown={close}>
-      <section
-        aria-labelledby="orf-client-release-notes-title"
-        aria-modal="true"
-        className="orf-client-release-notes-dialog"
-        role="dialog"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header className="orf-client-release-notes-header">
-          <div className="orf-client-release-notes-icon" aria-hidden="true">
-            <Sparkles className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="orf-client-release-notes-kicker">客户端已更新</p>
-            <h2 id="orf-client-release-notes-title">ORF {release.version} 更新说明</h2>
-          </div>
-          <IconButton icon={X} label="关闭更新说明" size="sm" type="button" onClick={close} />
-        </header>
-
-        <div className="orf-client-release-notes-body">
-          {noteLines.map((line, index) => (
-            <p key={`${index}-${line.text}`} data-release-note-line={line.kind}>
-              {line.text}
-            </p>
-          ))}
-        </div>
-
-        <footer className="orf-client-release-notes-actions">
+    <Dialog
+      open
+      mobileBottomSheet
+      title={`ORF ${release.version} 更新说明`}
+      subtitle="客户端已更新"
+      closeLabel="关闭更新说明"
+      bodyClassName="orf-client-release-notes-body"
+      onClose={close}
+      footer={
+        <>
           <Button size="sm" variant="secondary" type="button" disabled={openingReleasePage} onClick={() => void openReleasePage()}>
             <ExternalLink className="h-3.5 w-3.5" />
             查看发布页
@@ -90,9 +73,15 @@ export function ClientReleaseNotesDialog() {
           <Button size="sm" type="button" onClick={close}>
             知道了
           </Button>
-        </footer>
-      </section>
-    </div>
+        </>
+      }
+    >
+      {noteLines.map((line, index) => (
+        <p key={`${index}-${line.text}`} data-release-note-line={line.kind}>
+          {line.text}
+        </p>
+      ))}
+    </Dialog>
   );
 }
 

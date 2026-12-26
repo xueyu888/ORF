@@ -1,7 +1,8 @@
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useEffectEvent, useRef } from "react";
 
 let activeBodyScrollLocks = 0;
 let previousBodyOverflow = "";
+let previousRootOverflow = "";
 
 type EscapeEntry = {
   isEnabled: () => boolean;
@@ -66,7 +67,9 @@ export function lockBodyScroll() {
     return () => undefined;
   }
   if (activeBodyScrollLocks === 0) {
+    previousRootOverflow = document.documentElement.style.overflow;
     previousBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
   }
   activeBodyScrollLocks += 1;
@@ -77,9 +80,41 @@ export function lockBodyScroll() {
     released = true;
     activeBodyScrollLocks = Math.max(0, activeBodyScrollLocks - 1);
     if (activeBodyScrollLocks === 0) {
+      document.documentElement.style.overflow = previousRootOverflow;
       document.body.style.overflow = previousBodyOverflow;
     }
   };
+}
+
+export function useModalOverlay(open: boolean, onClose: () => void, closeOnEscape = true) {
+  const panelRef = useRef<HTMLElement | null>(null);
+  const onEscape = useEffectEvent(onClose);
+  const isEnabled = useEffectEvent(() => closeOnEscape);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!open || !panel) return;
+    const returnFocusTo = captureActiveElement();
+    const unlockScroll = lockBodyScroll();
+    const unregisterEscape = registerOverlayEscape(onEscape, { isEnabled });
+    if (!panel.contains(returnFocusTo)) {
+      focusFirstInteractiveElement(panel);
+    }
+
+    return () => {
+      unregisterEscape();
+      unlockScroll();
+      if (
+        returnFocusTo?.isConnected
+        && returnFocusTo !== document.body
+        && (document.activeElement === document.body || panel.contains(document.activeElement))
+      ) {
+        returnFocusTo.focus({ preventScroll: true });
+      }
+    };
+  }, [open]);
+
+  return panelRef;
 }
 
 export function captureActiveElement(): HTMLElement | null {
@@ -114,7 +149,10 @@ export function focusFirstInteractiveElement(container: HTMLElement | null) {
 }
 
 export function trapFocusInContainer(event: ReactKeyboardEvent<HTMLElement>, container: HTMLElement | null) {
-  if (event.key !== "Tab" || !container) return;
+  if (event.key !== "Tab" || !container || event.defaultPrevented || isImeComposingEvent(event)) return;
+  // A portal owns Tab until it hands focus back to its trigger in this panel.
+  const active = document.activeElement;
+  if (!container.contains(active)) return;
   const focusable = listFocusableElements(container);
   if (focusable.length === 0) {
     event.preventDefault();
@@ -123,34 +161,18 @@ export function trapFocusInContainer(event: ReactKeyboardEvent<HTMLElement>, con
   }
   const first = focusable[0];
   const last = focusable[focusable.length - 1];
-  const active = document.activeElement;
   const activeIndex = active instanceof HTMLElement ? focusable.indexOf(active) : -1;
 
   if (activeIndex === -1) {
     event.preventDefault();
-    if (!(active instanceof HTMLElement) || active === container || !container.contains(active)) {
+    if (!(active instanceof HTMLElement) || active === container) {
       (event.shiftKey ? last : first).focus();
       return;
     }
-    if (event.shiftKey) {
-      let target = last;
-      for (let index = focusable.length - 1; index >= 0; index -= 1) {
-        if ((active.compareDocumentPosition(focusable[index]) & 2) !== 0) {
-          target = focusable[index];
-          break;
-        }
-      }
-      target.focus();
-    } else {
-      let target = first;
-      for (let index = 0; index < focusable.length; index += 1) {
-        if ((active.compareDocumentPosition(focusable[index]) & 4) !== 0) {
-          target = focusable[index];
-          break;
-        }
-      }
-      target.focus();
-    }
+    const direction = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+    const ordered = event.shiftKey ? focusable.reverse() : focusable;
+    const next = ordered.find((element) => active.compareDocumentPosition(element) & direction);
+    (next ?? ordered[0]).focus();
     return;
   }
 
