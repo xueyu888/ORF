@@ -17,11 +17,13 @@ import {
   formatWorkLogProgressEstimate,
   workLogProgressEstimatePercentFromRemaining,
 } from "../workLogEditorModel";
+import {
+  resolveWorkLogActiveDayNeighbors,
+  selectDefaultWorkLogActiveCell,
+  type WorkLogTeamReportMatrixModel,
+  type WorkLogTeamReportUserRow,
+} from "../workLogReportModel";
 import { WorkLogMarkdown } from "./WorkLogEntryPrimitives";
-import type {
-  WorkLogTeamReportMatrixModel,
-  WorkLogTeamReportUserRow,
-} from "./WorkLogTeamReportMatrix";
 import {
   formatActivityTime,
   formatOptionalPercent,
@@ -115,11 +117,13 @@ type MobileReportSheetSelection = {
 export type WorkLogTeamReportMobileCardsProps = {
   model: WorkLogTeamReportMatrixModel;
   report: WorkLogReport;
+  today?: string;
 };
 
 export function WorkLogTeamReportMobileCards({
   model,
   report,
+  today = todayValue(),
 }: WorkLogTeamReportMobileCardsProps) {
   const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(
     () => new Set(),
@@ -131,7 +135,6 @@ export function WorkLogTeamReportMobileCards({
     setSheetSelection(null);
   }, [report.from, report.to]);
 
-  const today = todayValue();
   const totalDays = model.days.length;
   const allExpanded =
     model.rows.length > 0 &&
@@ -160,7 +163,7 @@ export function WorkLogTeamReportMobileCards({
   };
 
   const openMemberLatestSheet = (row: WorkLogTeamReportUserRow) => {
-    const latestCell = row.activeCells[row.activeCells.length - 1];
+    const latestCell = selectDefaultWorkLogActiveCell(row.activeCells);
     if (!latestCell) return;
     setSheetSelection({ date: latestCell.date, userId: row.user.id });
   };
@@ -173,15 +176,11 @@ export function WorkLogTeamReportMobileCards({
     if (!sheetSelection) return null;
     const row = model.rows.find((item) => item.user.id === sheetSelection.userId);
     if (!row || row.activeCells.length === 0) return null;
-    const activeIndex = row.activeCells.findIndex(
-      (cell) => cell.date === sheetSelection.date,
-    );
-    const resolvedIndex =
-      activeIndex >= 0 ? activeIndex : row.activeCells.length - 1;
-    const cell = row.activeCells[resolvedIndex];
+    const cell =
+      row.activeCells.find((item) => item.date === sheetSelection.date) ??
+      selectDefaultWorkLogActiveCell(row.activeCells);
     if (!cell) return null;
     return {
-      activeIndex: resolvedIndex,
       cell,
       row,
     };
@@ -237,7 +236,6 @@ export function WorkLogTeamReportMobileCards({
       </div>
 
       <WorkLogTeamReportDaySheet
-        activeIndex={resolvedSheet?.activeIndex ?? 0}
         cell={resolvedSheet?.cell ?? null}
         onClose={closeSheet}
         onSelectDate={(date) => {
@@ -403,6 +401,7 @@ function WorkLogTeamMobileMemberCard({
             {row.days.map(({ cell, date }) => {
               const count = cell?.entryCount ?? 0;
               const isToday = date === today;
+              const isFuture = date > today;
               const dayNumber = Number(date.slice(8, 10));
               if (!cell || count <= 0) {
                 return (
@@ -410,6 +409,7 @@ function WorkLogTeamMobileMemberCard({
                     key={date}
                     className="work-logs-team-mobile-month-cell"
                     data-density="empty"
+                    data-future={isFuture ? "true" : "false"}
                     data-today={isToday ? "true" : "false"}
                   >
                     <span>{dayNumber}</span>
@@ -423,6 +423,7 @@ function WorkLogTeamMobileMemberCard({
                   type="button"
                   className="work-logs-team-mobile-month-cell work-logs-team-mobile-month-cell-active"
                   data-density={workLogReportDensity(count)}
+                  data-future={isFuture ? "true" : "false"}
                   data-today={isToday ? "true" : "false"}
                   aria-label={`${row.user.name} ${date} 的 ${count} 条工作日志`}
                   onClick={() => onOpenDay(date)}
@@ -453,13 +454,11 @@ function WorkLogTeamMobileMemberCard({
 }
 
 function WorkLogTeamReportDaySheet({
-  activeIndex,
   cell,
   onClose,
   onSelectDate,
   row,
 }: {
-  activeIndex: number;
   cell: WorkLogReportDayCell | null;
   onClose: () => void;
   onSelectDate: (date: string) => void;
@@ -467,11 +466,9 @@ function WorkLogTeamReportDaySheet({
 }) {
   const open = Boolean(row && cell);
   const activeCells = row?.activeCells ?? [];
-  const prevCell = activeIndex > 0 ? activeCells[activeIndex - 1] : null;
-  const nextCell =
-    activeIndex >= 0 && activeIndex < activeCells.length - 1
-      ? activeCells[activeIndex + 1]
-      : null;
+  const { nextCell, previousCell: prevCell } = cell
+    ? resolveWorkLogActiveDayNeighbors(activeCells, cell.date)
+    : { nextCell: null, previousCell: null };
 
   const subtitleParts: string[] = [];
   if (cell) {

@@ -48,7 +48,13 @@ import {
   workLogEditorSessionShouldFollowViewDate,
   workLogStatusUpdateTemplateMarkdown,
 } from "../src/features/work-logs/workLogEditorModel";
-import type { WorkLogEntry } from "../src/types/orf";
+import {
+  buildWorkLogTeamReportMatrixModel,
+  orderWorkLogReportDays,
+  resolveWorkLogActiveDayNeighbors,
+  selectDefaultWorkLogActiveCell,
+} from "../src/features/work-logs/workLogReportModel";
+import type { WorkLogEntry, WorkLogReport, WorkLogReportDayCell } from "../src/types/orf";
 
 test("work log default target list only includes ongoing objectives", () => {
   assert.equal(canShowObjectiveInDefaultWorkLogList("accepted"), false);
@@ -496,4 +502,129 @@ test("work log AI classification correctness compares canonical user selection",
     ),
     true,
   );
+});
+
+test("work log team report orders current month recent-first with future days on the right and reverses historical months", () => {
+  assert.deepEqual(
+    orderWorkLogReportDays("2026-12-01", "2026-12-06", "2026-12-04"),
+    [
+      "2026-12-04",
+      "2026-12-03",
+      "2026-12-02",
+      "2026-12-01",
+      "2026-12-05",
+      "2026-12-06",
+    ],
+  );
+  assert.deepEqual(
+    orderWorkLogReportDays("2026-12-01", "2026-12-04", "2026-12-01"),
+    ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"],
+  );
+  assert.deepEqual(
+    orderWorkLogReportDays("2026-12-01", "2026-12-04", "2026-12-04"),
+    ["2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01"],
+  );
+  assert.deepEqual(
+    orderWorkLogReportDays("2026-11-01", "2026-11-04", "2026-12-26"),
+    ["2026-11-04", "2026-11-03", "2026-11-02", "2026-11-01"],
+  );
+  assert.deepEqual(
+    orderWorkLogReportDays("2027-01-01", "2027-01-04", "2026-12-26"),
+    ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04"],
+  );
+});
+
+test("work log team report model aligns totals and preserves chronological mobile prev/next day stepping", () => {
+  const makeCell = (userId: string, date: string, entryCount: number): WorkLogReportDayCell => ({
+    classificationCount: 1,
+    classifications: [],
+    date,
+    entries: [],
+    entryCount,
+    latestRemainingEstimatePercent: null,
+    totalDurationMinutes: 0,
+    userId,
+  });
+
+  const cells: WorkLogReportDayCell[] = [
+    makeCell("u1", "2026-12-01", 1),
+    makeCell("u1", "2026-12-03", 2),
+    makeCell("u1", "2026-12-04", 3),
+    makeCell("u1", "2026-12-05", 1),
+    makeCell("u2", "2026-12-03", 4),
+  ];
+  const report: WorkLogReport = {
+    cells,
+    from: "2026-12-01",
+    scope: "team",
+    to: "2026-12-06",
+    totals: {
+      activeDays: 4,
+      averageRemainingEstimatePercent: null,
+      coveredClassificationCount: 1,
+      totalDurationMinutes: 0,
+      totalEntries: 11,
+      usersWithEntries: 2,
+    },
+    users: [
+      {
+        activeDays: 4,
+        averageRemainingEstimatePercent: null,
+        avatarUrl: null,
+        coveredClassificationCount: 1,
+        id: "u1",
+        name: "成员甲",
+        role: "member",
+        totalDurationMinutes: 0,
+        totalEntries: 7,
+      },
+      {
+        activeDays: 1,
+        averageRemainingEstimatePercent: null,
+        avatarUrl: null,
+        coveredClassificationCount: 1,
+        id: "u2",
+        name: "成员乙",
+        role: "member",
+        totalDurationMinutes: 0,
+        totalEntries: 4,
+      },
+    ],
+  };
+  const cellsByKey = new Map(cells.map((cell) => [`${cell.userId}:${cell.date}`, cell]));
+
+  const model = buildWorkLogTeamReportMatrixModel(report, cellsByKey, "2026-12-04");
+  assert.deepEqual(model.days, [
+    "2026-12-04",
+    "2026-12-03",
+    "2026-12-02",
+    "2026-12-01",
+    "2026-12-05",
+    "2026-12-06",
+  ]);
+  assert.deepEqual(model.dayTotals, [3, 6, 0, 1, 1, 0]);
+  assert.deepEqual(
+    model.rows[0]?.activeCells.map((cell) => cell.date),
+    ["2026-12-04", "2026-12-03", "2026-12-01", "2026-12-05"],
+  );
+  assert.equal(
+    selectDefaultWorkLogActiveCell(model.rows[0]?.activeCells ?? [])?.date,
+    "2026-12-04",
+  );
+  assert.equal(selectDefaultWorkLogActiveCell([]), null);
+
+  // "上一天" steps chronologically earlier and "下一天" steps chronologically later,
+  // even when activeCells are displayed recent-first with future entries at the end.
+  const u1Active = model.rows[0]!.activeCells;
+  const atToday = resolveWorkLogActiveDayNeighbors(u1Active, "2026-12-04");
+  assert.equal(atToday.previousCell?.date, "2026-12-03");
+  assert.equal(atToday.nextCell?.date, "2026-12-05");
+
+  const atEarliest = resolveWorkLogActiveDayNeighbors(u1Active, "2026-12-01");
+  assert.equal(atEarliest.previousCell, null);
+  assert.equal(atEarliest.nextCell?.date, "2026-12-03");
+
+  const atFuture = resolveWorkLogActiveDayNeighbors(u1Active, "2026-12-05");
+  assert.equal(atFuture.previousCell?.date, "2026-12-04");
+  assert.equal(atFuture.nextCell, null);
 });

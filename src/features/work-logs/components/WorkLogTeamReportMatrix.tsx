@@ -13,13 +13,16 @@ import {
   formatWorkLogDurationMinutes,
   formatWorkLogProgressEstimate,
 } from "../workLogEditorModel";
+import {
+  buildWorkLogTeamReportMatrixModel,
+  type WorkLogTeamReportMatrixModel,
+} from "../workLogReportModel";
 import { WorkLogMarkdown } from "./WorkLogEntryPrimitives";
 import {
   WorkLogTeamReportMobileCards,
   useWorkLogTeamMobileViewport,
 } from "./WorkLogTeamReportMobileCards";
 import {
-  dateRangeValues,
   formatActivityTime,
   shortWeekdayLabel,
   todayValue,
@@ -28,53 +31,6 @@ import {
   workLogReportDensity,
   type WorkLogReportCellPopoverState,
 } from "./shared";
-
-export type WorkLogTeamReportDaySlot = {
-  cell?: WorkLogReportDayCell;
-  date: string;
-};
-
-export type WorkLogTeamReportUserRow = {
-  activeCells: WorkLogReportDayCell[];
-  days: WorkLogTeamReportDaySlot[];
-  user: WorkLogReport["users"][number];
-};
-
-export type WorkLogTeamReportMatrixModel = {
-  days: string[];
-  dayTotals: number[];
-  rows: WorkLogTeamReportUserRow[];
-};
-
-export function buildWorkLogTeamReportMatrixModel(
-  report: WorkLogReport,
-  cellsByKey: Map<string, WorkLogReportDayCell>,
-): WorkLogTeamReportMatrixModel {
-  const days = dateRangeValues(report.from, report.to);
-  const dayTotals = days.map((date) =>
-    report.cells
-      .filter((cell) => cell.date === date)
-      .reduce((sum, cell) => sum + cell.entryCount, 0),
-  );
-  const rows: WorkLogTeamReportUserRow[] = report.users.map((user) => {
-    const userDays = days.map((date) => ({
-      cell: cellsByKey.get(workLogReportCellKey(user.id, date)),
-      date,
-    }));
-    return {
-      activeCells: userDays
-        .map((slot) => slot.cell)
-        .filter((cell): cell is WorkLogReportDayCell => Boolean(cell && cell.entryCount > 0)),
-      days: userDays,
-      user,
-    };
-  });
-  return {
-    days,
-    dayTotals,
-    rows,
-  };
-}
 
 function useWorkLogReportCellPopover() {
   const [openCell, setOpenCell] =
@@ -163,9 +119,10 @@ export function WorkLogTeamReportMatrix({
   const isMobileViewport = useWorkLogTeamMobileViewport();
   const { closeReportCell, openCell, openReportCell } =
     useWorkLogReportCellPopover();
+  const today = todayValue();
   const model = useMemo(
-    () => buildWorkLogTeamReportMatrixModel(report, cellsByKey),
-    [cellsByKey, report],
+    () => buildWorkLogTeamReportMatrixModel(report, cellsByKey, today),
+    [cellsByKey, report, today],
   );
 
   useEffect(() => {
@@ -177,13 +134,18 @@ export function WorkLogTeamReportMatrix({
   return (
     <div className="work-logs-team-report">
       {isMobileViewport ? (
-        <WorkLogTeamReportMobileCards model={model} report={report} />
+        <WorkLogTeamReportMobileCards
+          model={model}
+          report={report}
+          today={today}
+        />
       ) : (
         <>
           <WorkLogTeamMatrixDesktopGrid
             model={model}
             onOpenCell={openReportCell}
             report={report}
+            today={today}
           />
           {openCell && (
             <WorkLogReportCellPopover
@@ -201,6 +163,7 @@ function WorkLogTeamMatrixDesktopGrid({
   model,
   onOpenCell,
   report,
+  today,
 }: {
   model: WorkLogTeamReportMatrixModel;
   onOpenCell: (
@@ -209,10 +172,15 @@ function WorkLogTeamMatrixDesktopGrid({
     anchor: HTMLElement,
   ) => void;
   report: WorkLogReport;
+  today: string;
 }) {
   const gridStyle = {
     gridTemplateColumns: `minmax(168px, 210px) repeat(${model.days.length}, minmax(54px, 1fr))`,
   };
+  const futureBoundaryDate =
+    model.days[0] && model.days[0] <= today
+      ? (model.days.find((date) => date > today) ?? null)
+      : null;
 
   return (
     <div className="work-logs-team-matrix" style={gridStyle}>
@@ -220,7 +188,9 @@ function WorkLogTeamMatrixDesktopGrid({
       {model.days.map((date) => (
         <div
           className="work-logs-team-matrix-day"
-          data-today={date === todayValue()}
+          data-future={date > today}
+          data-future-boundary={date === futureBoundaryDate ? "true" : undefined}
+          data-today={date === today}
           key={date}
         >
           <strong>{Number(date.slice(8, 10))}</strong>
@@ -249,6 +219,7 @@ function WorkLogTeamMatrixDesktopGrid({
           {days.map(({ cell, date }) => (
             <WorkLogTeamMatrixCell
               cell={cell}
+              isFutureBoundary={date === futureBoundaryDate}
               key={`${user.id}:${date}`}
               onOpen={onOpenCell}
               userName={user.name}
@@ -270,6 +241,9 @@ function WorkLogTeamMatrixDesktopGrid({
           <div
             className="work-logs-team-cell"
             data-density={workLogReportDensity(model.dayTotals[index])}
+            data-future-boundary={
+              date === futureBoundaryDate ? "true" : undefined
+            }
             key={`total:${date}`}
           >
             {model.dayTotals[index] > 0 ? (
@@ -286,10 +260,12 @@ function WorkLogTeamMatrixDesktopGrid({
 
 function WorkLogTeamMatrixCell({
   cell,
+  isFutureBoundary,
   onOpen,
   userName,
 }: {
   cell?: WorkLogReportDayCell;
+  isFutureBoundary: boolean;
   onOpen: (
     cell: WorkLogReportDayCell,
     userName: string,
@@ -303,6 +279,7 @@ function WorkLogTeamMatrixCell({
       <div
         className="work-logs-team-cell"
         data-density={workLogReportDensity(count)}
+        data-future-boundary={isFutureBoundary ? "true" : undefined}
         title={workLogReportCellTitle(cell)}
       >
         <span>-</span>
@@ -318,6 +295,7 @@ function WorkLogTeamMatrixCell({
       className="work-logs-team-cell"
       data-work-log-cell-key={cellKey}
       data-density={workLogReportDensity(count)}
+      data-future-boundary={isFutureBoundary ? "true" : undefined}
       title={workLogReportCellTitle(cell)}
       onClick={(event) => onOpen(cell, userName, event.currentTarget)}
       onFocus={(event) => onOpen(cell, userName, event.currentTarget)}
