@@ -26,6 +26,7 @@ export * from "./issueList";
 export * from "./issueViews";
 export * from "./notifications";
 export * from "./readModel";
+export * from "./gitlabSync";
 export * from "./reportAttachments";
 export * from "./values";
 

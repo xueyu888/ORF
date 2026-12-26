@@ -312,6 +312,7 @@ export async function publishFeedbackChangedAfterCommit(
       storageScopeId: input.scope.storageScopeId,
     }, "Failed to publish feedback read-model invalidation after commit.");
   }
+  ports.onGitLabOutboundQueued?.(input.scope.storageScopeId);
 }
 
 export function storageScopeIdFor(scope: FeedbackScope) {

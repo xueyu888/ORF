@@ -71,7 +71,7 @@ export type FeedbackReadModelRelation = {
 export type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReportAttachmentDto>;
 
 export type FeedbackReadModelIssue = Pick<FeedbackWebIssue,
-  "milestoneId" | "sortOrder" | "externalLinks" | "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
+  "milestoneId" | "sortOrder" | "externalLinks" | "gitlabSync" | "gitlabNotes" | "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
 > & {
   readonly id: string;
   readonly issueNumber: number;

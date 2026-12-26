@@ -50,7 +50,11 @@ export type FeedbackActorPort = {
 };
 
 export type FeedbackUserDirectoryPort = {
-  listActiveMembers(scope: FeedbackScope, database: FeedbackWriteClient, userIds?: readonly string[]): Promise<readonly FeedbackActorSnapshot[]>;
+  listActiveMembers(
+    scope: FeedbackScope,
+    database: FeedbackWriteClient,
+    userIds?: readonly string[],
+  ): Promise<readonly (FeedbackActorSnapshot & { readonly name?: string })[]>;
   getActiveAdminUserIds(scope: FeedbackScope): Promise<readonly string[]>;
   getActiveMemberById(scope: FeedbackScope, userId: string): Promise<{ readonly id: string; readonly name: string } | null>;
   getActiveMemberUserIdsByIds(scope: FeedbackScope, userIds: readonly string[]): Promise<readonly string[]>;
@@ -237,22 +241,14 @@ export type FeedbackInboxReceipt = {
   readAt: Date | null;
 };
 
-export type FeedbackRepository = {
-  instanceKey: string;
-  repoExternalId: string;
-  repoPath: string;
-  authorizedRuleIds: readonly string[];
-};
-export type FeedbackExternalAccess = {
-  metadataMode: "minimal" | "full";
-  authorizedRuleIds: string[];
-};
-export type FeedbackExternalAuthorization = (
-  teamId: string, repository: FeedbackRepository,
-) => Promise<FeedbackExternalAccess | null>;
-
 export type FeedbackServerApplicationPorts = {
-  readonly externalAuthorization: FeedbackExternalAuthorization;
+  readonly onGitLabOutboundQueued?: (teamId: string) => void;
+  readonly getGitLabRepoBinding?: (
+    teamId: string,
+    instanceKey: string,
+    gitlabProjectId: string,
+    tx?: unknown,
+  ) => Promise<{ readonly projectId: string; readonly createdAt: string } | null>;
   readonly receipts: {
     list(teamId: string, userId: string, targetId?: string): Promise<FeedbackInboxReceipt[]>;
     markRead(input: { teamId: string; userId: string; eventIds: string[]; readAt: string },

@@ -166,9 +166,14 @@ const driveManagementManifests: readonly TableColumnManifest[] = [
 
 const gitLabOrfChatManifests: readonly TableColumnManifest[] = [
   {
-    table: "gitlab_issue_sync_rules",
-    notNull: ["id", "team_id", "gitlab_instance_key", "scope", "gitlab_group_path", "metadata_mode", "enabled", "created_at", "updated_at"],
-    nullable: ["gitlab_project_id", "gitlab_project_path", "created_by_user_id"],
+    table: "project_gitlab_repositories",
+    notNull: ["team_id", "instance_key", "gitlab_project_id", "project_id", "gitlab_project_path", "gitlab_project_url", "created_at", "updated_at"],
+    nullable: ["last_synced_at", "last_sync_error", "created_by"],
+  },
+  {
+    table: "gitlab_user_mappings",
+    notNull: ["team_id", "instance_key", "gitlab_user_id", "gitlab_username", "gitlab_name", "gitlab_email", "match_method", "created_at", "updated_at"],
+    nullable: ["orf_user_id"],
   },
   {
     table: "gitlab_orf_channel_subscriptions",

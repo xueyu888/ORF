@@ -204,12 +204,22 @@ export interface ProjectMilestone {
   updatedAt: string;
 }
 
+export interface ProjectGitLabRepositorySummary {
+  instanceKey: string;
+  gitlabProjectId: string;
+  gitlabProjectPath: string;
+  gitlabProjectUrl: string;
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+}
+
 export interface ProjectDetails extends OrfProject {
   summary: string;
   status: typeof projectStatusValues[number];
   leadUserId: string | null;
   targetDate: string | null;
   archivedAt: string | null;
+  gitlabRepositories?: ProjectGitLabRepositorySummary[];
 }
 
 export type ProjectPatch = Partial<Pick<ProjectDetails, "name" | "summary" | "status" | "leadUserId" | "targetDate">> & {

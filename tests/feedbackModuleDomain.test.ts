@@ -1294,32 +1294,26 @@ it("GitLab 正文严格匹配问题编号，分支允许分隔符，截断推送
   assert.deepEqual(new Set(events[0].issueKeys), new Set(["ORF-1", "ORF-7"]));
 });
 
-it("GitLab 同实例重叠授权取最严格模式，降级清空五字段，撤销同步隐藏历史活动", async t => {
-  const { effectiveAccess } = await import("../server/integrations/gitlab-orf-chat/issueRules");
-  const instanceKey = "https://git.example";
-  const repo = { instanceKey, repoExternalId: "7", repoPath: "group/app", authorizedRuleIds: ["g"] };
-  const group = { id: "g", teamId: "t", gitlabInstanceKey: instanceKey, enabled: true,
-    scope: "group", gitlabGroupPath: "group", gitlabProjectId: null, gitlabProjectPath: null,
-    metadataMode: "full", createdByUserId: null, createdAt: "", updatedAt: "" } as const;
-  const project = { ...group, id: "p", scope: "project", gitlabProjectId: "7", metadataMode: "minimal" } as const;
-  assert.equal(effectiveAccess([group, project], { ...repo, instanceKey: "https://other.example" }), null);
-  assert.equal(effectiveAccess([group, { ...project, enabled: false }], repo)?.metadataMode, "full");
-  const grant = effectiveAccess([project, group], repo);
-  assert.deepEqual(grant, { authorizedRuleIds: ["g", "p"], metadataMode: "minimal" });
+it("GitLab 代码关联读取不再依赖旧脱敏规则或 authorized_rule_ids 列，直接返回完整关联摘要", async t => {
   const client = new pg.Client();
-  t.mock.method(client, "query", async () => ({ rows: [[
-    "id", "t", "f", "gitlab", instanceKey, "7", ["g"], "group/app", "merge_request", "42", "!42",
-    "title", "url", "opened", false, "branch", "author", null, "", "",
-  ]] }));
+  const executedSql: string[] = [];
+  t.mock.method(client, "query", async (queryConfig: { text?: string } | string) => {
+    executedSql.push(typeof queryConfig === "string" ? queryConfig : queryConfig.text ?? "");
+    return {
+      rows: [[
+        "id", "f", "merge_request", "!42", "opened", false, "",
+        "修复登录", "feat/login", "张三", "group/app", "https://git.example/group/app/-/merge_requests/42",
+      ]],
+    };
+  });
   const database = drizzle(client);
-  const minimal = await loadExternalLinks(database, "t", ["f"], async () => grant);
-  const link = minimal.byFeedbackId.get("f")![0];
-  assert.deepEqual([link.title, link.branchName, link.authorName, link.repoPath, link.url], ["", "", "", "", ""]);
-  const activity = { feedbackId: "f", payload: { field: "externalLink", provider: "gitlab", instanceKey, repoExternalId: "7" } };
-  assert.equal(minimal.visibleActivity(activity), true);
-  const revoked = await loadExternalLinks(database, "t", ["f"], async () => null);
-  assert.equal(revoked.byFeedbackId.size, 0);
-  assert.equal(revoked.visibleActivity(activity), false);
+  const loaded = await loadExternalLinks(database, "t", ["f"]);
+  assert.equal(executedSql.some((sqlText) => sqlText.includes("authorized_rule_ids")), false);
+  const link = loaded.byFeedbackId.get("f")![0];
+  assert.deepEqual(
+    [link.title, link.branchName, link.authorName, link.repoPath, link.url],
+    ["修复登录", "feat/login", "张三", "group/app", "https://git.example/group/app/-/merge_requests/42"],
+  );
 });
 
 it("首次编辑和冲突后继续编辑使用相同的正文归一化，更新基线时保留本地输入", () => {

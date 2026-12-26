@@ -41,7 +41,7 @@ export const createFeedbackMultipartFieldsSchema = createFeedbackBodySchema.exte
 
 export const updateFeedbackReportBodySchema = z.object({
   expectedVersion: z.number().int().nonnegative(),
-  description: z.string().trim().min(1),
+  description: z.string().trim(),
 }).strict();
 
 export const updateFeedbackAssigneeBodySchema = z.object({

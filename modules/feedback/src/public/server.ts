@@ -1,5 +1,6 @@
 import { wakeInbox } from "../server/queries/inbox";
 import { createExternalLinkCommands as externalLinkCommands } from "../server/commands/externalLinks";
+import { createGitLabSyncCommands as gitLabSyncCommands } from "../server/commands/gitlabSync";
 import { createFeedbackCommand } from "../server/commands/applicationCoreCommands";
 import { createFeedbackDraft } from "../server/commands/createAndEdit";
 import type { FastifyInstance } from "fastify";
@@ -92,6 +93,10 @@ export function onIssueReceipt(database: Pick<NodePgDatabase<any>, "update">, in
 
 export function createExternalLinkCommands(ports: FeedbackRequiredPorts) {
   return externalLinkCommands(ports);
+}
+
+export function createGitLabSyncCommands(ports: FeedbackRequiredPorts) {
+  return gitLabSyncCommands(ports);
 }
 
 export function createFeedbackSchemaGuard(): FeedbackSchemaGuard {

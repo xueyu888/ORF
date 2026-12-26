@@ -766,6 +766,20 @@
       "breakpoints": true
     },
     {
+      "idx": 109,
+      "version": "7",
+      "when": 1798243200109,
+      "tag": "0109_project_gitlab_issue_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1798243200110,
+      "tag": "0110_gitlab_sync_hardening",
+      "breakpoints": true
+    },
+    {
       "idx": 111,
       "version": "7",
       "when": 1798243200111,

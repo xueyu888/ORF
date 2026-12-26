@@ -1,6 +1,8 @@
 import { entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
 import { subIssueStats } from "../queries/subIssues";
 import { checkFeedbackAssignmentMembers } from "../membership";
+import { markFeedbackGitLabDirtyInTx, reconcileGitLabAssigneeOnUnfreezeInTx } from "./gitlabSync";
+import type { FeedbackGitLabSyncField } from "../../contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { feedbackTransitionAllowsReassignment, type FeedbackEditResult } from "../../contracts";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
@@ -123,6 +125,18 @@ export async function commitFeedbackFollowUp(
         version,
       })
       .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
+
+    const dirtyGitLabFields: FeedbackGitLabSyncField[] = [];
+    if (assigneeChanged) dirtyGitLabFields.push("assignee");
+    if ((target.stage === "closed") !== (next.stage === "closed")) dirtyGitLabFields.push("state");
+    if (dirtyGitLabFields.length > 0) {
+      await markFeedbackGitLabDirtyInTx(database, input.feedbackId, dirtyGitLabFields);
+    }
+    const wasFrozen = target.stage === "pending_verification" || target.stage === "closed";
+    const isNowFrozen = next.stage === "pending_verification" || next.stage === "closed";
+    if (wasFrozen && !isNowFrozen) {
+      await reconcileGitLabAssigneeOnUnfreezeInTx(database, input.feedbackId);
+    }
   }
 
   if (input.comment) {

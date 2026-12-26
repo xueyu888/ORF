@@ -112,7 +112,6 @@ export type FeedbackExternalLink = {
   state: "opened" | "merged" | "closed" | "committed";
   isDraft: boolean;
   updatedAt: string;
-  redacted: boolean;
   title: string;
   branchName: string;
   authorName: string;
@@ -128,10 +127,58 @@ export type FeedbackExternalEvent = Pick<FeedbackExternalLink,
   issueKeys: string[];
 };
 
+export type FeedbackGitLabSyncField = "title" | "description" | "state" | "assignee";
+
+export type FeedbackGitLabSyncConflict = {
+  base: string | number | null;
+  local: string | number | null;
+  remote: string | number | null;
+  /** For `assignee` conflicts: GitLab user ID of the remote primary assignee so resolving keeps `primaryGitlabAssigneeId` consistent (R18-P1-02). */
+  remotePrimaryGitLabAssigneeId?: number | null;
+  detectedAt: string;
+};
+
+export type FeedbackGitLabSyncSummary = {
+  instanceKey: string;
+  gitlabProjectId: string;
+  gitlabProjectPath: string;
+  issueIid: number;
+  webUrl: string;
+  externalAuthorName: string;
+  externalState: "opened" | "closed";
+  externalMilestoneTitle: string;
+  externalUpdatedAt: string | null;
+  syncStatus: "synced" | "pending" | "failed" | "conflict";
+  dirtyFields: FeedbackGitLabSyncField[];
+  pendingRefreshFields: FeedbackGitLabSyncField[];
+  pausedFields: FeedbackGitLabSyncField[];
+  conflicts: Partial<Record<FeedbackGitLabSyncField, FeedbackGitLabSyncConflict>>;
+  lastError: string | null;
+  repoBound?: boolean;
+  updatedAt: string;
+};
+
+export type FeedbackGitLabNoteRecord = {
+  id: string;
+  feedbackId: string;
+  gitlabNoteId: number | null;
+  authorUserId: string | null;
+  gitlabAuthorId: number | null;
+  authorName: string;
+  body: string;
+  source: "gitlab" | "orf";
+  deliveryState: "pending" | "synced" | "failed" | "uncertain";
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type FeedbackWebIssue = {
   milestoneId?: string | null;
   sortOrder?: string | null;
   externalLinks?: FeedbackExternalLink[];
+  gitlabSync?: FeedbackGitLabSyncSummary | null;
+  gitlabNotes?: FeedbackGitLabNoteRecord[];
   parentId?: string | null;
   parentKey?: string | null;
   subIssueStats?: SubIssueStats;

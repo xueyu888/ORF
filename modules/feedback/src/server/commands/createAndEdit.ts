@@ -1,5 +1,6 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
+import { isGitLabSyncedFeedbackInTx, markFeedbackGitLabDirtyInTx } from "./gitlabSync";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { and, eq, max, sql } from "drizzle-orm";
 import { invalidIssueParent } from "../../domain/subIssues";
@@ -108,6 +109,7 @@ export async function createFeedbackIssue(
       title,
       description,
       ...state,
+      selfCloseEligible: teamReplay ? false : state.selfCloseEligible,
       resolution: null,
       sourceRef: input.sourceRef ?? null,
       dueDate: input.dueDate ?? null,
@@ -293,6 +295,10 @@ export async function updateFeedbackIssueMetadata(
       });
     }
 
+    if (changedFields.includes("title")) {
+      await markFeedbackGitLabDirtyInTx(tx, input.feedbackId, ["title"]);
+    }
+
     await tx.insert(feedbackActivityEvents).values({
       id: makeFeedbackActivityId(),
       teamId,
@@ -327,12 +333,13 @@ export async function updateFeedbackIssueReport(
   const description = input.description.trim();
   if (!teamId) return { status: "notFound" };
   const attachments = input.reportAttachments ?? [];
-  if (!description || attachments.some(invalidReportAttachment)) return { status: "invalid" };
+  if (attachments.some(invalidReportAttachment)) return { status: "invalid" };
 
   return database.transaction(async (tx): Promise<FeedbackEditResult> => {
     const [target] = await tx.select().from(feedback)
       .where(and(eq(feedback.teamId, teamId), eq(feedback.id, input.feedbackId))).limit(1).for("update");
     if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (!description && !(await isGitLabSyncedFeedbackInTx(tx, input.feedbackId))) return { status: "invalid" };
     if (target.version !== input.expectedVersion) return { status: "conflict" };
     const capabilities = deriveFeedbackCapabilities({
       actor,
@@ -356,6 +363,9 @@ export async function updateFeedbackIssueReport(
       updatedBy: actor.id,
       version,
     }).where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
+    if (description !== target.description) {
+      await markFeedbackGitLabDirtyInTx(tx, input.feedbackId, ["description"]);
+    }
     await tx.insert(feedbackActivityEvents).values({
       id: makeFeedbackActivityId(),
       teamId,

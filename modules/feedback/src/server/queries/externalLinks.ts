@@ -1,48 +1,162 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
-import type { FeedbackExternalLink } from "../../contracts";
-import { feedbackExternalLinks as links } from "../../infrastructure/database/schema";
-import type { FeedbackExternalAuthorization } from "../applicationPorts";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import type {
+  FeedbackExternalLink,
+  FeedbackGitLabNoteRecord,
+  FeedbackGitLabSyncField,
+  FeedbackGitLabSyncSummary,
+} from "../../contracts";
+import {
+  feedbackExternalLinks as links,
+  feedbackGitLabIssues,
+  feedbackGitLabNotes,
+} from "../../infrastructure/database/schema";
 import type { FeedbackReadModelDatabase } from "./types";
 
-export const redactedMetadata = { title: "", branchName: "", authorName: "", repoPath: "", url: "" } as const;
+const validSyncFields = new Set<FeedbackGitLabSyncField>(["title", "description", "state", "assignee"]);
 
 export async function loadExternalLinks(
   database: FeedbackReadModelDatabase,
   teamId: string,
   feedbackIds: readonly string[],
-  authorize?: FeedbackExternalAuthorization,
 ) {
   const byFeedbackId = new Map<string, FeedbackExternalLink[]>();
-  const visible = new Set<string>();
-  const rows = authorize && feedbackIds.length ? await database.select().from(links)
-    .where(and(eq(links.teamId, teamId), inArray(links.feedbackId, [...feedbackIds])))
-    .orderBy(desc(links.updatedAt), desc(links.id)) : [];
+  // Explicit column projection avoids touching retired authorized_rule_ids so future Contract DROP is safe.
+  const rows = feedbackIds.length
+    ? await database.select({
+        id: links.id,
+        feedbackId: links.feedbackId,
+        linkKind: links.linkKind,
+        displayRef: links.displayRef,
+        state: links.state,
+        isDraft: links.isDraft,
+        updatedAt: links.updatedAt,
+        title: links.title,
+        branchName: links.branchName,
+        authorName: links.authorName,
+        repoPath: links.repoPath,
+        url: links.url,
+      }).from(links)
+        .where(and(eq(links.teamId, teamId), inArray(links.feedbackId, [...feedbackIds])))
+        .orderBy(desc(links.updatedAt), desc(links.id))
+    : [];
 
-  // Reuse each decision only within this request. Activity never carries a repository path.
-  const access = new Map<string, ReturnType<FeedbackExternalAuthorization>>();
-  if (authorize) for (const { instanceKey, repoExternalId, repoPath, authorizedRuleIds } of rows) {
-    const key = JSON.stringify([instanceKey, repoExternalId, repoPath, authorizedRuleIds]);
-    if (!access.has(key)) access.set(key, authorize(teamId, { instanceKey, repoExternalId, repoPath, authorizedRuleIds }));
-  }
   for (const row of rows) {
-    const { feedbackId, instanceKey, repoExternalId, repoPath, authorizedRuleIds, id, linkKind,
-      displayRef, state, isDraft, updatedAt, title, branchName, authorName, url } = row;
-    const grant = await access.get(JSON.stringify([instanceKey, repoExternalId, repoPath, authorizedRuleIds]));
-    if (!grant) continue;
-    visible.add(JSON.stringify([feedbackId, instanceKey, repoExternalId]));
-    const redacted = grant.metadataMode === "minimal" || !repoPath;
-    const list = byFeedbackId.get(feedbackId) ?? [];
+    const list = byFeedbackId.get(row.feedbackId) ?? [];
     list.push({
-      id, linkKind, displayRef, state, isDraft, updatedAt, redacted,
-      ...(redacted ? redactedMetadata : { title, branchName, authorName, repoPath, url }),
+      id: row.id,
+      linkKind: row.linkKind,
+      displayRef: row.displayRef,
+      state: row.state,
+      isDraft: row.isDraft,
+      updatedAt: row.updatedAt,
+      title: row.title,
+      branchName: row.branchName,
+      authorName: row.authorName,
+      repoPath: row.repoPath,
+      url: row.url,
     });
-    byFeedbackId.set(feedbackId, list);
+    byFeedbackId.set(row.feedbackId, list);
   }
 
-  function visibleActivity({ feedbackId, payload }: { feedbackId: string; payload: unknown }) {
-    if (!payload || typeof payload !== "object" || !("field" in payload) || payload.field !== "externalLink") return true;
-    return "provider" in payload && payload.provider === "gitlab" && "instanceKey" in payload && "repoExternalId" in payload
-      && visible.has(JSON.stringify([feedbackId, payload.instanceKey, payload.repoExternalId]));
+  return { byFeedbackId };
+}
+
+export async function loadGitLabSyncSummaries(
+  database: FeedbackReadModelDatabase,
+  teamId: string,
+  feedbackIds: readonly string[],
+  getRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>,
+): Promise<Map<string, FeedbackGitLabSyncSummary>> {
+  const map = new Map<string, FeedbackGitLabSyncSummary>();
+  if (!feedbackIds.length) return map;
+
+  const rows = await database
+    .select()
+    .from(feedbackGitLabIssues)
+    .where(and(eq(feedbackGitLabIssues.teamId, teamId), inArray(feedbackGitLabIssues.feedbackId, [...feedbackIds])));
+
+  const boundCache = new Map<string, Promise<boolean>>();
+  const checkBound = (instanceKey: string, gitlabProjectId: string) => {
+    if (!getRepoBinding) return Promise.resolve(true);
+    const key = `${instanceKey}\0${gitlabProjectId}`;
+    let cached = boundCache.get(key);
+    if (!cached) {
+      cached = getRepoBinding(teamId, instanceKey, gitlabProjectId).then(Boolean);
+      boundCache.set(key, cached);
+    }
+    return cached;
+  };
+
+  for (const row of rows) {
+    const repoBound = await checkBound(row.instanceKey, row.gitlabProjectId);
+    const pendingRefreshFields = (row.inFlightJson?.pendingRefreshFields ?? []).filter(
+      (f): f is FeedbackGitLabSyncField => validSyncFields.has(f as FeedbackGitLabSyncField),
+    );
+    const pausedFieldSet = new Set<FeedbackGitLabSyncField>();
+    for (const f of Object.keys(row.inFlightJson?.pausedReasons ?? {})) {
+      if (validSyncFields.has(f as FeedbackGitLabSyncField)) pausedFieldSet.add(f as FeedbackGitLabSyncField);
+    }
+    for (const f of row.inFlightJson?.pausedFields ?? []) {
+      if (validSyncFields.has(f as FeedbackGitLabSyncField)) pausedFieldSet.add(f as FeedbackGitLabSyncField);
+    }
+    const pausedFields = Array.from(pausedFieldSet);
+    map.set(row.feedbackId, {
+      instanceKey: row.instanceKey,
+      gitlabProjectId: row.gitlabProjectId,
+      gitlabProjectPath: row.gitlabProjectPath,
+      issueIid: row.issueIid,
+      webUrl: row.webUrl,
+      externalAuthorName: row.externalAuthorName,
+      externalState: row.externalState,
+      externalMilestoneTitle: row.externalMilestoneTitle,
+      externalUpdatedAt: row.externalUpdatedAt ?? null,
+      syncStatus: row.syncStatus,
+      dirtyFields: (row.dirtyFields ?? []).filter((f): f is FeedbackGitLabSyncField => validSyncFields.has(f as FeedbackGitLabSyncField)),
+      pendingRefreshFields,
+      pausedFields,
+      conflicts: row.conflictJson ?? {},
+      lastError: row.lastError ?? null,
+      repoBound,
+      updatedAt: row.updatedAt,
+    });
   }
-  return { byFeedbackId, visibleActivity };
+  return map;
+}
+
+export async function loadGitLabNotes(
+  database: FeedbackReadModelDatabase,
+  teamId: string,
+  feedbackIds: readonly string[],
+): Promise<Map<string, FeedbackGitLabNoteRecord[]>> {
+  const map = new Map<string, FeedbackGitLabNoteRecord[]>();
+  if (!feedbackIds.length) return map;
+
+  const rows = await database
+    .select()
+    .from(feedbackGitLabNotes)
+    .where(and(eq(feedbackGitLabNotes.teamId, teamId), inArray(feedbackGitLabNotes.feedbackId, [...feedbackIds])))
+    .orderBy(
+      sql`coalesce(${feedbackGitLabNotes.externalCreatedAt}, ${feedbackGitLabNotes.createdAt}) asc`,
+      asc(feedbackGitLabNotes.id),
+    );
+
+  for (const row of rows) {
+    const list = map.get(row.feedbackId) ?? [];
+    list.push({
+      id: row.id,
+      feedbackId: row.feedbackId,
+      gitlabNoteId: row.gitlabNoteId ?? null,
+      authorUserId: row.authorUserId ?? null,
+      gitlabAuthorId: row.gitlabAuthorId ?? null,
+      authorName: row.authorName,
+      body: row.body,
+      source: row.source,
+      deliveryState: row.deliveryState,
+      lastError: row.lastError ?? null,
+      createdAt: row.externalCreatedAt ?? row.createdAt,
+      updatedAt: row.updatedAt,
+    });
+    map.set(row.feedbackId, list);
+  }
+  return map;
 }

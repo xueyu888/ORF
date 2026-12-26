@@ -95,10 +95,22 @@ test("feedback schema guard covers metadata activity and subscription tables", (
       ...["id", "team_id", "name", "description_template", "default_title_prefix", "default_labels", "sort_order", "created_at", "updated_at"]
         .map(key => column("feedback_templates", key)),
       ...["default_project_id", "default_priority", "created_by"].map(key => column("feedback_templates", key, "YES")),
-      ...["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "authorized_rule_ids", "repo_path", "link_kind",
+      ...["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "repo_path", "link_kind",
         "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"]
         .map(key => column("feedback_external_links", key)),
       column("feedback_external_links", "external_updated_at", "YES"),
+      ...["feedback_id", "team_id", "instance_key", "gitlab_project_id", "gitlab_project_path", "issue_iid", "web_url",
+        "external_author_name", "external_state", "external_assignee_ids", "external_labels", "external_milestone_title",
+        "base_title", "base_description", "base_state", "local_revision", "synced_revision", "dirty_fields",
+        "sync_status", "conflict_json", "in_flight_json", "attempts", "created_at", "updated_at"]
+        .map(key => column("feedback_gitlab_issues", key)),
+      ...["gitlab_issue_id", "external_author_id", "primary_gitlab_assignee_id", "external_updated_at",
+        "base_assignee_user_id", "last_error", "next_attempt_at", "lease_token", "lease_expires_at"]
+        .map(key => column("feedback_gitlab_issues", key, "YES")),
+      ...["id", "team_id", "feedback_id", "author_name", "body", "source", "delivery_state", "send_attempted", "attempts", "created_at", "updated_at"]
+        .map(key => column("feedback_gitlab_notes", key)),
+      ...["gitlab_note_id", "author_user_id", "gitlab_author_id", "last_error", "next_attempt_at", "lease_token", "lease_expires_at", "external_created_at", "external_updated_at"]
+        .map(key => column("feedback_gitlab_notes", key, "YES")),
       column("feedback_activity_events", "id"),
       column("feedback_activity_events", "team_id"),
       column("feedback_activity_events", "feedback_id"),
@@ -145,7 +157,7 @@ test("feedback schema guard covers metadata activity and subscription tables", (
   });
   assert.match(errors.join("\n"), /feedback_issue_number_counters\.next_number/);
   for (const field of ["feedback_extended_views.sort_key", "feedback_user_views.snoozed_at", "feedback_user_views.snoozed_until",
-    "feedback_templates.default_labels", "feedback_external_links.authorized_rule_ids"]) {
+    "feedback_templates.default_labels", "feedback_gitlab_issues.sync_status", "feedback_gitlab_notes.delivery_state"]) {
     assert.ok(errors.includes(field + " is missing."), field);
   }
   assert.match(errors.join("\n"), /feedback_saved_views\.owner_user_id/);

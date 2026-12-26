@@ -1,25 +1,53 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, foreignKey, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { chatChannels, chatMessages } from "./chat";
-import { teams, users } from "./usersAndTeams";
+import { projects, teams, users } from "./usersAndTeams";
 
-export const gitLabIssueSyncRules = pgTable("gitlab_issue_sync_rules", {
-  id: text("id").primaryKey(),
+export const projectGitLabRepositories = pgTable("project_gitlab_repositories", {
   teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
-  gitlabInstanceKey: text("gitlab_instance_key").notNull(),
-  scope: text("scope").$type<"group" | "project">().notNull(),
-  gitlabGroupPath: text("gitlab_group_path").notNull(),
-  gitlabProjectId: text("gitlab_project_id"),
-  gitlabProjectPath: text("gitlab_project_path"),
-  metadataMode: text("metadata_mode").$type<"minimal" | "full">().notNull().default("minimal"),
-  enabled: boolean("enabled").notNull().default(true),
-  createdByUserId: text("created_by_user_id"),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-}, t => [
-  check("gitlab_issue_sync_rules_scope_check", sql`${t.scope} in ('project','group')`),
-  check("gitlab_issue_sync_rules_metadata_mode_check", sql`${t.metadataMode} in ('minimal','full')`),
-  index("gitlab_issue_rules_instance_idx").on(t.gitlabInstanceKey, t.teamId),
+  instanceKey: text("instance_key").notNull(),
+  gitlabProjectId: text("gitlab_project_id").notNull(),
+  projectId: text("project_id").notNull(),
+  gitlabProjectPath: text("gitlab_project_path").notNull().default(""),
+  gitlabProjectUrl: text("gitlab_project_url").notNull().default(""),
+  lastSyncedAt: timestamp("last_synced_at", { mode: "string", withTimezone: true }),
+  lastSyncError: text("last_sync_error"),
+  createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
+}, (table) => [
+  primaryKey({
+    name: "project_gitlab_repositories_pk",
+    columns: [table.teamId, table.instanceKey, table.gitlabProjectId],
+  }),
+  foreignKey({
+    name: "project_gitlab_repositories_project_fk",
+    columns: [table.teamId, table.projectId],
+    foreignColumns: [projects.teamId, projects.id],
+  }).onDelete("restrict"),
+  index("project_gitlab_repositories_project_idx").on(table.teamId, table.projectId),
+]);
+
+export const gitLabUserMappings = pgTable("gitlab_user_mappings", {
+  teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+  instanceKey: text("instance_key").notNull(),
+  gitlabUserId: integer("gitlab_user_id").notNull(),
+  gitlabUsername: text("gitlab_username").notNull().default(""),
+  gitlabName: text("gitlab_name").notNull().default(""),
+  gitlabEmail: text("gitlab_email").notNull().default(""),
+  orfUserId: uuid("orf_user_id").references(() => users.id, { onDelete: "set null" }),
+  matchMethod: text("match_method").$type<"manual" | "email" | "name" | "unmatched">().notNull(),
+  createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
+}, (table) => [
+  primaryKey({
+    name: "gitlab_user_mappings_pk",
+    columns: [table.teamId, table.instanceKey, table.gitlabUserId],
+  }),
+  check("gitlab_user_mappings_match_method_check", sql`${table.matchMethod} in ('manual','email','name','unmatched')`),
+  uniqueIndex("gitlab_user_mappings_unique_orf_user_idx")
+    .on(table.teamId, table.instanceKey, table.orfUserId)
+    .where(sql`${table.orfUserId} is not null`),
 ]);
 
 export const gitLabOrfChannelSubscriptions = pgTable(

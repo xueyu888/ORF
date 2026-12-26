@@ -87,9 +87,27 @@ const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
   },
   {
     table: "feedback_external_links",
-    notNull: ["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "authorized_rule_ids", "repo_path",
+    notNull: ["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "repo_path",
       "link_kind", "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"],
     nullable: ["external_updated_at"],
+  },
+  {
+    table: "feedback_gitlab_issues",
+    notNull: [
+      "feedback_id", "team_id", "instance_key", "gitlab_project_id", "gitlab_project_path", "issue_iid", "web_url",
+      "external_author_name", "external_state", "external_assignee_ids", "external_labels", "external_milestone_title",
+      "base_title", "base_description", "base_state", "local_revision", "synced_revision", "dirty_fields",
+      "sync_status", "conflict_json", "in_flight_json", "attempts", "created_at", "updated_at",
+    ],
+    nullable: [
+      "gitlab_issue_id", "external_author_id", "primary_gitlab_assignee_id", "external_updated_at",
+      "base_assignee_user_id", "last_error", "next_attempt_at", "lease_token", "lease_expires_at",
+    ],
+  },
+  {
+    table: "feedback_gitlab_notes",
+    notNull: ["id", "team_id", "feedback_id", "author_name", "body", "source", "delivery_state", "send_attempted", "attempts", "created_at", "updated_at"],
+    nullable: ["gitlab_note_id", "author_user_id", "gitlab_author_id", "last_error", "next_attempt_at", "lease_token", "lease_expires_at", "external_created_at", "external_updated_at"],
   },
   {
     table: "feedback_issue_number_counters",

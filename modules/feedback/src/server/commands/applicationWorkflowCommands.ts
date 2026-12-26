@@ -59,7 +59,7 @@ export async function followUpFeedbackCommand(
     transition,
   });
 
-  return ports.discussion.commitFollowUp({
+  const followUpResult = await ports.discussion.commitFollowUp({
     actor: { id: actor.id, name: actor.name, role: actor.role, scope: actor.scope },
     body: input.comment?.body,
     feedbackId,
@@ -117,6 +117,10 @@ export async function followUpFeedbackCommand(
       transition,
     }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
   }));
+  if (followUpResult.status === "ok" && followUpResult.changed) {
+    ports.onGitLabOutboundQueued?.(teamId);
+  }
+  return followUpResult;
 }
 
 export async function transitionFeedbackCommand(
@@ -151,6 +155,7 @@ export async function transitionFeedbackCommand(
   if (result.status !== "ok") return result;
   if (result.changed) {
     await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    ports.onGitLabOutboundQueued?.(teamId);
   }
   return result;
 }
