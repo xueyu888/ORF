@@ -1,5 +1,7 @@
+import { CalendarDays } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../../components/ConfirmDialog";
+import { DatePicker } from "../../components/DatePicker";
 import { Button, Card, Field } from "../../components/ui";
 import { suggestedAchievementPeriod } from "../../domain/achievementPeriod";
 import {
@@ -697,47 +699,29 @@ export function SettlementStage({
               包含首尾两天；决定积分统计归属，与实际验收和结算时间无关。请确认建议日期。
             </p>
             <div className="orf-loot-date-grid">
-              <label>
-                开始日期
-                <input
-                  className="orf-input orf-loot-date-input"
-                  aria-label="成果归属开始日期"
-                  type="date"
-                  required
-                  disabled={submitting}
-                  value={achievementPeriod.start}
-                  onChange={(e) => {
-                    if (submittingRef.current) return;
-                    markDraftEdited();
-                    setAchievementPeriod((p) => ({
-                      ...p,
-                      start: e.target.value,
-                    }));
-                    if (error) setError("");
-                  }}
-                />
-              </label>
-              <label>
-                结束日期
-                <input
-                  className="orf-input orf-loot-date-input"
-                  aria-label="成果归属结束日期"
-                  type="date"
-                  required
-                  disabled={submitting}
-                  min={achievementPeriod.start}
-                  value={achievementPeriod.end}
-                  onChange={(e) => {
-                    if (submittingRef.current) return;
-                    markDraftEdited();
-                    setAchievementPeriod((p) => ({
-                      ...p,
-                      end: e.target.value,
-                    }));
-                    if (error) setError("");
-                  }}
-                />
-              </label>
+              {(["start", "end"] as const).map((field) => {
+                const label = field === "start" ? "开始日期" : "结束日期";
+                return (
+                  <div key={field}>
+                    <span>{label}</span>
+                    <DatePicker
+                      ariaLabel={`成果归属${label}`}
+                      disabled={submitting}
+                      min={field === "end" ? achievementPeriod.start : undefined}
+                      value={achievementPeriod[field]}
+                      onChange={(date) => {
+                        if (submittingRef.current) return;
+                        markDraftEdited();
+                        setAchievementPeriod((period) => ({ ...period, [field]: date }));
+                        if (error) setError("");
+                      }}
+                    >
+                      <CalendarDays aria-hidden="true" size={16} />
+                      {achievementPeriod[field] || `选择${label}`}
+                    </DatePicker>
+                  </div>
+                );
+              })}
             </div>
           </div>
           {usesLocalContributionSettlement ? (
@@ -938,14 +922,14 @@ function SettlementResolutionTable({
             const targetKey = contributionTargetKey(target);
             const value = values[targetKey] ?? defaultInputs[targetKey] ?? "0";
             return (
-              <tr key={targetKey}>
+              <tr className="orf-loot-mobile-kv-card" key={targetKey}>
                 <td className="orf-loot-table-member orf-text-primary">
                   {target.member}
                 </td>
-                <td className="orf-text-secondary">
+                <td className="orf-text-secondary" data-label="默认比例">
                   {formatPercentInputText(defaultInputs[targetKey] ?? "0")}
                 </td>
-                <td className="orf-text-secondary">
+                <td className="orf-text-secondary" data-label="最终比例">
                   <input
                     className="orf-input orf-loot-percent-input"
                     aria-label={`${target.member} 最终结算比例`}

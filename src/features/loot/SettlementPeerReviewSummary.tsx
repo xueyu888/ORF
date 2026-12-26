@@ -271,7 +271,7 @@ function PeerReviewMetricScoreTable({
               ]),
             );
             return (
-              <tr key={metric.metricId}>
+              <tr className="orf-loot-mobile-kv-card" key={metric.metricId}>
                 <td>
                   <div className="orf-loot-result-title">
                     {metric.metricTitle}
@@ -285,7 +285,7 @@ function PeerReviewMetricScoreTable({
                   const targetKey = contributionTargetKey(target);
                   const allocation = allocationByMember.get(targetKey);
                   return (
-                    <td key={targetKey}>
+                    <td data-label={target.member} key={targetKey}>
                       {allocation ? formatRatioPercent(allocation.ratio) : "-"}
                     </td>
                   );

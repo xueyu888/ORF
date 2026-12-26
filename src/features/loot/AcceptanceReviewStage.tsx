@@ -255,7 +255,7 @@ function ResultReviewTable({
               values[result.id] ?? acceptedResultForClaim(claim?.claim);
             const detail = resultDetailText(result);
             return (
-              <tr key={result.id}>
+              <tr className="orf-loot-mobile-kv-card" key={result.id}>
                 <td>
                   <div className="orf-loot-result-title">{result.title}</div>
                   {detail && (
@@ -278,7 +278,7 @@ function ResultReviewTable({
                     )}
                   </div>
                 </td>
-                <td>
+                <td data-label="验收结论">
                   <SelectMenu
                     ariaLabel={`${result.title} 验收结论`}
                     className="orf-loot-select orf-loot-table-select"

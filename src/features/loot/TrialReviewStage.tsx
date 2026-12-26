@@ -113,6 +113,7 @@ export function TrialReviewStage({
         <Field label="反馈说明">
           <textarea
             className="orf-input orf-loot-textarea orf-loot-textarea-md"
+            placeholder="说明哪些指标已达标，哪些证据或交付物还需要补充"
             value={trialFeedback}
             onChange={(event) => {
               setTrialFeedback(event.target.value);

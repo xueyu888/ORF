@@ -1,3 +1,4 @@
+import { CircleDashed, ChartPie } from "lucide-react";
 import { Button, Card, Field } from "../../components/ui";
 import {
   formatContributionReviewPercent,
@@ -65,24 +66,34 @@ export function PeerEvaluationStage({
         <div className="orf-loot-intro-copy orf-text-secondary">
           评价当前目标挑战者的贡献比例，草稿和提交都会通过 ORF 代理保存到匿名互评服务；再次提交会作为最新评价参与汇总。
         </div>
-        <div className="orf-loot-mode-group">
-          <label className="orf-loot-mode-option orf-text-primary">
+        <div className="orf-loot-mode-group" role="radiogroup" aria-label="互评方式">
+          <label className="orf-loot-mode-option">
             <input
               type="radio"
+              name="peerReviewMode"
               disabled={!peerState.canEditForm}
               checked={peerState.peerReviewMode === "score"}
               onChange={() => peerState.selectMode("score")}
             />
-            <span>我了解本次贡献情况，提交贡献百分比</span>
+            <ChartPie size={18} aria-hidden="true" />
+            <span>
+              <strong>分配贡献比例</strong>
+              了解分工，按贡献填写百分比
+            </span>
           </label>
-          <label className="orf-loot-mode-option orf-text-primary">
+          <label className="orf-loot-mode-option">
             <input
               type="radio"
+              name="peerReviewMode"
               disabled={!peerState.canEditForm}
               checked={peerState.peerReviewMode === "abstain"}
               onChange={() => peerState.selectMode("abstain")}
             />
-            <span>我参与很少或不了解整体贡献，提交弃权说明</span>
+            <CircleDashed size={18} aria-hidden="true" />
+            <span>
+              <strong>提交弃权说明</strong>
+              参与较少或不了解整体贡献
+            </span>
           </label>
         </div>
         <LatestContributionReviewNotice
@@ -107,17 +118,12 @@ export function PeerEvaluationStage({
               summary={peerState.matrixSummary}
             />
           ) : (
-            <>
-              <div className="orf-loot-detail-box orf-surface-muted orf-text-secondary">
-                按目标整体填写每位目标挑战者的整数贡献百分比（0 到 100），合计必须为
-                100%；验收指标仅作为评估整体贡献的参考。
-              </div>
-              <ContributionReviewMatrixTable
-                currentMemberName={currentMemberName}
-                summary={peerState.matrixSummary}
-                onChange={peerState.updateMatrixInput}
-              />
-            </>
+            <ContributionReviewMatrixTable
+              currentMemberName={currentMemberName}
+              referenceMetricTitle={results.length === 1 ? results[0].title : undefined}
+              summary={peerState.matrixSummary}
+              onChange={peerState.updateMatrixInput}
+            />
           )
         ) : (
           <Field label="弃权说明">
@@ -232,8 +238,9 @@ function LatestContributionReviewNotice({
 export function ContributionReviewMatrixTable({
   currentMemberName,
   onChange,
+  referenceMetricTitle,
   summary,
-}: ContributionReviewMatrixViewProps) {
+}: ContributionReviewMatrixViewProps & { referenceMetricTitle?: string }) {
   return (
     <div className="orf-loot-panel orf-loot-peer-review-matrix">
       <div className="orf-loot-panel-heading">
@@ -242,7 +249,7 @@ export function ContributionReviewMatrixTable({
             目标贡献分配
           </div>
           <div className="orf-loot-panel-subtitle orf-text-secondary">
-            直接按目标整体填写每位挑战者的整数贡献比例；合计必须为 100%。
+            按目标整体填写每位挑战者的整数贡献比例（0 到 100），合计必须为 100%。验收指标仅作参考。
           </div>
         </div>
         <span
@@ -273,8 +280,10 @@ export function ContributionReviewMatrixTable({
             {summary.rows.map((row) => (
               <tr key={row.id}>
                 <td>
-                  <div className="orf-loot-result-title">{row.title}</div>
-                  <div className="orf-loot-result-meta">目标整体</div>
+                  <div className="orf-loot-result-title">目标整体</div>
+                  <div className="orf-loot-result-meta">
+                    {referenceMetricTitle ? <>参考指标 · <span>{referenceMetricTitle}</span></> : row.title}
+                  </div>
                   {row.detail && (
                     <div className="orf-loot-result-detail">{row.detail}</div>
                   )}
@@ -282,7 +291,7 @@ export function ContributionReviewMatrixTable({
                 {row.cells.map((cell) => (
                   <td key={cell.targetKey}>
                     <input
-                      aria-label={`${row.title} ${cell.member} 贡献百分比`}
+                      aria-label={`${referenceMetricTitle || row.title} ${cell.member} 贡献百分比`}
                       className="orf-input orf-loot-percent-input"
                       type="number"
                       min="0"

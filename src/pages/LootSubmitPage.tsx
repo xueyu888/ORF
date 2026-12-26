@@ -311,7 +311,6 @@ export function LootSubmitPage() {
                 </span>
               </span>
               <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
-                <span>折叠</span>
                 <ChevronDown />
               </span>
             </summary>
@@ -417,7 +416,6 @@ export function LootSubmitPage() {
                 </span>
               </span>
               <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
-                <span>展开</span>
                 <ChevronDown />
               </span>
             </summary>
@@ -442,7 +440,6 @@ export function LootSubmitPage() {
                 </span>
               </span>
               <span className="orf-lifecycle-disclosure-chevron" aria-hidden="true">
-                <span>展开</span>
                 <ChevronDown />
               </span>
             </summary>

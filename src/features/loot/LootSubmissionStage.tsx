@@ -1,5 +1,6 @@
-import { CheckCircle2, Circle, ClipboardCheck, Send, XCircle } from "lucide-react";
+import { ClipboardCheck, Send } from "lucide-react";
 import { useEffect, useState } from "react";
+import { SelectMenu } from "../../components/SelectMenu";
 import { Button, Card, Field } from "../../components/ui";
 import {
   buildLootMetricClaims,
@@ -15,7 +16,7 @@ import type {
   Result,
 } from "../../types/orf";
 import { ResultDetailsSummary } from "./LootSharedViews";
-import { lootClaimBadgeClass, lootClaimLabel } from "./shared";
+import { lootClaimLabel } from "./shared";
 import type { LootSubmissionStageProps } from "./types";
 
 export function LootSubmissionStage({
@@ -60,7 +61,7 @@ export function LootSubmissionStage({
     const resultClaims = buildLootMetricClaims(results, claims);
     const missingEvidence = firstLootMetricClaimMissingEvidence(resultClaims);
     if (missingEvidence) {
-      setError("请填写每个已勾选完成或证伪指标的证据、数据或链接");
+      setError("请填写每个已完成或证伪指标的证据、数据或链接");
       return null;
     }
 
@@ -127,6 +128,7 @@ export function LootSubmissionStage({
         <Field label="完成说明">
           <textarea
             className="orf-input orf-loot-textarea orf-loot-textarea-xl"
+            placeholder="说明完成了哪些工作，附上交付物链接与复核要点"
             value={body}
             onChange={(event) => {
               setBody(event.target.value);
@@ -196,6 +198,12 @@ export function LootSubmissionStage({
   );
 }
 
+const claimSegments = [
+  { value: "notClaimed", label: "未宣称" },
+  { value: "completed", label: "已完成" },
+  { value: "falsified", label: "有效证伪" },
+] as const;
+
 function MetricClaimChecklist({
   claims,
   results,
@@ -226,8 +234,8 @@ function MetricClaimChecklist({
           </div>
           <div className="orf-loot-panel-subtitle orf-text-secondary">
             {summary.falsified > 0
-              ? `已勾选完成 ${summary.completed} 项，证伪 ${summary.falsified} 项`
-              : `已勾选完成 ${summary.completed} / ${summary.total}`}
+              ? `已完成 ${summary.completed} 项，证伪 ${summary.falsified} 项`
+              : `已完成 ${summary.completed} / ${summary.total}`}
           </div>
         </div>
         <span className="orf-loot-total-pill">剩余 {summary.notClaimed}</span>
@@ -235,64 +243,64 @@ function MetricClaimChecklist({
       <div className="orf-loot-metric-items">
         {results.map((result) => {
           const draft = claims[result.id] ?? defaultLootMetricClaimDraft();
-          const isCompleted = draft.claim === "completed";
-          const isFalsified = draft.claim === "falsified";
           return (
             <div
-              className="orf-loot-metric-card"
+              className="orf-loot-metric-card grid gap-2 rounded-md border orf-border p-3"
               data-claim={draft.claim}
               key={result.id}
             >
               <div className="orf-loot-metric-main">
-                <button
-                  aria-label={`${result.title} 标记为完成`}
-                  aria-pressed={isCompleted}
-                  className="orf-loot-metric-check-button"
-                  data-active={isCompleted ? "true" : "false"}
-                  onClick={() =>
-                    onClaimChange(
-                      result.id,
-                      isCompleted ? "notClaimed" : "completed",
-                    )
-                  }
-                  type="button"
-                >
-                  {isCompleted ? (
-                    <CheckCircle2 className="h-5 w-5" />
-                  ) : (
-                    <Circle className="h-5 w-5" />
-                  )}
-                </button>
-                <div className="orf-loot-metric-content">
-                  <div className="orf-loot-metric-title-row">
-                    <div className="orf-loot-result-title">{result.title}</div>
-                    <span className={lootClaimBadgeClass(draft.claim)}>
-                      {lootClaimLabel(draft.claim)}
-                    </span>
-                  </div>
+                <div>
+                  <div className="orf-loot-result-title">{result.title}</div>
                   <ResultDetailsSummary result={result} />
                 </div>
-              </div>
-              <div className="orf-loot-metric-actions">
-                <button
-                  aria-pressed={isFalsified}
-                  className="orf-loot-metric-status-action"
-                  onClick={() =>
-                    onClaimChange(
-                      result.id,
-                      isFalsified ? "notClaimed" : "falsified",
-                    )
-                  }
-                  type="button"
+                <div
+                  className="orf-segmented-control orf-loot-claim-options"
+                  role="group"
+                  aria-label={`${result.title} 完成主张`}
                 >
-                  <XCircle className="h-4 w-4" />
-                  有效证伪
-                </button>
+                  {claimSegments.map((segment) =>
+                    segment.value === draft.claim ? (
+                      <SelectMenu
+                        key="current"
+                        title={`当前主张：${segment.label}`}
+                        ariaLabel={`${result.title} 完成主张`}
+                        className="orf-segmented-option is-active"
+                        variant="chip"
+                        value={draft.claim}
+                        options={claimSegments.map(({ value, label }) => ({
+                          value,
+                          label: value === draft.claim || value === "notClaimed"
+                            ? label
+                            : lootClaimLabel(value),
+                        }))}
+                        onChange={(claim) => onClaimChange(result.id, claim)}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        key={segment.value}
+                        className="orf-segmented-option"
+                        onClick={(event) => {
+                          const group = event.currentTarget.parentElement;
+                          onClaimChange(result.id, segment.value);
+                          if (event.detail === 0) {
+                            requestAnimationFrame(() =>
+                              group?.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')?.focus(),
+                            );
+                          }
+                        }}
+                      >
+                        {segment.label}
+                      </button>
+                    ),
+                  )}
+                </div>
               </div>
               {draft.claim !== "notClaimed" && (
                 <label className="orf-loot-metric-evidence">
                   <span className="orf-loot-metric-evidence-label">
-                    {isFalsified ? "证伪证据" : "完成证据"}
+                    {draft.claim === "falsified" ? "证伪证据" : "完成证据"}
                   </span>
                   <textarea
                     className="orf-input orf-loot-textarea orf-loot-textarea-sm"
