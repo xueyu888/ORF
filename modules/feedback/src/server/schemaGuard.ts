@@ -58,7 +58,8 @@ const feedbackRootManifest: FeedbackTableManifest = {
   table: "feedback",
   notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at",
     "issue_number", "team_adopted", "self_close_eligible"],
-  nullable: ["project_id", "impact", "due_date", "source_ref"],
+  nullable: ["parent_id", "project_id", "impact", "due_date", "source_ref"],
+  columnTypes: { parent_id: { expected: "text", message: "feedback.parent_id must use the text type." } },
   present: ["resolution", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
   forbidden: [{
     columns: ["linked_objective_id", "linked_result_id", "source", "phenomenon", "suggested_adjustment", "status", "owner", "owner_user_id"],

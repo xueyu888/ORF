@@ -190,7 +190,12 @@ export function applyFeedbackAssignment(
   actor: FeedbackActorSnapshot,
   assigneeUserId: string | null,
 ): FeedbackDomainResult<FeedbackEntitySnapshot> {
-  if (!deriveFeedbackCapabilities({ feedback, actor }).canChangeAssignee) {
+  const capabilities = deriveFeedbackCapabilities({ feedback, actor });
+  if (!capabilities.canChangeAssignee) {
+    if (!capabilities.canView) return transitionForbidden("无权操作此问题。");
+    if (feedback.stage === "pending_verification") return invalidTransitionSource("待验证期间负责人已冻结。");
+    if (feedback.stage === "triage") return invalidTransitionSource("请先采纳待分诊问题。");
+    if (feedback.stage === "closed") return invalidTransitionSource("已关闭的问题不能改派。");
     return transitionForbidden("仅负责人或管理员可以转交工作。");
   }
   if (!feedback.assigneeUserId && actor.role !== "admin" && assigneeUserId !== actor.id) {

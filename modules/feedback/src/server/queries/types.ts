@@ -70,7 +70,9 @@ export type FeedbackReadModelRelation = {
 
 export type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReportAttachmentDto>;
 
-export type FeedbackReadModelIssue = {
+export type FeedbackReadModelIssue = Pick<FeedbackWebIssue,
+  "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
+> & {
   readonly id: string;
   readonly issueNumber: number;
   readonly issueKey: string;

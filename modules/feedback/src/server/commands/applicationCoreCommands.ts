@@ -1,9 +1,8 @@
 import { feedbackIssueKey } from "../../contracts";
 import type { Readable } from "node:stream";
 import type {
-  FeedbackCommandResult,
   FeedbackCreateInput,
-  FeedbackUpdateMetadataInput,
+  FeedbackEditResult,
   FeedbackRelationType,
 } from "../../contracts";
 import type {
@@ -24,6 +23,7 @@ import {
   updateFeedbackIssueMetadata,
   updateFeedbackIssueReport,
 } from "./createAndEdit";
+import type { FeedbackMetadataEdit } from "./types";
 
 export type FeedbackApplicationCreateAttachmentInput = {
   readonly body: Readable;
@@ -44,12 +44,12 @@ export type FeedbackApplicationCreateOutcome =
   | { readonly status: "ok"; readonly feedbackId: string; readonly issueNumber: number; readonly issueKey: string; readonly postBackWarning?: string; readonly replayed?: true }
   | { readonly status: "notFound" }
   | { readonly status: "forbidden" }
-  | { readonly status: "invalid" }
+  | { readonly status: "invalid"; readonly message?: string }
   | { readonly status: "invalidAssignee" }
   | { readonly status: "invalidProject" }
   | { readonly status: "tooLarge" };
 
-export type FeedbackApplicationUpdateMetadataInput = FeedbackUpdateMetadataInput;
+export type FeedbackApplicationUpdateMetadataInput = FeedbackMetadataEdit;
 
 export type FeedbackApplicationUpdateReportInput = {
   readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
@@ -100,6 +100,8 @@ export async function createFeedbackCommand(
   const project = projectId ? await ports.projectDirectory.getById(actor.scope, projectId) : null;
   if (projectId && !project) return { status: "invalidProject" };
 
+  // Resolve the inherited project ID under the parent lock, without borrowing a second connection.
+  const projects = input.parentId && input.projectId === undefined ? await ports.projectDirectory.list(actor.scope) : [];
   const draft = importedDraft ?? createFeedbackDraft(input.requestId ? { teamId, userId: actor.id, requestId: input.requestId } : undefined);
   const uploadMaxBytes = await ports.limits.readReportAttachmentMaxBytes();
   const report = await ports.reportAttachments.prepareReport({
@@ -121,7 +123,6 @@ export async function createFeedbackCommand(
       assigneeName: assigneeUser?.name ?? null,
       assigneeUserId: assigneeUser?.id ?? null,
       feedbackId: draft.id,
-      project,
       teamId,
       title: input.title.trim(),
     });
@@ -135,9 +136,11 @@ export async function createFeedbackCommand(
       description: report.report.description,
       draft,
       impact: input.impact,
-      notificationDispatch,
+      notificationDispatch: (id) => notificationDispatch(project ?? projects.find((item) => item.id === id) ?? null),
       priority: input.priority ?? null,
-      projectId,
+      requestId: input.requestId,
+      parentId: input.parentId,
+      projectId: input.projectId === undefined ? undefined : projectId,
       reportAttachments: reportAttachmentsForWrite(report.report.attachments),
       title: input.title,
     }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
@@ -178,7 +181,7 @@ export async function updateFeedbackMetadataCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateMetadataInput,
   actor: FeedbackApplicationActor,
-): Promise<FeedbackCommandResult> {
+): Promise<FeedbackEditResult> {
   const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
   if (nextProjectId && !(await ports.projectDirectory.getById(actor.scope, nextProjectId))) {
     return { status: "invalidProject" };
@@ -186,6 +189,7 @@ export async function updateFeedbackMetadataCommand(
 
   const result = await updateFeedbackIssueMetadata(ports.database, {
     causeCategories: input.causeCategories,
+    labelChange: input.labelChange,
     expectedVersion: input.expectedVersion,
     feedbackId,
     dueDate: input.dueDate,
@@ -212,7 +216,7 @@ export async function updateFeedbackReportCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateReportInput,
   actor: FeedbackApplicationActor,
-): Promise<FeedbackCommandResult | { status: "tooLarge" }> {
+): Promise<FeedbackEditResult | { status: "tooLarge" }> {
   const prepared = input.attachments?.length ? await ports.reportAttachments.prepareReport({
     actorUserId: actor.id,
     feedbackId,
@@ -247,30 +251,30 @@ export async function updateFeedbackAssigneeCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateAssigneeInput,
   actor: FeedbackApplicationActor,
-): Promise<FeedbackCommandResult> {
+): Promise<FeedbackEditResult> {
   const nextAssignee = input.assigneeUserId
     ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
     : null;
   if (input.assigneeUserId && !nextAssignee) return { status: "invalidAssignee" };
 
-  const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId);
-  const previousAssignee = currentFacts?.assigneeUserId
+  const teamId = storageScopeIdFor(actor.scope);
+  const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
+  if (!currentFacts) return { status: "notFound" };
+  const previousAssignee = currentFacts.assigneeUserId
     ? await ports.userDirectory.getActiveMemberById(actor.scope, currentFacts.assigneeUserId)
     : null;
-  const notificationDispatch = currentFacts && currentFacts.teamId === storageScopeIdFor(actor.scope)
-    ? await prepareFeedbackAssignedNotificationDispatch(ports, {
-        actorName: actor.name,
-        actorUserId: actor.id,
-        createdBy: currentFacts.createdBy,
-        feedbackId,
-        nextAssigneeName: nextAssignee?.name ?? null,
-        nextAssigneeUserId: nextAssignee?.id ?? null,
-        previousAssigneeName: previousAssignee?.name ?? null,
-        previousAssigneeUserId: currentFacts.assigneeUserId ?? null,
-        teamId: storageScopeIdFor(actor.scope),
-        title: currentFacts.title,
-      })
-    : null;
+  const notificationDispatch = await prepareFeedbackAssignedNotificationDispatch(ports, {
+    actorName: actor.name,
+    actorUserId: actor.id,
+    createdBy: currentFacts.createdBy,
+    feedbackId,
+    nextAssigneeName: nextAssignee?.name ?? null,
+    nextAssigneeUserId: nextAssignee?.id ?? null,
+    previousAssigneeName: previousAssignee?.name ?? null,
+    previousAssigneeUserId: currentFacts.assigneeUserId ?? null,
+    teamId,
+    title: currentFacts.title,
+  });
 
   const result = await updateFeedbackIssueAssignee(ports.database, {
     assigneeUserId: nextAssignee?.id ?? null,
@@ -283,7 +287,7 @@ export async function updateFeedbackAssigneeCommand(
   if (result.changed) {
     await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
   }
-  return { status: "ok", changed: result.changed };
+  return result;
 }
 
 export async function publishFeedbackChangedAfterCommit(

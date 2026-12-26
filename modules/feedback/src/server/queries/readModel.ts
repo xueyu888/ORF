@@ -12,6 +12,7 @@ import {
   type FeedbackIssueListPagination,
   type FeedbackIssueSortKey,
 } from "../../contracts";
+import { issueFamilies, issueFamilyDetail } from "./subIssues";
 import { feedback } from "../../infrastructure/database/schema";
 import { feedbackWorkflowColumns, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
 import { feedbackVerificationRecipients } from "../../domain/verification";
@@ -126,11 +127,13 @@ export async function getFeedbackReadModelIssue(
     viewer: input.viewer ?? null,
   });
   if (!issue) return null;
+  const family = await issueFamilyDetail(database, feedbackRows[0]);
   const source = feedbackRows[0].sourceRef;
-  if (!source) return { ...issue, sourceRef: null };
+  if (!source) return { ...issue, ...family, sourceRef: null };
   const accessible = input.viewer && await input.canReadSource?.(input.viewer.id, source);
   return {
     ...issue,
+    ...family,
     sourceRef: accessible
       ? { kind: source.kind, channelId: source.channelId, messageId: source.messageId, accessible: true }
       : { accessible: false },
@@ -199,7 +202,8 @@ async function getFeedbackReadModelListPageIssues(
 ): Promise<FeedbackReadModelIssue[]> {
   const feedbackRows = input.feedbackRows;
   const feedbackIds = feedbackRows.map((item) => item.id);
-  const [causeRows, activityRows, relationRows, userViewRows] = await Promise.all([
+  const [families, causeRows, activityRows, relationRows, userViewRows] = await Promise.all([
+    issueFamilies(database, input.teamId, feedbackRows),
     getFeedbackCauseRows(database, feedbackIds),
     getFeedbackActivitySummaryRows(database, feedbackIds),
     getFeedbackRelationRows(database, feedbackIds),
@@ -213,7 +217,11 @@ async function getFeedbackReadModelListPageIssues(
     relationRows,
     userViewRows,
     viewer: input.viewer,
-  });
+  }).map((issue) => ({
+    ...issue,
+    parentKey: issue.parentId ? families.get(issue.parentId)?.key ?? null : null,
+    subIssueStats: families.get(issue.id)?.stats,
+  }));
 }
 
 // Resolve the small pending set once before filtering, counting and paging the list.

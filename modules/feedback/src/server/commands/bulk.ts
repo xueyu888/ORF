@@ -1,0 +1,71 @@
+import {
+  isActiveFeedbackHuman,
+  type FeedbackBulkFailure,
+  type FeedbackBulkInput,
+  type FeedbackBulkResult,
+  type FeedbackEditResult,
+} from "../../contracts";
+import type { FeedbackServerApplicationPorts } from "../applicationPorts";
+import {
+  updateFeedbackAssigneeCommand,
+  updateFeedbackMetadataCommand,
+  type FeedbackApplicationActor,
+} from "./applicationCoreCommands";
+
+const failureMessages = {
+  notFound: "问题不存在或不可见。",
+  forbidden: "没有权限执行此操作。",
+  conflict: "问题已被更新，请刷新后重试。",
+  invalidAssignee: "负责人必须是本团队已启用且绑定登录身份的成员。",
+  invalidProject: "项目不存在或不可见。",
+  invalid: "无法应用此修改。",
+  internalError: "操作未能确认，请刷新后核对。",
+};
+
+function editItem(
+  ports: FeedbackServerApplicationPorts,
+  actor: FeedbackApplicationActor,
+  { id, expectedVersion }: FeedbackBulkInput["items"][number],
+  action: FeedbackBulkInput["action"],
+): Promise<FeedbackEditResult> {
+  if (action.type === "setAssignee") {
+    return updateFeedbackAssigneeCommand(ports, id, { expectedVersion, assigneeUserId: action.assigneeUserId }, actor);
+  }
+  const patch = "label" in action ? { labelChange: action } : action;
+  return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor);
+}
+
+function failure(id: string, result: Exclude<FeedbackEditResult, { status: "ok" }>): FeedbackBulkFailure {
+  if (result.status === "forbidden" && result.invalidState) {
+    return { id, ok: false, code: "invalidState", message: result.invalidState };
+  }
+  const message = result.status === "invalid" ? result.message : undefined;
+  return { id, ok: false, code: result.status, message: message ?? failureMessages[result.status] };
+}
+
+export async function bulkEditIssues(
+  ports: FeedbackServerApplicationPorts,
+  input: FeedbackBulkInput,
+  actor: FeedbackApplicationActor,
+): Promise<FeedbackBulkResult> {
+  const results: FeedbackBulkResult["results"] = [];
+  const active = isActiveFeedbackHuman(actor);
+  for (const item of input.items) {
+    const { id } = item;
+    try {
+      const result = active
+        ? await editItem(ports, actor, item, input.action)
+        : { status: "forbidden" } as const;
+      if (result.status === "ok") {
+        const { status, ...receipt } = result;
+        results.push({ id, ok: true, ...receipt });
+      } else {
+        results.push(failure(id, result));
+      }
+    } catch (error) {
+      ports.log.warn({ error, feedbackId: id }, "Bulk issue edit failed");
+      results.push({ id, ok: false, code: "internalError", message: failureMessages.internalError });
+    }
+  }
+  return { results, succeeded: results.filter((item) => item.ok), failed: results.filter((item) => !item.ok) };
+}

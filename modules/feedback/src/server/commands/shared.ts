@@ -1,8 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { FeedbackCommandResult } from "../../contracts";
 import type { FeedbackDomainErrorCode } from "../../domain";
-import { feedbackParticipants, feedbackRelations } from "../../infrastructure/database/schema";
+import { feedback, feedbackParticipants, feedbackRelations } from "../../infrastructure/database/schema";
 import type {
   FeedbackCreateReportAttachmentInput,
   FeedbackWriteActor,
@@ -85,4 +85,12 @@ export async function upsertFeedbackParticipants(
       target: [feedbackParticipants.teamId, feedbackParticipants.feedbackId, feedbackParticipants.userId],
       set: { lastParticipatedAt: input.participatedAt },
     });
+}
+
+// All multi-issue writes take row locks in the same byte order, regardless of database locale.
+export async function lockFeedbackRows(tx: FeedbackWriteClient, teamId: string, ids: (string | null)[]) {
+  const rows = await tx.select().from(feedback)
+    .where(and(eq(feedback.teamId, teamId), inArray(feedback.id, ids.filter((id) => id !== null))))
+    .orderBy(sql`${feedback.id} collate "C"`).for("update");
+  return new Map(rows.map((row) => [row.id, row]));
 }

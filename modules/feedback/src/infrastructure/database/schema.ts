@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -54,6 +55,7 @@ export const feedback = pgTable(
     teamId: text("team_id")
       .notNull()
       .references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+    parentId: text("parent_id").references((): AnyPgColumn => feedback.id, { onDelete: "set null" }),
     projectId: text("project_id").references(() => feedbackHostProjectKeys.id, { onDelete: "restrict" }),
     title: text("title").notNull(),
     description: text("description").notNull(),
@@ -79,6 +81,8 @@ export const feedback = pgTable(
     closedByUserId: uuid("closed_by_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
   },
   (table) => ({
+    teamParent: index("feedback_team_parent_idx").on(table.teamId, table.parentId),
+    parentNotSelf: check("feedback_parent_not_self_check", sql`${table.parentId} is null or ${table.parentId} <> ${table.id}`),
     teamNumber: uniqueIndex("feedback_team_number_unique").on(table.teamId, table.issueNumber),
     assigneeStage: index("feedback_assignee_stage_idx").on(table.teamId, table.assigneeUserId, table.stage),
     createdByStage: index("feedback_created_by_stage_idx").on(table.teamId, table.createdBy, table.stage),

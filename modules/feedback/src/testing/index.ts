@@ -10,6 +10,8 @@ export {
   deriveFeedbackCapabilities,
   validateFeedbackLifecycle,
 } from "../domain/index";
+export { invalidIssueParent } from "../domain/subIssues";
+export { updateIssueParent } from "../server/commands/subIssues";
 export { createFeedbackCommand } from "../server/commands/applicationCoreCommands";
 export { createComposedIssue, getChatDraft } from "../web/compose";
 export { feedbackVerificationRecipients } from "../domain/verification";

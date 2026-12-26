@@ -31,7 +31,7 @@ export async function followUpFeedbackCommand(
   actor: FeedbackApplicationActor,
 ): Promise<FeedbackCommandResult> {
   const teamId = storageScopeIdFor(actor.scope);
-  const current = await getFeedbackCommentNotificationFacts(ports.database, feedbackId);
+  const current = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
   if (!current || current.teamId !== teamId) return { status: "notFound" };
 
   const hasAssigneeCommand = input.assigneeUserId !== undefined;
@@ -126,7 +126,7 @@ export async function transitionFeedbackCommand(
   actor: FeedbackApplicationActor,
 ): Promise<FeedbackCommandResult> {
   const teamId = storageScopeIdFor(actor.scope);
-  const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId);
+  const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
   if (!currentFacts || currentFacts.teamId !== teamId) return { status: "notFound" };
   const project = currentFacts.projectId ? await ports.projectDirectory.getById(actor.scope, currentFacts.projectId) : null;
   const notificationDispatch = await prepareFeedbackLifecycleNotificationDispatchFactory(ports, {
@@ -152,7 +152,7 @@ export async function transitionFeedbackCommand(
   if (result.changed) {
     await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
   }
-  return { status: "ok", changed: result.changed };
+  return result;
 }
 
 export async function addFeedbackRelationCommand(

@@ -4,7 +4,7 @@ import type { FeedbackCommandResult } from "../../contracts";
 import { canonicalizeFeedbackRelation, deriveFeedbackCapabilities } from "../../domain";
 import { feedback, feedbackActivityEvents, feedbackRelations } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackRelationId } from "../ids";
-import { normalizeTeamId } from "./shared";
+import { lockFeedbackRows, normalizeTeamId } from "./shared";
 import type {
   AddFeedbackRelationWriteInput,
   FeedbackWriteActor,
@@ -26,7 +26,8 @@ export async function addFeedbackIssueRelation(
   }
 
   return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
-    const [source] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+    const locked = await lockFeedbackRows(tx, teamId, [input.feedbackId, targetFeedbackId]);
+    const source = locked.get(input.feedbackId);
     if (!source || source.teamId !== teamId) return { status: "notFound" };
     if (source.version !== input.expectedVersion) return { status: "conflict" };
 
@@ -36,12 +37,7 @@ export async function addFeedbackIssueRelation(
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
 
-    const [target] = await tx
-      .select({ id: feedback.id, teamId: feedback.teamId })
-      .from(feedback)
-      .where(eq(feedback.id, targetFeedbackId))
-      .limit(1);
-    if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (!locked.has(targetFeedbackId)) return { status: "notFound" };
 
     const canonical = canonicalizeFeedbackRelation({
       sourceFeedbackId: input.feedbackId,
@@ -117,16 +113,6 @@ export async function removeFeedbackIssueRelation(
   if (!normalizedRelationId) return { status: "invalid" };
 
   return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
-    const [targetFeedback] = await tx.select().from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
-    if (!targetFeedback || targetFeedback.teamId !== teamId) return { status: "notFound" };
-    if (targetFeedback.version !== input.expectedVersion) return { status: "conflict" };
-
-    const capabilities = deriveFeedbackCapabilities({
-      actor,
-      feedback: entitySnapshot(targetFeedback),
-    });
-    if (!capabilities.canEditReport) return { status: "forbidden" };
-
     const [relation] = await tx
       .select()
       .from(feedbackRelations)
@@ -141,12 +127,18 @@ export async function removeFeedbackIssueRelation(
     if (!relation) return { status: "notFound" };
 
     const otherId = relation.sourceFeedbackId === input.feedbackId ? relation.targetFeedbackId : relation.sourceFeedbackId;
-    const [other] = await tx
-      .select({ stage: feedback.stage, resolution: feedback.resolution })
-      .from(feedback)
-      .where(and(eq(feedback.id, otherId), eq(feedback.teamId, teamId)))
-      .limit(1)
-      .for("update");
+    const locked = await lockFeedbackRows(tx, teamId, [input.feedbackId, otherId]);
+    const targetFeedback = locked.get(input.feedbackId);
+    if (!targetFeedback || targetFeedback.teamId !== teamId) return { status: "notFound" };
+    if (targetFeedback.version !== input.expectedVersion) return { status: "conflict" };
+
+    const capabilities = deriveFeedbackCapabilities({
+      actor,
+      feedback: entitySnapshot(targetFeedback),
+    });
+    if (!capabilities.canEditReport) return { status: "forbidden" };
+
+    const other = locked.get(otherId);
     if (!other) return { status: "notFound" };
 
     const source = relation.sourceFeedbackId === input.feedbackId ? targetFeedback : other;
@@ -156,7 +148,10 @@ export async function removeFeedbackIssueRelation(
     }
 
     const occurredAt = feedbackNowIso();
-    await tx.delete(feedbackRelations).where(and(eq(feedbackRelations.id, normalizedRelationId), eq(feedbackRelations.teamId, teamId)));
+    const [deleted] = await tx.delete(feedbackRelations)
+      .where(and(eq(feedbackRelations.id, normalizedRelationId), eq(feedbackRelations.teamId, teamId)))
+      .returning({ id: feedbackRelations.id });
+    if (!deleted) return { status: "notFound" };
     await tx
       .update(feedback)
       .set({

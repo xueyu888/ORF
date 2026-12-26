@@ -2,6 +2,9 @@ import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
 import { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 import type {
   FeedbackCommandResult,
+  FeedbackEditResult,
+  FeedbackBulkInput,
+  FeedbackParentInput,
   FeedbackFollowUpInput,
   FeedbackIssueReadModelData,
   FeedbackReferenceSummary,
@@ -15,6 +18,8 @@ import type {
   FeedbackScope,
   FeedbackServerApplicationPorts,
 } from "./applicationPorts";
+import { bulkEditIssues } from "./commands/bulk";
+import { updateIssueParent } from "./commands/subIssues";
 import { listInbox, readInbox } from "./queries/inbox";
 import { createIssueViews } from "./queries/savedViews";
 import { queryIssueInsights } from "./queries/applicationQueries";
@@ -177,7 +182,19 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     return createFeedbackCommand(this.ports, input, actor);
   }
 
-  updateMetadata(feedbackId: string, input: FeedbackApplicationUpdateMetadataInput, actor: FeedbackApplicationActor): Promise<FeedbackCommandResult> {
+  bulkEdit(input: FeedbackBulkInput, actor: FeedbackApplicationActor) {
+    return bulkEditIssues(this.ports, input, actor);
+  }
+
+  async updateParent(feedbackId: string, input: FeedbackParentInput, actor: FeedbackApplicationActor) {
+    const result = await updateIssueParent(this.ports.database, feedbackId, input, feedbackWriteActor(actor));
+    if (result.status === "ok" && result.changed) {
+      await publishFeedbackChangedAfterCommit(this.ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    }
+    return result;
+  }
+
+  updateMetadata(feedbackId: string, input: FeedbackApplicationUpdateMetadataInput, actor: FeedbackApplicationActor): Promise<FeedbackEditResult> {
     return updateFeedbackMetadataCommand(this.ports, feedbackId, input, actor);
   }
 
@@ -185,7 +202,7 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     return updateFeedbackReportCommand(this.ports, feedbackId, input, actor);
   }
 
-  updateAssignee(feedbackId: string, input: FeedbackApplicationUpdateAssigneeInput, actor: FeedbackApplicationActor): Promise<FeedbackCommandResult> {
+  updateAssignee(feedbackId: string, input: FeedbackApplicationUpdateAssigneeInput, actor: FeedbackApplicationActor): Promise<FeedbackEditResult> {
     return updateFeedbackAssigneeCommand(this.ports, feedbackId, input, actor);
   }
 

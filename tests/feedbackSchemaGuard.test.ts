@@ -18,6 +18,7 @@ test("feedback schema requires nullable project ownership and rejects old metric
       rootColumn("id"),
       rootColumn("team_id"),
       rootColumn("project_id", "YES"),
+      rootColumn("parent_id", "YES"),
       rootColumn("title"),
       rootColumn("description"),
       rootColumn("stage"),
@@ -41,9 +42,12 @@ test("feedback schema requires nullable project ownership and rejects old metric
     constraints: [],
   };
   assert.deepEqual(validateTeamFeedbackSchema(baseline), []);
+  assert.deepEqual(validateTeamFeedbackSchema({
+    ...baseline, columns: baseline.columns.map((field) => field.columnName === "parent_id" ? { ...field, dataType: "uuid" } : field),
+  }), ["feedback.parent_id must use the text type."]);
   const withoutImpact = baseline.columns.filter(({ columnName }) => columnName !== "impact");
   assert.deepEqual(validateTeamFeedbackSchema({ columns: withoutImpact, constraints: [] }), ["feedback.impact is missing."]);
-  for (const field of ["issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
+  for (const field of ["parent_id", "issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
     const columns = baseline.columns.filter(({ columnName }) => columnName !== field);
     assert.deepEqual(validateTeamFeedbackSchema({ columns, constraints: [] }), [`feedback.${field} is missing.`]);
   }
@@ -52,12 +56,14 @@ test("feedback schema requires nullable project ownership and rejects old metric
 
   const errors = validateTeamFeedbackSchema({
     columns: [
+      rootColumn("parent_id", "NO"),
       rootColumn("project_id", "NO"),
       rootColumn("linked_objective_id", "YES"),
       rootColumn("phenomenon"),
     ],
     constraints: [],
   });
+  assert.match(errors.join("\n"), /feedback\.parent_id must be nullable/);
   assert.match(errors.join("\n"), /feedback\.project_id must be nullable/);
   assert.match(errors.join("\n"), /linked_objective_id must be dropped/);
   assert.match(errors.join("\n"), /phenomenon must be dropped/);

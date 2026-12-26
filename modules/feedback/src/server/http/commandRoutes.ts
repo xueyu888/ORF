@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  feedbackBulkInputSchema,
+  feedbackParentInputSchema,
   feedbackFollowUpInputSchema,
   feedbackTransitionInputSchema,
   updateFeedbackMetadataBodySchema,
@@ -35,6 +37,23 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
       return null;
     }
     return { feedbackId, actor: applicationActor(context) };
+  }
+
+  if (mountPath === "/api/issues") {
+    app.post(`${mountPath}/bulk`, async (request, reply) => {
+      const context = await feedback.actor.requireUserScopeContext(request, reply);
+      if (!context) return reply;
+      const body = feedbackBulkInputSchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: "批量操作参数错误，请检查操作、问题 ID 和版本。" });
+      return feedback.bulkEdit(body.data, applicationActor(context));
+    });
+
+    app.patch(`${mountPath}/:feedbackId/parent`, async (request, reply) => {
+      const body = feedbackParentInputSchema.parse(request.body);
+      const target = await getTarget(request, reply);
+      if (!target) return reply;
+      return sendFeedbackCommandOutcome(reply, await feedback.updateParent(target.feedbackId, body, target.actor));
+    });
   }
 
   app.post(`${mountPath}/imports/preflight`, async (request, reply) => {
@@ -87,7 +106,7 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     try {
       const outcome = await feedback.createFeedback(parsed.input, applicationActor(context));
       if (outcome.status === "notFound") return reply.code(404).send({ error: "Runtime scope not found" });
-      if (outcome.status === "invalid") return reply.code(400).send({ error: "Feedback body is required" });
+      if (outcome.status === "invalid") return reply.code(400).send({ error: outcome.message ?? "Feedback body is required" });
       if (outcome.status === "tooLarge") {
         return reply.code(413).send({ error: "Feedback attachments exceed the configured total size limit" });
       }

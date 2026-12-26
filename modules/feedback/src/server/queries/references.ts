@@ -172,6 +172,7 @@ export async function lockFeedbackCommentTarget(
 export async function getFeedbackCommentNotificationFacts(
   database: FeedbackReferenceDatabase,
   feedbackId: string,
+  teamId: string,
 ): Promise<FeedbackCommentNotificationFacts | null> {
   const [target] = await database
     .select({
@@ -184,7 +185,7 @@ export async function getFeedbackCommentNotificationFacts(
       title: feedback.title,
     })
     .from(feedback)
-    .where(eq(feedback.id, feedbackId))
+    .where(and(eq(feedback.id, feedbackId), eq(feedback.teamId, teamId)))
     .limit(1);
   return target ?? null;
 }

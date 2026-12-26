@@ -43,11 +43,10 @@ export async function prepareFeedbackCreatedNotificationDispatch(
     readonly assigneeName?: string | null;
     readonly assigneeUserId?: string | null;
     readonly feedbackId: string;
-    readonly project: { readonly id: string; readonly name: string } | null;
     readonly teamId: string;
     readonly title: string;
   },
-): Promise<FeedbackNotificationDispatchDraft | null> {
+) {
   const recipients = await getFeedbackOrdinaryNotificationDispatchRecipients(ports.database, feedbackRecipientDirectory(ports), {
     assigneeUserId: input.assigneeUserId,
     createdBy: input.actorUserId,
@@ -56,12 +55,12 @@ export async function prepareFeedbackCreatedNotificationDispatch(
     teamId: input.teamId,
   });
 
-  return buildFeedbackCreatedNotificationDispatch({
+  return (project: { id: string; name: string } | null) => buildFeedbackCreatedNotificationDispatch({
     actorName: input.actorName,
     actorUserId: input.actorUserId,
     assigneeName: input.assigneeName,
     feedbackId: input.feedbackId,
-    project: input.project,
+    project,
     recipients,
     teamId: input.teamId,
     title: input.title,
@@ -207,7 +206,7 @@ export async function notifyFeedbackCommentCreated(
     readonly title: string;
   },
 ) {
-  const target = await getFeedbackCommentNotificationFacts(ports.database, input.feedbackId);
+  const target = await getFeedbackCommentNotificationFacts(ports.database, input.feedbackId, input.teamId);
   if (!target || target.teamId !== input.teamId) return;
   const project = target.projectId ? await ports.projectDirectory.getById({ storageScopeId: input.teamId }, target.projectId) : null;
   const excludedUserIds = new Set(uniqueUserIds(input.excludedUserIds));
@@ -280,7 +279,7 @@ export function feedbackNotificationPublisher(
       return publish(plan, context);
     }
 
-    const issue = await getFeedbackCommentNotificationFacts(ports.database, payload.feedback.id);
+    const issue = await getFeedbackCommentNotificationFacts(ports.database, payload.feedback.id, teamId);
     if (!issue || issue.teamId !== teamId || issue.stage !== "pending_verification") return {};
     const users = await ports.userDirectory.listScopedUsers({ storageScopeId: teamId });
     const recipientUserIds = feedbackVerificationRecipients(

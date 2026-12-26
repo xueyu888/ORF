@@ -132,12 +132,30 @@ function issueQueryApp(t: TestContext) {
         ]],
       ] };
     }
+    if (text.includes("over ()") && text.includes('"parent_id" =')) {
+      return { rows: [
+        ["sub-1", 124, "子项", "closed", "resolved", 2, 1, 1],
+        ["sub-2", 125, "待验", "pending_verification", "resolved", 3, 1, 1],
+      ] };
+    }
+    if (text.includes('from "feedback" where') && text.includes("for update")) {
+      if (params.includes("stale")) return { rows: [issueRow("stale", 2)] };
+      if (params.includes("unchanged")) return { rows: [issueRow("unchanged", 4, "p0")] };
+      if (params.includes("other-team")) return { rows: [issueRow("other-team", 0, null, "team-2")] };
+    }
+    if (text.includes('from "feedback_cause_categories"') && params.includes("fb-1")) {
+      return { rows: [["体验", 0]] };
+    }
     if (!text.includes('from "feedback" where') || !(params.includes("ORF-123") || params.includes("fb-1"))) {
       return { rows: [] };
     }
     queries.push({ text, params });
-    return { rows: [["fb-1", "team-1", null, "标题", "正文", "open", null, 123, "2026-07-09", false, true, source, null, null, null, "user-creator", null, 0, "2026-07-07", "2026-07-07", null, null]] };
+    return { rows: [issueRow("fb-1", 0)] };
   });
+  function issueRow(id: string, version: number, priority: string | null = null, team = "team-1") {
+    return [id, team, null, null, "标题", "正文", "open", null, 123, "2026-07-09", false, true, source,
+      null, priority, null, "user-creator", null, version, "2026-07-07", "2026-07-07", null, null, null];
+  }
   type Ports = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
   const ports: { [K in keyof Ports]?: Partial<Ports[K]> } = {
     database: drizzle(client),
@@ -223,6 +241,54 @@ function issueQueryApp(t: TestContext) {
   return { get, app, queries, statements, source, viewer, now, postBacks, marked };
 }
 
+test("批量接口只挂在 issues，先整批校验，再逐项提交并隔离不可见项", async (t) => {
+  const { app, statements, viewer } = issueQueryApp(t);
+  const url = "/api/issues/bulk";
+  const items = ["fb-1", "stale", "invisible", "other-team", "unchanged"]
+    .map((id) => ({ id, expectedVersion: id === "unchanged" ? 4 : 0 }));
+  const action = { type: "setPriority", priority: "p0" };
+  const payload = { items, action };
+  assert.equal((await app.inject({ method: "POST", url: "/api/feedback/bulk", payload })).statusCode, 404);
+  const invalid = await app.inject({ method: "POST", url, payload: { items: [...items, items[0]], action } });
+  assert.equal(invalid.statusCode, 400);
+  assert.equal(statements.length, 0);
+  const response = await app.inject({ method: "POST", url, payload });
+  assert.equal(response.statusCode, 200, response.body);
+  const { results, succeeded, failed } = response.json();
+  assert.deepEqual(results, [succeeded[0], ...failed, succeeded[1]]);
+  assert.deepEqual(succeeded, [
+    { id: "fb-1", ok: true, changed: true, stage: "open", version: 1 },
+    { id: "unchanged", ok: true, changed: false, stage: "open", version: 4 },
+  ]);
+  assert.deepEqual(failed.map(({ code }: { code: string }) => code), ["conflict", "notFound", "notFound"]);
+  assert.deepEqual(Object.keys(failed[1]).sort(), ["code", "id", "message", "ok"]);
+  assert.doesNotMatch(response.body, /标题|ORF-123/);
+  assert.equal(statements.filter(({ text }) => text === "commit").length, items.length);
+  assert.equal(statements.filter(({ text }) => text.startsWith('insert into "feedback_activity_events"')).length, 1);
+  viewer.user.authLinked = false;
+  const denied = await app.inject({ method: "POST", url, payload });
+  assert.deepEqual(denied.json().failed.map(({ code }: { code: string }) => code), items.map(() => "forbidden"));
+});
+
+test("批量标签从获锁后的当前集合计算，重复添加不升版，最后一个不能移除", async (t) => {
+  const { app, statements } = issueQueryApp(t);
+  const edit = async (type: string, label: string) => {
+    const response = await app.inject({
+      method: "POST", url: "/api/issues/bulk",
+      payload: { items: [{ id: "fb-1", expectedVersion: 0 }], action: { type, label } },
+    });
+    return response.json().results[0];
+  };
+  assert.equal((await edit("addLabel", "体验")).changed, false);
+  assert.equal((await edit("removeLabel", "体验")).code, "invalid");
+  assert.equal((await edit("addLabel", "技术")).version, 1);
+  const inserts = statements.filter(({ text }) => text.startsWith('insert into "feedback_cause_categories"'));
+  assert.equal(inserts.length, 1);
+  assert.ok(inserts[0].params.includes("体验") && inserts[0].params.includes("技术"));
+  const lock = statements.findIndex(({ text }) => text.includes("for update"));
+  assert.ok(lock >= 0 && lock < statements.findIndex(({ text }) => text.includes('from "feedback_cause_categories"')));
+});
+
 test("收件箱按问题合并直接通知，过滤本人和静音动态，已读推进到组合跟进末尾", async (t) => {
   const { get, app, marked, statements } = issueQueryApp(t);
   const unread = await get("/api/inbox");
@@ -283,6 +349,9 @@ test("issues 查询沿用反馈鉴权和团队范围，按短编号定位评论�
   assert.match(queries[0].text, /"feedback"\."issue_number" =/);
   assert.doesNotMatch(queries[1].text, /"feedback"\."issue_number" =/);
   assert.equal(byKey.feedback[0].issueKey, "ORF-123");
+  assert.deepEqual(byKey.feedback[0].subIssueStats, { total: 2, open: 1, resolved: 1 });
+  assert.equal(byKey.feedback[0].subIssues[1].issueKey, "ORF-125");
+  assert.equal(byKey.feedback[0].subIssues[1].version, 3);
   assert.equal(byKey.feedback[0].impact, null);
   assert.equal(byKey.feedback[0].dueDate, "2026-07-09");
   assert.deepEqual(byKey.feedback[0].sourceRef, { accessible: false });

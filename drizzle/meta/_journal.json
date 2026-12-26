@@ -743,6 +743,13 @@
       "when": 1798243200105,
       "tag": "0105_issue_driven_core_schema",
       "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1798243200106,
+      "tag": "0106_issue_sub_issues",
+      "breakpoints": true
     }
   ]
 }

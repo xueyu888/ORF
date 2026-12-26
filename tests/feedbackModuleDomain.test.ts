@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  feedbackBulkInputSchema,
+  feedbackParentInputSchema,
   canPreviewFeedbackReportAttachment,
   feedbackNotificationCardReferenceFromPayload,
   feedbackNotificationEventKindFromPayload,
@@ -22,6 +24,8 @@ import {
   type FeedbackIssueReadModelData,
 } from "@orf/feedback-module/contracts";
 import {
+  invalidIssueParent,
+  updateIssueParent,
   applyFeedbackTransition,
   applyFeedbackAssignment,
   initialIssueState,
@@ -52,6 +56,7 @@ type FeedbackFollowUpRow = {
   readonly verificationSubmittedBy: string | null;
   readonly teamAdopted: boolean;
   readonly issueNumber: number;
+  readonly parentId: string | null;
   readonly dueDate: string | null;
   readonly sourceRef: null;
   readonly assigneeUserId: string | null;
@@ -81,6 +86,7 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
     verificationSubmittedBy: entity.verificationSubmittedBy,
     teamAdopted: entity.teamAdopted,
     issueNumber: 1,
+    parentId: null,
     dueDate: null,
     sourceRef: null,
     closedAt: entity.closedAt ?? null,
@@ -437,7 +443,7 @@ describe("feedback module domain", () => {
       },
     }, reporter, async () => [reporter]);
 
-    assert.deepEqual(result, { status: "ok", changed: true });
+    assert.deepEqual(result, { status: "ok", changed: true, version: 3, stage: "in_progress" });
     assert.equal(updates.length, 1);
     assert.equal(updates[0]?.stage, "in_progress");
     assert.equal(updates[0]?.resolution, null);
@@ -1206,5 +1212,56 @@ describe("feedback module domain", () => {
       previewUrl: "/api/feedback/report-attachments/ratt-1/content?disposition=inline",
       width: 1280,
     });
+  });
+});
+
+describe("一级子问题", () => {
+  it("允许待分诊父项，拒绝自指、两种二级嵌套和关闭父项", () => {
+    const parent = { id: "p", parentId: null, stage: "triage" } as const;
+    assert.equal(invalidIssueParent("c", parent, false), null);
+    assert.ok(invalidIssueParent("p", parent, false));
+    assert.ok(invalidIssueParent("c", { ...parent, parentId: "grand" }, false));
+    assert.ok(invalidIssueParent("c", parent, true));
+    assert.ok(invalidIssueParent("c", { ...parent, stage: "closed" }, false));
+    assert.equal(feedbackParentInputSchema.safeParse({ parentId: null }).success, false);
+    assert.equal(feedbackParentInputSchema.safeParse({ expectedVersion: 0 }).success, false);
+  });
+
+  it("获锁后归属漂移或版本变化即冲突，重新检查新父的阶段和深度", async () => {
+    const original = { ...feedbackFollowUpRowFixture(), parentId: "old" };
+    const oldParent = feedbackFollowUpRowFixture({ id: "old" });
+    const parent = feedbackFollowUpRowFixture({ id: "new" });
+    async function attempt(child: FeedbackFollowUpRow, target: FeedbackFollowUpRow, descendants: string[] = []) {
+      const tx = {
+        select: (fields?: { parentId?: unknown }) => ({ from: () => ({
+          where: () => fields?.parentId ? [original] : {
+            orderBy: () => ({ for: async () => [child, oldParent, target] }),
+            limit: async () => descendants.map((id) => ({ id })),
+          },
+        }) }),
+      };
+      const database = { transaction: (run: (client: unknown) => unknown) => run(tx) } as never;
+      return updateIssueParent(database, original.id, { expectedVersion: 0, parentId: parent.id }, reporter);
+    }
+    assert.equal((await attempt({ ...original, parentId: null }, parent)).status, "conflict");
+    assert.equal((await attempt({ ...original, version: 1 }, parent)).status, "conflict");
+    assert.equal((await attempt(original, { ...parent, stage: "closed" })).status, "invalid");
+    assert.equal((await attempt(original, { ...parent, parentId: "grand" })).status, "invalid");
+    assert.equal((await attempt(original, parent, ["new-child"])).status, "invalid");
+  });
+});
+
+describe("批量问题编辑", () => {
+  const action = { type: "setPriority", priority: "p0" } as const;
+  const item = { id: "a", expectedVersion: 0 };
+  it("写入前拒绝缺失版本、重复 ID、超限和格式错误的动作", () => {
+    const items = Array.from({ length: 50 }, (_, i) => ({ ...item, id: String(i) }));
+    assert.ok(feedbackBulkInputSchema.safeParse({ items, action }).success);
+    for (const invalid of [[], [...items, item], [item, { ...item, id: " a " }], [{ id: "a" }], [{ ...item, expectedVersion: -1 }]]) {
+      assert.equal(feedbackBulkInputSchema.safeParse({ items: invalid, action }).success, false);
+    }
+    for (const invalid of [{ ...action, label: "多余" }, { type: "removeLabel", label: " " }, { type: "setDueDate", dueDate: "2026-02-30" }]) {
+      assert.equal(feedbackBulkInputSchema.safeParse({ items, action: invalid }).success, false);
+    }
   });
 });

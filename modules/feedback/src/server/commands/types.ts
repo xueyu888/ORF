@@ -1,6 +1,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackActorSnapshot,
+  FeedbackLabelChange,
   FeedbackCreateInput,
   FeedbackUpdateMetadataInput,
   FeedbackRelationType,
@@ -44,7 +45,7 @@ export type FeedbackCreateReportAttachmentInput = {
 
 export type CreateFeedbackIssueWriteInput = Omit<FeedbackCreateInput, "postBackToChannel"> & {
   readonly draft: FeedbackCreateDraft;
-  readonly notificationDispatch?: FeedbackNotificationDispatchDraft | null;
+  readonly notificationDispatch?: (projectId: string | null) => FeedbackNotificationDispatchDraft | null;
   readonly reportAttachments?: readonly FeedbackCreateReportAttachmentInput[];
 };
 
@@ -53,9 +54,11 @@ export type CreateFeedbackIssueWriteResult =
   | { status: "notFound" }
   | { status: "forbidden" }
   | { status: "invalidAssignee" }
-  | { status: "invalid" };
+  | { status: "invalid"; message?: string };
 
-export type UpdateFeedbackMetadataWriteInput = FeedbackUpdateMetadataInput & {
+export type FeedbackMetadataEdit = FeedbackUpdateMetadataInput & { readonly labelChange?: FeedbackLabelChange };
+
+export type UpdateFeedbackMetadataWriteInput = FeedbackMetadataEdit & {
   readonly feedbackId: string;
 };
 

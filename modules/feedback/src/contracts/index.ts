@@ -58,10 +58,13 @@ export const feedbackChatSourceRefSchema = z.object({
 
 export type FeedbackChatSourceRef = Readonly<z.infer<typeof feedbackChatSourceRefSchema>>;
 
+const labelSchema = z.string().trim().min(1);
+
 export const createFeedbackBodySchema = z.object({
+  parentId: feedbackIdSchema.nullable().optional(),
   requestId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   title: z.string().trim().min(1),
-  causeCategories: z.array(z.string().trim().min(1)).min(1).readonly(),
+  causeCategories: z.array(labelSchema).min(1).readonly(),
   createIntent: feedbackCreateIntentSchema.optional(),
   dueDate: z.iso.date().nullable().optional(),
   sourceRef: feedbackChatSourceRefSchema.optional(),
@@ -84,6 +87,27 @@ export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
   }).strict();
 
 export type FeedbackUpdateMetadataInput = Readonly<z.infer<typeof updateFeedbackMetadataBodySchema>>;
+
+export const feedbackParentInputSchema = z.object({
+  parentId: feedbackIdSchema.nullable(),
+  expectedVersion: feedbackVersionSchema,
+}).strict();
+export type FeedbackParentInput = Readonly<z.infer<typeof feedbackParentInputSchema>>;
+
+export const feedbackBulkInputSchema = z.object({
+  items: z.array(z.object({ id: feedbackIdSchema, expectedVersion: feedbackVersionSchema }).strict())
+    .min(1).max(50).refine((items) => new Set(items.map(({ id }) => id)).size === items.length, "问题 ID 重复"),
+  action: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("setPriority"), priority: feedbackPrioritySchema.nullable() }).strict(),
+    z.object({ type: z.literal("setAssignee"), assigneeUserId: feedbackUserIdSchema.nullable() }).strict(),
+    z.object({ type: z.literal("setProject"), projectId: feedbackProjectIdSchema.nullable() }).strict(),
+    z.object({ type: z.literal("addLabel"), label: labelSchema }).strict(),
+    z.object({ type: z.literal("removeLabel"), label: labelSchema }).strict(),
+    z.object({ type: z.literal("setDueDate"), dueDate: z.iso.date().nullable() }).strict(),
+  ]),
+}).strict();
+export type FeedbackBulkInput = z.infer<typeof feedbackBulkInputSchema>;
+export type FeedbackLabelChange = Extract<FeedbackBulkInput["action"], { label: string }>;
 
 export const feedbackLifecycleSnapshotSchema = z.object({
   stage: feedbackStageSchema,

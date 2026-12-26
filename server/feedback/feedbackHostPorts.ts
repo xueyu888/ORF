@@ -223,6 +223,7 @@ export function createOrfFeedbackPorts(input: {
 
 const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
   async commitFollowUp(input, commit) {
+    let receipt: Awaited<ReturnType<typeof commit>> | undefined;
     const result = await commitCommentTargetMutation({
       body: input.body ?? "",
       parentMessageId: input.parentMessageId,
@@ -235,8 +236,17 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       name: input.actor.name,
       role: input.actor.role,
       scope: runtimeScope(input.actor.scope.storageScopeId),
-    }, { commit, invalidationReason: "feedback.changed", additionalModels: ["projects"] });
-    return result.status === "ok" ? { status: "ok", changed: true } : result;
+    }, {
+      async commit(context) {
+        receipt = await commit(context);
+        return receipt;
+      },
+      invalidationReason: "feedback.changed",
+      additionalModels: ["projects"],
+    });
+    if (result.status !== "ok") return result;
+    if (!receipt) throw new Error("Missing feedback follow-up receipt");
+    return receipt;
   },
   async getCommentSummaries(scope, feedbackIds) {
     if (feedbackIds.length === 0) return [];

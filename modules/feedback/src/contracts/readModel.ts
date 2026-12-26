@@ -90,7 +90,16 @@ export type FeedbackWebRelation = {
   type: FeedbackRelationType;
 };
 
+export type SubIssueStats = { total: number; resolved: number; open: number };
+export type FeedbackParentSummary = Pick<FeedbackWebIssue, "id" | "title" | "issueKey" | "stage" | "resolution">;
+export type FeedbackSubIssue = FeedbackParentSummary & { version: number };
+
 export type FeedbackWebIssue = {
+  parentId?: string | null;
+  parentKey?: string | null;
+  subIssueStats?: SubIssueStats;
+  parent?: FeedbackParentSummary | null;
+  subIssues?: FeedbackSubIssue[];
   issueNumber: number;
   issueKey: string;
   dueDate: string | null;

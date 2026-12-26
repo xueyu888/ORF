@@ -1,7 +1,8 @@
 import { entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
+import { subIssueStats } from "../queries/subIssues";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { feedbackTransitionAllowsReassignment, type FeedbackCommandResult } from "../../contracts";
+import { feedbackTransitionAllowsReassignment, type FeedbackEditResult } from "../../contracts";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
 import { applyFeedbackAssignment, applyFeedbackTransition, triageAssignee } from "../../domain";
 import { feedback, feedbackActivityEvents } from "../../infrastructure/database/schema";
@@ -25,11 +26,12 @@ export async function commitFeedbackFollowUp(
   input: CommitFeedbackFollowUpWriteInput,
   actor: FeedbackWriteActor,
   listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
-): Promise<FeedbackCommandResult> {
+): Promise<FeedbackEditResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
 
-  const [target] = await database.select(feedbackWorkflowColumns).from(feedback).where(eq(feedback.id, input.feedbackId)).limit(1).for("update");
+  const [target] = await database.select(feedbackWorkflowColumns).from(feedback)
+    .where(and(eq(feedback.teamId, teamId), eq(feedback.id, input.feedbackId))).limit(1).for("update");
   if (!target || target.teamId !== teamId) return { status: "notFound" };
   if (target.version !== input.expectedVersion) return { status: "conflict" };
 
@@ -55,7 +57,11 @@ export async function commitFeedbackFollowUp(
   let next = entitySnapshot(target);
   if (hasAssigneeCommand && (!command || command.type === "start")) {
     const assigned = applyFeedbackAssignment(next, membership.actor, requestedOwner ?? null);
-    if (!assigned.ok) return { status: "forbidden" };
+    if (!assigned.ok) {
+      return assigned.error.code === "invalid_transition_source"
+        ? { status: "forbidden", invalidState: assigned.error.message }
+        : { status: "forbidden" };
+    }
     next = assigned.value;
   }
   const occurredAt = feedbackNowIso();
@@ -91,7 +97,10 @@ export async function commitFeedbackFollowUp(
   const nextAssigneeUserId = next.assigneeUserId;
   const assigneeChanged = nextAssigneeUserId !== target.assigneeUserId;
   const hasFeedbackChange = assigneeChanged || Boolean(command);
-  if (!input.comment && !hasFeedbackChange) return hasAssigneeCommand ? { status: "ok", changed: false } : { status: "invalid" };
+  const version = hasFeedbackChange ? target.version + 1 : target.version;
+  if (!input.comment && !hasFeedbackChange) {
+    return hasAssigneeCommand ? { status: "ok", changed: false, stage: target.stage, version } : { status: "invalid" };
+  }
 
   const followUpId = input.comment?.messageId ?? makeFeedbackActivityId();
   let assigneeActivityEventId: string | null = null;
@@ -111,7 +120,7 @@ export async function commitFeedbackFollowUp(
         teamAdopted: next.teamAdopted,
         updatedAt: occurredAt,
         updatedBy: actor.id,
-        version: target.version + 1,
+        version,
       })
       .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
   }
@@ -184,7 +193,11 @@ export async function commitFeedbackFollowUp(
     }) ?? null,
   });
 
-  return { status: "ok", changed: true };
+  return {
+    status: "ok", changed: true, version, stage: next.stage,
+    ...(next.stage === "triage" && target.stage !== "triage" && { movedToTriage: true }),
+    ...(command && next.stage === "closed" && { subIssueStats: await subIssueStats(database, teamId, target.id) }),
+  };
 }
 
 async function closedFromTriage(database: FeedbackWriteClient, teamId: string, feedbackId: string) {

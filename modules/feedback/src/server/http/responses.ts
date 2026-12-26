@@ -33,7 +33,8 @@ export function sendFeedbackCommandOutcome(reply: FastifyReply, outcome: Feedbac
   if (outcome.status === "invalid") {
     return reply.code(400).send({ error: outcome.message ?? "Feedback command is invalid" });
   }
-  return { ok: true, changed: outcome.changed };
+  const { status, ...receipt } = outcome;
+  return { ok: true, ...receipt };
 }
 
 export function contentDispositionHeader(disposition: "attachment" | "inline", fileName: string) {
