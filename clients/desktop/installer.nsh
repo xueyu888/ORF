@@ -1,9 +1,91 @@
+!ifndef BUILD_UNINSTALLER
+  Var /GLOBAL orfCreateDesktopShortcut
+  Var /GLOBAL orfDesktopShortcutDialog
+  Var /GLOBAL orfDesktopShortcutCheckbox
+
+  ; Override electron-builder's CLI-only desktop shortcut gate so manual
+  ; installs only create a desktop shortcut when explicitly opted in, while
+  ; in-app updates preserve existing shortcut state without creating a new
+  ; desktop icon when none exists.
+  !undef isNoDesktopShortcut
+  !macro _orfShouldSkipDesktopShortcut _a _b _t _f
+    !define _orfDesktopShortcutLabel _orfDesktopShortcutManual_${__LINE__}
+    ${StdUtils.TestParameter} $R9 "no-desktop-shortcut"
+    StrCmp "$R9" "true" `${_t}` 0
+    ${StdUtils.TestParameter} $R9 "updated"
+    StrCmp "$R9" "true" 0 ${_orfDesktopShortcutLabel}
+    StrCmp "$keepShortcuts" "true" `${_f}` `${_t}`
+    ${_orfDesktopShortcutLabel}:
+    StrCmp "$orfCreateDesktopShortcut" "1" `${_f}` `${_t}`
+    !undef _orfDesktopShortcutLabel
+  !macroend
+  !define isNoDesktopShortcut `"" orfShouldSkipDesktopShortcut ""`
+!endif
+
 !macro customInit
   ; 0.0.92 and older clients pass /S before handing off an in-app update.
   ; Keep the emergency upgrade visible so NSIS owns truthful install progress
   ; and can surface any failure instead of leaving ORF closed without feedback.
   SetSilent normal
+  StrCpy $orfCreateDesktopShortcut "0"
 !macroend
+
+!ifndef BUILD_UNINSTALLER
+  !macro customPageAfterChangeDir
+    !include nsDialogs.nsh
+
+    Page custom orfDesktopShortcutPageCreate orfDesktopShortcutPageLeave
+
+    Function orfDesktopShortcutPageCreate
+      ${If} ${isUpdated}
+      ${OrIf} ${Silent}
+        Abort
+      ${EndIf}
+
+      ${StdUtils.TestParameter} $R9 "no-desktop-shortcut"
+      ${If} $R9 == "true"
+        StrCpy $orfCreateDesktopShortcut "0"
+        Abort
+      ${EndIf}
+
+      !insertmacro MUI_HEADER_TEXT "快捷方式选项" "选择安装 ${PRODUCT_NAME} 时是否创建桌面快捷方式。"
+
+      nsDialogs::Create 1018
+      Pop $orfDesktopShortcutDialog
+      ${If} $orfDesktopShortcutDialog == error
+        Abort
+      ${EndIf}
+
+      ${NSD_CreateLabel} 0u 0u 100% 30u "开始菜单快捷方式会自动创建。应用内更新会自动保留你当前的桌面快捷方式状态，不会重复创建。"
+      Pop $0
+
+      ${NSD_CreateCheckbox} 0u 36u 100% 16u "在桌面创建 ${SHORTCUT_NAME} 快捷方式"
+      Pop $orfDesktopShortcutCheckbox
+      ${If} $orfCreateDesktopShortcut == "1"
+        ${NSD_Check} $orfDesktopShortcutCheckbox
+      ${Else}
+        ${NSD_Uncheck} $orfDesktopShortcutCheckbox
+      ${EndIf}
+      ${NSD_OnClick} $orfDesktopShortcutCheckbox orfDesktopShortcutChanged
+
+      nsDialogs::Show
+    FunctionEnd
+
+    Function orfDesktopShortcutChanged
+      Pop $0
+      Call orfDesktopShortcutPageLeave
+    FunctionEnd
+
+    Function orfDesktopShortcutPageLeave
+      ${NSD_GetState} $orfDesktopShortcutCheckbox $0
+      ${If} $0 == ${BST_CHECKED}
+        StrCpy $orfCreateDesktopShortcut "1"
+      ${Else}
+        StrCpy $orfCreateDesktopShortcut "0"
+      ${EndIf}
+    FunctionEnd
+  !macroend
+!endif
 
 !macro customInstallMode
   ; An in-app update must preserve the one existing installation scope instead

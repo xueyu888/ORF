@@ -191,6 +191,7 @@ test("Win11 update waits for ORF to exit before showing the NSIS installer with 
 
 test("Win11 visible installer preserves an unambiguous install scope and restarts completed updates", () => {
   const installerInclude = readFileSync(path.resolve("clients/desktop/installer.nsh"), "utf8");
+  const buildDesktopScript = readFileSync(path.resolve("scripts/build-desktop-client.mjs"), "utf8");
 
   assert.match(installerInclude, /!macro customInstallMode/);
   assert.match(installerInclude, /\$hasPerUserInstallation == "1"[\s\S]*\$hasPerMachineInstallation == "0"[\s\S]*\$isForceCurrentInstall "1"/);
@@ -198,4 +199,15 @@ test("Win11 visible installer preserves an unambiguous install scope and restart
   assert.match(installerInclude, /!macro customInstall[\s\S]*\$\{isUpdated\}[\s\S]*\$\{StdUtils\.ExecShellAsUser\}[\s\S]*"--updated"[\s\S]*!insertmacro quitSuccess/);
   assert.doesNotMatch(installerInclude, /!insertmacro StartApp/);
   assert.doesNotMatch(installerInclude, /customInstall[\s\S]*\$\{isForceRun\}/);
+
+  // Manual installs default to not creating a desktop shortcut and expose an
+  // opt-in checkbox page; in-app updates skip the page and preserve existing
+  // shortcut state without creating a brand-new desktop icon.
+  assert.match(buildDesktopScript, /createDesktopShortcut:\s*true/);
+  assert.doesNotMatch(buildDesktopScript, /createDesktopShortcut:\s*"always"/);
+  assert.match(installerInclude, /!macro customInit[\s\S]*StrCpy \$orfCreateDesktopShortcut "0"/);
+  assert.match(installerInclude, /!undef isNoDesktopShortcut[\s\S]*!macro _orfShouldSkipDesktopShortcut[\s\S]*StrCmp "\$keepShortcuts" "true"[\s\S]*StrCmp "\$orfCreateDesktopShortcut" "1"/);
+  assert.match(installerInclude, /!macro customPageAfterChangeDir[\s\S]*Page custom orfDesktopShortcutPageCreate orfDesktopShortcutPageLeave/);
+  assert.match(installerInclude, /Function orfDesktopShortcutPageCreate[\s\S]*\$\{If\} \$\{isUpdated\}[\s\S]*Abort[\s\S]*\$\{NSD_CreateCheckbox\}[\s\S]*在桌面创建 \$\{SHORTCUT_NAME\} 快捷方式/);
+  assert.match(installerInclude, /\$\{If\} \$orfCreateDesktopShortcut == "1"[\s\S]*\$\{NSD_Check\}[\s\S]*\$\{Else\}[\s\S]*\$\{NSD_Uncheck\}/);
 });
