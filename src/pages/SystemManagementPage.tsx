@@ -12,7 +12,7 @@ export function SystemManagementPage() {
 
   return (
     <PageScaffold title="系统管理">
-      <nav className="orf-system-management-tabs" aria-label="系统管理导航">
+      <nav className="orf-system-management-tabs orf-primitive-tabs orf-primitive-tabs-underline" aria-label="系统管理导航">
         {visiblePages.map((item) => (
           <NavLink
             key={item.path}
@@ -20,7 +20,7 @@ export function SystemManagementPage() {
             onMouseEnter={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
             onFocus={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
             onTouchStart={() => void preloadRouteExperience(item.path, { userId: currentUser?.id })}
-            className={({ isActive }) => (isActive ? "orf-system-management-tab-active" : "")}
+            className={({ isActive }) => (isActive ? "orf-primitive-tab is-selected" : "orf-primitive-tab")}
           >
             <item.icon className="h-4 w-4" />
             <span>{item.label}</span>

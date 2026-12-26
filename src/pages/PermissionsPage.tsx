@@ -1,8 +1,9 @@
 import "../styles/pages/system-management.css";
-import { clsx } from "clsx";
 import { Save, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Tabs } from "../components/primitives/Tabs";
 import { Button } from "../components/ui";
+import { userRoleLabel } from "../domain/userPresentation";
 import { permissionDefinitions, rolePermissionKeys, type PermissionKey } from "../config/permissions";
 import { useOrf } from "../state/OrfProvider";
 import type { PermissionRule, UserRole } from "../types/orf";
@@ -12,15 +13,14 @@ type PermissionCategory = (typeof permissionDefinitions)[number]["category"];
 type PermissionCategoryFilter = PermissionCategory | "all";
 
 const permissionCategories = [...new Set(permissionDefinitions.map((permission) => permission.category))] as PermissionCategory[];
-const permissionCategoryCounts = new Map(permissionCategories.map((category) => [
-  category,
-  permissionDefinitions.filter((permission) => permission.category === category).length,
-]));
-
-const roleLabel: Record<UserRole, string> = {
-  admin: "管理员",
-  member: "成员",
-};
+const categoryTabs = [
+  { value: "all", label: "全部", badge: permissionDefinitions.length },
+  ...permissionCategories.map((category) => ({
+    value: category,
+    label: category,
+    badge: permissionDefinitions.filter((permission) => permission.category === category).length,
+  })),
+] as const;
 
 function normalizedRoleRule(role: UserRole, permissionRules: readonly PermissionRule[]): PermissionRule {
   return {
@@ -43,10 +43,6 @@ function setRolePermissionAllowed(permissionRules: PermissionRule[], role: UserR
   return [...permissionRules.filter((rule) => rule.role !== role), nextRule];
 }
 
-function permissionRuleSignature(permissionRules: readonly PermissionRule[], role: UserRole) {
-  return rolePermissionKeys(permissionRules, role).join("|");
-}
-
 export function PermissionsPage() {
   const { state, updateRolePermissionRules } = useOrf();
   const [selectedRole, setSelectedRole] = useState<UserRole>("member");
@@ -58,18 +54,15 @@ export function PermissionsPage() {
   const [isSavingPermissions, setIsSavingPermissions] = useState(false);
   const savedPermissionRules = state.permissionRules;
   const selectedRoleUserCount = state.users.filter((user) => user.role === selectedRole).length;
-  const selectedRolePermissionCount = selectedRole === "admin" ? permissionDefinitions.length : rolePermissionKeys(draftPermissionRules, selectedRole).length;
+  const locked = selectedRole === "admin";
+  const memberPermissions = new Set(rolePermissionKeys(draftPermissionRules, "member"));
+  const savedPermissions = new Set(rolePermissionKeys(savedPermissionRules, "member"));
+  const changeCount = permissionDefinitions.filter(({ key }) => savedPermissions.has(key) !== memberPermissions.has(key)).length;
 
   useEffect(() => {
     setDraftPermissionRules(savedPermissionRules);
   }, [savedPermissionRules]);
 
-  const selectedRoleHasDraftChanges = useMemo(
-    () => selectedRole !== "admin" && permissionRuleSignature(savedPermissionRules, selectedRole) !== permissionRuleSignature(draftPermissionRules, selectedRole),
-    [draftPermissionRules, savedPermissionRules, selectedRole],
-  );
-
-  const selectedRolePermissions = useMemo(() => new Set(rolePermissionKeys(draftPermissionRules, selectedRole)), [draftPermissionRules, selectedRole]);
   const visiblePermissionDefinitions = useMemo(() => {
     const normalizedQuery = permissionQuery.trim().toLocaleLowerCase("zh-CN");
     return permissionDefinitions.filter((permission) => {
@@ -85,7 +78,7 @@ export function PermissionsPage() {
   };
 
   const handleSaveRolePermissions = async () => {
-    if (selectedRole === "admin" || !selectedRoleHasDraftChanges || isSavingPermissions) {
+    if (locked || !changeCount || isSavingPermissions) {
       return;
     }
 
@@ -101,68 +94,46 @@ export function PermissionsPage() {
     <div className="orf-user-management-page">
       <section className="orf-role-permissions-shell">
         <div className="orf-role-action-bar">
-          <div className="orf-role-tabs" aria-label="选择角色">
+          <div className="orf-segmented-control" role="group" aria-label="选择角色">
             {roles.map((role) => (
-              <button key={role} type="button" className={clsx(selectedRole === role && "orf-role-tab-active")} onClick={() => setSelectedRole(role)}>
-                <span>{roleLabel[role]}</span>
+              <button
+                key={role}
+                type="button"
+                className="orf-segmented-option"
+                aria-pressed={selectedRole === role}
+                onClick={() => setSelectedRole(role)}
+              >
+                {userRoleLabel[role]}
                 <span>{state.users.filter((user) => user.role === role).length} 人</span>
+                {role === "member" && changeCount > 0 && <span className="orf-role-draft" aria-label="有未保存更改" />}
               </button>
             ))}
           </div>
-          <div className="orf-user-toolbar-actions">
-            <div className="orf-permission-metrics" aria-label="权限概览">
-              <span>
-                <strong>{selectedRolePermissionCount}</strong>权限
-              </span>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={selectedRole === "admin" || !selectedRoleHasDraftChanges || isSavingPermissions}
-              onClick={() => void handleSaveRolePermissions()}
-            >
-              <Save className="h-4 w-4" />
-              {isSavingPermissions ? "保存中" : "保存角色权限"}
-            </Button>
+          <div className="orf-permission-metrics" aria-label="权限概览">
+            <span>已允许 <strong>{locked ? permissionDefinitions.length : memberPermissions.size}</strong> 项</span>
           </div>
         </div>
 
         <div className="orf-permission-browser-controls">
-          <label className="orf-permission-search">
+          <label className="orf-system-search">
             <Search className="h-4 w-4" aria-hidden="true" />
             <input
+              className="orf-input"
               aria-label="搜索权限"
               type="search"
               value={permissionQuery}
-              placeholder="搜索权限名称、key 或使用位置"
+              placeholder="搜索权限、key 或位置"
               onChange={(event) => setPermissionQuery(event.target.value)}
             />
           </label>
-          <div className="orf-permission-category-tabs" role="tablist" aria-label="按业务域筛选权限">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={selectedCategory === "all"}
-              className={clsx(selectedCategory === "all" && "is-active")}
-              onClick={() => setSelectedCategory("all")}
-            >
-              <span>全部</span>
-              <strong>{permissionDefinitions.length}</strong>
-            </button>
-            {permissionCategories.map((category) => (
-              <button
-                key={category}
-                type="button"
-                role="tab"
-                aria-selected={selectedCategory === category}
-                className={clsx(selectedCategory === category && "is-active")}
-                onClick={() => setSelectedCategory(category)}
-              >
-                <span>{category}</span>
-                <strong>{permissionCategoryCounts.get(category)}</strong>
-              </button>
-            ))}
-          </div>
+          <Tabs<PermissionCategoryFilter>
+            className="orf-permission-category-tabs"
+            variant="underline"
+            ariaLabel="按业务域筛选权限"
+            items={categoryTabs}
+            value={selectedCategory}
+            onChange={setSelectedCategory}
+          />
           <p>
             显示 <strong>{visiblePermissionDefinitions.length}</strong> / {permissionDefinitions.length} 项权限
           </p>
@@ -181,8 +152,7 @@ export function PermissionsPage() {
             </thead>
             <tbody>
               {visiblePermissionDefinitions.map((permission) => {
-                const allowed = selectedRole === "admin" || selectedRolePermissions.has(permission.key);
-                const locked = selectedRole === "admin";
+                const allowed = locked || memberPermissions.has(permission.key);
 
                 return (
                   <tr key={permission.key}>
@@ -193,16 +163,16 @@ export function PermissionsPage() {
                     <td>{permission.label}</td>
                     <td>{permission.location}</td>
                     <td>
-                      <label className={clsx("orf-permission-toggle", allowed && "orf-permission-toggle-on", locked && "orf-permission-toggle-locked")} title={locked ? "管理员默认全权限" : permission.label}>
-                        <input
-                          type="checkbox"
-                          checked={allowed}
-                          disabled={locked}
-                          onChange={(event) => handleDraftPermissionChange(permission.key, event.target.checked)}
-                          aria-label={`${roleLabel[selectedRole]} ${permission.label}`}
-                        />
-                        <span>{allowed ? "✓" : "×"}</span>
-                      </label>
+                      <button
+                        type="button"
+                        role="switch"
+                        className="orf-permission-toggle"
+                        aria-checked={allowed}
+                        aria-label={`${userRoleLabel[selectedRole]} ${permission.label}`}
+                        title={locked ? "管理员默认全权限" : permission.label}
+                        disabled={locked || isSavingPermissions}
+                        onClick={() => handleDraftPermissionChange(permission.key, !allowed)}
+                      />
                     </td>
                   </tr>
                 );
@@ -215,13 +185,23 @@ export function PermissionsPage() {
             </tbody>
           </table>
         </div>
-        <div className="orf-role-permission-footer">
+        <footer className="orf-role-permission-footer">
           <span>
-            {selectedRole === "admin"
-              ? "管理员默认拥有全部权限，不需要单独配置。"
-              : `修改「${roleLabel[selectedRole]}」角色权限会影响 ${selectedRoleUserCount} 名用户。`}
+            {locked ? "管理员默认拥有全部权限，不需要单独配置。" : `角色权限变更将影响 ${selectedRoleUserCount} 名成员。`}
           </span>
-        </div>
+          {!locked && (
+            <div className="orf-permission-actions">
+              <strong role="status">{changeCount ? `已修改 ${changeCount} 项` : "无未保存更改"}</strong>
+              <Button size="sm" variant="secondary" disabled={!changeCount || isSavingPermissions} onClick={() => setDraftPermissionRules(savedPermissionRules)}>
+                撤销修改
+              </Button>
+              <Button size="sm" disabled={!changeCount || isSavingPermissions} loading={isSavingPermissions} onClick={handleSaveRolePermissions}>
+                <Save className="h-4 w-4" />
+                {isSavingPermissions ? "保存中" : "保存角色权限"}
+              </Button>
+            </div>
+          )}
+        </footer>
       </section>
     </div>
   );

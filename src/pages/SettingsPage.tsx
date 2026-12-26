@@ -20,6 +20,7 @@ import {
 } from "../state/apiClient";
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { Button } from "../components/ui";
+import { SelectMenu } from "../components/SelectMenu";
 import { useOrf } from "../state/OrfProvider";
 import { VisualSkinWorkbench } from "../features/settings/VisualSkinWorkbench";
 
@@ -47,20 +48,21 @@ export function SystemSettingsPage() {
   const [activeWorkspace, setActiveWorkspace] = useState<"system" | "appearance">("system");
 
   return (
-    <div className="orf-settings-page orf-settings-page-single">
+    <div className="orf-settings-page">
       <section className="orf-settings-detail" aria-label="设置详情">
         <div className="orf-settings-detail-heading">
           <span>系统配置</span>
           <p>{activeWorkspace === "system" ? "管理聊天、反馈附件限制与外部消息集成。" : "配置登录、导航和业务页面的全站背景。"}</p>
         </div>
 
-        <div className="orf-system-settings-workspace-tabs" role="tablist" aria-label="系统设置工作区">
+        <div className="orf-system-settings-workspace-tabs orf-segmented-control" role="tablist" aria-label="系统设置工作区">
           <button
             aria-controls="orf-system-settings-runtime"
             aria-selected={activeWorkspace === "system"}
             id="orf-system-settings-runtime-tab"
             onClick={() => setActiveWorkspace("system")}
             role="tab"
+            className="orf-segmented-option"
             type="button"
           >
             <Settings2 aria-hidden="true" />
@@ -72,6 +74,7 @@ export function SystemSettingsPage() {
             id="orf-system-settings-appearance-tab"
             onClick={() => setActiveWorkspace("appearance")}
             role="tab"
+            className="orf-segmented-option"
             type="button"
           >
             <Palette aria-hidden="true" />
@@ -245,21 +248,21 @@ function AttachmentLimitSettingSection({
           <span>附件上限</span>
         </div>
         <div className="orf-settings-control-field orf-settings-interval-field">
-          <input
-            aria-label={inputLabel}
-            className="orf-settings-number-input"
-            type="number"
-            min={0.01}
-            max={settings ? settings.infrastructureMaxBytes / bytesPerGb : 10}
-            step={0.1}
-            value={inputValue}
-            disabled={queryStatus === "loading" || isSaving}
-            onChange={(event) => setInputValue(event.target.value)}
-            onKeyDown={handleInputKeyDown}
-          />
-          <select className="orf-settings-unit-select" value="gb" disabled onChange={() => undefined}>
-            <option value="gb">GB</option>
-          </select>
+          <label className="orf-settings-limit">
+            <input
+              aria-label={inputLabel}
+              className="orf-settings-number-input"
+              type="number"
+              min={0.01}
+              max={settings ? settings.infrastructureMaxBytes / bytesPerGb : 10}
+              step={0.1}
+              value={inputValue}
+              disabled={queryStatus === "loading" || isSaving}
+              onChange={(event) => setInputValue(event.target.value)}
+              onKeyDown={handleInputKeyDown}
+            />
+            <span>GB</span>
+          </label>
           {(validationMessage || saveError) && <span className="orf-settings-inline-error">{validationMessage ?? saveError}</span>}
         </div>
 
@@ -268,7 +271,7 @@ function AttachmentLimitSettingSection({
           <span>承载上限</span>
         </div>
         <div className="orf-settings-control-field">
-          {queryStatus === "loading" && <span className="orf-settings-inline-error">加载中...</span>}
+          {queryStatus === "loading" && <span className="orf-settings-inline-status" role="status">加载中...</span>}
           {queryStatus === "error" && <span className="orf-settings-inline-error">{queryErrorMessage ?? loadErrorMessage}</span>}
           {settings && <span className="orf-settings-selected-text">{formatUploadBytes(settings.infrastructureMaxBytes)}</span>}
         </div>
@@ -430,7 +433,7 @@ function GitLabOrfChatSettingSection() {
 
       <div className="orf-settings-gitlab-body">
         {queryStatus === "loading" && <div className="orf-settings-background-state">加载中...</div>}
-        {queryStatus === "error" && <div className="orf-settings-background-state">{queryErrorMessage ?? "GitLab 聊天绑定加载失败"}</div>}
+        {queryStatus === "error" && <div className="orf-settings-inline-error">{queryErrorMessage ?? "GitLab 聊天绑定加载失败"}</div>}
         {settings && (
           <>
             <div className="orf-settings-gitlab-summary" aria-label="GitLab 集成配置状态">
@@ -446,60 +449,60 @@ function GitLabOrfChatSettingSection() {
             {settings.gitlabProjectListError && <div className="orf-settings-inline-error">{settings.gitlabProjectListError}</div>}
 
             <div className="orf-settings-gitlab-create">
-              <select
-                className="orf-settings-gitlab-select"
-                value={draftChannelId}
-                disabled={settings.channels.length === 0 || savingSubscription}
-                onChange={(event) => setDraftChannelId(event.target.value)}
-              >
-                {settings.channels.length === 0 ? <option value="">暂无频道</option> : null}
-                {settings.channels.map((channel) => (
-                  <option key={channel.id} value={channel.id}>
-                    {channel.displayName} · {channel.type === "public" ? "公开" : "私有"} · {channel.memberCount}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="orf-settings-gitlab-select"
-                value={draftScope}
-                disabled={savingSubscription}
-                onChange={(event) => setDraftScope(event.target.value as "group" | "project")}
-              >
-                <option value="group">整个 group</option>
-                <option value="project">单个 project</option>
-              </select>
-              {draftScope === "project" && (
-                <select
-                  className="orf-settings-gitlab-select"
-                  value={draftProjectId}
-                  disabled={settings.projects.length === 0 || savingSubscription}
-                  onChange={(event) => setDraftProjectId(event.target.value)}
-                >
-                  {settings.projects.length === 0 ? <option value="">暂无 project</option> : null}
-                  {settings.projects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.path}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <div className="orf-settings-gitlab-events" aria-label="GitLab 事件类型">
-                {settings.eventTypes.map((eventType) => (
-                  <label key={eventType}>
-                    <input
-                      type="checkbox"
-                      checked={draftEventTypes.includes(eventType)}
-                      disabled={savingSubscription}
-                      onChange={() => toggleDraftEventType(eventType)}
-                    />
-                    <span>{gitLabEventTypeLabel(eventType)}</span>
-                  </label>
-                ))}
+              <div className="orf-settings-gitlab-fields">
+                <SelectMenu
+                  ariaLabel="订阅范围"
+                  value={draftScope}
+                  options={[
+                    { value: "group", label: "整个 group" },
+                    { value: "project", label: "单个 project" },
+                  ]}
+                  disabled={savingSubscription}
+                  onChange={setDraftScope}
+                />
+                {draftScope === "project" && (
+                  <SelectMenu
+                    ariaLabel="GitLab 项目"
+                    value={draftProjectId}
+                    options={settings.projects.map((project) => ({ value: project.id, label: project.path }))}
+                    placeholder="暂无 project"
+                    searchable
+                    disabled={settings.projects.length === 0 || savingSubscription}
+                    onChange={setDraftProjectId}
+                  />
+                )}
+                <SelectMenu
+                  ariaLabel="推送频道"
+                  value={draftChannelId}
+                  options={settings.channels.map((channel) => ({
+                    value: channel.id,
+                    label: `${channel.displayName} · ${channel.type === "public" ? "公开" : "私有"} · ${channel.memberCount}`,
+                  }))}
+                  placeholder="暂无频道"
+                  searchable
+                  disabled={settings.channels.length === 0 || savingSubscription}
+                  onChange={setDraftChannelId}
+                />
               </div>
-              <Button type="button" size="sm" disabled={!canCreateSubscription || savingSubscription} onClick={() => void handleCreateSubscription()}>
-                {savingSubscription ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                订阅
-              </Button>
+              <div className="orf-settings-gitlab-actions">
+                <div className="orf-settings-gitlab-events" role="group" aria-label="GitLab 事件类型">
+                  {settings.eventTypes.map((eventType) => (
+                    <label key={eventType}>
+                      <input
+                        type="checkbox"
+                        checked={draftEventTypes.includes(eventType)}
+                        disabled={savingSubscription}
+                        onChange={() => toggleDraftEventType(eventType)}
+                      />
+                      <span>{gitLabEventTypeLabel(eventType)}</span>
+                    </label>
+                  ))}
+                </div>
+                <Button type="button" size="sm" disabled={!canCreateSubscription || savingSubscription} onClick={() => void handleCreateSubscription()}>
+                  {savingSubscription ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                  订阅
+                </Button>
+              </div>
             </div>
 
             <div className="orf-settings-gitlab-table" role="table" aria-label="GitLab 频道订阅">
@@ -537,7 +540,7 @@ function GitLabOrfChatSettingSection() {
                         {isMutating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
                         {subscription.enabled ? "停用" : "启用"}
                       </Button>
-                      <Button type="button" size="sm" variant="secondary" disabled={isMutating} onClick={() => void handleDeleteSubscription(subscription)}>
+                      <Button type="button" size="sm" variant="danger" disabled={isMutating} onClick={() => void handleDeleteSubscription(subscription)}>
                         <Trash2 className="h-4 w-4" />
                         删除
                       </Button>
