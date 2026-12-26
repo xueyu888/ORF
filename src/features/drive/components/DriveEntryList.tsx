@@ -2,12 +2,20 @@ import { clsx } from "clsx";
 import { ChevronDown, ChevronRight, Folder, Loader2 } from "lucide-react";
 import type { DriveNode } from "../../../types/orf";
 import {
+  compareDriveNodes,
   driveNodeMetaLabel,
   drivePreviewKindLabel,
   formatDriveDateTime as formatDateTime,
   formatDriveFileSize as formatFileSize,
 } from "../drivePresentation";
-import { contextTypeLabel, iconForFile, type DriveMode } from "./driveBrowserTypes";
+import { contextTypeLabel, iconForFile, type DriveMode, type DriveSort } from "./driveBrowserTypes";
+
+function sortedNodes(nodes: DriveNode[], sort: DriveSort) {
+  if (sort === "default") return nodes;
+  return [...nodes].sort(sort === "name"
+    ? compareDriveNodes
+    : (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+}
 
 export function DriveEntryList({
   childrenByFolderId,
@@ -20,7 +28,9 @@ export function DriveEntryList({
   resourceLoading,
   rootNode,
   selectedNodeId,
+  sort,
 }: {
+  sort: DriveSort;
   childrenByFolderId: Map<string, DriveNode[]>;
   expandedFolderIds: Set<string>;
   loadingFolderIds: Set<string>;
@@ -38,6 +48,7 @@ export function DriveEntryList({
         <div className="orf-drive-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载资源</div>
       ) : mode === "browse" ? (
         <DriveTreeRow
+          sort={sort}
           childrenByFolderId={childrenByFolderId}
           expandedFolderIds={expandedFolderIds}
           level={0}
@@ -49,7 +60,7 @@ export function DriveEntryList({
         />
       ) : (
         <DriveResourceList
-          nodes={resourceList}
+          nodes={sortedNodes(resourceList, sort)}
           selectedNodeId={selectedNodeId}
           onSelect={(node) => onSelectNode(node.id)}
         />
@@ -94,8 +105,7 @@ function DriveResourceList({
             <span className="orf-drive-resource-card-main">
               <strong>{node.name}</strong>
               <small>
-                {(meta?.sourceLabels ?? [node.type === "folder" ? "文件夹" : drivePreviewKindLabel(node.file?.previewKind ?? "download")]).join(" / ")}
-                {" · "}
+                {meta?.sourceLabels.length ? `${meta.sourceLabels.join(" / ")} · ` : ""}
                 {node.file ? drivePreviewKindLabel(node.file.previewKind) : "文件夹"}
                 {node.file ? ` · ${formatFileSize(node.file.fileSize)}` : ""}
               </small>
@@ -130,8 +140,10 @@ function DriveTreeRow({
   node,
   onSelectFile,
   selectedNodeId,
+  sort,
   toggleFolder,
 }: {
+  sort: DriveSort;
   childrenByFolderId: Map<string, DriveNode[]>;
   expandedFolderIds: Set<string>;
   level: number;
@@ -153,7 +165,10 @@ function DriveTreeRow({
         type="button"
         className={clsx("orf-drive-row", selectedNodeId === node.id && "orf-drive-row-active")}
         role="treeitem"
-        style={{ paddingLeft: `${8 + level * 14}px` }}
+        aria-level={level + 1}
+        aria-selected={selectedNodeId === node.id}
+        aria-expanded={folder ? expanded : undefined}
+        style={{ paddingLeft: `min(${8 + level * 14}px, 30%)` }}
         title={node.name}
         onClick={() => folder ? toggleFolder(node) : onSelectFile(node)}
       >
@@ -166,9 +181,10 @@ function DriveTreeRow({
         <span>{node.name}</span>
         <small>{driveNodeMetaLabel(node)}</small>
       </button>
-      {folder && expanded && children.map((child) => (
+      {folder && expanded && sortedNodes(children, sort).map((child) => (
         <DriveTreeRow
           key={child.id}
+          sort={sort}
           childrenByFolderId={childrenByFolderId}
           expandedFolderIds={expandedFolderIds}
           level={level + 1}

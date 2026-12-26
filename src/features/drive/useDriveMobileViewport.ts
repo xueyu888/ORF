@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export const driveMobileViewportQuery = "(max-width: 900px)";
+export const driveMobileViewportQuery = "(max-width: 960px)";
 
 function isDriveMobileViewport() {
   return typeof window !== "undefined" && window.matchMedia(driveMobileViewportQuery).matches;

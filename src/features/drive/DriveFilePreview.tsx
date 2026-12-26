@@ -3,7 +3,7 @@ import { clsx } from "clsx";
 import { Download, File as FileIcon, FileText, Image as ImageIcon, Loader2, Minus, Plus, RotateCcw, Type, X } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { ImageCopyButton } from "../../components/ImageCopyButton";
-import { IconButton } from "../../components/ui";
+import { actionButtonClassName, Button, IconButton } from "../../components/ui";
 import { readCachedAppearanceMode } from "../appearance/appearanceMode";
 import { getActiveAuthSessionSnapshot } from "../../state/authSessionGuard";
 import type { Drive, DrivePreviewKind } from "../../types/orf";
@@ -163,7 +163,7 @@ export function DriveFilePreviewPopoutPage() {
         <section className="orf-drive-file-popout-empty" role="alert">
           <h1>文件预览已失效</h1>
           <p>请从 ORF 里重新打开该文件。</p>
-          <button type="button" onClick={() => window.close()}>关闭窗口</button>
+          <Button type="button" variant="secondary" size="sm" onClick={() => window.close()}>关闭窗口</Button>
         </section>
       </main>
     );
@@ -212,9 +212,9 @@ export function DriveFilePreviewSurface({
   if (file.previewKind === "markdown" && previewUrl) {
     return (
       <div className="orf-drive-markdown-preview" style={drivePreviewFontSizeStyle(fontSizePx)}>
-        <div className="orf-drive-markdown-toolbar" aria-label="Markdown 预览模式">
-          <button type="button" className={clsx(markdownViewMode === "rendered" && "is-active")} onClick={() => setMarkdownViewMode("rendered")}>渲染</button>
-          <button type="button" className={clsx(markdownViewMode === "source" && "is-active")} onClick={() => setMarkdownViewMode("source")}>原文</button>
+        <div className="orf-drive-markdown-toolbar orf-segmented-control" role="group" aria-label="Markdown 预览模式">
+          <button type="button" className="orf-segmented-option" aria-pressed={markdownViewMode === "rendered"} onClick={() => setMarkdownViewMode("rendered")}>渲染</button>
+          <button type="button" className="orf-segmented-option" aria-pressed={markdownViewMode === "source"} onClick={() => setMarkdownViewMode("source")}>原文</button>
         </div>
         {effectiveTextLoading && effectiveTextPreview === undefined ? (
           <div className="orf-drive-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
@@ -386,13 +386,13 @@ function DriveFilePreviewChrome({
           ) : null}
           {imagePreviewUrl ? (
             <ImageCopyButton
-              className="orf-drive-file-preview-copy-image"
+              className={actionButtonClassName({ size: "sm", variant: "secondary" })}
               fallbackMimeType={file.mimeType}
               showLabel
               sourceUrl={imagePreviewUrl}
             />
           ) : null}
-          <a href={file.downloadUrl}>
+          <a className={actionButtonClassName({ size: "sm", variant: "secondary" })} href={file.downloadUrl}>
             <Download className="h-4 w-4" />
             下载
           </a>

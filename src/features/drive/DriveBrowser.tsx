@@ -50,6 +50,7 @@ import {
   type DriveMobilePane,
   type DriveMode,
   type DriveSearchFilters,
+  type DriveSort,
   type DriveUploaderOption,
   type UploadTaskState,
 } from "./components/driveBrowserTypes";
@@ -144,7 +145,7 @@ export function DriveBrowser({
   const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(new Set());
   const [folderCreationSession, setFolderCreationSession] = useState<DriveFolderCreationSession>(idleDriveFolderCreationSession);
   const [loadingFolderIds, setLoadingFolderIds] = useState<Set<string>>(new Set());
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [sort, setSort] = useState<DriveSort>("default");
   const [mobilePane, setMobilePane] = useState<DriveMobilePane>(initialSelectedNodeId ? "details" : "browse");
   const [mode, setMode] = useState<DriveMode>("browse");
   const [resourceLoading, setResourceLoading] = useState(false);
@@ -161,7 +162,6 @@ export function DriveBrowser({
   const loadDetailsRef = useRef(onLoadDetails);
   const notifyRef = useRef(notify);
   const previewColumnRef = useRef<HTMLElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const versionInputRef = useRef<HTMLInputElement | null>(null);
   const mobileViewport = useDriveMobileViewport();
 
@@ -172,7 +172,9 @@ export function DriveBrowser({
 
   useEffect(() => {
     initialSelectedNodeIdRef.current = initialSelectedNodeId;
-    if (!initialSelectedNodeId) return;
+    // An automatic first-result selection also updates the URL. Only opening a
+    // resource (or following a link) should replace the mobile browser pane.
+    if (!initialSelectedNodeId || initialSelectedNodeId === selectedNodeId) return;
     setSelectedNodeId(initialSelectedNodeId);
     if (mobileViewport) setMobilePane("details");
   }, [initialSelectedNodeId, mobileViewport]);
@@ -246,9 +248,6 @@ export function DriveBrowser({
         : mode === "search" ? `${searchResults.length} 项搜索结果`
           : `${trashNodes.length} 项可恢复资源`;
   const uploadTargetLabel = uploadTarget?.name ?? "未选择上传位置";
-  const activeFilterCount = Object.entries(searchFilters).reduce((count, [key, value]) => (
-    value === defaultDriveSearchFilters[key as keyof DriveSearchFilters] ? count : count + 1
-  ), 0);
 
   useEffect(() => {
     const nodeId = selectedNodeId;
@@ -768,15 +767,14 @@ export function DriveBrowser({
             </div>
 
             <DriveToolbar
-              activeFilterCount={activeFilterCount}
               activeFilters={searchFilters}
               currentUserId={currentUserId}
-              mobileFiltersOpen={mobileFiltersOpen}
+              mode={mode}
               onChangeFilter={updateSearchFilter}
               onQueryChange={setSearchQuery}
               onSubmitSearch={() => void runSearch()}
-              onToggleMobileFilters={() => setMobileFiltersOpen((open) => !open)}
-              searchInputRef={searchInputRef}
+              sort={sort}
+              onSortChange={setSort}
               searchQuery={searchQuery}
               uploaderOptions={uploaderOptions}
             />
@@ -789,6 +787,7 @@ export function DriveBrowser({
               onSelectNode={selectResourceNode}
               onToggleFolder={toggleFolder}
               resourceList={resourceList}
+              sort={sort}
               resourceLoading={resourceLoading}
               rootNode={bootstrap.root}
               selectedNodeId={selectedNodeId}

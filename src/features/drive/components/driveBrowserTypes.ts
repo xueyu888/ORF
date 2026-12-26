@@ -39,6 +39,8 @@ export type UploadTaskState = {
   percent: number | null;
 };
 
+export type DriveSort = "default" | "name" | "updated";
+
 export type DriveMode = "browse" | "recent" | "search" | "trash";
 
 export type DriveCollectionKey =
@@ -149,7 +151,7 @@ export function collectionTitle(key: DriveCollectionKey, mode: DriveMode) {
 
 export function collectionDescription(key: DriveCollectionKey, mode: DriveMode, scopeLabel: string) {
   if (key === "all") return `${scopeLabel} 内的文件、文件夹和工作资料。`;
-  if (key === "folders") return "按文件夹层级浏览，选中文件夹后上传会落到该位置。";
+  if (key === "folders") return "按文件夹浏览，上传至所选位置。";
   if (key === "recent") return "按更新时间查看最近触达的团队资料。";
   if (key === "mine") return "只显示当前账号上传或创建的资源。";
   if (key === "chat") return "来自群聊绑定、频道上传和聊天资源流。";

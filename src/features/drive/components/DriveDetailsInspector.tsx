@@ -1,4 +1,5 @@
 import { Loader2, RotateCcw, Unlink } from "lucide-react";
+import { SelectMenu } from "../../../components/SelectMenu";
 import { Button } from "../../../components/ui";
 import type { DriveNode, DriveNodeDetails } from "../../../types/orf";
 import {
@@ -176,18 +177,18 @@ function DriveDetailsContent({
           <p>未关联工作对象</p>
         )}
         {canWrite && onAddContext && contextOptions.length > 0 && (
-          <select defaultValue="" onChange={(event) => {
-            const value = event.currentTarget.value;
-            event.currentTarget.value = "";
-            if (value) onAddContext(value);
-          }}>
-            <option value="">关联工作对象</option>
-            {contextOptions.map((option) => (
-              <option key={`${option.type}:${option.id}`} value={`${option.type}:${option.id}`}>
-                {contextTypeLabel(option.type)} · {option.title}
-              </option>
-            ))}
-          </select>
+          <SelectMenu
+            ariaLabel="关联工作对象"
+            placeholder="关联工作对象"
+            searchable
+            searchPlaceholder="搜索工作对象"
+            value=""
+            onChange={onAddContext}
+            options={contextOptions.map((option) => ({
+              value: `${option.type}:${option.id}`,
+              label: `${contextTypeLabel(option.type)} · ${option.title}`,
+            }))}
+          />
         )}
       </div>
 

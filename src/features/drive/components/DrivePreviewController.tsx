@@ -1,10 +1,10 @@
 import { ArrowLeft, Download, Folder, Link2 } from "lucide-react";
 import type { RefObject } from "react";
 import { ImageCopyButton } from "../../../components/ImageCopyButton";
+import { actionButtonClassName, Button, IconButton } from "../../../components/ui";
 import type { DriveNode, DriveNodeDetails } from "../../../types/orf";
 import { DriveFilePreviewSurface } from "../DriveFilePreview";
 import {
-  driveNodeMetaLabel,
   drivePreviewKindLabel,
   drivePreviewUrl,
   formatDriveDateTime as formatDateTime,
@@ -50,24 +50,19 @@ export function DrivePreviewController({
   const imagePreviewUrl = file && file.previewKind === "image" && file.previewUrl ? drivePreviewUrl(file) : null;
   const PreviewIcon = node ? (node.type === "folder" ? Folder : iconForFile(node)) : Folder;
 
+  const backButton = (
+    <IconButton className="orf-drive-mobile-back" icon={ArrowLeft} label="返回资源浏览" onClick={onBackToBrowse} />
+  );
+
   return (
     <section ref={previewColumnRef} className="orf-drive-preview-column" aria-label="资源预览和详情">
-      <div className="orf-drive-mobile-detail-header">
-        <button type="button" aria-label="返回资源浏览" onClick={onBackToBrowse}>
-          <ArrowLeft className="h-4 w-4" />
-        </button>
-        <div>
-          <span>资源详情</span>
-          <strong>{node?.name ?? "未选择资源"}</strong>
-        </div>
-        <small>{node ? driveNodeMetaLabel(node) : ""}</small>
-      </div>
       {!node ? (
-        <div className="orf-drive-preview-empty">选择文件</div>
+        <div className="orf-drive-preview-empty">{backButton}选择文件</div>
       ) : (
         <div className="orf-drive-preview-stack">
           {node.type === "folder" ? (
             <div className="orf-drive-folder-preview">
+              {backButton}
               <div className="orf-drive-folder-preview-icon"><Folder className="h-7 w-7" /></div>
               <div>
                 <strong>{node.name}</strong>
@@ -81,6 +76,7 @@ export function DrivePreviewController({
             <div className="orf-drive-preview">
               <div className="orf-drive-preview-meta">
                 <div className="orf-drive-preview-title">
+                  {backButton}
                   <PreviewIcon className="h-4 w-4" />
                   <div>
                     <strong>{file.fileName}</strong>
@@ -92,20 +88,20 @@ export function DrivePreviewController({
                   <span>{drivePreviewKindLabel(file.previewKind)}</span>
                 </div>
                 {onCopyResourceLink && (
-                  <button type="button" className="orf-drive-copy-link" onClick={() => onCopyResourceLink(node)}>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => onCopyResourceLink(node)}>
                     <Link2 className="h-4 w-4" />
                     复制链接
-                  </button>
+                  </Button>
                 )}
                 {imagePreviewUrl ? (
                   <ImageCopyButton
-                    className="orf-drive-copy-link"
+                    className={actionButtonClassName({ size: "sm", variant: "secondary" })}
                     fallbackMimeType={file.mimeType}
                     showLabel
                     sourceUrl={imagePreviewUrl}
                   />
                 ) : null}
-                <a className="orf-drive-download-link" href={file.downloadUrl}>
+                <a className={actionButtonClassName({ size: "sm", variant: "secondary" })} href={file.downloadUrl}>
                   <Download className="h-4 w-4" />
                   下载
                 </a>
@@ -113,7 +109,7 @@ export function DrivePreviewController({
               <DriveFilePreviewSurface file={file} textPreview={textPreview} textPreviewLoading={textPreviewLoading} />
             </div>
           ) : (
-            <div className="orf-drive-preview-empty">文件不可用</div>
+            <div className="orf-drive-preview-empty">{backButton}文件不可用</div>
           )}
           <DriveDetailsInspector
             canWrite={canWrite}

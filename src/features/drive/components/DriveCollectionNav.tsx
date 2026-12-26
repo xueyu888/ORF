@@ -35,15 +35,13 @@ function DriveCollectionButton({ active, item }: { active: boolean; item: DriveC
     <button
       type="button"
       className={clsx("orf-drive-collection-item", active && "is-active")}
+      title={item.description}
       disabled={item.disabled}
       aria-current={active ? "page" : undefined}
       onClick={item.onSelect}
     >
       <Icon className="h-4 w-4" />
-      <span>
-        <strong>{item.label}</strong>
-        <small>{item.description}</small>
-      </span>
+      <strong>{item.label}</strong>
       {typeof item.count === "number" ? <em>{item.count}</em> : null}
     </button>
   );
