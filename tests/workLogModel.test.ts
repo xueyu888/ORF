@@ -609,9 +609,40 @@ test("work log team report model aligns totals and preserves chronological mobil
   );
   assert.equal(
     selectDefaultWorkLogActiveCell(model.rows[0]?.activeCells ?? [])?.date,
+    "2026-12-05",
+  );
+  assert.equal(
+    selectDefaultWorkLogActiveCell(
+      (model.rows[0]?.activeCells ?? []).filter((cell) => cell.date <= "2026-12-04"),
+    )?.date,
     "2026-12-04",
   );
   assert.equal(selectDefaultWorkLogActiveCell([]), null);
+
+  // Future month displays ascending, but default mobile detail still opens the latest recorded date.
+  const futureCells: WorkLogReportDayCell[] = [
+    makeCell("u1", "2027-01-02", 1),
+    makeCell("u1", "2027-01-20", 2),
+  ];
+  const futureModel = buildWorkLogTeamReportMatrixModel(
+    {
+      ...report,
+      cells: futureCells,
+      from: "2027-01-01",
+      to: "2027-01-31",
+      users: [report.users[0]!],
+    },
+    new Map(futureCells.map((cell) => [`${cell.userId}:${cell.date}`, cell])),
+    "2026-12-26",
+  );
+  assert.deepEqual(
+    futureModel.rows[0]?.activeCells.map((cell) => cell.date),
+    ["2027-01-02", "2027-01-20"],
+  );
+  assert.equal(
+    selectDefaultWorkLogActiveCell(futureModel.rows[0]?.activeCells ?? [])?.date,
+    "2027-01-20",
+  );
 
   // "上一天" steps chronologically earlier and "下一天" steps chronologically later,
   // even when activeCells are displayed recent-first with future entries at the end.

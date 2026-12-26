@@ -77,7 +77,10 @@ export function buildWorkLogTeamReportMatrixModel(
 export function selectDefaultWorkLogActiveCell(
   activeCells: readonly WorkLogReportDayCell[],
 ): WorkLogReportDayCell | null {
-  return activeCells[0] ?? null;
+  return activeCells.reduce<WorkLogReportDayCell | null>(
+    (latest, cell) => (!latest || cell.date > latest.date ? cell : latest),
+    null,
+  );
 }
 
 export function resolveWorkLogActiveDayNeighbors(
