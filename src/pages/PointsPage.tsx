@@ -40,7 +40,6 @@ function Overview({ summary }: Pick<PointsLeaderboardResult, "summary">) {
       <div><dt>总积分</dt><dd>{formatPoints(summary.totalPoints)}</dd></div>
       <div><dt>Issue 分</dt><dd>{formatPoints(summary.issuePoints)}</dd></div>
       <div><dt>特殊分</dt><dd>{formatPoints(summary.specialPoints)}</dd></div>
-      <div className={summary.legacyPoints ? "points-legacy" : ""}><dt>旧目标分</dt><dd>{formatPoints(summary.legacyPoints)}</dd></div>
       <div><dt>上榜人数</dt><dd>{summary.memberCount}<small>人 · {summary.entryCount} 笔</small></dd></div>
     </dl>
   );

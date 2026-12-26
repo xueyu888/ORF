@@ -30,28 +30,15 @@ export type PointRecordEntry = PointFields & {
   | { sourceKind: "special"; specialCategory: string }
 );
 
-export type LegacyPointEntry = {
-  sourceKind: "legacy";
-  id: string;
-  userId: string;
-  memberName: string;
-  objectiveTitle: string | null;
-  points: number;
-  achievementStart: string | null;
-  achievementEnd: string | null;
-  createdAt: string;
-};
-
 export type PointsReportData = {
   records: PointRecordEntry[];
-  legacyEntries: LegacyPointEntry[];
   assignableMembers: OrfUserDisplayProfile[];
   userProfiles: OrfUserDisplayProfile[];
   canManage: boolean;
 };
 
-export type PointsLeaderboardDetailItem = PointRecordEntry | LegacyPointEntry;
-type Breakdown = { totalPoints: number; issuePoints: number; specialPoints: number; legacyPoints: number };
+export type PointsLeaderboardDetailItem = PointRecordEntry;
+type Breakdown = { totalPoints: number; issuePoints: number; specialPoints: number };
 export type PointsLeaderboardRow = Breakdown & {
   userId: string;
   memberName: string;
@@ -66,8 +53,6 @@ export type PointsLeaderboardResult = {
   periodLabel: string;
   rows: PointsLeaderboardRow[];
   summary: Breakdown & { memberCount: number; entryCount: number };
-  crossingLegacyEntries: LegacyPointEntry[];
-  unassignedLegacyEntries: LegacyPointEntry[];
 };
 
 function yearMonth(year: number, month: number) {
@@ -103,35 +88,19 @@ type Bounds = ReturnType<typeof resolvePointsRangeBounds>;
 
 function entriesForPeriod(data: PointsReportData, bounds: Bounds) {
   const { start, end } = bounds;
-  const included: PointsLeaderboardDetailItem[] = data.records.filter(({ billingMonth }) =>
-    !start || (billingMonth >= start.slice(0, 7) && billingMonth <= end.slice(0, 7)));
-  const crossingLegacyEntries: LegacyPointEntry[] = [];
-  const unassignedLegacyEntries: LegacyPointEntry[] = [];
-  for (const entry of data.legacyEntries) {
-    const { achievementStart: from, achievementEnd: to } = entry;
-    if (!from || !to) {
-      unassignedLegacyEntries.push(entry);
-      if (!start) included.push(entry);
-    } else if (!start || (from >= start && to <= end)) {
-      included.push(entry);
-    } else if (from <= end && to >= start) {
-      crossingLegacyEntries.push(entry);
-    }
-  }
-  return { included, crossingLegacyEntries, unassignedLegacyEntries };
+  if (!start) return data.records;
+  const firstMonth = start.slice(0, 7);
+  const lastMonth = end.slice(0, 7);
+  return data.records.filter(({ billingMonth }) => billingMonth >= firstMonth && billingMonth <= lastMonth);
 }
 
 function totals(entries: PointsLeaderboardDetailItem[]): Breakdown {
-  const cents = { issue: 0, special: 0, legacy: 0 };
+  const cents = { issue: 0, special: 0 };
   for (const entry of entries) cents[entry.sourceKind] += Math.round(entry.points * 100);
   return {
-    issuePoints: cents.issue / 100, specialPoints: cents.special / 100, legacyPoints: cents.legacy / 100,
-    totalPoints: (cents.issue + cents.special + cents.legacy) / 100,
+    issuePoints: cents.issue / 100, specialPoints: cents.special / 100,
+    totalPoints: (cents.issue + cents.special) / 100,
   };
-}
-
-function entryDate(entry: PointsLeaderboardDetailItem) {
-  return entry.sourceKind === "legacy" ? entry.achievementEnd ?? "" : entry.billingMonth + "-01";
 }
 
 function rankedRows(entries: PointsLeaderboardDetailItem[], profiles: Map<string, OrfUserDisplayProfile>) {
@@ -143,9 +112,8 @@ function rankedRows(entries: PointsLeaderboardDetailItem[], profiles: Map<string
   }
   const rows = Array.from(groups, ([userId, items]): PointsLeaderboardRow => {
     const profile = profiles.get(userId);
-    const legacy = items.find(item => item.sourceKind === "legacy");
     return {
-      userId, memberName: profile?.name ?? legacy?.memberName ?? userId, avatarUrl: profile?.avatarUrl,
+      userId, memberName: profile?.name ?? userId, avatarUrl: profile?.avatarUrl,
       ...totals(items), entries: items, rank: 0, previousRank: null, rankChange: "unavailable",
     };
   });
@@ -160,17 +128,17 @@ function rankedRows(entries: PointsLeaderboardDetailItem[], profiles: Map<string
 
 export function buildPointsLeaderboard(data: PointsReportData, range: PointTimeRange, anchorMonth: string): PointsLeaderboardResult {
   const bounds = resolvePointsRangeBounds(range, anchorMonth);
-  const { included, crossingLegacyEntries, unassignedLegacyEntries } = entriesForPeriod(data, bounds);
+  const included = entriesForPeriod(data, bounds);
   const profiles = new Map(data.userProfiles.map(p => [p.id, p]));
   const rows = rankedRows(included, profiles);
   for (const row of rows) {
-    row.entries.sort((a, b) => entryDate(b).localeCompare(entryDate(a)) || a.sourceKind.localeCompare(b.sourceKind)
+    row.entries.sort((a, b) => b.billingMonth.localeCompare(a.billingMonth) || a.sourceKind.localeCompare(b.sourceKind)
       || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
   }
   const previousMonth = shiftPointsAnchorMonth(range, anchorMonth, -1);
   if (previousMonth !== anchorMonth) {
     const previous = entriesForPeriod(data, resolvePointsRangeBounds(range, previousMonth));
-    const ranks = new Map(rankedRows(previous.included, profiles).map(row => [row.userId, row.rank]));
+    const ranks = new Map(rankedRows(previous, profiles).map(row => [row.userId, row.rank]));
     for (const row of rows) {
       const rank = ranks.get(row.userId);
       row.previousRank = rank ?? null;
@@ -178,14 +146,9 @@ export function buildPointsLeaderboard(data: PointsReportData, range: PointTimeR
     }
   }
   return {
-    range, periodLabel: bounds.label, rows, crossingLegacyEntries, unassignedLegacyEntries,
+    range, periodLabel: bounds.label, rows,
     summary: { ...totals(included), memberCount: rows.length, entryCount: included.length },
   };
-}
-
-export function legacyPointsPeriod(entry: LegacyPointEntry) {
-  return entry.achievementStart && entry.achievementEnd
-    ? entry.achievementStart + " 至 " + entry.achievementEnd : "归属未知";
 }
 
 function csvText(value: string) {
@@ -194,17 +157,17 @@ function csvText(value: string) {
 }
 
 export function buildPointsLeaderboardCsv(result: PointsLeaderboardResult) {
-  const lines = ["周期,排名,成员,归属月份/区间,来源类型,关联对象,等级,积分,备注"];
+  const lines = ["周期,排名,成员,归属月份,来源类型,关联对象,等级,积分,备注"];
   for (const row of result.rows) {
     for (const item of row.entries) {
       const label = item.sourceKind === "issue" ? item.issueKey + " " + item.issueTitle
-        : item.sourceKind === "special" ? item.specialCategory : item.objectiveTitle ?? "旧目标";
+        : item.specialCategory;
       lines.push([
         csvText(result.periodLabel), row.rank, csvText(row.memberName),
-        csvText(item.sourceKind === "legacy" ? legacyPointsPeriod(item) : item.billingMonth),
-        { issue: "Issue", special: "特殊分", legacy: "旧目标" }[item.sourceKind],
+        csvText(item.billingMonth),
+        item.sourceKind === "issue" ? "Issue" : "特殊分",
         csvText(label), item.sourceKind === "issue" ? item.grade ?? "" : "",
-        (Math.round(item.points * 100) / 100).toFixed(2), csvText(item.sourceKind === "legacy" ? "" : item.note),
+        (Math.round(item.points * 100) / 100).toFixed(2), csvText(item.note),
       ].join(","));
     }
   }

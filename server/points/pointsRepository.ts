@@ -4,10 +4,10 @@ import { z } from "zod";
 import type { FeedbackReferenceSummary } from "@orf/feedback-module/contracts";
 import {
   isPointValue, POINT_GRADE_VALUES, POINT_MONTH_PATTERN,
-  type LegacyPointEntry, type PointRecordEntry, type PointsReportData,
+  type PointRecordEntry, type PointsReportData,
 } from "@orf/contracts/domain/pointsLeaderboard";
 import { db } from "../db/client";
-import { objectives, objectiveSettlementEvents as events, pointLedger, pointRecords, teamMembers, users } from "../db/schema";
+import { pointRecords, teamMembers, users } from "../db/schema";
 import { publishOrfDataInvalidation } from "../realtime/orfReadModelInvalidations";
 import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 import { runtimeScopeStorageId, type RuntimeScope } from "../repositories/runtimeScope";
@@ -77,17 +77,7 @@ export async function readPointsReportData(scope: RuntimeScope, viewerUserId: st
       .where(membership(teamId, viewerUserId));
     if (!viewer) reject("无权查看该团队积分", 403);
     const rows = await tx.select().from(pointRecords).where(eq(pointRecords.teamId, teamId));
-    const ledger = await tx.select({
-      id: pointLedger.id, userId: pointLedger.userId, memberName: pointLedger.memberName, points: pointLedger.points,
-      createdAt: pointLedger.createdAt, objectiveTitle: objectives.title,
-      achievementStart: events.achievementStart, achievementEnd: events.achievementEnd,
-    }).from(pointLedger)
-      .leftJoin(events, and(eq(events.id, pointLedger.settlementEventId), eq(events.teamId, teamId),
-        eq(events.objectiveId, pointLedger.objectiveId)))
-      .leftJoin(objectives, and(eq(objectives.id, pointLedger.objectiveId), eq(objectives.teamId, teamId)))
-      .where(eq(pointLedger.teamId, teamId));
-    const legacyEntries: LegacyPointEntry[] = ledger.map(entry => ({ ...entry, sourceKind: "legacy" }));
-    const referenced = new Set([...rows, ...ledger].map(entry => entry.userId));
+    const referenced = new Set(rows.map(entry => entry.userId));
     const inTeam = isNotNull(teamMembers.teamId);
     const people = await tx.select({
       id: users.id, name: users.name, status: users.status, teamId: teamMembers.teamId,
@@ -101,7 +91,7 @@ export async function readPointsReportData(scope: RuntimeScope, viewerUserId: st
     });
     const canManage = viewer.role === "admin";
     return {
-      rows, legacyEntries, canManage, userProfiles: people.map(profile),
+      rows, canManage, userProfiles: people.map(profile),
       assignableMembers: canManage ? people.filter(p => p.teamId && p.status === "active").map(profile) : [],
     };
   }, { accessMode: "read only", isolationLevel: "repeatable read" });
