@@ -29,6 +29,7 @@ export function PageApplyTargetsSection({
         <span>应用页面</span>
       </div>
       <SegmentedControl
+        label="应用页面"
         value={pageApplyMode(scene, effectivePageTargetScenes)}
         options={[
           { label: "当前", value: "current" },
@@ -103,15 +104,7 @@ export function AdaptiveMaterialSliders({
           <span>自适应材质</span>
         </div>
         <SegmentedControl
-          value={config.material.tone}
-          options={[
-            { label: "自动", value: "auto" },
-            { label: "柔亮", value: "soft-light" },
-            { label: "柔暗", value: "soft-dark" },
-          ]}
-          onChange={(value) => onMaterialChange({ tone: value as VisualMaterialPreferences["tone"] })}
-        />
-        <SegmentedControl
+          label="透明度"
           value={config.material.reduceTransparency ? "reduced" : "adaptive"}
           options={[
             { label: "自适应", value: "adaptive" },
@@ -119,35 +112,47 @@ export function AdaptiveMaterialSliders({
           ]}
           onChange={(value) => onMaterialChange({ reduceTransparency: value === "reduced" })}
         />
-        <SkinSlider
-          label="背景生命力"
-          max={visualMaterialExposureLimits.max}
-          min={visualMaterialExposureLimits.min}
-          step={0.01}
-          value={config.material.exposure}
-          format={(value) => `${Math.round(value * 100)}%`}
-          onChange={(value) => onMaterialChange({ exposure: value })}
-        />
-        <SkinSlider
-          disabled={config.material.reduceTransparency}
-          label="遮罩"
-          max={visualMaterialStrengthLimits.max}
-          min={visualMaterialStrengthLimits.min}
-          step={0.01}
-          value={config.material.overlayStrength}
-          format={(value) => `${Math.round(value * 100)}%`}
-          onChange={(value) => onMaterialChange({ overlayStrength: value })}
-        />
-        <SkinSlider
-          disabled={config.material.reduceTransparency}
-          label="模糊"
-          max={visualMaterialStrengthLimits.max}
-          min={visualMaterialStrengthLimits.min}
-          step={0.01}
-          value={config.material.blurStrength}
-          format={(value) => `${Math.round(value * 100)}%`}
-          onChange={(value) => onMaterialChange({ blurStrength: value })}
-        />
+        {!config.material.reduceTransparency && (
+          <>
+            <SegmentedControl
+              label="色调"
+              value={config.material.tone}
+              options={[
+                { label: "自动", value: "auto" },
+                { label: "柔亮", value: "soft-light" },
+                { label: "柔暗", value: "soft-dark" },
+              ]}
+              onChange={(value) => onMaterialChange({ tone: value })}
+            />
+            <SkinSlider
+              label="背景生命力"
+              max={visualMaterialExposureLimits.max}
+              min={visualMaterialExposureLimits.min}
+              step={0.01}
+              value={config.material.exposure}
+              format={(value) => `${Math.round(value * 100)}%`}
+              onChange={(value) => onMaterialChange({ exposure: value })}
+            />
+            <SkinSlider
+              label="遮罩"
+              max={visualMaterialStrengthLimits.max}
+              min={visualMaterialStrengthLimits.min}
+              step={0.01}
+              value={config.material.overlayStrength}
+              format={(value) => `${Math.round(value * 100)}%`}
+              onChange={(value) => onMaterialChange({ overlayStrength: value })}
+            />
+            <SkinSlider
+              label="模糊"
+              max={visualMaterialStrengthLimits.max}
+              min={visualMaterialStrengthLimits.min}
+              step={0.01}
+              value={config.material.blurStrength}
+              format={(value) => `${Math.round(value * 100)}%`}
+              onChange={(value) => onMaterialChange({ blurStrength: value })}
+            />
+          </>
+        )}
       </div>
 
       <div className="orf-skin-inspector-section">
@@ -156,40 +161,46 @@ export function AdaptiveMaterialSliders({
           <span>切换</span>
         </div>
         <SegmentedControl
+          label="切换模式"
           value={config.mode}
           options={[
             { label: "固定", value: "fixed" },
             { label: "轮换", value: "switchable" },
           ]}
-          onChange={(value) => onModeChange(value as VisualBackgroundConfig["mode"])}
+          onChange={onModeChange}
         />
-        <SegmentedControl
-          disabled={config.mode === "fixed"}
-          value={config.switchTrigger}
-          options={[
-            { label: "打开", value: "on_open" },
-            { label: "定时", value: "interval" },
-          ]}
-          onChange={(value) => onSwitchTriggerChange(value as VisualBackgroundConfig["switchTrigger"])}
-        />
-        <SegmentedControl
-          disabled={config.mode === "fixed"}
-          value={config.switchOrder}
-          options={[
-            { label: "顺序", value: "sequential" },
-            { label: "随机", value: "random" },
-          ]}
-          onChange={(value) => onSwitchOrderChange(value as VisualBackgroundConfig["switchOrder"])}
-        />
-        <SkinSlider
-          disabled={config.mode === "fixed" || config.switchTrigger !== "interval"}
-          label="分钟"
-          max={1440}
-          min={1}
-          step={1}
-          value={config.switchIntervalMinutes}
-          onChange={onSwitchIntervalChange}
-        />
+        {config.mode === "switchable" && (
+          <>
+            <SegmentedControl
+              label="切换时机"
+              value={config.switchTrigger}
+              options={[
+                { label: "打开", value: "on_open" },
+                { label: "定时", value: "interval" },
+              ]}
+              onChange={onSwitchTriggerChange}
+            />
+            <SegmentedControl
+              label="切换顺序"
+              value={config.switchOrder}
+              options={[
+                { label: "顺序", value: "sequential" },
+                { label: "随机", value: "random" },
+              ]}
+              onChange={onSwitchOrderChange}
+            />
+            {config.switchTrigger === "interval" && (
+              <SkinSlider
+                label="分钟"
+                max={1440}
+                min={1}
+                step={1}
+                value={config.switchIntervalMinutes}
+                onChange={onSwitchIntervalChange}
+              />
+            )}
+          </>
+        )}
       </div>
     </>
   );

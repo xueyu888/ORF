@@ -1,4 +1,3 @@
-import { clsx } from "clsx";
 import { visualSkinPageSlots, visualSkinSlots } from "../../../config/visualSkinSlots";
 import {
   defaultVisualBackgroundCrop,
@@ -118,7 +117,6 @@ export function pageApplyTargets(scene: VisualBackgroundScene, scenes: readonly 
 }
 
 export function SkinSlider({
-  disabled,
   label,
   max,
   min,
@@ -127,7 +125,6 @@ export function SkinSlider({
   value,
   format,
 }: {
-  disabled?: boolean;
   format?: (value: number) => string;
   label: string;
   max: number;
@@ -146,7 +143,6 @@ export function SkinSlider({
         max={max}
         step={step}
         value={value}
-        disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
       />
       <output>{format ? format(value) : step < 1 ? value.toFixed(2) : Math.round(value)}</output>
@@ -154,25 +150,28 @@ export function SkinSlider({
   );
 }
 
-export function SegmentedControl({
+export function SegmentedControl<Value extends string>({
   disabled,
+  label,
   onChange,
   options,
   value,
 }: {
   disabled?: boolean;
-  onChange: (value: string) => void;
-  options: Array<{ label: string; value: string }>;
-  value: string;
+  label: string;
+  onChange: (value: Value) => void;
+  options: Array<{ label: string; value: Value }>;
+  value: Value;
 }) {
   return (
-    <div className="orf-skin-segmented" aria-disabled={disabled ? "true" : "false"}>
+    <div className="orf-segmented-control" role="group" aria-label={label}>
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
+          className="orf-segmented-option"
+          aria-pressed={option.value === value}
           disabled={disabled}
-          className={clsx(option.value === value && "orf-skin-segmented-active")}
           onClick={() => onChange(option.value)}
         >
           {option.label}

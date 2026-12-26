@@ -3,9 +3,10 @@ import { BellRing, CircleAlert, Contrast, Loader2, Moon, Power, RotateCcw, Sun, 
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { ImagePreviewDialog } from "../components/ImagePreviewDialog";
 import { PageScaffold } from "../components/PageScaffold";
+import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
 import { registeredWebModules } from "../config/webModuleRegistry";
-import { Button, Card, Field } from "../components/ui";
+import { Button, Card } from "../components/ui";
 import { defaultUserDisplayPreferences, displayPreferenceLimits, type UserDisplayPreferences } from "../domain/settings/personalPreferences";
 import { userStatusLabel } from "../domain/userPresentation";
 import {
@@ -35,6 +36,7 @@ import {
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { useAuthSession, useOrf } from "../state/OrfProvider";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
+import { SegmentedControl } from "../features/settings/components/visualSkinShared";
 import { VisualSkinWorkbench } from "../features/settings/VisualSkinWorkbench";
 
 type RequestStatus = "idle" | "loading" | "success" | "error";
@@ -42,6 +44,7 @@ type DesktopLaunchAtLoginStatus = RequestStatus | "unsupported";
 type NativeNotificationTestResult = Awaited<ReturnType<typeof sendNativeChatNotification>>;
 
 const landingOptions = [
+  { label: "系统默认", value: "" },
   { label: "悬赏大厅", value: "/bounties" },
   { label: "我的挑战", value: "/tasks" },
   { label: "聊天", value: "/chat" },
@@ -53,12 +56,19 @@ const appearanceModeOptions: Array<{ description: string; icon: typeof Sun; labe
   { description: "清亮冷白界面", icon: Sun, label: "亮色", value: "light" },
   { description: "沉静深蓝界面", icon: Moon, label: "暗色", value: "dark" },
 ];
-const workbenchZoomOptions = range(displayPreferenceLimits.workbenchZoomLevel.min, displayPreferenceLimits.workbenchZoomLevel.max).map((value) => ({
-  label: `${Math.round(workbenchZoomScale(value) * 100)}%`,
-  value,
+const displayFields = [
+  { key: "workbenchZoomLevel", label: "工作台缩放" },
+  { key: "interfaceFontSize", label: "界面字号" },
+  { key: "contentFontSize", label: "内容字号" },
+] as const;
+const displayInputs = displayFields.map(({ key, label }) => ({
+  key,
+  label,
+  options: range(displayPreferenceLimits[key].min, displayPreferenceLimits[key].max).map((value) => ({
+    label: key === "workbenchZoomLevel" ? `${Math.round(workbenchZoomScale(value) * 100)}%` : `${value}px`,
+    value: String(value),
+  })),
 }));
-const interfaceFontSizeOptions = range(displayPreferenceLimits.interfaceFontSize.min, displayPreferenceLimits.interfaceFontSize.max).map((value) => ({ label: `${value}px`, value }));
-const contentFontSizeOptions = range(displayPreferenceLimits.contentFontSize.min, displayPreferenceLimits.contentFontSize.max).map((value) => ({ label: `${value}px`, value }));
 const displayDensityOptions: Array<{ label: string; value: UserDisplayPreferences["density"] }> = [
   { label: "紧凑", value: "compact" },
   { label: "默认", value: "default" },
@@ -461,205 +471,177 @@ export function PersonalSettingsPage() {
                 )}
               </div>
             )}
-            <section className="orf-personal-settings-section orf-personal-settings-navigation-section">
-              <div className="orf-personal-settings-section-heading">
-                <span>启动与导航</span>
-                <small>只保留每天真正会用到的入口选择。</small>
-              </div>
-              <div className="orf-personal-settings-field-grid">
-                <Field label="默认进入页面">
-                  <select
-                    className="orf-control orf-personal-settings-select"
-                    value={preferences?.defaultLandingPath ?? ""}
-                    disabled={!preferences || busy}
-                    onChange={(event) => void handleLandingChange(event.target.value)}
-                  >
-                    <option value="">系统默认</option>
-                    {landingOptions.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="侧边栏默认状态">
-                  <select
-                    className="orf-control orf-personal-settings-select"
-                    value={sidebarPreference}
-                    disabled={!preferences || busy}
-                    onChange={(event) => void handleSidebarPreferenceChange(event.target.value)}
-                  >
-                    <option value="system">系统默认</option>
-                    <option value="expanded">展开</option>
-                    <option value="collapsed">折叠</option>
-                  </select>
-                </Field>
-              </div>
-            </section>
-
-            <section className="orf-personal-settings-section orf-personal-settings-appearance-section">
-              <div className="orf-personal-settings-section-heading">
-                <span>外观与显示</span>
-                <small>明暗主题、字号和密度共享同一套内容结构。</small>
-              </div>
-              <Field label="全局外观">
-                <div className="orf-appearance-mode-picker" role="radiogroup" aria-label="全局亮色或暗色外观">
-                  {appearanceModeOptions.map((option) => {
-                    const Icon = option.icon;
-                    const selected = selectedAppearanceMode === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        className="orf-appearance-mode-option"
-                        data-selected={selected ? "true" : "false"}
-                        role="radio"
-                        aria-checked={selected}
-                        disabled={!preferences || busy}
-                        onClick={() => void handleAppearanceModeChange(option.value)}
-                      >
-                        <Icon className="h-4 w-4" aria-hidden="true" />
-                        <span>
-                          <strong>{option.label}</strong>
-                          <small>{option.description}</small>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </Field>
-              <div className="orf-personal-settings-display-block">
-                <div className="orf-personal-settings-display-heading">
-                  <div>
-                    <Type className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
-                    <span>界面显示</span>
+            <div className="orf-personal-settings-columns">
+              <div className="orf-personal-settings-stack">
+                <section className="orf-personal-settings-section">
+                  <div className="orf-personal-settings-section-heading">
+                    <span>启动与导航</span>
+                    <small>设置打开工作台时的默认视图。</small>
                   </div>
-                  <Button type="button" variant="ghost" disabled={!preferences || busy} onClick={() => void handleResetDisplayPreferences()}>
-                    <RotateCcw className="h-4 w-4" />
-                    重置
-                  </Button>
+                  <div className="orf-field">
+                    默认进入页面
+                    <SelectMenu
+                      ariaLabel="默认进入页面"
+                      value={preferences?.defaultLandingPath ?? ""}
+                      options={landingOptions}
+                      disabled={!preferences || busy}
+                      onChange={handleLandingChange}
+                    />
+                  </div>
+                  <div className="orf-field">
+                    侧边栏默认状态
+                    <SegmentedControl
+                      label="侧边栏默认状态"
+                      value={sidebarPreference}
+                      options={[
+                        { label: "系统默认", value: "system" },
+                        { label: "展开", value: "expanded" },
+                        { label: "折叠", value: "collapsed" },
+                      ]}
+                      disabled={!preferences || busy}
+                      onChange={handleSidebarPreferenceChange}
+                    />
+                  </div>
+                </section>
+                <section className="orf-personal-settings-section">
+                  <div className="orf-personal-settings-section-heading">
+                    <span>通知与客户端</span>
+                    <small>管理页面提示与设备通知。</small>
+                  </div>
+                  <div className="orf-personal-settings-notification-grid">
+                    <label className="orf-personal-settings-setting-row">
+                      <span>
+                        <span className="orf-personal-settings-row-title orf-text-primary">Toast 通知</span>
+                        <span className="orf-personal-settings-row-desc orf-text-secondary">当前用户的页面提示。</span>
+                      </span>
+                      <input
+                        aria-label="Toast 通知"
+                        className="orf-preference-switch"
+                        type="checkbox"
+                        checked={preferences?.notificationDisplay.toastEnabled ?? true}
+                        disabled={!preferences || busy}
+                        onChange={(event) => void savePreferencePatch({ notificationDisplay: { toastEnabled: event.target.checked } })}
+                      />
+                    </label>
+                    <div className="orf-personal-settings-setting-row">
+                      <span>
+                        <span className="orf-personal-settings-row-title orf-text-primary">系统通知</span>
+                        <span className="orf-personal-settings-row-desc orf-text-secondary">Windows / Android 客户端</span>
+                      </span>
+                      <Button type="button" variant="secondary" disabled={notificationTestStatus === "loading"} onClick={() => void handleNativeNotificationTest()}>
+                        {notificationTestStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
+                        测试
+                      </Button>
+                    </div>
+                    <label className="orf-personal-settings-setting-row">
+                      <span className="orf-personal-settings-launch-label">
+                        <Power className="orf-personal-settings-launch-icon h-4 w-4 orf-text-muted" aria-hidden="true" />
+                        <span className="min-w-0">
+                          <span className="orf-personal-settings-row-title orf-text-primary">开机自启</span>
+                          <span className="orf-personal-settings-row-desc orf-text-secondary">{launchAtLoginDescription}</span>
+                        </span>
+                      </span>
+                      <input
+                        aria-label="开机自启"
+                        className="orf-preference-switch"
+                        type="checkbox"
+                        checked={launchAtLoginState?.enabled ?? false}
+                        disabled={launchAtLoginDisabled}
+                        onChange={(event) => void handleLaunchAtLoginChange(event.target.checked)}
+                      />
+                    </label>
+                  </div>
+                </section>
+              </div>
+              <section className="orf-personal-settings-section">
+                <div className="orf-personal-settings-section-heading">
+                  <span>外观与显示</span>
+                  <small>调整工作台的明暗主题、字号和密度。</small>
                 </div>
-                <div className="orf-personal-settings-field-grid orf-personal-settings-display-grid">
-                  <Field label="工作台缩放">
-                    <select
-                      className="orf-control orf-personal-settings-select"
-                      value={displayPreferences.workbenchZoomLevel}
-                      disabled={!preferences || busy}
-                      onChange={(event) => void handleDisplayPreferenceChange({ workbenchZoomLevel: Number(event.target.value) })}
-                    >
-                      {workbenchZoomOptions.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field label="界面字号">
-                    <select
-                      className="orf-control orf-personal-settings-select"
-                      value={displayPreferences.interfaceFontSize}
-                      disabled={!preferences || busy}
-                      onChange={(event) => void handleDisplayPreferenceChange({ interfaceFontSize: Number(event.target.value) })}
-                    >
-                      {interfaceFontSizeOptions.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field label="内容字号">
-                    <select
-                      className="orf-control orf-personal-settings-select"
-                      value={displayPreferences.contentFontSize}
-                      disabled={!preferences || busy}
-                      onChange={(event) => void handleDisplayPreferenceChange({ contentFontSize: Number(event.target.value) })}
-                    >
-                      {contentFontSizeOptions.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                  <Field label="界面密度">
-                    <select
-                      className="orf-control orf-personal-settings-select"
+                <div className="orf-field">
+                  全局外观
+                  <div className="orf-appearance-mode-picker" role="radiogroup" aria-label="全局亮色或暗色外观">
+                    {appearanceModeOptions.map((option) => {
+                      const Icon = option.icon;
+                      const selected = selectedAppearanceMode === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className="orf-appearance-mode-option"
+                          data-selected={selected ? "true" : "false"}
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={!preferences || busy}
+                          onClick={() => void handleAppearanceModeChange(option.value)}
+                        >
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                          <span>
+                            <strong>{option.label}</strong>
+                            <small>{option.description}</small>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="orf-personal-settings-display-block">
+                  <div className="orf-personal-settings-display-heading">
+                    <div>
+                      <Type className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
+                      <span>界面显示</span>
+                    </div>
+                    <Button type="button" variant="ghost" disabled={!preferences || busy} onClick={() => void handleResetDisplayPreferences()}>
+                      <RotateCcw className="h-4 w-4" />
+                      重置
+                    </Button>
+                  </div>
+                  {displayInputs.map(({ key, label, options }) => (
+                    <div key={key} className="orf-personal-settings-setting-row">
+                      <span>{label}</span>
+                      <SelectMenu
+                        ariaLabel={label}
+                        options={options}
+                        value={String(displayPreferences[key])}
+                        disabled={!preferences || busy}
+                        onChange={(value) => void handleDisplayPreferenceChange({ [key]: Number(value) })}
+                      />
+                    </div>
+                  ))}
+                  <div className="orf-field">
+                    界面密度
+                    <SegmentedControl
+                      label="界面密度"
                       value={displayPreferences.density}
+                      options={displayDensityOptions}
                       disabled={!preferences || busy}
-                      onChange={(event) => void handleDisplayPreferenceChange({ density: event.target.value as UserDisplayPreferences["density"] })}
-                    >
-                      {displayDensityOptions.map((option) => (
-                        <option key={option.value} value={option.value}>{option.label}</option>
-                      ))}
-                    </select>
-                  </Field>
-                </div>
-                <label className="orf-personal-settings-toggle-row">
-                  <span>
-                    <Contrast className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
-                    <span>高对比度</span>
-                  </span>
-                  <input
-                    aria-label="高对比度"
-                    className="orf-preference-switch"
-                    type="checkbox"
-                    checked={displayPreferences.contrast === "high"}
-                    disabled={!preferences || busy}
-                    onChange={(event) => void handleDisplayPreferenceChange({ contrast: event.target.checked ? "high" : "default" })}
-                  />
-                </label>
-              </div>
-              <div className="orf-personal-settings-theme-note">
-                <Moon className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
-                <div>
-                  <div className="orf-personal-settings-row-title orf-text-primary">统一前景皮肤</div>
-                  <div className="orf-personal-settings-theme-note-copy orf-text-secondary">文字、图标、按钮、状态色和玻璃材质会在所有页面同步切换；背景图片保持独立。</div>
-                </div>
-              </div>
-            </section>
-
-            <section className="orf-personal-settings-section orf-personal-settings-notification-section">
-              <div className="orf-personal-settings-section-heading">
-                <span>通知与客户端</span>
-                <small>只在需要你行动时提高视觉优先级。</small>
-              </div>
-              <div className="orf-personal-settings-notification-grid">
-                <label className="orf-personal-settings-setting-row">
-                  <span>
-                    <span className="orf-personal-settings-row-title orf-text-primary">Toast 通知</span>
-                    <span className="orf-personal-settings-row-desc orf-text-secondary">当前用户的页面提示。</span>
-                  </span>
-                  <input
-                    aria-label="Toast 通知"
-                    className="orf-preference-switch"
-                    type="checkbox"
-                    checked={preferences?.notificationDisplay.toastEnabled ?? true}
-                    disabled={!preferences || busy}
-                    onChange={(event) => void savePreferencePatch({ notificationDisplay: { toastEnabled: event.target.checked } })}
-                  />
-                </label>
-                <div className="orf-personal-settings-setting-row">
-                  <span>
-                    <span className="orf-personal-settings-row-title orf-text-primary">系统通知</span>
-                    <span className="orf-personal-settings-row-desc orf-text-secondary">Windows / Android 客户端</span>
-                  </span>
-                  <Button type="button" variant="secondary" disabled={notificationTestStatus === "loading"} onClick={() => void handleNativeNotificationTest()}>
-                    {notificationTestStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <BellRing className="h-4 w-4" />}
-                    测试
-                  </Button>
-                </div>
-                <label className="orf-personal-settings-setting-row">
-                  <span className="orf-personal-settings-launch-label">
-                    <Power className="orf-personal-settings-launch-icon h-4 w-4 orf-text-muted" aria-hidden="true" />
-                    <span className="min-w-0">
-                      <span className="orf-personal-settings-row-title orf-text-primary">开机自启</span>
-                      <span className="orf-personal-settings-row-desc orf-text-secondary">{launchAtLoginDescription}</span>
+                      onChange={(density) => void handleDisplayPreferenceChange({ density })}
+                    />
+                  </div>
+                  <label className="orf-personal-settings-toggle-row">
+                    <span>
+                      <Contrast className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
+                      <span>高对比度</span>
                     </span>
-                  </span>
-                  <input
-                    aria-label="开机自启"
-                    className="orf-preference-switch"
-                    type="checkbox"
-                    checked={launchAtLoginState?.enabled ?? false}
-                    disabled={launchAtLoginDisabled}
-                    onChange={(event) => void handleLaunchAtLoginChange(event.target.checked)}
-                  />
-                </label>
-              </div>
-            </section>
+                    <input
+                      aria-label="高对比度"
+                      className="orf-preference-switch"
+                      type="checkbox"
+                      checked={displayPreferences.contrast === "high"}
+                      disabled={!preferences || busy}
+                      onChange={(event) => void handleDisplayPreferenceChange({ contrast: event.target.checked ? "high" : "default" })}
+                    />
+                  </label>
+                </div>
+                <div className="orf-personal-settings-theme-note">
+                  <Moon className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
+                  <div>
+                    <div className="orf-personal-settings-row-title orf-text-primary">统一前景皮肤</div>
+                    <div className="orf-personal-settings-theme-note-copy orf-text-secondary">文字、图标与材质随外观同步切换，背景图片可单独设置。</div>
+                  </div>
+                </div>
+              </section>
+            </div>
           </Card>
         </div>
 

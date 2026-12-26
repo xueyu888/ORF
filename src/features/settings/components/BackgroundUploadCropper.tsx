@@ -174,6 +174,7 @@ export function BackgroundUploadCropper({
         >
           <VisualMaterialLayer className="orf-skin-preview-material" material={previewMaterial} role={previewRole} />
         </div>
+        {previewMatchesSelection && <span className="orf-skin-preview-hint">拖动调整焦点</span>}
       </div>
     </div>
   );

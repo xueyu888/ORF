@@ -8,12 +8,12 @@ import {
   Upload,
 } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useConfirmDialog } from "../../components/ConfirmDialog";
 import { Button } from "../../components/ui";
 import { defaultVisualSkinScene, visualSkinSlotByScene, visualSkinSlots } from "../../config/visualSkinSlots";
 import {
   defaultVisualBackgroundConfig,
   defaultVisualBackgroundCrop,
-  normalizeVisualBackgroundCrop,
   type PageVisualBackgroundScene,
   type VisualBackgroundConfig,
   type VisualBackgroundCrop,
@@ -29,11 +29,9 @@ import {
   uploadPersonalBackground,
   uploadVisualBackground,
   type PersonalBackgroundsData,
-  type VisualBackgroundImage,
 } from "../../state/apiClient";
 import { useOrf } from "../../state/OrfProvider";
 import { cacheLoginBackgroundPreview, clearCachedLoginBackgroundPreview } from "../../utils/loginBackgroundCache";
-import { cropForVisualBackground } from "../../utils/visualBackgrounds";
 import { dispatchVisualBackgroundChanged } from "../appearance/background/visualBackgroundRuntime";
 import { AdaptiveMaterialSliders, PageApplyTargetsSection } from "./components/AdaptiveMaterialSliders";
 import { BackgroundGalleryGrid } from "./components/BackgroundGalleryGrid";
@@ -56,6 +54,7 @@ import { visualSkinInvalidationKey, visualSkinSettingInvalidations, type VisualS
 
 export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
   const { currentUser, notify, readModelInvalidations } = useOrf();
+  const confirm = useConfirmDialog();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const observedSettingsInvalidationKeyRef = useRef<string | null>(null);
   const loadGenerationRef = useRef(0);
@@ -69,10 +68,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
   const sceneCacheRef = useRef(new Map<string, VisualSkinBackgroundData>());
   const [scene, setScene] = useState<VisualBackgroundScene>(defaultVisualSkinScene);
   const [data, setData] = useState<VisualSkinBackgroundData | null>(null);
-  const [backgroundList, setBackgroundList] = useState<VisualBackgroundImage[]>([]);
   const [draftConfig, setDraftConfig] = useState<VisualBackgroundConfig>(() => defaultVisualBackgroundConfig());
-  const [selectedBackgroundId, setSelectedBackgroundId] = useState<string | null>(null);
-  const [draftCrop, setDraftCrop] = useState<VisualBackgroundCrop>(defaultVisualBackgroundCrop);
   const [loadStatus, setLoadStatus] = useState<VisualSkinRequestStatus>("idle");
   const [saveStatus, setSaveStatus] = useState<VisualSkinRequestStatus>("idle");
   const [uploadStatus, setUploadStatus] = useState<VisualSkinRequestStatus>("idle");
@@ -88,10 +84,13 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
   const settingsInvalidationKey = visualSkinInvalidationKey(relevantInvalidations);
 
   const slot = visualSkinSlotByScene(scene);
-  const selectedBackground = backgroundList.find((background) => background.id === selectedBackgroundId) ?? null;
-  const selectedBackgroundSource = selectedBackground ? backgroundSourceInfo(selectedBackground) : null;
   const hasCurrentSceneData = data?.scene === scene;
-  const persistedCrop = hasCurrentSceneData ? cropForVisualBackground(data, selectedBackgroundId) : defaultVisualBackgroundCrop;
+  const backgroundList = hasCurrentSceneData ? data.list : [];
+  // A fallback preview is not a user selection. Only a deliberate edit should pin it.
+  const selectedBackground = backgroundList.find((image) => image.id === draftConfig.fixedBackgroundId) ?? backgroundList[0] ?? null;
+  const selectedBackgroundId = selectedBackground?.id ?? null;
+  const selectedBackgroundSource = selectedBackground ? backgroundSourceInfo(selectedBackground) : null;
+  const draftCrop = cropFromConfig(draftConfig, selectedBackgroundId);
   const isPageSlot = slot.kind === "page";
   const effectivePageTargetScenes = isPageSlot ? pageApplyTargets(scene, pageTargetScenes) : [];
   const pageTargetsDirty = isPageSlot && !sameSceneSet(effectivePageTargetScenes, [scene]);
@@ -108,14 +107,10 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
     const dataKey = `${scope}:${nextData.scene}`;
     sceneCacheRef.current.set(dataKey, nextData);
     displayedDataKeyRef.current = dataKey;
-    const nextSelectedId = preferredBackgroundId && nextData.list.some((image) => image.id === preferredBackgroundId)
-      ? preferredBackgroundId
-      : nextData.config.fixedBackgroundId ?? nextData.list[0]?.id ?? null;
     setData(nextData);
-    setBackgroundList(nextData.list);
-    setDraftConfig(nextData.config);
-    setSelectedBackgroundId(nextSelectedId);
-    setDraftCrop(cropFromConfig(nextData.config, nextSelectedId));
+    setDraftConfig(preferredBackgroundId && nextData.list.some((image) => image.id === preferredBackgroundId)
+      ? { ...nextData.config, fixedBackgroundId: preferredBackgroundId }
+      : nextData.config);
   }, [scope]);
 
   const loadScene = useCallback(async (preferredBackgroundId?: string | null, refreshIfActive = false) => {
@@ -181,10 +176,11 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
     scope,
   });
 
-  const dirty = Boolean(
+  const isDirty = Boolean(
     hasCurrentSceneData &&
       selectedBackgroundId &&
-      (selectedBackgroundId !== data.config.fixedBackgroundId ||
+      (pageTargetsDirty ||
+        draftConfig.fixedBackgroundId !== data.config.fixedBackgroundId ||
         draftConfig.mode !== data.config.mode ||
         draftConfig.switchTrigger !== data.config.switchTrigger ||
         draftConfig.switchOrder !== data.config.switchOrder ||
@@ -194,10 +190,10 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
         draftConfig.material.overlayStrength !== data.config.material.overlayStrength ||
         draftConfig.material.blurStrength !== data.config.material.blurStrength ||
         draftConfig.material.reduceTransparency !== data.config.material.reduceTransparency ||
-        !cropEquals(draftCrop, persistedCrop)),
+        Object.entries(draftConfig.crops).some(([id, crop]) => !cropEquals(crop, cropFromConfig(data.config, id)))),
   );
   const busy = loadStatus === "loading" || saveStatus === "loading" || uploadStatus === "loading" || deleteStatus === "loading" || shareStatus === "loading";
-  const canSave = Boolean(selectedBackgroundId && (dirty || pageTargetsDirty) && !busy);
+  const canSave = isDirty && !busy;
   const canDelete = scope === "personal" && isPersonalBackground(selectedBackgroundId) && !busy;
   const canShare = Boolean(
     scope === "personal" &&
@@ -214,28 +210,42 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
   );
 
   useEffect(() => {
+    // Defer background refreshes while editing. They replace the whole draft.
+    if (isDirty) return;
     const previousKey = observedSettingsInvalidationKeyRef.current;
+    if (previousKey === settingsInvalidationKey && hasCurrentSceneData) return;
     observedSettingsInvalidationKeyRef.current = settingsInvalidationKey;
     void loadScene(undefined, previousKey !== null && previousKey !== settingsInvalidationKey);
-  }, [loadScene, settingsInvalidationKey]);
+  }, [hasCurrentSceneData, isDirty, loadScene, settingsInvalidationKey]);
 
   useEffect(() => () => {
     loadGenerationRef.current += 1;
+    activeLoadRef.current = null;
   }, []);
 
-  useEffect(() => {
-    setPageTargetScenes(slot.kind === "page" ? [scene as PageVisualBackgroundScene] : []);
-  }, [scene, slot.kind]);
+  const changeScene = async (nextScene: VisualBackgroundScene) => {
+    if (scene === nextScene || busy) return;
+    if (isDirty && !(await confirm({
+      title: "放弃未保存的改动？",
+      description: `切换到「${visualSkinSlotByScene(nextScene).label}」会放弃「${slot.label}」的未保存改动。`,
+      cancelLabel: "继续编辑",
+      confirmLabel: "放弃并切换",
+      tone: "danger",
+    }))) return;
+    setPageTargetScenes([]);
+    setScene(nextScene);
+  };
 
-  const selectBackground = (id: string) => {
-    setSelectedBackgroundId(id);
-    setDraftCrop(cropFromConfig(draftConfig, id));
+  const restoreDraft = () => {
+    if (!hasCurrentSceneData) return;
+    setPageTargetScenes([]);
+    applyLoadedData(data);
+    setErrorMessage(null);
   };
 
   const updateCrop = (nextCrop: VisualBackgroundCrop) => {
-    const normalized = normalizeVisualBackgroundCrop(nextCrop);
-    setDraftCrop(normalized);
-    setDraftConfig((current) => selectedBackgroundId ? configWithCrop(current, selectedBackgroundId, normalized) : current);
+    if (!selectedBackgroundId || busy) return;
+    setDraftConfig((current) => configWithCrop(current, selectedBackgroundId, nextCrop));
   };
 
   const handleUpload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -253,15 +263,14 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
     setErrorMessage(null);
     try {
       const uploaded = scope === "system" ? await uploadVisualBackground(scene, file) : await uploadPersonalBackground(scene, file);
-      const currentData = data?.scene === scene ? data : null;
-      if (currentData) {
-        applyLoadedData({ ...currentData, list: [...currentData.list, uploaded] }, uploaded.id);
+      if (hasCurrentSceneData) {
+        const nextData = { ...data, list: [...data.list, uploaded] };
+        setData(nextData);
+        sceneCacheRef.current.set(`${scope}:${scene}`, nextData);
+        setDraftConfig((current) => configWithCrop(current, uploaded.id, defaultVisualBackgroundCrop));
       } else {
-        setBackgroundList((current) => [...current, uploaded]);
-        setSelectedBackgroundId(uploaded.id);
+        await loadScene(uploaded.id);
       }
-      setDraftCrop(defaultVisualBackgroundCrop);
-      setDraftConfig((current) => configWithCrop(current, uploaded.id, defaultVisualBackgroundCrop));
       setUploadStatus("success");
       notify("图片已上传");
       if (scope === "personal" && await confirmCommunityShare(uploaded)) {
@@ -413,7 +422,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
           <span>{scope === "system" ? "系统视觉" : "个性化背景"}</span>
           <h2>背景工作台</h2>
         </div>
-        <p>为登录、导航和业务页面分别配置背景；界面材质与明暗外观保持统一。</p>
+        <p>分别设置登录页、导航栏和各个页面的背景。</p>
       </header>
       <aside className="orf-skin-slot-rail" aria-label="皮肤槽位">
         {groupedSlots.map(([group, items]) => (
@@ -428,7 +437,8 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
                     type="button"
                     className={clsx("orf-skin-slot-button", selected && "orf-skin-slot-button-active")}
                     aria-pressed={selected}
-                    onClick={() => setScene(item.scene)}
+                    disabled={busy}
+                    onClick={() => void changeScene(item.scene)}
                   >
                     <span>{item.label}</span>
                     {selected && <Check className="h-3.5 w-3.5" />}
@@ -445,6 +455,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
           <div className="orf-skin-editor-title">
             <span className="orf-skin-editor-kicker">{scope === "system" ? "系统默认" : "我的皮肤"}</span>
             <h2>{slot.label}</h2>
+            {isDirty && <span className="orf-skin-unsaved" role="status">有未保存改动</span>}
           </div>
           <div className="orf-skin-editor-actions">
             <input ref={fileInputRef} type="file" accept="image/*" hidden onChange={(event) => void handleUpload(event)} />
@@ -458,6 +469,9 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
               {uploadStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
               上传
             </Button>
+            <Button type="button" variant="ghost" size="sm" disabled={!canSave} onClick={restoreDraft}>
+              还原
+            </Button>
             <Button type="button" size="sm" disabled={!canSave} onClick={() => void handleSave()}>
               {saveStatus === "loading" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               保存
@@ -465,7 +479,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
           </div>
         </header>
 
-        <div className="orf-skin-stage-row">
+        <div className="orf-skin-stage-row" inert={busy || !hasCurrentSceneData}>
           <BackgroundUploadCropper
             crop={draftCrop}
             image={selectedBackground}
@@ -522,7 +536,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
           currentFixedBackgroundId={hasCurrentSceneData ? data.config.fixedBackgroundId : null}
           errorMessage={errorMessage}
           loadStatus={loadStatus}
-          onSelectBackground={selectBackground}
+          onSelectBackground={(id) => setDraftConfig((current) => ({ ...current, fixedBackgroundId: id }))}
           onShare={(image) => void handleCommunityShare(image)}
           onTriggerUpload={() => fileInputRef.current?.click()}
           onWithdraw={(image) => void handleCommunityWithdraw(image)}
