@@ -201,13 +201,162 @@ test("Win11 visible installer preserves an unambiguous install scope and restart
   assert.doesNotMatch(installerInclude, /customInstall[\s\S]*\$\{isForceRun\}/);
 
   // Manual installs default to not creating a desktop shortcut and expose an
-  // opt-in checkbox page; in-app updates skip the page and preserve existing
-  // shortcut state without creating a brand-new desktop icon.
+  // opt-in checkbox page; in-app updates capture the pre-update desktop icon
+  // state before uninstallOldVersion runs and preserve it across both
+  // keepShortcuts=true and keepShortcuts=false without falling through to the
+  // manual checkbox gate.
   assert.match(buildDesktopScript, /createDesktopShortcut:\s*true/);
   assert.doesNotMatch(buildDesktopScript, /createDesktopShortcut:\s*"always"/);
-  assert.match(installerInclude, /!macro customInit[\s\S]*StrCpy \$orfCreateDesktopShortcut "0"/);
-  assert.match(installerInclude, /!undef isNoDesktopShortcut[\s\S]*!macro _orfShouldSkipDesktopShortcut[\s\S]*StrCmp "\$keepShortcuts" "true"[\s\S]*StrCmp "\$orfCreateDesktopShortcut" "1"/);
+  assert.match(installerInclude, /!macro customInit[\s\S]*StrCpy \$orfCreateDesktopShortcut "0"[\s\S]*StrCpy \$orfHadDesktopShortcutBeforeInstall "0"/);
+  assert.match(
+    installerInclude,
+    /!undef isNoDesktopShortcut[\s\S]*!macro _orfShouldSkipDesktopShortcut[\s\S]*StrCmp "\$keepShortcuts" "true" \$\{_orfAllowLabel\} 0[\s\S]*StrCmp "\$orfHadDesktopShortcutBeforeInstall" "1" \$\{_orfAllowLabel\} \$\{_orfSkipLabel\}[\s\S]*\$\{_orfManualLabel\}:[\s\S]*StrCmp "\$orfCreateDesktopShortcut" "1" \$\{_orfAllowLabel\} \$\{_orfSkipLabel\}/,
+  );
+  assert.match(
+    installerInclude,
+    /\$\{_orfAllowLabel\}:[\s\S]*!if "\$\{_f\}" != ""[\s\S]*Goto \$\{_f\}[\s\S]*!else[\s\S]*Goto \$\{_orfDoneLabel\}[\s\S]*!endif/,
+  );
   assert.match(installerInclude, /!macro customPageAfterChangeDir[\s\S]*Page custom orfDesktopShortcutPageCreate orfDesktopShortcutPageLeave/);
-  assert.match(installerInclude, /Function orfDesktopShortcutPageCreate[\s\S]*\$\{If\} \$\{isUpdated\}[\s\S]*Abort[\s\S]*\$\{NSD_CreateCheckbox\}[\s\S]*在桌面创建 \$\{SHORTCUT_NAME\} 快捷方式/);
+  assert.match(
+    installerInclude,
+    /Function orfDesktopShortcutPageCreate[\s\S]*\$\{If\} \$\{isUpdated\}[\s\S]*!insertmacro setLinkVars[\s\S]*\$\{FileExists\} "\$oldDesktopLink"[\s\S]*\$\{FileExists\} "\$newDesktopLink"[\s\S]*StrCpy \$orfHadDesktopShortcutBeforeInstall "1"[\s\S]*Abort[\s\S]*\$\{NSD_CreateCheckbox\}[\s\S]*在桌面创建 \$\{SHORTCUT_NAME\} 快捷方式/,
+  );
   assert.match(installerInclude, /\$\{If\} \$orfCreateDesktopShortcut == "1"[\s\S]*\$\{NSD_Check\}[\s\S]*\$\{Else\}[\s\S]*\$\{NSD_Uncheck\}/);
+});
+
+test("Win11 desktop shortcut NSIS gate handles all update, keepShortcuts, manual, and CLI states without empty-jump fallthrough", () => {
+  const installerInclude = readFileSync(path.resolve("clients/desktop/installer.nsh"), "utf8");
+  const macroMatch = installerInclude.match(
+    /!macro _orfShouldSkipDesktopShortcut _a _b _t _f\r?\n([\s\S]*?)\r?\n\s*!macroend/,
+  );
+  assert.ok(macroMatch, "Expected _orfShouldSkipDesktopShortcut macro in clients/desktop/installer.nsh");
+
+  function expandMacro(targetTrue: string, targetFalse: string): string[] {
+    const rawLines = macroMatch![1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const defines = new Map<string, string>([
+      ["_t", targetTrue],
+      ["_f", targetFalse],
+    ]);
+    const out: string[] = [];
+    const stack: { active: boolean; branchTaken: boolean }[] = [];
+    const isActive = () => stack.every((frame) => frame.active);
+    const sub = (text: string) =>
+      text.replace(/\$\{([^}]+)\}/g, (full, name: string) => defines.get(name) ?? full);
+
+    for (const rawLine of rawLines) {
+      const ifMatch = rawLine.match(/^!if\s+"([^"]*)"\s*(==|!=)\s*"([^"]*)"$/);
+      if (ifMatch) {
+        const lhs = sub(ifMatch[1]);
+        const rhs = sub(ifMatch[3]);
+        const cond = ifMatch[2] === "==" ? lhs === rhs : lhs !== rhs;
+        const parentActive = isActive();
+        stack.push({ active: parentActive && cond, branchTaken: cond });
+        continue;
+      }
+      if (rawLine === "!else") {
+        const top = stack[stack.length - 1];
+        assert.ok(top);
+        const parentActive = stack.slice(0, -1).every((frame) => frame.active);
+        top.active = parentActive && !top.branchTaken;
+        top.branchTaken = true;
+        continue;
+      }
+      if (rawLine === "!endif") {
+        stack.pop();
+        continue;
+      }
+      if (!isActive()) continue;
+      const defMatch = rawLine.match(/^!define\s+(\S+)\s+(\S+)$/);
+      if (defMatch) {
+        defines.set(defMatch[1], defMatch[2].replace(/\$\{__LINE__\}/g, "1"));
+        continue;
+      }
+      if (rawLine.startsWith("!undef ")) continue;
+      out.push(sub(rawLine));
+    }
+    return out;
+  }
+
+  function simulateIfNot(state: {
+    checkbox: boolean;
+    cliNoDesktop: boolean;
+    hadBefore: boolean;
+    keepShortcuts: boolean;
+    updated: boolean;
+  }): boolean {
+    const instructions = [...expandMacro("__SKIP__", ""), "ENTER_ADD_DESKTOP_LINK", "__SKIP__:"];
+    const labels = new Map<string, number>();
+    instructions.forEach((line, index) => {
+      if (line.endsWith(":")) labels.set(line.slice(0, -1), index);
+    });
+    const vars: Record<string, string> = {
+      $R9: "",
+      $keepShortcuts: state.keepShortcuts ? "true" : "false",
+      $orfCreateDesktopShortcut: state.checkbox ? "1" : "0",
+      $orfHadDesktopShortcutBeforeInstall: state.hadBefore ? "1" : "0",
+    };
+    let ip = 0;
+    for (let steps = 0; steps < 100 && ip < instructions.length; steps++) {
+      const line = instructions[ip];
+      if (line.endsWith(":")) {
+        ip++;
+        continue;
+      }
+      if (line === "ENTER_ADD_DESKTOP_LINK") return true;
+      const paramMatch = line.match(/^\$\{StdUtils\.TestParameter\}\s+\$R9\s+"([^"]+)"$/);
+      if (paramMatch) {
+        vars.$R9 =
+          (paramMatch[1] === "no-desktop-shortcut" ? state.cliNoDesktop : state.updated)
+            ? "true"
+            : "false";
+        ip++;
+        continue;
+      }
+      const cmpMatch = line.match(/^StrCmp\s+"([^"]+)"\s+"([^"]+)"\s+(\S+)\s+(\S+)$/);
+      if (cmpMatch) {
+        const lhs = vars[cmpMatch[1]] ?? cmpMatch[1];
+        const rhs = vars[cmpMatch[2]] ?? cmpMatch[2];
+        const target = lhs === rhs ? cmpMatch[3] : cmpMatch[4];
+        if (target === "0") {
+          ip++;
+        } else {
+          const nextIp = labels.get(target);
+          assert.notEqual(nextIp, undefined, `Unknown jump target ${target}`);
+          ip = nextIp!;
+        }
+        continue;
+      }
+      const gotoMatch = line.match(/^Goto\s+(\S+)$/);
+      if (gotoMatch) {
+        const nextIp = labels.get(gotoMatch[1]);
+        assert.notEqual(nextIp, undefined, `Unknown Goto target ${gotoMatch[1]}`);
+        ip = nextIp!;
+        continue;
+      }
+      assert.fail(`Unexpected NSIS instruction: ${line}`);
+    }
+    return false;
+  }
+
+  for (const cliNoDesktop of [false, true]) {
+    for (const updated of [false, true]) {
+      for (const keepShortcuts of [false, true]) {
+        for (const hadBefore of [false, true]) {
+          for (const checkbox of [false, true]) {
+            const state = { checkbox, cliNoDesktop, hadBefore, keepShortcuts, updated };
+            const expectedAllow = cliNoDesktop
+              ? false
+              : updated
+                ? keepShortcuts || hadBefore
+                : checkbox;
+            assert.equal(
+              simulateIfNot(state),
+              expectedAllow,
+              `Unexpected desktop shortcut gate result for ${JSON.stringify(state)}`,
+            );
+          }
+        }
+      }
+    }
+  }
 });

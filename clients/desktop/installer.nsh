@@ -1,23 +1,45 @@
 !ifndef BUILD_UNINSTALLER
   Var /GLOBAL orfCreateDesktopShortcut
+  Var /GLOBAL orfHadDesktopShortcutBeforeInstall
   Var /GLOBAL orfDesktopShortcutDialog
   Var /GLOBAL orfDesktopShortcutCheckbox
 
   ; Override electron-builder's CLI-only desktop shortcut gate so manual
   ; installs only create a desktop shortcut when explicitly opted in, while
-  ; in-app updates preserve existing shortcut state without creating a new
-  ; desktop icon when none exists.
+  ; in-app updates preserve the pre-update desktop shortcut state across both
+  ; keepShortcuts=true (native preserve/rename) and keepShortcuts=false
+  ; (restore only if an icon existed before uninstallOldVersion ran).
   !undef isNoDesktopShortcut
   !macro _orfShouldSkipDesktopShortcut _a _b _t _f
-    !define _orfDesktopShortcutLabel _orfDesktopShortcutManual_${__LINE__}
+    !define _orfSkipLabel _orfDesktopShortcutSkip_${__LINE__}
+    !define _orfAllowLabel _orfDesktopShortcutAllow_${__LINE__}
+    !define _orfManualLabel _orfDesktopShortcutManual_${__LINE__}
+    !define _orfDoneLabel _orfDesktopShortcutDone_${__LINE__}
     ${StdUtils.TestParameter} $R9 "no-desktop-shortcut"
-    StrCmp "$R9" "true" `${_t}` 0
+    StrCmp "$R9" "true" ${_orfSkipLabel} 0
     ${StdUtils.TestParameter} $R9 "updated"
-    StrCmp "$R9" "true" 0 ${_orfDesktopShortcutLabel}
-    StrCmp "$keepShortcuts" "true" `${_f}` `${_t}`
-    ${_orfDesktopShortcutLabel}:
-    StrCmp "$orfCreateDesktopShortcut" "1" `${_f}` `${_t}`
-    !undef _orfDesktopShortcutLabel
+    StrCmp "$R9" "true" 0 ${_orfManualLabel}
+    StrCmp "$keepShortcuts" "true" ${_orfAllowLabel} 0
+    StrCmp "$orfHadDesktopShortcutBeforeInstall" "1" ${_orfAllowLabel} ${_orfSkipLabel}
+    ${_orfManualLabel}:
+    StrCmp "$orfCreateDesktopShortcut" "1" ${_orfAllowLabel} ${_orfSkipLabel}
+    ${_orfAllowLabel}:
+    !if "${_f}" != ""
+      Goto ${_f}
+    !else
+      Goto ${_orfDoneLabel}
+    !endif
+    ${_orfSkipLabel}:
+    !if "${_t}" != ""
+      Goto ${_t}
+    !endif
+    !if "${_f}" == ""
+      ${_orfDoneLabel}:
+    !endif
+    !undef _orfSkipLabel
+    !undef _orfAllowLabel
+    !undef _orfManualLabel
+    !undef _orfDoneLabel
   !macroend
   !define isNoDesktopShortcut `"" orfShouldSkipDesktopShortcut ""`
 !endif
@@ -28,6 +50,7 @@
   ; and can surface any failure instead of leaving ORF closed without feedback.
   SetSilent normal
   StrCpy $orfCreateDesktopShortcut "0"
+  StrCpy $orfHadDesktopShortcutBeforeInstall "0"
 !macroend
 
 !ifndef BUILD_UNINSTALLER
@@ -38,7 +61,21 @@
 
     Function orfDesktopShortcutPageCreate
       ${If} ${isUpdated}
-      ${OrIf} ${Silent}
+        ; Capture whether this install scope already has a desktop shortcut
+        ; after install-mode selection/elevation and before uninstallOldVersion
+        ; runs, so in-app updates still preserve an existing icon even when
+        ; $keepShortcuts falls back to "false".
+        !insertmacro setLinkVars
+        ${If} ${FileExists} "$oldDesktopLink"
+        ${OrIf} ${FileExists} "$newDesktopLink"
+          StrCpy $orfHadDesktopShortcutBeforeInstall "1"
+        ${Else}
+          StrCpy $orfHadDesktopShortcutBeforeInstall "0"
+        ${EndIf}
+        Abort
+      ${EndIf}
+
+      ${If} ${Silent}
         Abort
       ${EndIf}
 
