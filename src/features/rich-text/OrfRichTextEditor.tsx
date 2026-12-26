@@ -27,10 +27,13 @@ import {
 } from "./orfRichTextEditorModel";
 import {
   type OrfAttachmentReference,
+  applyOrfMarkdownLinkInDocument,
   orfMentionMarkdown,
   orfRichTextHasMeaningfulContent,
   orfRichTextMentionLabel,
   parseOrfAttachmentMarkdownToken,
+  removeOrfMarkdownLinkInDocument,
+  resolveOrfMarkdownLinkSelection,
 } from "./orfRichTextMarkdown";
 import { normalizePastedOrfRichText } from "./orfRichTextClipboard";
 
@@ -126,10 +129,6 @@ function isImageFile(file: File) {
   return file.type.startsWith("image/") && (supportedImageTypes.has(file.type) || file.type === "");
 }
 
-function isAllowedRichTextLinkUrl(url: string) {
-  return /^(https?:\/\/|\/(?!\/))/.test(url);
-}
-
 function mentionRangeForMarkdown(markdown: string, cursor: number): MentionRange | null {
   const prefix = markdown.slice(0, cursor);
   const match = /(^|[\s(（])@([^\s@()[\]]{0,40})$/u.exec(prefix);
@@ -147,11 +146,6 @@ function textRangeForTextarea(textarea: HTMLTextAreaElement | null): OrfRichText
     from: textarea?.selectionStart ?? 0,
     to: textarea?.selectionEnd ?? 0,
   };
-}
-
-function unwrapMarkdownLink(value: string) {
-  const match = /^\[([^\]\n]+)\]\((https?:\/\/[^)\s<]+|\/(?!\/)[^)\s<]+)\)$/.exec(value);
-  return match?.[1] ?? value;
 }
 
 function mentionUserMatchesQuery(user: OrfRichTextMentionUser, query: string) {
@@ -523,9 +517,9 @@ export function OrfRichTextEditor({
 
   const openLinkEditor = useCallback(() => {
     const range = textRangeForTextarea(textareaRef.current);
-    const selected = markdownRef.current.slice(range.from, range.to);
-    const link = selected.match(/^\[[^\]\n]+\]\((https?:\/\/[^)\s<]+|\/(?!\/)[^)\s<]+)\)$/);
-    setLinkDraft({ error: "", open: true, url: link?.[1] ?? "https://" });
+    const resolved = resolveOrfMarkdownLinkSelection(markdownRef.current, range);
+    const link = resolved.ok ? resolved.existing : null;
+    setLinkDraft({ error: "", open: true, url: link?.href ?? "https://" });
     window.requestAnimationFrame(() => {
       linkInputRef.current?.focus();
       linkInputRef.current?.select();
@@ -544,23 +538,24 @@ export function OrfRichTextEditor({
       closeLinkEditor();
       return;
     }
-    if (!isAllowedRichTextLinkUrl(url)) {
-      setLinkDraft((draft) => ({ ...draft, error: "只支持 http(s) 链接或站内 / 路径" }));
+    const range = textRangeForTextarea(textareaRef.current);
+    const applied = applyOrfMarkdownLinkInDocument(markdownRef.current, range, url);
+    if (!applied.ok) {
+      setLinkDraft((draft) => ({ ...draft, error: applied.error }));
       return;
     }
-    const range = textRangeForTextarea(textareaRef.current);
-    const selected = markdownRef.current.slice(range.from, range.to);
-    const label = unwrapMarkdownLink(selected).trim() || url;
-    const token = `[${label}](${url})`;
-    emitMarkdown(replaceOrfMarkdownRange(markdownRef.current, range, token), { from: range.from, to: range.from + token.length });
+    emitMarkdown(applied.markdown, applied.selection);
     setLinkDraft({ error: "", open: false, url: "" });
   }, [closeLinkEditor, emitMarkdown, linkDraft.url]);
 
   const removeLink = useCallback(() => {
     const range = textRangeForTextarea(textareaRef.current);
-    const selected = markdownRef.current.slice(range.from, range.to);
-    const unwrapped = unwrapMarkdownLink(selected);
-    emitMarkdown(replaceOrfMarkdownRange(markdownRef.current, range, unwrapped), { from: range.from, to: range.from + unwrapped.length });
+    const removed = removeOrfMarkdownLinkInDocument(markdownRef.current, range);
+    if (!removed.ok) {
+      setLinkDraft((draft) => ({ ...draft, error: removed.error }));
+      return;
+    }
+    emitMarkdown(removed.markdown, removed.selection);
     setLinkDraft({ error: "", open: false, url: "" });
   }, [emitMarkdown]);
 

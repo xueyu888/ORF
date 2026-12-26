@@ -1,6 +1,6 @@
 # Markdown 富文本模型
 
-> 状态：生效 | 权威范围：ORF Markdown 业务 token、编辑态 Draft 模型、共享渲染器与剪贴板投影 | 代码入口：`src/features/rich-text/` | 最后核验：2026-12-24
+> 状态：生效 | 权威范围：ORF Markdown 业务 token、编辑态 Draft 模型、共享渲染器与剪贴板投影 | 代码入口：`src/features/rich-text/` | 最后核验：2026-12-26
 
 本文档记录 ORF 内部 Markdown 编辑与展示的统一业务模型。实现入口在 `src/features/rich-text/`；架构示意参见 [富文本架构图](../design/assets/富文本架构图.png)（交互版源码：[富文本架构图.html](../design/assets/富文本架构图.html)）。
 
@@ -39,12 +39,14 @@
 | --- | --- | --- |
 | `orfRichTextTokens.ts` | ORF 业务 token 的唯一语法源：生成、解析、匹配、替换 `orf-user` / `orf-attachment` / `orf-pending-attachment` | 评论、反馈、聊天的业务权限和上传接口 |
 | `orfRichTextDraft.ts` | 编辑态 Draft 模型：从存储 body 解析、维护引用范围、文本变更 reconcile、序列化回 body、判断有效附件引用 | React 状态、DOM 选区、上传副作用 |
-| `orfRichTextMarkdown.ts` | Markdown 纯文本降级、可携带 Markdown、摘要、提及提取等投影能力；对外兼容 re-export token API | 业务页面直接维护 token 正则或决定具体剪贴板 MIME |
+| `packages/rich-text/src/blocks.ts`（经 `orfRichTextMarkdown.ts` 导出） | 共享块级 Markdown 解析（围栏代码、缩进代码、列表/嵌套与续行、引用、标题、表格单元格与转义拆分） | React 渲染、行内强调配对或业务权限 |
+| `packages/rich-text/src/inlineMarkdown.ts`（经 `orfRichTextMarkdown.ts` 导出） | 共享行内 Markdown 解析（分桶线性配对、深度上限、边界与通配符约束、安全链接校验与往返序列化） | React 渲染、块级拆分或决定具体剪贴板 MIME |
+| `orfRichTextMarkdown.ts` | 基于共享块级与行内 AST 的纯文本降级、可携带 Markdown（保留有语法意义的缩进）、摘要、提及提取；对外兼容 re-export token 与解析 API | 业务页面直接维护 token/行内正则或决定具体剪贴板 MIME |
 | `orfRichTextClipboard.ts` | 外部剪贴板文本规范化：全角/中文有序编号、符号列表、列表项连续正文统一进入 ORF Markdown | 决定评论、反馈或 Chat 的业务提交 |
 | `orfRichTextEditorModel.ts` | textarea Markdown 编辑模型：行范围、块状态、行级格式转换、列表续列/退出 | React 状态、业务持久化、附件上传 |
 | `OrfRichTextEditor.tsx` | 通用 Markdown 编辑器外壳、工具栏、提及菜单、链接编辑、附件上传插槽、文件插入回调 | 决定附件属于评论还是 Chat |
 | `OrfRichTextDraftEditor.tsx` | Draft 编辑适配：用户只编辑可见文本，提及和附件插入同步写入 Draft 引用 | 业务提交流程、附件文件持久化 |
-| `OrfRichTextMarkdownViewer.tsx` | 通用 Markdown block/inline 渲染、嵌套 mark 展示、链接/提及/附件渲染插槽、可选标题链接兼容 | 决定聊天反馈链接或评论附件预览的业务行为 |
+| `OrfRichTextMarkdownViewer.tsx` | 通用 Markdown block 渲染与共享行内 AST 展示、链接/提及/附件渲染插槽、可选标题链接兼容 | 重复维护行内解析正则，或决定聊天反馈链接、评论附件预览等业务行为 |
 | `CommentPanel.tsx` | 评论草稿状态、回复/编辑状态、评论提交；在反馈详情中只承担后续讨论输入，不拥有反馈原始报告 | 重复维护 token 正则或接管 Draft 内部引用 |
 | `chatRichTextDraftModel.ts` | Chat 草稿和 ORF Markdown 的转换、广播提及候选和纯文本提及边界 | UI 事件、发送副作用 |
 | `ChatDraftEditor.tsx` | Chat 专用编辑适配：广播提及、表情、历史召回、最近消息快捷键、预览和发送状态 | 重复实现富文本编辑器 |
@@ -88,7 +90,13 @@ Chat：
 - 外部粘贴列表规范化：`1、`、`1)`、`（1）`、全角句点和常见符号列表统一转成 Markdown 列表；列表项后紧跟的说明行归入该列表项，避免展示时拆成多个从 1 开始的新列表。
 - 展示层列表模型支持嵌套列表、列表项连续正文和有序列表起始编号。
 - 列表上下文感知：光标位于列表行时工具栏显示 active，按 Enter 自动续列，空列表项按 Enter 退出列表。
-- 加粗、斜体、删除线、行内代码和链接。
+- 加粗、斜体、删除线、行内代码和链接；共享块级与行内解析器统一执行以下规则，并同时作用于页面渲染、剪贴板 HTML、聊天通知与反馈列表/仪表盘摘要：
+  - 块级单一事实源：顶层缩进代码优先于顶层列表与独立附件；列表项保留子列表与续行的原始交错顺序（嵌套列表上限 8 层、引用上限 4 层，超限按保序平铺降级防止深递归栈溢出）；引用块、表格单元格与任务勾选态（`[x]`/`[ ]`）由 `blocks.ts` 统一解析，表格短行不预填充空单元格以避免内存与输出放大。
+  - ASCII 词中边界与空白侧翼：`sk*xxx*ddd`、`2*3*4`、`foo_bar_baz`、`a * b * c` 等保持原样；中文及独立边界包裹的强调与嵌套正常生效。
+  - 文件/路径通配符与行内连续符号上限：`*.ts`、`包含*.ts和*.tsx文件`、`*.*`、`*.{ts,tsx}`、`**/*.ts`、`src/**/a`、`dir/*`、`目录/*`、`数据/**` 等通配符与强调在配对阶段统一裁决（保留正常强调中的通配符如 `*注意 dir/* 文件*`、`**注意 数据/** 文件**`、`*看 *.txt*`，同时不误伤 `**.NET 项目**`、`**/api/users 配置**`、`**文件**.txt` 与 `**https://.../**`）；裸链接包裹在单下划线中时保留中文下划线文件名（如 `_https://a.test/report_初稿_终版.pdf_`、`_请看 https://a/x_甲_乙_丙.pdf 详情_`），而加粗链接后的 `**` 不跨段吞并后续含版本号/文件名/路径的强调（如 `**https://a.test/x**和**v1.2 更新**`、`**https://a.test/x**和**目录/文件**`、`**https://a.test/x**(版本2.0)`），未加外层 `**` 的含双星链接（如 `https://a.test/报告**初稿**终版.pdf`）仍保持完整；行内连续符号长度限制为 `*` 最多 3 个、`_` 最多 2 个、`~` 仅 2 个（行内 `****` / `____` / `~100 ~200` 保持原样，独立成行的分隔线仍渲染 `<hr>`）。
+  - 兼容历史外部粘贴标题：行尾 `**` 前允许尾随空格（如 `**今日完成： **`）。
+  - 嵌套深度上限与严格单行约束：整棵行内 AST 组合强调嵌套最多 8 层（超限保留字面分隔符），链接标签内允许强调与行内代码但禁止嵌套链接；行内强调不跨换行（`<br>` 仅匹配行内水平空白）。
+  - 安全链接校验与编辑往返契约：编辑器、Markdown 链接、裸链接与标题链接共享同一校验、选区规范化（`resolveOrfMarkdownLinkSelection`）与序列化规则，仅接受 `http(s)://` 与不逃逸站内源的单斜杠相对路径（拒绝 `javascript:`、`//host`、`/\\host`，空标签及被拒绝的完整链接保持字面不再触发自动链接）；禁止对包含成员提及或附件的选区整体套链接，编辑/应用/移除链接保持原始业务引用集合、字面分隔符与相邻强调语义不变（拒绝破坏强调或行内代码的局部选区），并对未配对括号与表格管道符做 URL 编码；非 ORF 外部图片不渲染 `<img>`。
 - 管道表格及列对齐；表头或单元格内不能用原始换行继续同一行，必须使用无属性的显式 `<br>` 换行。其它 HTML 标签和带属性的 `br` 不进入可执行或可渲染 HTML，只按普通文本展示。
 - 嵌套行内 mark，例如加粗、斜体、删除线同时作用于同一段文本。
 - ORF 用户提及节点。
