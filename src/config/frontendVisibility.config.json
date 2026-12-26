@@ -1,12 +1,4 @@
 {
-  "nav.bounties": {
-    "label": "侧边栏悬赏大厅入口",
-    "audience": "all"
-  },
-  "nav.tasks": {
-    "label": "侧边栏挑战入口",
-    "audience": "all"
-  },
   "nav.workLogs": {
     "label": "侧边栏工作日志入口",
     "audience": "all"
@@ -21,10 +13,6 @@
   },
   "nav.feedback": {
     "label": "侧边栏反馈入口",
-    "audience": "all"
-  },
-  "nav.reports": {
-    "label": "侧边栏统计入口",
     "audience": "all"
   },
   "nav.personalSettings": {
@@ -53,10 +41,6 @@
   },
   "page.systemSettings": {
     "label": "系统设置页面访问",
-    "audience": ["admin"]
-  },
-  "challenge.scope.all": {
-    "label": "挑战页所有挑战范围",
     "audience": ["admin"]
   }
 }

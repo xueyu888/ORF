@@ -21,7 +21,6 @@ import type {
   WorkLogClassificationSuggestion,
   WorkLogEntry,
 } from "../../../types/orf";
-import type { SystemBroadcast } from "../../../types/realtime";
 import { OrfRichTextEditor } from "../../rich-text/OrfRichTextEditor";
 import {
   classificationSelectValueFromDraft,
@@ -47,7 +46,6 @@ export type WorkLogDailyEditorProps = {
   currentUser: OrfUser | null;
   dayError: string;
   dayLoading: boolean;
-  dismissSystemBroadcast: (id: string) => void;
   entries: WorkLogEntry[];
   flushDraftRef: MutableRefObject<(() => void) | null>;
   linkedEntryId: string | null;
@@ -59,7 +57,6 @@ export type WorkLogDailyEditorProps = {
   onRefreshOptions: () => void;
   onRefreshSummaries: () => void;
   refreshWorkLogReminderState: () => Promise<void>;
-  systemBroadcasts: readonly SystemBroadcast[];
   viewDate: string;
 };
 
@@ -70,7 +67,6 @@ export function WorkLogDailyEditor({
   currentUser,
   dayError,
   dayLoading,
-  dismissSystemBroadcast,
   entries,
   flushDraftRef,
   linkedEntryId,
@@ -82,7 +78,6 @@ export function WorkLogDailyEditor({
   onRefreshOptions,
   onRefreshSummaries,
   refreshWorkLogReminderState,
-  systemBroadcasts,
   viewDate,
 }: WorkLogDailyEditorProps) {
   const editor = useWorkLogDailyEditor({
@@ -90,7 +85,6 @@ export function WorkLogDailyEditor({
     classificationSuggestionEnabled,
     currentUser,
     dayError,
-    dismissSystemBroadcast,
     entries,
     flushDraftRef,
     notify,
@@ -100,7 +94,6 @@ export function WorkLogDailyEditor({
     onRefreshOptions,
     onRefreshSummaries,
     refreshWorkLogReminderState,
-    systemBroadcasts,
     viewDate,
   });
 
@@ -239,6 +232,7 @@ function WorkLogEditorCard({
   workDate: string;
 }) {
   const classificationValue = classificationSelectValueFromDraft(draft);
+  const remaining = editingEntry?.remainingEstimatePercent ?? draft.remainingEstimatePercentSnapshot;
   const canApplyTemplate = draft.bodyMarkdown !== workLogStatusUpdateTemplateMarkdown;
   return (
     <section className="work-logs-draft-entry">
@@ -312,7 +306,7 @@ function WorkLogEditorCard({
       {draft.objectiveTitleSnapshot && draft.editingEntryId && (
         <div className="work-logs-snapshot-note">
           历史目标：{draft.objectiveTitleSnapshot}
-          {editingEntry?.remainingEstimatePercent != null && ` · 历史剩余 ${editingEntry.remainingEstimatePercent}%`}
+          {remaining != null && ` · 历史剩余 ${remaining}%`}
         </div>
       )}
       {draft.categoryNameSnapshot && !category && draft.classificationKind === "category" && (
@@ -367,7 +361,7 @@ function WorkLogClassificationSuggestionSlot({
 }) {
   const label =
     suggestion && !suggestionMatchesWorkLogDraft(suggestion, draft)
-      ? workLogSuggestionLabel(suggestion, { categories, objectives: [] })
+      ? workLogSuggestionLabel(suggestion, categories)
       : "";
   return (
     <div className="work-logs-ai-suggestion-slot" aria-live="polite">

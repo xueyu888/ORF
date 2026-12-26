@@ -98,7 +98,6 @@ export async function getWorkLogActivity(input: {
   entryId?: string;
   from?: string;
   limit?: number;
-  objectiveId?: string;
   signal?: AbortSignal;
   to?: string;
   userId?: string;
@@ -108,7 +107,6 @@ export async function getWorkLogActivity(input: {
   if (input.from) query.set("from", input.from);
   if (input.to) query.set("to", input.to);
   if (input.userId) query.set("userId", input.userId);
-  if (input.objectiveId) query.set("objectiveId", input.objectiveId);
   if (input.limit) query.set("limit", String(input.limit));
   const suffix = query.toString() ? `?${query.toString()}` : "";
   return apiJson<WorkLogActivityResponse>(`/api/work-logs/activity${suffix}`, { signal: input.signal });

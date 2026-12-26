@@ -8,6 +8,7 @@ import type {
   CommentTargetSnapshot as ProtocolCommentTargetSnapshot,
 } from "@orf/module-protocol";
 import type { CommentTargetType } from "@orf/contracts/types/orf";
+import type { OrfReadModelInvalidationTargetType } from "@orf/contracts/types/realtime";
 
 export type {
   CommentTargetAccess,
@@ -16,9 +17,11 @@ export type {
   CommentTargetInvalidationModel,
 };
 
-export type CommentTargetSnapshot = ProtocolCommentTargetSnapshot<CommentTargetType>;
-export type CommentMessageCommittedEvent = ProtocolCommentMessageCommittedEvent<CommentTargetType>;
-export type CommentTargetAdapter = ProtocolCommentTargetAdapter<CommentTargetType>;
+type ActiveCommentTargetType = Extract<CommentTargetType, OrfReadModelInvalidationTargetType>;
+
+export type CommentTargetSnapshot = ProtocolCommentTargetSnapshot<ActiveCommentTargetType>;
+export type CommentMessageCommittedEvent = ProtocolCommentMessageCommittedEvent<ActiveCommentTargetType>;
+export type CommentTargetAdapter = ProtocolCommentTargetAdapter<ActiveCommentTargetType>;
 
 const commentTargetAdapters = new Map<CommentTargetType, CommentTargetAdapter>();
 
@@ -36,6 +39,6 @@ export function getCommentTargetAdapter(type: CommentTargetType) {
   return commentTargetAdapters.get(type) ?? null;
 }
 
-export function isCommentTargetType(value: unknown): value is CommentTargetType {
+export function isCommentTargetType(value: unknown): value is ActiveCommentTargetType {
   return typeof value === "string" && commentTargetAdapters.has(value as CommentTargetType);
 }

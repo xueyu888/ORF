@@ -596,8 +596,7 @@
 .orf-sidebar-user-menu-item:focus-visible,
 .orf-mobile-topbar-attention:focus-visible,
 .orf-mobile-bottom-nav-item:focus-visible,
-.orf-toast-card-close:focus-visible,
-.orf-system-broadcast-close:focus-visible {
+.orf-toast-card-close:focus-visible {
   outline: var(--orf-focus-outline);
   outline-offset: 2px;
 }
@@ -647,88 +646,7 @@
   color: #ffffff;
 }
 
-/* Broadcasts and transient notices */
-.orf-system-broadcast {
-  position: sticky;
-  top: var(--orf-topbar-height);
-  z-index: calc(var(--orf-layer-topbar) - 2);
-  display: grid;
-  flex-shrink: 0;
-  grid-template-columns: 30px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  margin: 0 var(--orf-page-padding-x);
-  padding: 6px 10px;
-  border: 1px solid var(--orf-warning-border);
-  border-top: 0;
-  border-radius: 0 0 var(--orf-radius-sm) var(--orf-radius-sm);
-  background:
-    linear-gradient(90deg, var(--orf-warning-bg), var(--orf-info-bg) 54%, var(--orf-warning-bg)),
-    var(--orf-surface-floating);
-  box-shadow: var(--orf-shadow-sm);
-}
-
-.orf-system-broadcast[data-tone="clientUpdate"] {
-  border-color: var(--orf-info-border);
-  background:
-    linear-gradient(90deg, var(--orf-info-bg), var(--orf-accent-soft) 54%, var(--orf-info-bg)),
-    var(--orf-surface-floating);
-}
-
-.orf-system-broadcast[data-tone="clientUpdate"] .orf-system-broadcast-icon {
-  color: var(--orf-info-text);
-}
-
-.orf-system-broadcast-icon {
-  width: 18px;
-  height: 18px;
-  justify-self: center;
-  color: var(--orf-warning-text);
-}
-
-.orf-system-broadcast-track {
-  min-width: 0;
-  overflow: hidden;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-}
-
-.orf-system-broadcast-marquee {
-  display: flex;
-  width: max-content;
-  gap: 56px;
-  white-space: nowrap;
-  animation: orf-system-broadcast-scroll 22s linear infinite;
-}
-
-.orf-system-broadcast-marquee > span {
-  font-size: var(--orf-text-base);
-  font-weight: var(--orf-weight-semibold);
-  letter-spacing: 0;
-}
-
-.orf-system-broadcast:is(:hover, :focus-within) .orf-system-broadcast-marquee {
-  animation-play-state: paused;
-}
-
-.orf-system-broadcast-close {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border: 1px solid var(--orf-border);
-  border-radius: 50%;
-  background: var(--orf-surface-control);
-  color: var(--orf-text-secondary);
-}
-
-.orf-system-broadcast-close:hover {
-  background: var(--orf-surface-control-hover);
-  color: var(--orf-text-primary);
-}
-
+/* Transient notices */
 .orf-toast-stack {
   position: fixed;
   right: 20px;
@@ -776,16 +694,6 @@
   flex: 1 1 0%;
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-@keyframes orf-system-broadcast-scroll {
-  from {
-    transform: translateX(0);
-  }
-
-  to {
-    transform: translateX(calc(-50% - 28px));
-  }
 }
 
 @keyframes orf-client-update-progress-indeterminate {
@@ -1036,18 +944,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .orf-system-broadcast-marquee,
   .orf-client-update-progress-track[data-indeterminate="true"] span {
     animation: none;
-  }
-
-  .orf-system-broadcast-track {
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .orf-system-broadcast-marquee [aria-hidden="true"] {
-    display: none;
   }
 }
 
@@ -1736,16 +1634,14 @@
   }
 
   .orf-workbench-history-button,
-  .orf-toast-card-close,
-  .orf-system-broadcast-close {
+  .orf-toast-card-close {
     width: var(--orf-touch-target-size);
     height: var(--orf-touch-target-size);
   }
 
   .orf-sidebar-link,
   .orf-sidebar-user-menu-item,
-  .orf-sidebar-user-profile,
-  .orf-system-broadcast-track {
+  .orf-sidebar-user-profile {
     min-width: var(--orf-touch-target-size);
     min-height: var(--orf-touch-target-size);
   }
@@ -1779,12 +1675,6 @@
   .orf-mobile-topbar-attention[data-level="urgent"] svg,
   .orf-mobile-topbar-attention[data-level="flash"] svg {
     color: var(--orf-warning-text);
-  }
-
-  .orf-system-broadcast {
-    position: relative;
-    top: auto;
-    padding-block: 4px;
   }
 
   :where(.orf-app-shell[data-desktop-chrome="false"]) .orf-mobile-bottom-nav {

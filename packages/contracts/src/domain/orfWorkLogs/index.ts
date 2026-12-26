@@ -1,24 +1,14 @@
 import type {
-  ObjectiveFlowStatus,
   WorkLogCategoryOption,
   WorkLogClassificationKind,
   WorkLogClassificationSuggestion,
   WorkLogEntry,
-  WorkLogObjectiveSelectionAvailability,
 } from "../../types/orf";
-import { isObjectiveAcceptedByFlow, isObjectiveSettledOrClosed, objectiveFlowStatuses } from "../orfLifecycle";
-
 type WorkLogPermissionUser = {
   name?: string | null;
   role?: string | null;
   status?: string | null;
 };
-
-type WorkLogObjectiveTarget =
-  | { flowStatus: ObjectiveFlowStatus }
-  | ObjectiveFlowStatus
-  | null
-  | undefined;
 
 type WorkLogBuiltInCategoryPolicy = {
   id: string;
@@ -64,7 +54,6 @@ export function workLogEntryClassification(entry: Pick<WorkLogEntry,
 
 // Repeated entryId query parameters must fit in one HTTP request line.
 export const workLogCommentBatchSize = 48;
-export const workLogFaeMemberNameList = ["邓滨虎", "何永杰"] as const;
 export const workLogBuiltInCategoryPolicies = [
   {
     id: "builtin:leave",
@@ -72,32 +61,9 @@ export const workLogBuiltInCategoryPolicies = [
     audience: "allWritableUsers",
   },
 ] as const satisfies readonly WorkLogBuiltInCategoryPolicy[];
-export const workLogObjectiveDefaultFlowStatuses = objectiveFlowStatuses.filter(
-  (flowStatus) => !isObjectiveAcceptedByFlow(flowStatus) && !isObjectiveSettledOrClosed(flowStatus),
-);
-export const workLogObjectiveCompletedSearchFlowStatuses = [
-  "accepted",
-  "settled",
-] as const satisfies readonly ObjectiveFlowStatus[];
-export const workLogObjectiveSearchOnlyFlowStatuses = objectiveFlowStatuses.filter(
-  (flowStatus) => !workLogObjectiveDefaultFlowStatuses.includes(flowStatus),
-);
-export const workLogObjectiveSelectionCandidateFlowStatuses = [
-  ...workLogObjectiveDefaultFlowStatuses,
-  ...workLogObjectiveSearchOnlyFlowStatuses,
-] as const satisfies readonly ObjectiveFlowStatus[];
-export const workLogObjectiveAlwaysSelectableFlowStatuses = workLogObjectiveDefaultFlowStatuses;
-
-const workLogFaeMemberNames = new Set<string>(workLogFaeMemberNameList);
-const workLogObjectiveDefaultFlowStatusSet = new Set<ObjectiveFlowStatus>(workLogObjectiveDefaultFlowStatuses);
-const workLogObjectiveSearchOnlyFlowStatusSet = new Set<ObjectiveFlowStatus>(workLogObjectiveSearchOnlyFlowStatuses);
 const workLogBuiltInCategoriesById = new Map<string, WorkLogBuiltInCategoryPolicy>(
   workLogBuiltInCategoryPolicies.map((category) => [category.id, category]),
 );
-
-function normalizedUserName(name: string | null | undefined) {
-  return name?.trim() ?? "";
-}
 
 function normalizedCategoryName(value: string | null | undefined) {
   return value?.replace(/\s+/g, " ").trim().toLocaleLowerCase() ?? "";
@@ -107,9 +73,6 @@ export function doesWorkLogClassificationSuggestionMatch(
   suggestion: WorkLogClassificationSuggestion,
   selected: WorkLogClassificationSelection,
 ) {
-  if (suggestion.kind === "objective") {
-    return selected.kind === "objective" && selected.targetId === suggestion.objectiveId;
-  }
   if (suggestion.kind === "category") {
     return selected.kind === "category" && selected.targetId === suggestion.categoryId;
   }
@@ -135,10 +98,6 @@ function canUseBuiltInWorkLogCategoryPolicy(
 }
 
 export function canUseWorkLogCategories(user: WorkLogPermissionUser | null | undefined) {
-  return user?.role === "admin";
-}
-
-export function canUseAllWorkLogObjectiveOptions(user: WorkLogPermissionUser | null | undefined) {
   return user?.role === "admin";
 }
 
@@ -178,44 +137,4 @@ export function canUseWorkLogCategoryInput(
 
 export function canSaveUnscopedWorkLog(user: WorkLogPermissionUser | null | undefined) {
   return canWriteWorkLog(user);
-}
-
-export function requiresObjectiveProgressEstimate(user: WorkLogPermissionUser | null | undefined) {
-  return user?.role === "member" && !workLogFaeMemberNames.has(normalizedUserName(user.name));
-}
-
-function objectiveFlowStatusForWorkLog(target: WorkLogObjectiveTarget) {
-  return typeof target === "string" ? target : target?.flowStatus;
-}
-
-export function isObjectiveCompletedForWorkLog(target: WorkLogObjectiveTarget) {
-  const flowStatus = objectiveFlowStatusForWorkLog(target);
-  if (!flowStatus) return false;
-  return isObjectiveAcceptedByFlow(flowStatus) || isObjectiveSettledOrClosed(flowStatus);
-}
-
-export function workLogObjectiveSelectionAvailability(
-  target: WorkLogObjectiveTarget,
-): WorkLogObjectiveSelectionAvailability | null {
-  const flowStatus = objectiveFlowStatusForWorkLog(target);
-  if (!flowStatus) return null;
-  if (workLogObjectiveDefaultFlowStatusSet.has(flowStatus)) return "default";
-  if (workLogObjectiveSearchOnlyFlowStatusSet.has(flowStatus)) return "searchOnly";
-  return null;
-}
-
-export function canShowObjectiveInDefaultWorkLogList(target: WorkLogObjectiveTarget) {
-  return workLogObjectiveSelectionAvailability(target) === "default";
-}
-
-export function canAttachObjectiveToWorkLog(target: WorkLogObjectiveTarget) {
-  return workLogObjectiveSelectionAvailability(target) !== null;
-}
-
-export function canSelectObjectiveForWorkLog(target: WorkLogObjectiveTarget) {
-  return canAttachObjectiveToWorkLog(target);
-}
-
-export function isWorkLogSearchOnlyObjective(target: WorkLogObjectiveTarget) {
-  return workLogObjectiveSelectionAvailability(target) === "searchOnly";
 }

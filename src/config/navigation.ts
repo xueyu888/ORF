@@ -1,7 +1,5 @@
 import {
-  BarChart3,
   BellRing,
-  CheckSquare,
   Plus,
   FolderKanban,
   Layers,
@@ -17,13 +15,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   SunMoon,
-  Trophy,
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import type { FrontendVisibilityKey } from "./frontendVisibility";
 import { registeredWebModules } from "./webModuleRegistry";
-import type { PermissionKey } from "./permissions";
 
 export type NavigationPageItem = {
   readonly description?: string;
@@ -46,7 +42,6 @@ export type QuickActionItem = {
   readonly icon: LucideIcon;
   readonly keywords: readonly string[];
   readonly label: string;
-  readonly permission?: PermissionKey;
   readonly tone?: "default" | "danger";
 };
 
@@ -66,31 +61,6 @@ function webModuleNavigationItems(): NavigationPageItem[] {
     path: module.navigation.path,
   }));
 }
-
-const legacyPages: readonly NavigationPageItem[] = [
-  {
-    label: "悬赏大厅",
-    path: "/bounties",
-    icon: Trophy,
-    description: "浏览公开悬赏与可参与目标",
-    keywords: ["悬赏", "大厅", "广场", "目标", "bounties"],
-  },
-  {
-    label: "我的挑战",
-    path: "/tasks",
-    icon: CheckSquare,
-    description: "管理我的目标、指标与行动项",
-    keywords: ["挑战", "目标", "指标", "行动项", "任务", "tasks", "okr"],
-  },
-  ...webModuleNavigationItems(),
-  {
-    label: "统计",
-    path: "/reports",
-    icon: BarChart3,
-    description: "查看团队产出与统计报表",
-    keywords: ["统计", "报表", "排行榜", "数据", "reports"],
-  },
-];
 
 export const navItems: readonly NavigationPageItem[] = [
   { label: "收件箱", path: "/inbox", icon: Inbox, keywords: ["通知", "未读", "inbox"] },
@@ -169,7 +139,7 @@ const systemRootNavItems = navItems.filter((item) => item.path === "/system");
 
 export const quickPages: readonly NavigationPageItem[] = [
   ...workspaceNavItems,
-  ...legacyPages,
+  ...webModuleNavigationItems(),
   ...personalNavigationPages,
   ...systemRootNavItems,
   ...systemManagementPages,
@@ -205,9 +175,4 @@ export const quickActions: readonly QuickActionItem[] = [
     label: "退出登录",
     tone: "danger",
   },
-];
-
-export const quickCommands = [
-  ...quickPages.map((item) => ({ ...item, kind: "page" as const })),
-  ...quickActions.map((item) => ({ ...item, kind: "action" as const })),
 ];

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { isLegacyNotification, legacyArchivePath } from "@orf/contracts/types/orf";
 import type {
   CommentAttachmentPreviewKind,
   ChatMessageSystemMetadata,
   CommentTargetType,
   NotificationKind,
+  NotificationOrigin,
   NotificationStream,
   NotificationTargetType,
 } from "@orf/contracts/types/orf";
@@ -289,7 +291,22 @@ export function resolveNotificationRecipients(input: {
     }));
 }
 
+const archiveAction = { href: legacyArchivePath, label: "查看历史归档" } as const;
+
+export function archivedNotificationContent(input: NotificationOrigin & { title?: string }) {
+  if (!isLegacyNotification(input)) return null;
+  return {
+    title: input.title?.trim() || "历史目标与结算通知",
+    body: "旧目标与结算体系已退役，无需处理。",
+    targetHref: archiveAction.href,
+    replyTargetType: null,
+    replyTargetId: null,
+    metadata: {},
+  };
+}
+
 export function notificationActionFor(input: NotificationActionInput): NotificationAction {
+  if (isLegacyNotification(input)) return archiveAction;
   const href = input.targetHref.trim();
   if (!href) return null;
   const storedActionLabel = input.metadata?.notificationActionLabel?.trim();
@@ -300,32 +317,6 @@ export function notificationActionFor(input: NotificationActionInput): Notificat
   switch (input.kind) {
     case "registration.requested":
       return { href, label: "审核注册" };
-    case "objective.published":
-      return { href, label: "打开悬赏" };
-    case "challenge.application.created":
-      return { href, label: "处理申请" };
-    case "challenge.application.approved":
-    case "challenge.application.rejected":
-      return { href, label: "打开悬赏" };
-    case "objective.recruitment.created":
-      return { href, label: "响应征召" };
-    case "objective.reinforcement.added":
-      return { href, label: "打开我的挑战" };
-    case "objective.challenge.accepted":
-      return { href, label: "打开挑战" };
-    case "objective.alignment.requested":
-      return { href, label: href.includes("/loot") ? "打开验收页" : "处理对齐" };
-    case "objective.alignment.reviewed":
-      return { href, label: href.includes("/loot") ? "打开验收页" : "查看对齐" };
-    case "objective.loot.submitted":
-      return { href, label: "验收战利品" };
-    case "objective.revision.required":
-      return { href, label: "打开战利品" };
-    case "objective.peerReview.requested":
-      return { href, label: "检查互评" };
-    case "objective.settlement.updated":
-    case "objective.settled":
-      return { href, label: "打开统计" };
     case "comment.reply.created":
     case "comment.thread.status.changed":
     case "comment.mention.created":
@@ -343,12 +334,34 @@ export function notificationActionFor(input: NotificationActionInput): Notificat
   return null;
 }
 
-export function formatNotificationChatBody(input: NotificationActionInput) {
+function notificationMarkdown(input: NotificationContentInput, action: NotificationAction) {
   const title = input.title.trim();
   const body = input.body.trim();
   const content = body ? `**${title}**\n\n${body}` : `**${title}**`;
-  const action = notificationActionFor(input);
   return action ? `${content}\n\n[${action.label}](${action.href})` : content;
+}
+
+export function formatNotificationChatBody(input: NotificationActionInput) {
+  return notificationMarkdown(archivedNotificationContent(input) ?? input, notificationActionFor(input));
+}
+
+// Old projections contain their original action, reply target and embedded reference.
+export function archivedChatNotification(system: ChatMessageSystemMetadata) {
+  const archive = archivedNotificationContent(system);
+  if (!archive) return null;
+  return {
+    system: {
+      actorName: system.actorName,
+      actorUserId: system.actorUserId,
+      kind: system.kind,
+      notificationEventId: system.notificationEventId,
+      recipientUserId: system.recipientUserId,
+      stream: system.stream,
+      targetHref: archive.targetHref,
+      title: archive.title,
+    } satisfies ChatMessageSystemMetadata,
+    body: notificationMarkdown(archive, archiveAction),
+  };
 }
 
 export function buildNotificationSystemMetadata(

@@ -9,20 +9,9 @@ export type RealtimeEventKind =
   | "worklog.reminder.required"
   | "worklog.reminder.resolved";
 
-export type SystemBroadcastTone = "bounty" | "clientUpdate";
-export type OrfReadModel = "taskManagement" | "bountyHall" | "feedback" | "projects" | "users" | "permissions" | "notifications" | "settings" | "workLogs";
+export type SystemBroadcastTone = "clientUpdate";
+export type OrfReadModel = "feedback" | "projects" | "users" | "permissions" | "notifications" | "settings" | "workLogs";
 export type OrfReadModelInvalidationReason =
-  | "objective.created"
-  | "objective.changed"
-  | "objective.lifecycle.changed"
-  | "objective.challenge.application.changed"
-  | "objective.challenge.recruitment.changed"
-  | "objective.challenge.reinforcement.changed"
-  | "objective.alignment.changed"
-  | "objective.loot.changed"
-  | "objective.trialReview.changed"
-  | "result.changed"
-  | "task.changed"
   | "feedback.changed"
   | "comment.changed"
   | "workLog.changed"
@@ -33,10 +22,6 @@ export type OrfReadModelInvalidationReason =
   | "notification.changed"
   | "setting.changed";
 export type OrfReadModelInvalidationTargetType =
-  | "objective"
-  | "result"
-  | "task"
-  | "subtask"
   | "feedback"
   | "comment"
   | "workLog"

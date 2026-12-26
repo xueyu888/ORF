@@ -1,18 +1,5 @@
 import { sql } from "drizzle-orm";
 import { boolean, check, date, doublePrecision, index, integer, jsonb, numeric, pgTable, real, serial, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type {
-  BountySource,
-  ChallengeApplication,
-  LootResultClaim,
-  ObjectiveAcceptedResult,
-  ObjectiveAlignmentRequestKind,
-  ObjectiveAlignmentRequestStatus,
-  ObjectiveFlowStatus,
-  ObjectiveSettlementRecordKind,
-  ObjectiveTrialReviewStatus,
-  OrfStage,
-  ResultAcceptedResult,
-} from "@orf/contracts/types/orf";
 import {
   evidenceTypeEnum,
   metricDirectionEnum,
@@ -23,6 +10,7 @@ import {
 } from "./enums";
 import { projects, teams, users } from "./usersAndTeams";
 
+// Historical storage declarations only. Runtime commands never write these tables.
 export const objectives = pgTable("objectives", {
   id: text("id").primaryKey(),
   teamId: text("team_id")
@@ -33,8 +21,8 @@ export const objectives = pgTable("objectives", {
   whyItMatters: text("why_it_matters").notNull(),
   projectId: text("project_id").references(() => projects.id, { onDelete: "set null" }),
   cycle: text("cycle").notNull(),
-  stage: text("stage").$type<OrfStage>().notNull().default("goalSetting"),
-  flowStatus: text("flow_status").$type<ObjectiveFlowStatus>().notNull().default("candidate"),
+  stage: text("stage").notNull().default("goalSetting"),
+  flowStatus: text("flow_status").notNull().default("candidate"),
   status: workStatusEnum("status").notNull(),
   confidence: integer("confidence").notNull(),
   progress: integer("progress").notNull(),
@@ -45,12 +33,12 @@ export const objectives = pgTable("objectives", {
   challengerUserIds: jsonb("challenger_user_ids").$type<string[]>().notNull().default([]),
   assignedChallengers: jsonb("assigned_challengers").$type<string[]>().notNull().default([]),
   assignedChallengerUserIds: jsonb("assigned_challenger_user_ids").$type<string[]>().notNull().default([]),
-  challengeApplications: jsonb("challenge_applications").$type<ChallengeApplication[]>().notNull().default([]),
+  challengeApplications: jsonb("challenge_applications").notNull().default([]),
   acceptedAt: timestamp("accepted_at", { mode: "string", withTimezone: true }),
   confirmationDueAt: timestamp("confirmation_due_at", { mode: "string", withTimezone: true }),
   confirmedAt: timestamp("confirmed_at", { mode: "string", withTimezone: true }),
   lootSubmittedAt: timestamp("loot_submitted_at", { mode: "string", withTimezone: true }),
-  acceptedResult: text("accepted_result").$type<ObjectiveAcceptedResult>(),
+  acceptedResult: text("accepted_result"),
   completionMultiplier: real("completion_multiplier"),
   objectiveBasePoints: numeric("objective_base_points", { precision: 12, scale: 2, mode: "number" }).notNull().default(0),
   objectiveSettlementPoints: doublePrecision("objective_settlement_points"),
@@ -72,7 +60,7 @@ export const objectiveLoot = pgTable("objective_loot", {
   submittedBy: text("submitted_by").notNull(),
   submittedByUserId: uuid("submitted_by_user_id").notNull().references(() => users.id),
   body: text("body").notNull(),
-  resultClaims: jsonb("result_claims").$type<LootResultClaim[]>().notNull().default([]),
+  resultClaims: jsonb("result_claims").notNull().default([]),
   selfTestReportUrl: text("self_test_report_url"),
   selfTestReportBody: text("self_test_report_body"),
   submittedAt: timestamp("submitted_at", { mode: "string", withTimezone: true }).notNull(),
@@ -91,9 +79,9 @@ export const objectiveTrialReviews = pgTable(
     requestedBy: text("requested_by").notNull(),
     requestedByUserId: uuid("requested_by_user_id").notNull().references(() => users.id),
     body: text("body").notNull(),
-    resultClaims: jsonb("result_claims").$type<LootResultClaim[]>().notNull().default([]),
+    resultClaims: jsonb("result_claims").notNull().default([]),
     selfTestReportBody: text("self_test_report_body"),
-    status: text("status").$type<ObjectiveTrialReviewStatus>().notNull().default("requested"),
+    status: text("status").notNull().default("requested"),
     commanderFeedback: text("commander_feedback"),
     reviewedBy: text("reviewed_by"),
     reviewedByUserId: uuid("reviewed_by_user_id").references(() => users.id),
@@ -115,10 +103,10 @@ export const objectiveAlignmentRequests = pgTable(
     objectiveId: text("objective_id")
       .notNull()
       .references(() => objectives.id, { onDelete: "cascade" }),
-    kind: text("kind").$type<ObjectiveAlignmentRequestKind>().notNull(),
+    kind: text("kind").notNull(),
     requestedBy: text("requested_by").notNull(),
     requestedByUserId: uuid("requested_by_user_id").notNull().references(() => users.id),
-    status: text("status").$type<ObjectiveAlignmentRequestStatus>().notNull().default("requested"),
+    status: text("status").notNull().default("requested"),
     proposedAt: timestamp("proposed_at", { mode: "string", withTimezone: true }).notNull(),
     scheduledAt: timestamp("scheduled_at", { mode: "string", withTimezone: true }),
     meetingRoom: text("meeting_room"),
@@ -149,8 +137,8 @@ export const objectiveAcceptanceReviews = pgTable(
       .notNull()
       .references(() => objectiveLoot.id, { onDelete: "cascade" }),
     reviewerUserId: uuid("reviewer_user_id").notNull().references(() => users.id),
-    acceptedResult: text("accepted_result").$type<ObjectiveAcceptedResult>().notNull(),
-    resultReviews: jsonb("result_reviews").$type<Array<{ resultId: string; acceptedResult: ResultAcceptedResult }>>().notNull().default([]),
+    acceptedResult: text("accepted_result").notNull(),
+    resultReviews: jsonb("result_reviews").notNull().default([]),
     reason: text("reason"),
     reviewedAt: timestamp("reviewed_at", { mode: "string", withTimezone: true }).notNull(),
   },
@@ -170,7 +158,7 @@ export const objectiveSettlementEvents = pgTable(
     objectiveId: text("objective_id")
       .notNull()
       .references(() => objectives.id, { onDelete: "cascade" }),
-    kind: text("kind").$type<ObjectiveSettlementRecordKind>().notNull(),
+    kind: text("kind").notNull(),
     lootId: text("loot_id").references(() => objectiveLoot.id, { onDelete: "set null" }),
     basePoints: doublePrecision("base_points").notNull(),
     multiplier: real("multiplier").notNull(),
@@ -234,12 +222,12 @@ export const results = pgTable("results", {
   direction: metricDirectionEnum("direction").notNull(),
   status: workStatusEnum("status").notNull(),
   confidence: integer("confidence").notNull(),
-  source: text("source").$type<BountySource>().notNull().default("managerDefined"),
+  source: text("source").notNull().default("managerDefined"),
   definer: text("definer").notNull().default(""),
   definerUserId: uuid("definer_user_id").notNull().references(() => users.id),
   uncertaintyScore: integer("uncertainty_score").notNull().default(0),
   executionCompleted: boolean("execution_completed").notNull().default(false),
-  acceptedResult: text("accepted_result").$type<ResultAcceptedResult>().notNull().default("unreviewed"),
+  acceptedResult: text("accepted_result").notNull().default("unreviewed"),
   reviewCadence: text("review_cadence").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: date("created_at", { mode: "string" }).notNull(),

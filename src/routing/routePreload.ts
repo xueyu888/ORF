@@ -1,18 +1,15 @@
 import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
 import { workLogActivityCollapsedLimit } from "../features/work-logs/workLogReadModelConfig";
 import {
-  loadBountyHall,
   loadChatBootstrap,
   loadChatUsers,
   loadDriveBootstrap,
   loadPersonalBackground,
-  loadReportsPage,
   preloadProductionReadModels,
   workLogActivity,
   workLogDay,
   workLogOptions,
 } from "../state/readModelQueries";
-import { isReportsReadModelPath } from "../state/orfDataLoading";
 import { prepareVisualBackground } from "../utils/visualBackgrounds";
 import { preloadProductionRouteModules, preloadRouteModule } from "./routeModules";
 
@@ -45,9 +42,6 @@ function localToday() {
 }
 
 function preloadRouteReadModels(pathname: string): Promise<unknown> {
-  if (pathname === "/" || pathname === "/bounties" || pathname.startsWith("/bounties/")) {
-    return loadBountyHall();
-  }
   if (pathname === "/chat" || pathname.startsWith("/chat/")) {
     return Promise.allSettled([loadChatBootstrap(), loadChatUsers()]);
   }
@@ -60,9 +54,6 @@ function preloadRouteReadModels(pathname: string): Promise<unknown> {
       workLogDay(localToday()).load(),
       workLogActivity(workLogActivityCollapsedLimit + 1).load(),
     ]);
-  }
-  if (isReportsReadModelPath(pathname)) {
-    return loadReportsPage();
   }
   return Promise.resolve();
 }

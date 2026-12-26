@@ -323,7 +323,7 @@ function checkHostServiceSource(relativePath, source, fileErrors) {
     fileErrors.push(`${relativePath} must not hardcode feedback as a comment target; use the comment target registry.`);
   }
   if (comments && /\b(?:objectives|taskManagement)\b/.test(source)) {
-    fileErrors.push(`${relativePath} must delegate legacy target authorization and invalidation to the registered adapter.`);
+    fileErrors.push(`${relativePath} must not depend on retired objectives or task management; use registered comment targets.`);
   }
 }
 

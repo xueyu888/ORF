@@ -8,6 +8,7 @@ import type {
 import { publishChatMessageMutationRealtime } from "../../chat/chatMessageRealtime";
 import { pool } from "../../db/client";
 import {
+  archivedChatNotificationSql,
   e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
 } from "../notifications/isolationPolicy";
@@ -201,7 +202,9 @@ export async function searchChatMessages(
   if (parsedQuery.text.length >= 2) {
     const param = pushParam(`%${escapeLikePattern(parsedQuery.text)}%`);
     clauses.push(`
-      (
+      CASE WHEN ${archivedChatNotificationSql("m")}
+      THEN m.system_metadata->>'title' ILIKE ${param} ESCAPE '\\'
+      ELSE (
         m.body ILIKE ${param} ESCAPE '\\'
         OR EXISTS (
           SELECT 1
@@ -210,7 +213,7 @@ export async function searchChatMessages(
             AND a.message_id = m.id
             AND a.file_name ILIKE ${param} ESCAPE '\\'
         )
-      )
+      ) END
     `);
   }
   if (parsedQuery.authorQuery) {
@@ -223,7 +226,7 @@ export async function searchChatMessages(
   }
   if (parsedQuery.attachment) {
     clauses.push(`
-      EXISTS (
+      NOT ${archivedChatNotificationSql("m")} AND EXISTS (
         SELECT 1
         FROM chat_attachments a
         WHERE a.team_id = m.team_id

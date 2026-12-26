@@ -1,16 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { canPatchProject, projectActorForTeam } from "../server/modules/projects/policy";
-import {
-  groupChallengeGroupsByProject,
-  objectiveProjectOptions,
-  unassignedObjectiveProjectId,
-  unassignedObjectiveProjectName,
-} from "../src/features/challenge/model/projectGroups";
-import type { ObjectiveNode } from "../src/features/challenge/model/types";
-import type { OrfProject, TaskStatus, WorkStatus } from "../src/types/orf";
-
-const today = "2026-06-04";
 
 test("项目写入按所在团队复验角色，外队管理员、未绑定或停用成员不能取得管理权", () => {
   const member = { id: "lead", teamId: "alpha", role: "member", status: "active", authLinked: true } as const;
@@ -43,122 +33,26 @@ test("项目负责人只能维护交付说明、状态和目标日期，混入�
   }
 });
 
-const projects: OrfProject[] = [
-  { id: "project-alpha", name: "Alpha 项目", createdAt: today, updatedAt: today },
-  { id: "project-beta", name: "Beta 项目", createdAt: today, updatedAt: today },
-];
-
-test("groups objectives by registered project and keeps empty projects visible", () => {
-  const groups = groupChallengeGroupsByProject(
-    [
-      objectiveNode({
-        id: "objective-alpha",
-        title: "Alpha 目标",
-        projectId: "project-alpha",
-        progress: 60,
-        bounties: 2,
-        actions: ["In Progress", "Done"],
-        finalDueAt: "2026-06-20",
-      }),
-      objectiveNode({
-        id: "objective-unassigned",
-        title: "未归属目标",
-        projectId: null,
-        status: "Blocked",
-        progress: 10,
-      }),
-      objectiveNode({
-        id: "objective-stale",
-        title: "失效项目目标",
-        projectId: "deleted-project",
-        progress: 30,
-      }),
-    ],
-    projects,
-  );
-
-  assert.deepEqual(
-    groups.map((group) => group.id),
-    ["project-alpha", "project-beta", unassignedObjectiveProjectId],
-  );
-
-  const alpha = groups[0];
-  assert.equal(alpha.projectId, "project-alpha");
-  assert.equal(alpha.isUnassigned, false);
-  assert.equal(alpha.objectiveCount, 1);
-  assert.equal(alpha.bountyCount, 2);
-  assert.equal(alpha.actionCount, 2);
-  assert.equal(alpha.activeActionCount, 1);
-  assert.equal(alpha.averageProgress, 60);
-  assert.equal(alpha.nextDeadline, "2026-06-20");
-
-  const beta = groups[1];
-  assert.equal(beta.projectId, "project-beta");
-  assert.equal(beta.objectiveCount, 0);
-  assert.equal(beta.statusLabel, "暂无目标");
-
-  const unassigned = groups[2];
-  assert.equal(unassigned.id, unassignedObjectiveProjectId);
-  assert.equal(unassigned.name, unassignedObjectiveProjectName);
-  assert.equal(unassigned.projectId, null);
-  assert.equal(unassigned.isUnassigned, true);
-  assert.equal(unassigned.objectiveCount, 2);
-  assert.deepEqual(
-    unassigned.objectives.map((group) => group.objective.id),
-    ["objective-unassigned", "objective-stale"],
-  );
-  assert.equal(unassigned.statusLabel, "1 个目标阻塞");
-});
-
-test("does not create a synthetic unassigned bucket when every objective has a valid project", () => {
-  const groups = groupChallengeGroupsByProject(
-    [
-      objectiveNode({ id: "objective-alpha", title: "Alpha 目标", projectId: "project-alpha" }),
-      objectiveNode({ id: "objective-beta", title: "Beta 目标", projectId: "project-beta" }),
-    ],
-    projects,
-  );
-
-  assert.deepEqual(
-    groups.map((group) => group.id),
-    ["project-alpha", "project-beta"],
-  );
-  assert.equal(groups.some((group) => group.id === unassignedObjectiveProjectId), false);
-});
-
-test("exposes only registered projects as selectable project options", () => {
-  assert.deepEqual(objectiveProjectOptions(projects), [
-    { id: "project-alpha", name: "Alpha 项目" },
-    { id: "project-beta", name: "Beta 项目" },
-  ]);
-});
-
-function objectiveNode(input: {
-  actions?: TaskStatus[];
-  bounties?: number;
-  finalDueAt?: string;
-  id: string;
-  projectId?: string | null;
-  progress?: number;
-  status?: WorkStatus;
-  title: string;
-}): ObjectiveNode {
-  const finalDueAt = input.finalDueAt ?? "2026-06-30";
-  return {
-    actions: (input.actions ?? []).map((status, index) => ({ id: `${input.id}-task-${index}`, status })),
-    bounties: Array.from({ length: input.bounties ?? 0 }, (_, index) => ({ result: { id: `${input.id}-result-${index}` } })),
-    challengers: [],
-    deadline: finalDueAt,
-    objective: {
-      acceptedResult: null,
-      finalDueAt,
-      flowStatus: "open",
-      id: input.id,
-      lootSubmittedAt: null,
-      progress: input.progress ?? 0,
-      projectId: input.projectId ?? null,
-      status: input.status ?? "On Track",
-      title: input.title,
+test("项目被历史归档引用时在事务内拒绝删除，不能清空原归属", async (t) => {
+  const { pool } = await import("../server/db/client");
+  const { deleteProject } = await import("../server/modules/projects");
+  const statements: string[] = [];
+  t.mock.method(pool, "connect", async () => ({
+    release() {},
+    async query({ text }: { text: string }, params: unknown[]) {
+      statements.push(text);
+      if (text.includes('from "team_members"')) return { rows: [["admin-id", "admin", "studio", "active", true]] };
+      if (text.includes('from "projects"')) return { rows: [["p1", "历史项目", "", "active", null, null, null, "2026-01-01", "2026-01-02"]] };
+      if (text.includes('from "objectives"')) {
+        assert.match(text, /"project_id" = \$1/);
+        assert.equal(params[0], "p1");
+        return { rows: [["old-goal"]] };
+      }
+      return { rows: [] };
     },
-  } as ObjectiveNode;
-}
+  }));
+  const outcome = await deleteProject("p1", { scope: { id: "studio" }, user: { id: "admin-id" } }, []);
+  assert.equal(outcome.status, "archiveRequired");
+  assert.ok(statements.some((sql) => sql.includes('from "projects"') && sql.endsWith("for update")));
+  assert.ok(statements.every((sql) => !/^(?:delete|update|insert)/i.test(sql)));
+});

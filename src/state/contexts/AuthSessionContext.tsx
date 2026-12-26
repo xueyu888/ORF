@@ -3,7 +3,7 @@ import { clearUserVisualBackgroundCache } from "../../features/appearance/backgr
 import { clearChatFeedSessionCache } from "../../features/chat/chatFeedSessionCache";
 import { revokeOrfPushNotifications } from "../../features/push/orfPushRegistration";
 import { clearWorkbenchNavigationMemory } from "../../features/workbench-navigation";
-import type { OrfState, OrfUser } from "../../types/orf";
+import type { OrfUser, PermissionRule } from "../../types/orf";
 import {
   clearLegacyUnscopedChatDrafts,
   clearLegacyUnscopedPopoutPayloads,
@@ -23,6 +23,7 @@ import {
   type ApiAuthenticationExpiryConfirmation,
   type AuthResult,
   authenticateWithPasswordRequest,
+  confirmApiAuthenticationExpiredSession,
   authFailureMessage,
   executeLogoutTeardown,
   fetchCurrentAuthSession,
@@ -43,7 +44,7 @@ export interface AuthSessionContextValue {
   authSessionGeneration: number;
   authUserId: string | null;
   currentUser: OrfUser | null;
-  permissionRules: OrfState["permissionRules"];
+  permissionRules: PermissionRule[];
   authConnectionError: string | null;
   authReady: boolean;
   isAuthenticated: boolean;
@@ -63,7 +64,7 @@ export interface AuthSessionContextValue {
 export interface AuthSessionSyncValue {
   syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
   syncPermissionRules: (
-    rules: OrfState["permissionRules"],
+    rules: PermissionRule[],
     expectedSession: AuthSessionSnapshot,
   ) => boolean;
   clearSessionIfUserMatches: (userId: string) => void;
@@ -89,7 +90,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   const { notify } = useUiFeedbackActions();
   const setToastEnabled = useSetToastEnabled();
   const [currentUser, setCurrentUser] = useState<OrfUser | null>(null);
-  const [permissionRules, setPermissionRules] = useState<OrfState["permissionRules"]>([]);
+  const [permissionRules, setPermissionRules] = useState<PermissionRule[]>([]);
   const [authReady, setAuthReady] = useState(false);
   const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
   const [authSessionGeneration, setAuthSessionGeneration] = useState(
@@ -162,25 +163,21 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
 
   const confirmApiAuthenticationExpired = useCallback(async (): Promise<ApiAuthenticationExpiryConfirmation> => {
     const sessionVersion = authSessionVersionRef.current;
-    try {
-      const session = await fetchCurrentAuthSession();
-      if (authSessionVersionRef.current !== sessionVersion) {
-        return currentUserRef.current ? "authenticated" : "expired";
-      }
-      setAuthConnectionError(null);
-      if (!session.authenticated) {
-        clearAuthenticatedSession();
-        return "expired";
-      }
-      applyAuthenticatedUser(session.user);
-      return "authenticated";
-    } catch (error) {
-      if (authSessionVersionRef.current !== sessionVersion) {
-        return currentUserRef.current ? "authenticated" : "expired";
-      }
-      setAuthConnectionError(authFailureMessage(error, "login"));
-      return "unavailable";
+    const result = await confirmApiAuthenticationExpiredSession({
+      loadSession: fetchCurrentAuthSession,
+      setAuthConnectionError: (message) => {
+        if (authSessionVersionRef.current === sessionVersion) setAuthConnectionError(message);
+      },
+      setCurrentUser: (user) => {
+        if (authSessionVersionRef.current !== sessionVersion) return;
+        if (user) applyAuthenticatedUser(user);
+        else clearAuthenticatedSession();
+      },
+    });
+    if (authSessionVersionRef.current !== sessionVersion) {
+      return currentUserRef.current ? "authenticated" : "expired";
     }
+    return result;
   }, [applyAuthenticatedUser, clearAuthenticatedSession]);
 
   const authenticate = useCallback(
@@ -261,7 +258,7 @@ export function AuthSessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const syncPermissionRules = useCallback((
-    rules: OrfState["permissionRules"],
+    rules: PermissionRule[],
     expectedSession: AuthSessionSnapshot,
   ) => {
     if (!expectedSession.userId || !isAuthSessionCurrent(expectedSession)) {

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { normalizeAttentionTargetPath } from "../src/features/attention/attentionModel";
+import { workbenchRouteKeyFromHref } from "../src/features/workbench-navigation/workbenchNavigationModel";
 import {
   buildReceivedPushFallbackNotification,
   orfChatPushChannelId,
@@ -129,4 +131,26 @@ test("push fallback normalizes unsafe target paths", () => {
 
   assert.equal(fallback?.extra.targetPath, "/");
   assert.equal(targetPathFromPushNotificationExtra(fallback?.extra), "/");
+});
+
+test("历史目标、结算和评论深链在工作台中只打开归档，反馈评论仍指向原问题", () => {
+  for (const href of [
+    "/tasks#objective:old",
+    "/bounties#objective:old",
+    "/tasks?comment=comment-1#subAction:old",
+    "/tasks/objectives/old/loot",
+    "/reports?date=2026-08-04&objective=old",
+    "/archive/legacy",
+  ]) {
+    assert.equal(normalizeAttentionTargetPath(href), "/archive/legacy");
+    assert.equal(workbenchRouteKeyFromHref(href), "archive");
+  }
+  for (const href of ["/tasks", "/bounties"]) {
+    assert.equal(workbenchRouteKeyFromHref(href), null);
+  }
+  const feedback = "/feedback/fb-7?comment=comment-7";
+  assert.equal(normalizeAttentionTargetPath(feedback), feedback);
+  assert.equal(workbenchRouteKeyFromHref(feedback), "feedback");
+  assert.equal(normalizeAttentionTargetPath("//untrusted.invalid/tasks#objective:old"), null);
+  assert.equal(workbenchRouteKeyFromHref("//untrusted.invalid/tasks#objective:old"), null);
 });

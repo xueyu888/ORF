@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { createFeedbackSchemaGuard, type registerFeedbackServerModule } from "@orf/feedback-module/server";
+import { createFeedbackSchemaGuard, importTeamIssue, type registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
@@ -28,14 +28,8 @@ async function listActiveFeedbackDigestRecipients() {
     .orderBy(asc(teamMembers.teamId), asc(users.name), asc(users.id));
 }
 
-export function createOrfFeedbackServerHost(
-  app: FastifyInstance,
-  options: { readonly startBackgroundJobs?: boolean } = {},
-): Parameters<typeof registerFeedbackServerModule>[0] {
-  const startBackgroundJobs = options.startBackgroundJobs ?? true;
-  const registeredHttpRoutes = new Set<string>();
-  const registeredRuntimeTasks = new Set<string>();
-  const ports = createOrfFeedbackPorts({
+function feedbackPorts(log: Parameters<typeof createOrfFeedbackPorts>[0]["log"], startBackgroundJobs: boolean) {
+  return createOrfFeedbackPorts({
     dailyDigest: {
       config: {
         enabled: env.ORF_FEEDBACK_DAILY_DIGEST_ENABLED,
@@ -47,9 +41,26 @@ export function createOrfFeedbackServerHost(
       listActiveRecipients: listActiveFeedbackDigestRecipients,
       publishNotification: feedbackDailyDigestNotificationPort,
     },
-    log: app.log,
+    log,
     startBackgroundJobs,
   });
+}
+
+export function importArchivedIssue(
+  source: Parameters<typeof importTeamIssue>[1],
+  issue: Parameters<typeof importTeamIssue>[2],
+) {
+  return importTeamIssue(feedbackPorts(console, false), source, issue);
+}
+
+export function createOrfFeedbackServerHost(
+  app: FastifyInstance,
+  options: { readonly startBackgroundJobs?: boolean } = {},
+): Parameters<typeof registerFeedbackServerModule>[0] {
+  const startBackgroundJobs = options.startBackgroundJobs ?? true;
+  const registeredHttpRoutes = new Set<string>();
+  const registeredRuntimeTasks = new Set<string>();
+  const ports = feedbackPorts(app.log, startBackgroundJobs);
   return {
     protocolVersion: 1,
     http: {

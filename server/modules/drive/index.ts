@@ -31,4 +31,3 @@ export {
   getDriveNodeDetails,
   hasDriveProjectReference,
 } from "./permissionsAndActivity";
-export { listLegacyDriveContextOptions, registerLegacyDriveContextProviders } from "./legacyContexts";

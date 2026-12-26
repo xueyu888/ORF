@@ -24,11 +24,6 @@ type RuntimeTableConstraint = RuntimeSchemaConstraint & {
   tableName: string;
 };
 
-export type RuntimeSchemaSnapshot = {
-  columns: RuntimeSchemaColumn[];
-  constraints: RuntimeSchemaConstraint[];
-};
-
 export type RuntimeEnumSnapshot = {
   labels: string[];
 };
@@ -90,23 +85,6 @@ export function getRegisteredModuleSchemaGuards(): readonly ModuleSchemaGuard<Ru
   return [...registeredModuleSchemaGuards.values()];
 }
 
-const taskManifest: TableColumnManifest = {
-  table: "tasks",
-  notNull: ["linked_objective_id", "definition_contributor_user_ids"],
-  forbidden: [
-    { column: "linked_result_id", message: "tasks.linked_result_id must be dropped; tasks are owned by objectives only." },
-    { column: "feedback_origin_id", message: "tasks.feedback_origin_id must be dropped; feedback no longer creates task origins." },
-  ],
-};
-
-const objectiveManifest: TableColumnManifest = {
-  table: "objectives",
-  nullable: ["project_id"],
-  forbidden: [
-    { column: "project_name", message: "objectives.project_name must be dropped; project names belong to projects." },
-  ],
-};
-
 const projectManifest: TableColumnManifest = {
   table: "projects",
   notNull: ["id", "team_id", "name", "created_at", "updated_at", "summary", "status"],
@@ -121,13 +99,6 @@ const projectUpdateAndLogManifests: readonly TableColumnManifest[] = [
   },
   { table: "work_log_entries", nullable: ["issue_id", "issue_key_snapshot", "issue_title_snapshot"] },
 ];
-
-const evidenceManifest: TableColumnManifest = {
-  table: "evidence",
-  forbidden: [
-    { column: "linked_feedback_id", message: "evidence.linked_feedback_id must be dropped; evidence belongs to results only." },
-  ],
-};
 
 const notificationConversationManifests: readonly TableColumnManifest[] = [
   {
@@ -262,11 +233,8 @@ const enumManifests = {
 } satisfies Record<string, EnumLabelManifest>;
 
 const hostValidatedTableNames = Array.from(new Set([
-  taskManifest,
-  objectiveManifest,
   projectManifest,
   ...projectUpdateAndLogManifests,
-  evidenceManifest,
   ...notificationConversationManifests,
   ...systemChatNotificationManifests,
   ...driveManagementManifests,
@@ -281,7 +249,6 @@ const hostValidatedTableNames = Array.from(new Set([
 ].map((manifest) => manifest.table)));
 
 const hostConstraintTableNames = [
-  "tasks",
   "chat_push_deliveries",
   "chat_sync_events",
   "chat_polls",
@@ -355,24 +322,8 @@ function validateEnumManifest(snapshot: RuntimeEnumSnapshot, manifest: EnumLabel
     .map((label) => (manifest.missingMessage ? manifest.missingMessage(label) : `${manifest.enumName} enum value ${label} is missing.`));
 }
 
-export function validateObjectiveOwnedTaskSchema(snapshot: RuntimeSchemaSnapshot) {
-  const errors = validateTableManifest(indexColumns(snapshot.columns), taskManifest);
-  const linkedResultForeignKey = snapshot.constraints.find((constraint) =>
-    /FOREIGN KEY \(linked_result_id\) REFERENCES results\(id\)/i.test(constraint.definition),
-  );
-  if (linkedResultForeignKey) errors.push("tasks.linked_result_id foreign key must be dropped.");
-  return errors;
-}
-
-export function validateObjectiveProjectDisplaySchema(snapshot: RuntimeSchemaSnapshot & { projectTableColumns?: RuntimeSchemaColumn[] }) {
-  return [
-    ...validateTableManifest(indexColumns(snapshot.columns), objectiveManifest),
-    ...validateTableManifest(indexColumns(snapshot.projectTableColumns ?? []), projectManifest),
-  ];
-}
-
-export function validateTeamFeedbackEvidenceSchema(snapshot: RuntimeSchemaSnapshot) {
-  return validateTableManifest(indexColumns(snapshot.columns), evidenceManifest);
+export function validateProjectSchema(snapshot: { columns: RuntimeSchemaColumn[] }) {
+  return validateTableManifest(indexColumns(snapshot.columns), projectManifest);
 }
 
 export function validateCommentTargetSchema(snapshot: RuntimeEnumSnapshot) {
@@ -527,27 +478,6 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
 
   const schemaClient = await runtimePool.connect();
   try {
-    const periodColumns = await schemaClient.query<{ column_name: string }>(
-      "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='objective_settlement_events' AND column_name IN ('achievement_start','achievement_end')",
-    );
-    if (periodColumns.rows.length !== 2) {
-      throw new DatabaseSchemaMismatchError(["objective_settlement_events achievement period columns are missing; apply migration 0102."]);
-    }
-
-    const scoreColumns = await schemaClient.query<{ table_name: string; column_name: string; data_type: string; numeric_scale: number | null }>(
-      "SELECT table_name,column_name,data_type,numeric_scale FROM information_schema.columns WHERE table_schema=current_schema() AND ((table_name='objectives' AND column_name IN ('objective_base_points','objective_settlement_points')) OR (table_name='objective_settlement_events' AND column_name IN ('base_points','settlement_points')) OR (table_name='point_ledger' AND column_name='points'))",
-    );
-    if (
-      scoreColumns.rows.length !== 5 ||
-      scoreColumns.rows.some((column) =>
-        column.column_name === "objective_base_points"
-          ? column.data_type !== "numeric" || column.numeric_scale !== 2
-          : column.data_type !== "double precision",
-      )
-    ) {
-      throw new DatabaseSchemaMismatchError(["Objective and ledger decimal point types are missing; apply migration 0103."]);
-    }
-
     const columnsResult = await schemaClient.query<RuntimeTableColumn>(
       `select table_name as "tableName", column_name as "columnName", is_nullable as "isNullable"
        from information_schema.columns
@@ -582,10 +512,8 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
     const enumsByName = groupRuntimeEnumRows(enumsResult.rows);
 
     errors.push(
-      ...validateObjectiveOwnedTaskSchema({ columns: columnsFor("tasks"), constraints: constraintsFor(["tasks"], "f") }),
-      ...validateObjectiveProjectDisplaySchema({ columns: columnsFor("objectives"), constraints: [], projectTableColumns: columnsFor("projects") }),
+      ...validateProjectSchema({ columns: columnsFor("projects") }),
       ...validateTableManifestGroup(columnsResult.rows, projectUpdateAndLogManifests),
-      ...validateTeamFeedbackEvidenceSchema({ columns: columnsFor("evidence"), constraints: [] }),
       ...validateCommentTargetSchema(enumsByName.comment_target_type ?? { labels: [] }),
       ...validateNotificationStreamEnum(enumsByName.notification_stream ?? { labels: [] }),
       ...validateDriveContextTypeEnum(enumsByName.drive_context_type ?? { labels: [] }),

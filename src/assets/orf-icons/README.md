@@ -1,21 +1,3 @@
-# ORF Icon Assets
+# 侧边栏背景
 
-## 接口访问约定
-
-前端数据统一通过同源 `/api` 请求后端接口，例如 `/api/tasks`。
-前端不直接写死后端域名或端口，开发和生产环境由代理或网关转发到实际后端服务。
-
-Canonical icons and visual assets for ORF hierarchy rows and app surfaces. Runtime code should reference registered assets through `src/config/assetLibrary.ts` instead of hard-coding file paths in components or CSS.
-
-| Asset | Meaning |
-| --- | --- |
-| `objective-flag.svg` | Objective object icon. |
-| `metric-square.svg` | Result / 指标 object icon. |
-| `completion-circle-empty.svg` | Task / subtask incomplete checkbox. |
-| `completion-circle-done.svg` | Task / subtask complete checkbox. |
-| `sidebar-energy-bg.png` | Sidebar atmospheric background. |
-| `sidebar-character-guide-bg.png` | Sidebar character guide background. |
-
-Runtime components should reference registered image assets through `src/config/assetLibrary.ts`.
-
-Challenge status rules live in `docs/backend/ORF 任务管理页面 - 后端.md`.
+`sidebar-energy-bg.png` 与 `sidebar-character-guide-bg.png` 由 [资源清单](../../config/assetLibrary.ts) 统一注册，组件通过清单读取背景和展示参数。

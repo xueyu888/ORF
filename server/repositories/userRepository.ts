@@ -13,6 +13,7 @@ import {
   workLogEntries,
 } from "../db/schema";
 import { deleteUserPersonalSettings } from "../settings/personalSettings";
+import { hasArchivedUserReference } from "../references/archivedReferences";
 import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
 import { objectStorage } from "../storage/objectStorage";
 import type { RuntimeScope } from "./runtimeScope";
@@ -123,12 +124,10 @@ async function assertUniqueUserNameInScope(scope: RuntimeScope, userId: string |
   }
 }
 
-export type HasUserReference = (storageScopeId: string, userId: string) => Promise<boolean>;
-
-async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: string, hasExternalReference: HasUserReference) {
+async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: string) {
   const storageScopeId = runtimeScopeStorageId(scope);
-  const [externalRef, feedbackRef, ...records] = await Promise.all([
-    hasExternalReference(storageScopeId, userId),
+  const [archivedRef, feedbackRef, ...records] = await Promise.all([
+    hasArchivedUserReference(userId),
     requireFeedbackReferenceProvider().hasUserReference(db, { storageScopeId, userId }),
     db
       .select({ id: commentThreads.id })
@@ -153,7 +152,7 @@ async function isUserIdReferencedByOrfRecords(scope: RuntimeScope, userId: strin
       .limit(1),
   ]);
 
-  return externalRef || feedbackRef || records.some((rows) => rows.length > 0);
+  return archivedRef || feedbackRef || records.some((rows) => rows.length > 0);
 }
 
 function assertCanChangeRole(actorUserId: string, userId: string, nextRole: UserRole) {
@@ -162,13 +161,12 @@ function assertCanChangeRole(actorUserId: string, userId: string, nextRole: User
   }
 }
 
-async function assertCanDeleteUser(scope: RuntimeScope, actorUserId: string, userId: string, hasExternalReference: HasUserReference) {
+async function assertCanDeleteUser(scope: RuntimeScope, actorUserId: string, userId: string) {
   if (actorUserId === userId) {
     throw Object.assign(new Error("Admin cannot delete self"), { statusCode: 409 });
   }
 
-  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
-  if (user && (await isUserIdReferencedByOrfRecords(scope, user.id, hasExternalReference))) {
+  if (await isUserIdReferencedByOrfRecords(scope, userId)) {
     throw Object.assign(new Error("User is referenced by ORF records"), { statusCode: 409 });
   }
 }
@@ -353,19 +351,19 @@ async function updateScopedUserRecord(scope: RuntimeScope, userId: string, norma
   return getScopedUsers(scope);
 }
 
-export async function deleteScopedUser(scope: RuntimeScope, actorUserId: string, userId: string, hasExternalReference: HasUserReference): Promise<OrfUser[]> {
+export async function deleteScopedUser(scope: RuntimeScope, actorUserId: string, userId: string): Promise<OrfUser[]> {
   const targetUser = await getScopedUserRecord(scope, userId);
-  await assertCanDeleteUser(scope, actorUserId, userId, hasExternalReference);
+  await assertCanDeleteUser(scope, actorUserId, userId);
   const pendingAttachments = await pendingCommentAttachmentsForUser(scope, userId);
-
-  await deleteOryIdentity(targetUser.oryIdentityId);
 
   await db.transaction(async (tx) => {
     if (pendingAttachments.length > 0) {
       await tx.delete(commentAttachments).where(inArray(commentAttachments.id, pendingAttachments.map((attachment) => attachment.id)));
     }
 
+    // Check immediate database constraints before removing the external login.
     await tx.delete(users).where(eq(users.id, userId));
+    await deleteOryIdentity(targetUser.oryIdentityId);
   });
 
   await deleteDerivedUserStorage({

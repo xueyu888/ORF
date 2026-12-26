@@ -1,4 +1,4 @@
-import type { ChatMessage } from "@orf/contracts/types/orf";
+import { isLegacyNotification, type ChatMessage } from "@orf/contracts/types/orf";
 import { chatNotificationPreviewText } from "@orf/contracts/domain/chatNotificationPresentation";
 import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
 import { displayChatReactionEmoji, labelChatReactionEmoji } from "@orf/contracts/chat/chatReactions";
@@ -37,6 +37,7 @@ export function buildChatReactionNotificationPlan(input: {
   teamId: string;
 }): ChatReactionNotificationPlan | null {
   if (!input.reacting || !input.reactionChanged) return null;
+  if (input.message.system && isLegacyNotification(input.message.system)) return null;
   const recipientUserId = chatReactionRecipientUserId(input.message);
   if (!recipientUserId || recipientUserId === input.actorUserId) return null;
 

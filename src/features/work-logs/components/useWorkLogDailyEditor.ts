@@ -29,7 +29,6 @@ import type {
   WorkLogClassificationSuggestion,
   WorkLogEntry,
 } from "../../../types/orf";
-import type { SystemBroadcast } from "../../../types/realtime";
 import { isDateOnlyString } from "../../../utils/date";
 import {
   clearStoredWorkLogEditorDraft,
@@ -51,7 +50,6 @@ import {
   workLogDraftPatchFromSuggestion,
   workLogEditorDraftEditingWorkDate,
   workLogEditorDraftFromEntry,
-  workLogEditorDraftPreservesExistingClassification,
   workLogEditorSessionShouldFollowViewDate,
   workLogStatusUpdateTemplateMarkdown,
   type WorkLogEditorDraft,
@@ -68,7 +66,6 @@ export type UseWorkLogDailyEditorOptions = {
   classificationSuggestionEnabled: boolean;
   currentUser: OrfUser | null;
   dayError: string;
-  dismissSystemBroadcast: (id: string) => void;
   entries: WorkLogEntry[];
   flushDraftRef: MutableRefObject<(() => void) | null>;
   notify: (message: string) => void;
@@ -78,7 +75,6 @@ export type UseWorkLogDailyEditorOptions = {
   onRefreshOptions: () => void;
   onRefreshSummaries: () => void;
   refreshWorkLogReminderState: () => Promise<void>;
-  systemBroadcasts: readonly SystemBroadcast[];
   viewDate: string;
 };
 
@@ -87,7 +83,6 @@ export function useWorkLogDailyEditor({
   classificationSuggestionEnabled,
   currentUser,
   dayError,
-  dismissSystemBroadcast,
   entries,
   flushDraftRef,
   notify,
@@ -97,7 +92,6 @@ export function useWorkLogDailyEditor({
   onRefreshOptions,
   onRefreshSummaries,
   refreshWorkLogReminderState,
-  systemBroadcasts,
   viewDate,
 }: UseWorkLogDailyEditorOptions) {
   const confirm = useConfirmDialog();
@@ -130,7 +124,7 @@ export function useWorkLogDailyEditor({
   const canManageWorkLogCategories = canUseWorkLogCategories(currentUser);
   const canSelectWorkLogCategories =
     canManageWorkLogCategories || categories.length > 0;
-  const canSaveWithoutObjective = canSaveUnscopedWorkLog(currentUser);
+  const allowUncategorized = canSaveUnscopedWorkLog(currentUser);
   const categoryOptionsById = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
     [categories],
@@ -425,14 +419,13 @@ export function useWorkLogDailyEditor({
   const draftHasInput = Boolean(
     draftInput.categoryId ||
       draftInput.categoryName ||
-      draftInput.objectiveId ||
       workLogBodyMarkdownHasUserContent(draftInput.bodyMarkdown),
   );
   const draftValidation = draftHasInput
     ? validateWorkLogEditorDraft(editorDraft, {
         allowCategories: canSelectWorkLogCategories,
         allowNewCategory: canManageWorkLogCategories,
-        allowUncategorized: canSaveWithoutObjective,
+        allowUncategorized,
       })
     : "";
   const editorBaselineKey = JSON.stringify(
@@ -445,8 +438,6 @@ export function useWorkLogDailyEditor({
           bodyMarkdown: workLogStatusUpdateTemplateMarkdown,
           categoryId: null,
           categoryName: null,
-          objectiveId: null,
-          remainingEstimatePercent: null,
           workDate: editorWorkDate,
         },
   );
@@ -478,7 +469,7 @@ export function useWorkLogDailyEditor({
     {
       allowCategories: canSelectWorkLogCategories,
       allowNewCategory: canManageWorkLogCategories,
-      allowUncategorized: canSaveWithoutObjective,
+      allowUncategorized,
     },
     categories,
   );
@@ -521,16 +512,9 @@ export function useWorkLogDailyEditor({
           ? classificationObservation.suggestion
           : null;
       const saveInput = {
-        bodyMarkdown: submittedDraftInput.bodyMarkdown,
+        ...submittedDraftInput,
         issueId: submittedDraft.issueId === editingEntry?.issueId ? undefined : submittedDraft.issueId,
-        categoryId: submittedDraftInput.categoryId,
-        categoryName: submittedDraftInput.categoryName,
         classificationSuggestion: classificationSuggestionForSave,
-        preserveExistingClassification:
-          submittedDraft.editingEntryId &&
-          workLogEditorDraftPreservesExistingClassification(submittedDraft)
-            ? true
-            : undefined,
         workDate: submittedDraft.editingEntryId ? requestedWorkDate : undefined,
       };
       const response = submittedDraft.editingEntryId
@@ -613,11 +597,6 @@ export function useWorkLogDailyEditor({
       }
       onRefreshSummaries();
       void refreshWorkLogReminderState().catch(() => undefined);
-      systemBroadcasts
-        .filter(
-          (broadcast) => broadcast.notificationKind === "worklog.reminder",
-        )
-        .forEach((broadcast) => dismissSystemBroadcast(broadcast.id));
       if (viewDate !== savedWorkDate) {
         onChangeDate(savedWorkDate);
       }
@@ -648,7 +627,7 @@ export function useWorkLogDailyEditor({
     }
     const confirmed = await confirm({
       title: "删除工作日志",
-      description: "删除这条工作日志？删除后不会影响目标、进度、验收或积分。",
+      description: "确定删除这条工作日志？",
       confirmLabel: "删除日志",
       tone: "danger",
     });

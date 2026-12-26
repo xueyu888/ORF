@@ -33,7 +33,6 @@ import {
 } from "../../features/desktop/desktopShellRuntime";
 import type { AppAttentionState } from "../../features/interaction/appAttentionState";
 import { useAppAttentionState } from "../../features/interaction/useAppAttentionState";
-import { enqueueSystemBroadcast } from "../../features/notifications/notificationBroadcasts";
 import { registerOrfPushNotifications } from "../../features/push/orfPushRegistration";
 import { publishChatRealtimeEvent } from "../../features/realtime/chatRealtimeEventBus";
 import { readModelInvalidationKey, recordReadModelInvalidation } from "../../features/realtime/readModelInvalidations";
@@ -45,7 +44,7 @@ import { useRealtimeEvents } from "../../features/realtime/useRealtimeEvents";
 import { useRealtimeReconciliation } from "../../features/realtime/useRealtimeReconciliation";
 import { GlobalWorkLogReminderModal } from "../../features/work-logs/GlobalWorkLogReminderModal";
 import type { AppNotification, ChatUnreadSummary, WorkLogReminderState } from "../../types/orf";
-import type { ChatRealtimeEvent, ClientUpdateAvailable, OrfReadModelInvalidation, SystemBroadcast } from "../../types/realtime";
+import type { ChatRealtimeEvent, ClientUpdateAvailable, OrfReadModelInvalidation } from "../../types/realtime";
 import {
   getChatSync,
   getChatUnreadSummary,
@@ -79,10 +78,6 @@ function chatRouteChannelIdFromPathname(pathname: string) {
   }
 }
 
-function isClientUpdateSystemBroadcast(broadcast: SystemBroadcast) {
-  return broadcast.tone === "clientUpdate";
-}
-
 export interface RealtimeInvalidationContextValue {
   readModelInvalidations: OrfReadModelInvalidation[];
   realtimeConnectionEpoch: number;
@@ -92,7 +87,6 @@ export interface AttentionRealtimeContextValue {
   attentionState: AttentionState;
   appAttentionState: AppAttentionState;
   readModelInvalidations: OrfReadModelInvalidation[];
-  systemBroadcasts: SystemBroadcast[];
   workLogReminderState: WorkLogReminderState | null;
   chatUnreadSummary: ChatUnreadSummary;
   chatRealtimeRecoveryState: ChatRealtimeRecoveryState;
@@ -100,7 +94,6 @@ export interface AttentionRealtimeContextValue {
   unreadNotificationCount: number;
   markAllNotificationsRead: () => Promise<number>;
   markNotificationRead: (notificationId: string) => Promise<AppNotification>;
-  dismissSystemBroadcast: (id: string) => void;
   refreshChatUnreadSummary: () => Promise<ChatUnreadSummary>;
   refreshWorkLogReminderState: () => Promise<void>;
   refreshNotifications: () => Promise<void>;
@@ -118,7 +111,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   const appAttentionState = useAppAttentionState();
 
   const [readModelInvalidations, setReadModelInvalidations] = useState<OrfReadModelInvalidation[]>([]);
-  const [systemBroadcasts, setSystemBroadcasts] = useState<SystemBroadcast[]>([]);
   const [workLogReminderState, setWorkLogReminderState] = useState<WorkLogReminderState | null>(null);
   const [chatUnreadSummary, setChatUnreadSummary] = useState<ChatUnreadSummary>(emptyChatUnreadSummary);
   const [chatRealtimeAttentionIntents, setChatRealtimeAttentionIntents] = useState<ChatRealtimeAttentionIntent[]>([]);
@@ -176,7 +168,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     setChatUnreadSummary(emptyChatUnreadSummary);
     setChatRealtimeAttentionIntents([]);
     setReadModelInvalidations([]);
-    setSystemBroadcasts([]);
     setWorkLogReminderState(null);
   }, [authUserId, resetNotificationState]);
 
@@ -198,10 +189,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     }),
     [appAttentionState, chatRealtimeAttentionIntents, chatUnreadSummary, currentPath, currentUser?.id, isApproved, isAuthenticated, notifications, workLogReminderState],
   );
-
-  const dismissSystemBroadcast = useCallback((id: string) => {
-    setSystemBroadcasts((items) => items.filter((item) => item.id !== id));
-  }, []);
 
   const sendDesktopAttentionToastIntent = useCallback((toast: AttentionToastIntent, source: DesktopToastSource) => {
     const generation = sessionGenerationRef.current;
@@ -242,13 +229,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     },
     [appAttentionState, currentPath, currentUser?.id, receiveNotification, sendDesktopAttentionToastIntent],
   );
-
-  const receiveRealtimeBroadcast = useCallback((broadcast: SystemBroadcast) => {
-    if (isClientUpdateSystemBroadcast(broadcast)) {
-      return;
-    }
-    setSystemBroadcasts((items) => enqueueSystemBroadcast(items, broadcast));
-  }, []);
 
   const receiveReadModelInvalidation = useCallback((invalidation: OrfReadModelInvalidation) => {
     const userId = activeUserIdRef.current;
@@ -406,7 +386,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   const realtimeConnectionState = useRealtimeEvents({
     enabled: authReady && isAuthenticated && isApproved,
     sessionKey: authUserId,
-    onBroadcast: receiveRealtimeBroadcast,
     onChatEvent: receiveRealtimeChatEvent,
     onClientUpdateAvailable: receiveClientUpdateAvailable,
     onNotification: receiveRealtimeNotification,
@@ -461,7 +440,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       chatRealtimeAttentionIntentsRef.current = [];
       setChatRealtimeAttentionIntents([]);
       setReadModelInvalidations([]);
-      setSystemBroadcasts([]);
       setWorkLogReminderState(null);
       return;
     }
@@ -531,7 +509,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       attentionState,
       chatRealtimeRecoveryState,
       chatUnreadSummary,
-      dismissSystemBroadcast,
       markAllNotificationsRead,
       markNotificationRead,
       notifications,
@@ -540,7 +517,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       refreshNotifications,
       refreshWorkLogReminderState,
       snoozeWorkLogReminder,
-      systemBroadcasts,
       unreadNotificationCount,
       workLogReminderState,
     }),
@@ -549,7 +525,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       attentionState,
       chatRealtimeRecoveryState,
       chatUnreadSummary,
-      dismissSystemBroadcast,
       markAllNotificationsRead,
       markNotificationRead,
       notifications,
@@ -558,7 +533,6 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       refreshNotifications,
       refreshWorkLogReminderState,
       snoozeWorkLogReminder,
-      systemBroadcasts,
       unreadNotificationCount,
       workLogReminderState,
     ],

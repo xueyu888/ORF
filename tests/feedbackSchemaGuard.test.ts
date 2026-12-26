@@ -8,7 +8,7 @@ import {
 } from "@orf/feedback-module/testing";
 import {
   validateCommentTargetSchema,
-  validateObjectiveProjectDisplaySchema,
+  validateProjectSchema,
 } from "../server/db/schemaGuard";
 import { runMigration } from "../server/db/migrationRunner";
 
@@ -68,11 +68,10 @@ test("host guard requires project delivery fields, nullable lead, target and arc
     ...["id", "team_id", "name", "created_at", "updated_at", "summary", "status"].map((key) => rootColumn(key)),
     ...["lead_user_id", "target_date", "archived_at"].map((key) => rootColumn(key, "YES")),
   ];
-  const snapshot = { columns: [rootColumn("project_id", "YES")], constraints: [], projectTableColumns };
-  assert.deepEqual(validateObjectiveProjectDisplaySchema(snapshot), []);
+  assert.deepEqual(validateProjectSchema({ columns: projectTableColumns }), []);
   for (const missing of projectTableColumns) {
-    assert.deepEqual(validateObjectiveProjectDisplaySchema({
-      ...snapshot, projectTableColumns: projectTableColumns.filter((item) => item !== missing),
+    assert.deepEqual(validateProjectSchema({
+      columns: projectTableColumns.filter((item) => item !== missing),
     }), [`projects.${missing.columnName} is missing.`]);
   }
 });

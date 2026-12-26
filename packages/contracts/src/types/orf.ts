@@ -1,32 +1,9 @@
-import type { AchievementPeriod } from "../domain/achievementPeriod";
 import type { PermissionKey } from "../config/permissions";
 import type { AttachmentPreviewKind } from "../domain/attachmentPreviewKind";
 import type { ChatIntegrationProvider } from "../domain/chatIntegrationProvider";
 
-export type WorkStatus = "On Track" | "At Risk" | "Blocked" | "Draft";
-export type TaskStatus = "Backlog" | "Todo" | "In Progress" | "In Review" | "Done";
-export type Priority = "Low" | "Medium" | "High" | "Critical";
-export type Impact = "Low" | "Medium" | "High" | "Critical";
-export type MetricDirection = "increase" | "decrease";
-export type UncertaintyLevel = "简易" | "入门" | "进阶" | "破局" | "渡劫" | "飞升";
-export type BountySource = "managerDefined" | "memberProposed";
-export type ChallengeApplicationStatus = "pending" | "approved" | "declined";
 export type CoreNotificationKind =
   | "registration.requested"
-  | "objective.published"
-  | "challenge.application.created"
-  | "challenge.application.approved"
-  | "challenge.application.rejected"
-  | "objective.recruitment.created"
-  | "objective.reinforcement.added"
-  | "objective.challenge.accepted"
-  | "objective.alignment.requested"
-  | "objective.alignment.reviewed"
-  | "objective.loot.submitted"
-  | "objective.revision.required"
-  | "objective.peerReview.requested"
-  | "objective.settlement.updated"
-  | "objective.settled"
   | "comment.reply.created"
   | "comment.thread.status.changed"
   | "comment.mention.created"
@@ -43,20 +20,8 @@ export type NotificationReceiptAttentionLevel = "action_required" | "normal";
 export type ChatSystemKind = NotificationStream;
 export type ChatMessageSource = "user" | "system";
 export type WorkLogReminderStatus = "active" | "resolved";
-export type ObjectiveAcceptedResult = "completed" | "falsified" | "overturned" | "abandoned" | "overdelivered";
-export type ResultAcceptedResult = "unreviewed" | "completed" | "falsified" | "failed";
-export type ObjectiveSettlementEventKind = "deadlinePenalty" | "finalCompletion";
-/** Historical accounting records do not open or close lifecycle settlement windows. */
-export type ObjectiveSettlementRecordKind = ObjectiveSettlementEventKind | "scoreScaleCorrection" | "historicalLedgerRestore" | "historicalWorkAward";
-export type EvidenceType = "Eval run" | "Log sample" | "User report" | "Dashboard snapshot" | "Incident report";
 export type UserRole = "admin" | "member";
 export type UserStatus = "pending" | "active" | "rejected" | "disabled";
-export type OrfStage = "goalSetting" | "resultClaiming" | "orfReestimate" | "goalFrozen";
-export type ObjectiveFlowStatus = "candidate" | "open" | "applying" | "recruiting" | "reestimating" | "frozen" | "submitted" | "revisionRequired" | "accepted" | "settled" | "closed";
-export type LootResultClaimStatus = "completed" | "falsified" | "notClaimed";
-export type ObjectiveTrialReviewStatus = "requested" | "approved" | "needsWork";
-export type ObjectiveAlignmentRequestKind = "reestimateCompletion" | "acceptance" | "frozenReestimate";
-export type ObjectiveAlignmentRequestStatus = "requested" | "scheduled" | "completed" | "needsWork" | "cancelled";
 export type ChatChannelType = "public" | "private" | "direct";
 export type ChatMemberRole = "owner" | "admin" | "member";
 export type ChatPresenceState = "active" | "idle" | "recent" | "offline";
@@ -76,24 +41,21 @@ export type DriveNodeEventAction =
   | "context_unlinked"
   | "chat_linked"
   | "chat_unlinked";
-export type DriveContextType =
-  | "project"
-  | "objective"
-  | "result"
-  | "task"
-  | "feedback"
-  | "workLog"
-  | "chatChannel"
-  | "chatMessage"
-  | "chatThread";
+export const activeDriveContextTypes = ["project", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"] as const;
+export type DriveContextType = typeof activeDriveContextTypes[number];
+
+export function driveContextTypeLabel(type: DriveContextType) {
+  if (type === "project") return "项目";
+  if (type === "feedback") return "反馈";
+  if (type === "workLog") return "工作日志";
+  if (type === "chatMessage") return "聊天消息";
+  if (type === "chatThread") return "聊天话题";
+  return "群聊";
+}
+
 export type DriveSearchScope = "active" | "trash";
 export type DriveSearchContextFilter = "all" | DriveContextType;
-export type LegacyDriveContextOption = {
-  id: string;
-  title: string;
-  type: Extract<DriveContextType, "objective" | "result" | "task">;
-};
-export type DriveSearchSource = "all" | "manual" | "chat" | "project" | "legacy" | "objective" | "result" | "task" | "feedback" | "workLog";
+export type DriveSearchSource = "all" | "manual" | "chat" | "project" | "feedback" | "workLog";
 export type DriveSearchStatus = "active" | "all" | "trash";
 export type DriveSearchUpdatedRange = "all" | "7d" | "30d";
 export type DriveSearchType = "all" | "file" | "folder";
@@ -124,20 +86,11 @@ export interface PermissionRule {
   permissions: PermissionKey[];
 }
 
-export interface TrendPoint {
-  date: string;
-  value: number;
-}
-
-export interface ChallengeApplication {
-  id: string;
-  applicant: string;
-  applicantUserId: string;
-  reason?: string;
-  status: ChallengeApplicationStatus;
-  createdAt: string;
-  decidedAt?: string | null;
-  decidedBy?: string | null;
+export interface CurrentUserAccessData {
+  user: OrfUser;
+  permissionRules: PermissionRule[];
+  permissions: PermissionKey[];
+  capabilities: Record<PermissionKey, boolean>;
 }
 
 export interface AppNotification {
@@ -379,143 +332,20 @@ export interface DriveBootstrap {
   uploadMaxBytes: number;
 }
 
-export interface ObjectiveParticipantProfile {
-  userId: string;
-  name: string;
-  avatarUrl?: string | null;
-}
-
-export interface TaskDefinitionContributorProfile {
-  userId?: string | null;
-  name: string;
-  avatarUrl?: string | null;
-}
-
-export interface Objective {
+export interface LegacyLedgerEntry {
   id: string;
-  title: string;
-  description: string;
-  whyItMatters: string;
-  projectId?: string | null;
-  cycle: string;
-  stage: OrfStage;
-  flowStatus: ObjectiveFlowStatus;
-  status: WorkStatus;
-  confidence: number;
-  progress: number;
-  boundary: string;
-  successDefinition: string;
-  resultIds: string[];
-  taskIds: string[];
-  finalDueAt: string;
-  challengers: string[];
-  challengerUserIds: string[];
-  challengerProfiles?: ObjectiveParticipantProfile[];
-  assignedChallengers: string[];
-  assignedChallengerUserIds: string[];
-  assignedChallengerProfiles?: ObjectiveParticipantProfile[];
-  challengeApplications: ChallengeApplication[];
-  acceptedAt?: string | null;
-  confirmationDueAt?: string | null;
-  confirmedAt?: string | null;
-  lootSubmittedAt?: string | null;
-  acceptedResult?: ObjectiveAcceptedResult | null;
-  completionMultiplier?: number | null;
-  objectiveBasePoints: number;
-  objectiveSettlementPoints?: number | null;
-  publishedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface LootResultClaim {
-  resultId: string;
-  claim: LootResultClaimStatus;
-  evidenceText: string;
-}
-
-export interface ObjectiveLoot {
-  id: string;
-  objectiveId: string;
-  submittedBy: string;
-  submittedByUserId: string;
-  body: string;
-  resultClaims: LootResultClaim[];
-  selfTestReportUrl?: string | null;
-  selfTestReportBody?: string | null;
-  submittedAt: string;
-}
-
-export interface ObjectiveTrialReview {
-  id: string;
-  objectiveId: string;
-  requestedBy: string;
-  requestedByUserId: string;
-  body: string;
-  resultClaims: LootResultClaim[];
-  selfTestReportBody?: string | null;
-  status: ObjectiveTrialReviewStatus;
-  commanderFeedback?: string | null;
-  reviewedBy?: string | null;
-  reviewedByUserId?: string | null;
-  reviewedAt?: string | null;
-  requestedAt: string;
-}
-
-export interface ObjectiveAcceptanceReview {
-  id: string;
-  objectiveId: string;
-  lootId: string;
-  reviewerUserId: string;
-  acceptedResult: ObjectiveAcceptedResult;
-  resultReviews: Array<{ resultId: string; acceptedResult: ResultAcceptedResult }>;
-  reason?: string | null;
-  reviewedAt: string;
-}
-
-export interface ObjectiveAlignmentRequest {
-  id: string;
-  objectiveId: string;
-  kind: ObjectiveAlignmentRequestKind;
-  requestedBy: string;
-  requestedByUserId: string;
-  status: ObjectiveAlignmentRequestStatus;
-  proposedAt: string;
-  scheduledAt?: string | null;
-  meetingRoom?: string | null;
-  note?: string | null;
-  confirmationDueAt?: string | null;
-  commanderFeedback?: string | null;
-  reviewedBy?: string | null;
-  reviewedByUserId?: string | null;
-  reviewedAt?: string | null;
-}
-
-export interface PointLedgerEntry {
-  id: string;
-  objectiveId: string;
-  settlementEventId?: string | null;
-  userId: string;
   memberName: string;
   points: number;
-  reason: string;
-  achievementPeriod: AchievementPeriod | null;
   createdAt: string;
 }
 
-export interface ObjectiveSettlementEvent {
-  id: string;
-  objectiveId: string;
-  kind: ObjectiveSettlementRecordKind;
-  lootId?: string | null;
-  basePoints: number;
-  multiplier: number;
-  settlementPoints: number;
-  reason: string;
-  createdByUserId: string;
-  achievementPeriod: AchievementPeriod | null;
-  createdAt: string;
-}
+export type LegacyLedger = {
+  entries: LegacyLedgerEntry[];
+  totalPoints: number;
+} & (
+  | { scope: "self"; settlement?: never }
+  | { scope: "team"; settlement: { count: number; totalPoints: number; correctionCount: number } }
+);
 
 export interface WorkLogEntry {
   id: string;
@@ -548,15 +378,6 @@ export type IssueWorkLogSummary = Pick<WorkLogEntry,
   "id" | "authorUserId" | "authorNameSnapshot" | "workDate" | "durationMinutes" | "createdAt" | "updatedAt"
 > & { bodyPreview: string };
 
-export interface WorkLogObjectiveOption {
-  id: string;
-  title: string;
-  flowStatus: ObjectiveFlowStatus;
-  finalDueAt: string;
-  isUserChallenger: boolean;
-  latestRemainingEstimatePercent?: number | null;
-}
-
 export interface WorkLogCategoryOption {
   id: string;
   name: string;
@@ -566,13 +387,11 @@ export interface WorkLogCategoryOption {
 }
 
 export type WorkLogClassificationKind = "category" | "objective" | "uncategorized";
-export type WorkLogClassificationSuggestionKind = WorkLogClassificationKind | "newCategory";
+export type WorkLogClassificationSuggestionKind = Exclude<WorkLogClassificationKind, "objective"> | "newCategory";
 export type WorkLogClassificationDecisionOperation = "create" | "update";
-export type WorkLogObjectiveSelectionAvailability = "default" | "searchOnly";
 
 export interface WorkLogClassificationSuggestion {
   kind: WorkLogClassificationSuggestionKind;
-  objectiveId?: string | null;
   categoryId?: string | null;
   categoryName?: string | null;
   confidence: number;
@@ -644,172 +463,6 @@ export interface WorkLogReport {
   users: WorkLogReportUserRow[];
   cells: WorkLogReportDayCell[];
   totals: WorkLogReportTotals;
-}
-
-export interface ContributionAllocation {
-  basisPoints?: number;
-  member: string;
-  memberUserId: string;
-  ratio: number;
-}
-
-export interface ContributionReviewPercentAllocation {
-  member: string;
-  memberUserId: string;
-  percent: number;
-}
-
-export interface ContributionReviewMetricRow {
-  allocations: ContributionReviewPercentAllocation[];
-  isFallbackObjectiveRow?: boolean;
-  metricDetail?: string;
-  metricId: string;
-  metricTitle: string;
-  points?: number;
-}
-
-export interface ContributionReviewDraftPercentAllocation {
-  input: string;
-  member: string;
-  memberUserId: string;
-}
-
-export interface ContributionReviewDraftMetricRow {
-  allocations: ContributionReviewDraftPercentAllocation[];
-  isFallbackObjectiveRow?: boolean;
-  metricDetail?: string;
-  metricId: string;
-  metricTitle: string;
-  points?: number;
-}
-
-export interface ContributionReviewMetricScore {
-  allocations: ContributionAllocation[];
-  isFallbackObjectiveRow?: boolean;
-  metricDetail?: string;
-  metricId: string;
-  metricTitle: string;
-  points?: number;
-  weightRatio: number;
-}
-
-export interface Result {
-  id: string;
-  objectiveId: string;
-  title: string;
-  detail: string;
-  uncertaintyLevel?: UncertaintyLevel;
-  baseline: number;
-  current: number;
-  target: number;
-  unit: string;
-  direction: MetricDirection;
-  status: WorkStatus;
-  confidence: number;
-  source?: BountySource;
-  definer?: string;
-  definerUserId: string;
-  uncertaintyScore: number;
-  executionCompleted: boolean;
-  acceptedResult: ResultAcceptedResult;
-  evidenceIds: string[];
-  trend: TrendPoint[];
-  reviewCadence: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface TaskChecklistItem {
-  id: string;
-  label: string;
-  done: boolean;
-  updatedAt: string;
-}
-
-export interface Task {
-  id: string;
-  title: string;
-  description: string;
-  status: TaskStatus;
-  priority: Priority;
-  assignee: string;
-  assigneeUserId: string;
-  linkedObjectiveId: string;
-  dueDate: string;
-  tags: string[];
-  checklist: TaskChecklistItem[];
-  createdBy?: string | null;
-  createdByName?: string | null;
-  createdByAvatarUrl?: string | null;
-  updatedBy?: string | null;
-  definitionContributorUserIds?: string[];
-  definitionContributorProfiles?: TaskDefinitionContributorProfile[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface Evidence {
-  id: string;
-  type: EvidenceType;
-  title: string;
-  summary: string;
-  source: string;
-  date: string;
-  owner: string;
-  ownerUserId: string;
-  linkedResultId: string;
-}
-
-export interface Decision {
-  id: string;
-  title: string;
-  reason: string;
-  evidence: string;
-  owner: string;
-  date: string;
-  linkedObjectiveId: string;
-  linkedResultId?: string;
-}
-
-export interface EvalRun {
-  id: string;
-  scenario: string;
-  dataset: string;
-  model: string;
-  promptVersion: string;
-  ragVersion: string;
-  accuracy: number;
-  hallucination: number;
-  latency: number;
-  cost: number;
-  status: WorkStatus;
-  linkedResultId: string;
-}
-
-export interface Scenario {
-  id: string;
-  title: string;
-  qualityScore: number;
-  lastRun: string;
-  topFailureCause: string;
-  linkedObjectiveId: string;
-  openFeedbackCount: number;
-}
-
-export interface FailureSample {
-  id: string;
-  question: string;
-  modelAnswer: string;
-  expectedAnswer: string;
-  reason: string;
-  linkedResultId: string;
-}
-
-export interface OrfRules {
-  requireResultForTask: boolean;
-  requireEvidenceForFeedback: boolean;
-  weeklyFeedbackCadence: boolean;
-  autoCreateReviewSummary: boolean;
 }
 
 export type CommentTargetType = "objective" | "result" | "task" | "subtask" | "feedback" | "workLog";
@@ -1102,26 +755,29 @@ export interface ChatUnreadSummaryNextTarget {
   threadRootMessageId?: string | null;
 }
 
-export interface OrfState {
-  users: OrfUser[];
-  userProfiles: OrfUserDisplayProfile[];
-  currentUserId: string;
-  permissionRules: PermissionRule[];
-  projects: OrfProject[];
-  objectives: Objective[];
-  results: Result[];
-  tasks: Task[];
-  evidence: Evidence[];
-  decisions: Decision[];
-  evalRuns: EvalRun[];
-  scenarios: Scenario[];
-  failureSamples: FailureSample[];
-  comments: CommentThread[];
-  objectiveLoot: ObjectiveLoot[];
-  objectiveTrialReviews: ObjectiveTrialReview[];
-  objectiveAcceptanceReviews: ObjectiveAcceptanceReview[];
-  objectiveAlignmentRequests: ObjectiveAlignmentRequest[];
-  objectiveSettlementEvents: ObjectiveSettlementEvent[];
-  pointLedger: PointLedgerEntry[];
-  rules: OrfRules;
+export const legacyArchivePath = "/archive/legacy";
+
+// Shared with PostgreSQL projections. A bare list remains a landing page.
+export const legacyArchiveLinkPattern = /^\/(?:(?:reports|archive\/legacy|objectives|settlements?)(?:[/?#]|$)|(?:tasks|bounties)(?:\/?[?#].+|\/objectives\/))/u;
+export const legacyNotificationKindPattern = /^(?:objective|challenge|settlement)\./u;
+export const archivedTargets: ReadonlySet<string> = new Set(["objective", "objectiveLoot", "result", "task", "subtask"]);
+
+export function isLegacyArchiveLink(href: string) {
+  return legacyArchiveLinkPattern.test(href);
+}
+
+export type NotificationOrigin = {
+  kind?: string;
+  targetType?: string;
+  targetHref?: string;
+  replyTargetType?: string | null;
+  metadata?: Record<string, string> | null;
+};
+
+export function isLegacyNotification(input: NotificationOrigin) {
+  return legacyNotificationKindPattern.test(input.kind ?? "")
+    || archivedTargets.has(input.targetType ?? "")
+    || archivedTargets.has(input.replyTargetType ?? "")
+    || archivedTargets.has(input.metadata?.targetType ?? "")
+    || isLegacyArchiveLink(input.targetHref ?? "");
 }

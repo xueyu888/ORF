@@ -80,6 +80,7 @@ export async function createFeedbackCommand(
   ports: FeedbackServerApplicationPorts,
   input: FeedbackApplicationCreateInput,
   actor: FeedbackApplicationActor,
+  importedDraft?: ReturnType<typeof createFeedbackDraft>,
 ): Promise<FeedbackApplicationCreateOutcome> {
   const teamId = storageScopeIdFor(actor.scope);
   if (!teamId) return { status: "notFound" };
@@ -99,7 +100,7 @@ export async function createFeedbackCommand(
   const project = projectId ? await ports.projectDirectory.getById(actor.scope, projectId) : null;
   if (projectId && !project) return { status: "invalidProject" };
 
-  const draft = createFeedbackDraft(input.requestId ? { teamId, userId: actor.id, requestId: input.requestId } : undefined);
+  const draft = importedDraft ?? createFeedbackDraft(input.requestId ? { teamId, userId: actor.id, requestId: input.requestId } : undefined);
   const uploadMaxBytes = await ports.limits.readReportAttachmentMaxBytes();
   const report = await ports.reportAttachments.prepareReport({
     actorUserId: actor.id,

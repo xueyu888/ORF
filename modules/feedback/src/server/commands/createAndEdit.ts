@@ -1,7 +1,7 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { checkFeedbackAssignmentMembers } from "../membership";
-import { and, eq, max } from "drizzle-orm";
+import { and, eq, max, sql } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
 import { deriveFeedbackCapabilities, initialIssueState } from "../../domain";
 import {
@@ -38,6 +38,7 @@ import type {
 export function createFeedbackDraft(request?: Parameters<typeof makeFeedbackId>[0]): FeedbackCreateDraft {
   return {
     id: makeFeedbackId(request),
+    replayScope: request && "externalId" in request ? "team" : "author",
     createdAt: feedbackNowIso(),
   };
 }
@@ -70,6 +71,13 @@ export async function createFeedbackIssue(
     const createIntent = input.createIntent ?? "team";
     const state = initialIssueState(membership.actor, createIntent, assigneeUserId);
     if (!state) return { status: "forbidden" };
+    if (input.draft.replayScope === "team") {
+      // Number allocation precedes INSERT, so serialize imports and resolve retries first.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${id}, 0))`);
+      const [existing] = await tx.select({ issueNumber: feedback.issueNumber }).from(feedback)
+        .where(and(eq(feedback.id, id), eq(feedback.teamId, teamId)));
+      if (existing) return { status: "ok", feedbackId: id, issueNumber: existing.issueNumber, replayed: true };
+    }
     const [created] = await tx.insert(feedback).values({
       id,
       teamId,

@@ -4,6 +4,7 @@ import type { ProjectDetails, ProjectPatch, ProjectUpdate } from "@orf/contracts
 import { db } from "../../db/client";
 import { projects, projectUpdates, teamMembers, users } from "../../db/schema";
 import { publishOrfDataInvalidation } from "../../realtime/orfReadModelInvalidations";
+import { hasArchivedProjectReference } from "../../references/archivedReferences";
 import { requireFeedbackReferenceProvider } from "../../references/feedbackReferenceRegistry";
 import { runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { makeId } from "../../recordId";
@@ -179,7 +180,10 @@ export async function deleteProject(projectId: string, context: ProjectContext, 
     const project = await lockProject(tx, scope, projectId);
     if (!project) return { status: "notFound" as const };
     const [update] = await tx.select({ id: projectUpdates.id }).from(projectUpdates).where(updateFilter(scope, projectId)).limit(1);
-    if (update || await requireFeedbackReferenceProvider().hasProjectReference(tx, reference)) {
+    if (await hasArchivedProjectReference(tx, projectId) || await requireFeedbackReferenceProvider().hasProjectReference(tx, reference)) {
+      return { status: "archiveRequired" as const, project };
+    }
+    if (update) {
       return { status: "inUse" as const, project };
     }
     for (const hasReference of referenceChecks) {

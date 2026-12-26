@@ -58,7 +58,6 @@
   --orf-page-padding-x: var(--orf-space-6);
   --orf-page-padding-y: var(--orf-space-5);
   --orf-row-height: 48px;
-  --orf-tree-indent: var(--orf-space-7);
   --orf-icon-target-size: 34px;
   --orf-touch-target-size: 44px;
   --orf-safe-top: env(safe-area-inset-top, 0px);
@@ -114,7 +113,6 @@
 
   --orf-on-accent: #ffffff;
   --orf-bg-row-hover: rgba(20, 126, 150, 0.07);
-  --orf-tree-line: rgba(20, 126, 150, 0.28);
   --orf-link-text: #126f8a;
   --orf-link-hover: #0b5d75;
   --orf-accent-soft: rgba(20, 126, 150, 0.1);
@@ -189,7 +187,6 @@
 
   --orf-on-accent: #06181e;
   --orf-bg-row-hover: rgba(80, 190, 212, 0.1);
-  --orf-tree-line: rgba(77, 190, 211, 0.34);
   --orf-link-text: #79cbe0;
   --orf-link-hover: #a4e2ef;
   --orf-accent-soft: rgba(69, 170, 190, 0.16);

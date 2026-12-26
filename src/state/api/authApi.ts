@@ -1,10 +1,9 @@
-import type { CurrentUserAccessData } from "../../domain/orfReadModel";
-import type { OrfState, OrfUser } from "../../types/orf";
+import type { CurrentUserAccessData, OrfUser, PermissionRule } from "../../types/orf";
 import { apiJson } from "./httpClient";
 
 export type AuthSession = { authenticated: false; user: null } | { authenticated: true; user: OrfUser };
-export type PermissionRulesResponse = Pick<OrfState, "permissionRules">;
-export type UsersResponse = Pick<OrfState, "users">;
+export type PermissionRulesResponse = { permissionRules: PermissionRule[] };
+export type UsersResponse = { users: OrfUser[] };
 export type CurrentUserResponse = { user: OrfUser };
 export type RegistrationRequestsResponse = { users: OrfUser[] };
 

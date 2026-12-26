@@ -16,29 +16,22 @@ import { startNotificationDeliveryScheduler } from "./modules/notifications";
 import { deliverChatPushDelivery, hasChatProjectReference } from "./modules/chat";
 import { registerSettingsRoutes } from "./routes/settingsRoutes";
 import { registerNotificationRoutes } from "./routes/notificationRoutes";
-import { registerOrfReadRoutes } from "./routes/orfReadRoutes";
+import { registerArchiveRoutes } from "./routes/archiveRoutes";
 import { registerCommentRoutes } from "./routes/commentRoutes";
 import { registerChatRoutes } from "./routes/chatRoutes";
 import { registerGitLabOrfChatRoutes } from "./routes/gitLabOrfChatRoutes";
-import { hasDriveProjectReference, registerLegacyDriveContextProviders } from "./modules/drive";
+import { hasDriveProjectReference } from "./modules/drive";
 import { registerDriveRoutes } from "./routes/driveRoutes";
 import { registerUserRoutes } from "./routes/userRoutes";
 import { registerUserAvatarRoutes } from "./users/avatar/avatarRoutes";
 import { registerPermissionRoutes } from "./routes/permissionRoutes";
 import { registerCurrentUserAccessRoutes } from "./routes/currentUserAccessRoutes";
 import { registerRealtimeRoutes } from "./routes/realtimeRoutes";
-import { registerOrfResultRoutes } from "./routes/orfResultRoutes";
-import { registerOrfTaskRoutes } from "./routes/orfTaskRoutes";
-import { registerLegacyCommentTargets } from "./modules/objectives/legacyCommentTargets";
-import { hasObjectiveProjectReference, hasObjectiveUserReference } from "./modules/objectives/legacyReferences";
 import { registerProjectRoutes } from "./routes/projectRoutes";
-import { registerOrfObjectiveRoutes } from "./routes/orfObjectiveRoutes";
 import { registerClientUpdateRoutes } from "./routes/clientUpdateRoutes";
 import { registerPushRoutes } from "./routes/pushRoutes";
 import { registerWorkLogRoutes } from "./routes/workLogRoutes";
-import { registerLocalSettlementRoutes } from "./routes/localSettlementRoutes";
 import { createOrfFeedbackServerHost } from "./feedback/feedbackServerHost";
-import { startReestimateAutoFreezeScheduler } from "./orf/reestimateAutoFreezeScheduler";
 import { registerWorkLogCommentTargetAdapter } from "./workLogs/workLogCommentTarget";
 import { startWorkLogReminderScheduler } from "./workLogs/workLogReminderScheduler";
 import { ensurePrivateSettingsStorage } from "./settings/settingsStorage";
@@ -121,7 +114,6 @@ export async function buildServer(options: {
     registerOptionalIntegrations(app);
   }
   registerWorkLogCommentTargetAdapter();
-  registerLegacyCommentTargets();
   registerAuthRoutes(app);
 
   registerRealtimeRoutes(app);
@@ -129,31 +121,25 @@ export async function buildServer(options: {
   registerPushRoutes(app);
   registerNotificationRoutes(app);
   registerCurrentUserAccessRoutes(app);
-  registerOrfReadRoutes(app);
+  registerArchiveRoutes(app);
   registerSettingsRoutes(app);
   registerCommentRoutes(app);
   registerChatRoutes(app);
-  registerLegacyDriveContextProviders();
   registerDriveRoutes(app);
   if (optionalIntegrationsEnabled) {
     registerGitLabOrfChatRoutes(app);
   }
   const feedbackModule = registerFeedbackServerModule(createOrfFeedbackServerHost(app, { startBackgroundJobs }));
-  registerLocalSettlementRoutes(app);
-  registerProjectRoutes(app, [hasObjectiveProjectReference, hasChatProjectReference, hasDriveProjectReference]);
-  registerOrfObjectiveRoutes(app);
-  registerOrfResultRoutes(app);
-  registerOrfTaskRoutes(app);
+  registerProjectRoutes(app, [hasChatProjectReference, hasDriveProjectReference]);
   registerWorkLogRoutes(app);
   registerUserAvatarRoutes(app);
-  registerUserRoutes(app, hasObjectiveUserReference);
+  registerUserRoutes(app);
   registerPermissionRoutes(app);
 
   const stopClientUpdatePushScheduler = startBackgroundJobs ? startClientUpdatePushScheduler(app.log) : () => undefined;
   const stopChatPushDeliveryWorker = startBackgroundJobs ? startChatPushDeliveryWorker(app.log, deliverChatPushDelivery) : async () => undefined;
   const stopChatSyncEventRetentionScheduler = startBackgroundJobs ? startChatSyncEventRetentionScheduler(app.log) : () => undefined;
   const stopNotificationDeliveryScheduler = startBackgroundJobs ? startNotificationDeliveryScheduler(app.log) : () => undefined;
-  const stopReestimateAutoFreezeScheduler = startBackgroundJobs ? startReestimateAutoFreezeScheduler(app.log) : () => undefined;
   const stopWorkLogReminderScheduler = startBackgroundJobs ? startWorkLogReminderScheduler(app.log) : () => undefined;
   app.addHook("onClose", async () => {
     stopClientUpdatePushScheduler();
@@ -161,7 +147,6 @@ export async function buildServer(options: {
     stopChatSyncEventRetentionScheduler();
     stopNotificationDeliveryScheduler();
     await feedbackModule.stop();
-    stopReestimateAutoFreezeScheduler();
     stopWorkLogReminderScheduler();
   });
 

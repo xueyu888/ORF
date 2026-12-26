@@ -13,7 +13,6 @@ import type {
   DriveSearchStatus,
   DriveSearchType,
   DriveSearchUpdatedRange,
-  LegacyDriveContextOption,
 } from "../../types/orf";
 import { apiJson, uploadFormDataJson, type ApiUploadProgress } from "./httpClient";
 
@@ -61,11 +60,6 @@ export type DriveVersionMutationResponse = {
 
 export async function getDriveBootstrap() {
   return apiJson<DriveBootstrapResponse>("/api/drive");
-}
-
-export async function getLegacyDriveContextOptions(signal: AbortSignal) {
-  const result = await apiJson<{ options: LegacyDriveContextOption[] }>("/api/drive/legacy-contexts", { signal });
-  return result.options;
 }
 
 export async function getChatDriveBootstrap(channelId: string) {

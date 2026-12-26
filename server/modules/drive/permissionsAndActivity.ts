@@ -1,3 +1,4 @@
+import { activeDriveContextTypes } from "@orf/contracts/types/orf";
 import type {
   DriveContextType,
   DriveNodeDetails,
@@ -7,6 +8,7 @@ import { pool } from "../../db/client";
 import { and, eq } from "drizzle-orm";
 import { driveNodeContextLinks } from "../../db/schema";
 import type { ProjectReferenceCheck } from "../projects";
+import { archivedChatNotificationSql } from "../notifications/isolationPolicy";
 import { driveNodeVisibleSql } from "../../drive/driveAccess";
 import { resolveDriveContextTitles } from "../../drive/driveContextProviderRegistry";
 import {
@@ -103,9 +105,15 @@ export function canManageChatDriveLinks(actor: ChatActor, channel: ChatChannelAc
 export async function listDriveNodeEvents(nodeId: string, teamId: string, limit = 20) {
   const { rows } = await pool.query<DriveNodeEventRow>(
     `
-      SELECT e.id, e.node_id, e.actor_user_id, actor.name AS actor_name, e.action, e.metadata, e.created_at
+      SELECT e.id, e.node_id, e.actor_user_id, actor.name AS actor_name, e.action, e.created_at,
+             CASE WHEN e.metadata->>'contextType' IN ('chatMessage', 'chatThread')
+                  AND (m.id IS NULL OR ${archivedChatNotificationSql("m")})
+                  THEN e.metadata - 'contextTitle'
+                  ELSE e.metadata END AS metadata
       FROM drive_node_events e
       LEFT JOIN users actor ON actor.id = e.actor_user_id
+      LEFT JOIN chat_messages m ON m.id = e.metadata->>'contextId' AND m.team_id = e.team_id
+        AND e.metadata->>'contextType' IN ('chatMessage', 'chatThread')
       WHERE e.team_id = $1
         AND e.node_id = $2
       ORDER BY e.created_at DESC
@@ -114,6 +122,11 @@ export async function listDriveNodeEvents(nodeId: string, teamId: string, limit 
     [teamId, nodeId, limit],
   );
   return rows.map(driveNodeEventDto);
+}
+
+export function driveChatContextTitleSql(alias: "m" | "cm" | "ct") {
+  return `CASE WHEN ${archivedChatNotificationSql(alias)} THEN '历史通知'
+    ELSE NULLIF(left(regexp_replace(${alias}.body, '\\s+', ' ', 'g'), 80), '') END`;
 }
 
 export async function listDriveContextLinks(nodeId: string, teamId: string, contextFilter?: DriveContextType) {
@@ -125,8 +138,8 @@ export async function listDriveContextLinks(nodeId: string, teamId: string, cont
                WHEN l.context_type = 'project' THEN p.name
                WHEN l.context_type = 'workLog' THEN wl.work_date || ' · ' || wl.author_name_snapshot
                WHEN l.context_type = 'chatChannel' THEN COALESCE(c.display_name, c.name)
-               WHEN l.context_type = 'chatMessage' THEN COALESCE(NULLIF(left(regexp_replace(cm.body, '\\s+', ' ', 'g'), 80), ''), '聊天消息')
-               WHEN l.context_type = 'chatThread' THEN COALESCE(NULLIF(left(regexp_replace(ct.body, '\\s+', ' ', 'g'), 80), ''), '聊天话题')
+               WHEN l.context_type = 'chatMessage' THEN COALESCE(${driveChatContextTitleSql("cm")}, '聊天消息')
+               WHEN l.context_type = 'chatThread' THEN COALESCE(${driveChatContextTitleSql("ct")}, '聊天话题')
                ELSE NULL
              END AS context_title
       FROM drive_node_context_links l
@@ -139,9 +152,10 @@ export async function listDriveContextLinks(nodeId: string, teamId: string, cont
       WHERE l.team_id = $1
         AND l.node_id = $2
         AND ($3::drive_context_type IS NULL OR l.context_type = $3)
+        AND l.context_type = ANY($4::drive_context_type[])
       ORDER BY l.created_at DESC
     `,
-    [teamId, nodeId, contextFilter],
+    [teamId, nodeId, contextFilter, activeDriveContextTypes],
   );
   const titles = await resolveDriveContextTitles(teamId, rows.map((row) => ({
     contextType: row.context_type,
@@ -208,7 +222,7 @@ export async function resolveDriveContext(teamId: string, contextType: DriveCont
       `
         SELECT
           COALESCE(
-            NULLIF(left(regexp_replace(m.body, '\\s+', ' ', 'g'), 80), ''),
+            ${driveChatContextTitleSql("m")},
             CASE WHEN $3 = 'chatThread' THEN '聊天话题' ELSE '聊天消息' END
           ) AS title
         FROM chat_messages m

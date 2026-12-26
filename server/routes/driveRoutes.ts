@@ -1,3 +1,4 @@
+import { activeDriveContextTypes } from "@orf/contracts/types/orf";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { PermissionKey } from "@orf/contracts/config/permissions";
@@ -23,7 +24,6 @@ import {
   getDriveNodeDetails,
   listDriveTrash,
   listDriveChildren,
-  listLegacyDriveContextOptions,
   restoreDriveFileVersion,
   restoreDriveNode,
   searchDriveNodes,
@@ -44,12 +44,12 @@ const driveContentQuerySchema = z.object({
 });
 const driveSearchQuerySchema = z.object({
   contextId: z.string().trim().min(1).max(120).optional(),
-  contextType: z.enum(["all", "project", "objective", "result", "task", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"]).optional(),
+  contextType: z.enum(["all", ...activeDriveContextTypes]).optional(),
   limit: z.coerce.number().int().positive().max(100).optional(),
   previewKind: z.enum(["all", "download", "docx", "image", "markdown", "pdf", "text"]).optional(),
   q: z.string().trim().max(200).optional(),
   scope: z.enum(["active", "trash"]).optional(),
-  source: z.enum(["all", "manual", "chat", "project", "legacy", "objective", "result", "task", "feedback", "workLog"]).optional(),
+  source: z.enum(["all", "manual", "chat", "project", "feedback", "workLog"]).optional(),
   status: z.enum(["active", "all", "trash"]).optional(),
   type: z.enum(["all", "file", "folder"]).optional(),
   updated: z.enum(["all", "7d", "30d"]).optional(),
@@ -62,7 +62,7 @@ const createFolderBodySchema = z.object({
 const uploadFieldsSchema = z.object({
   contextId: z.string().min(1).optional(),
   contextLabel: z.string().trim().max(160).optional(),
-  contextType: z.enum(["project", "objective", "result", "task", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"]).optional(),
+  contextType: z.enum(activeDriveContextTypes).optional(),
   parentNodeId: z.string().min(1),
 }).refine((value) => Boolean(value.contextId) === Boolean(value.contextType), {
   message: "contextId and contextType must be provided together",
@@ -80,7 +80,7 @@ const chatDriveLinkPatchBodySchema = z.object({
 });
 const driveContextLinkBodySchema = z.object({
   contextId: z.string().min(1),
-  contextType: z.enum(["project", "objective", "result", "task", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"]),
+  contextType: z.enum(activeDriveContextTypes),
   label: z.string().trim().max(160).optional().nullable(),
 });
 const nodeDetailsQuerySchema = z.object({ contextFilter: driveContextLinkBodySchema.shape.contextType.optional() });
@@ -151,12 +151,6 @@ async function uploadDriveFromRequest(request: FastifyRequest, input: { actor: C
 }
 
 export function registerDriveRoutes(app: FastifyInstance) {
-  app.get("/api/drive/legacy-contexts", async (request, reply) => {
-    const actor = await chatActorFromRequest(request, reply);
-    if (!actor) return reply;
-    return sendDriveOutcome(reply, await listLegacyDriveContextOptions(actor));
-  });
-
   app.get("/api/drive", async (request, reply) => {
     const actor = await chatActorFromRequest(request, reply);
     if (!actor) return reply;

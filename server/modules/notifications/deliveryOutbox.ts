@@ -1,4 +1,5 @@
 import type { FastifyBaseLogger } from "fastify";
+import { isLegacyNotification } from "@orf/contracts/types/orf";
 import {
   ensureNotificationChatProjectionActor,
   ensureNotificationChatProjectionChannel,
@@ -44,6 +45,7 @@ export async function listNotificationChatDeliveryIdsForEvent(eventId: string) {
       WHERE event_id = $1
         AND channel = 'chat'
         AND status <> 'delivered'
+        AND next_attempt_at IS DISTINCT FROM 'infinity'::timestamptz
       ORDER BY created_at ASC, id ASC
     `,
     [eventId],
@@ -170,6 +172,16 @@ function metadataInputFromDelivery(row: NotificationChatDeliveryEvent): Notifica
 async function deliverNotificationChatDelivery(deliveryId: string): Promise<"delivered" | "failed" | "skipped"> {
   const row = await loadNotificationChatDelivery(deliveryId);
   if (!row || row.delivery_status === "delivered") return "skipped";
+  const metadataInput = metadataInputFromDelivery(row);
+  if (isLegacyNotification(metadataInput)) {
+    // The historical outbox has no cancelled state. Keep the receipt and stop retrying.
+    await pool.query(`
+      UPDATE notification_deliveries
+      SET status = 'failed', next_attempt_at = 'infinity', last_error = '旧目标与结算体系已退役', updated_at = now()
+      WHERE id = $1 AND status <> 'delivered'
+    `, [deliveryId]);
+    return "skipped";
+  }
   try {
     const existing = await findExistingNotificationChatProjectionMessage({
       destinationId: row.delivery_destination_id,
@@ -199,7 +211,6 @@ async function deliverNotificationChatDelivery(deliveryId: string): Promise<"del
       throw new Error("Notification chat delivery has no active destination channel");
     }
 
-    const metadataInput = metadataInputFromDelivery(row);
     const message = await sendNotificationChatProjectionMessage({
       actor,
       body: formatNotificationChatBody(metadataInput),

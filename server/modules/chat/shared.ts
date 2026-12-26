@@ -8,6 +8,7 @@ import type {
   ChatReaction,
   ChatUser,
 } from "@orf/contracts/types/orf";
+import { archivedChatNotification } from "../notifications/eventModel";
 import { loadChatPolls } from "../../chat/chatPollRepository";
 import { chatUnreadMessageFactsSql } from "../../chat/chatUnreadSql";
 import { pool } from "../../db/client";
@@ -300,9 +301,9 @@ async function loadChannelReadModel(channelIds: string[], actor: ChatActor, clie
   if (channelIds.length === 0) return empty;
 
   const [lastMessages, unreadFacts, threadReadAt] = await readQueryBatch(client, [
-    () => client.query<{ body: string; channel_id: string; created_at: Date | string }>(
+    () => client.query<Pick<MessageRow, "body" | "channel_id" | "created_at" | "source" | "system_metadata">>(
       `
-        SELECT DISTINCT ON (channel_id) channel_id, body, created_at
+        SELECT DISTINCT ON (channel_id) channel_id, body, created_at, source, system_metadata
         FROM chat_messages m
         WHERE m.channel_id = ANY($1::text[])
           AND m.deleted_at IS NULL
@@ -376,7 +377,7 @@ async function loadChannelReadModel(channelIds: string[], actor: ChatActor, clie
 
   for (const row of lastMessages.rows) {
     empty.lastMessageAt.set(row.channel_id, iso(row.created_at));
-    empty.lastMessagePreview.set(row.channel_id, previewText(row.body));
+    empty.lastMessagePreview.set(row.channel_id, previewText(chatMessageContent(row).body));
   }
   for (const row of unreadFacts.rows) {
     empty.unreadCounts.set(row.channel_id, Number(row.message_count));
@@ -671,6 +672,15 @@ async function loadMessageCollections(messageIds: string[], actor: ChatActor, cl
   return new Map(rows.map((row) => [row.message_id, row]));
 }
 
+export function chatMessageContent(
+  row: Pick<MessageRow, "source" | "system_metadata" | "body">,
+  attachments: ChatAttachment[] = [],
+) {
+  const system = row.source === "system" ? row.system_metadata ?? {} : null;
+  const archive = system && archivedChatNotification(system);
+  return archive ? { ...archive, attachments: [] } : { system, body: row.body, attachments };
+}
+
 export async function buildMessages(
   rows: MessageRow[],
   actor: ChatActor,
@@ -689,6 +699,7 @@ export async function buildMessages(
 
   return rows.map((row) => {
     const deleted = Boolean(row.deleted_at);
+    const { system, body, attachments } = chatMessageContent(row, attachmentsByMessage.get(row.id));
     const replySummary = replySummaries.get(row.id);
     const collections = collectionsByMessage.get(row.id);
     return {
@@ -702,8 +713,8 @@ export async function buildMessages(
         avatarUpdatedAt: iso(row.author_avatar_updated_at),
       }),
       source: row.source ?? "user",
-      system: row.source === "system" ? row.system_metadata ?? {} : null,
-      body: deleted ? "" : row.body,
+      system,
+      body: deleted ? "" : body,
       rootMessageId: row.root_message_id,
       parentMessageId: row.parent_message_id,
       createdAt: iso(row.created_at) ?? nowIso(),
@@ -716,7 +727,7 @@ export async function buildMessages(
       replyCount: replySummary?.count ?? 0,
       lastReplyAt: replySummary?.lastReplyAt ?? null,
       savedByCurrentUser: Boolean(collections?.saved_at),
-      attachments: deleted ? [] : attachmentsByMessage.get(row.id) ?? [],
+      attachments: deleted ? [] : attachments,
       reactions: deleted ? [] : reactionsByMessage.get(row.id) ?? [],
       acknowledgement: deleted ? null : acknowledgementByMessage.get(row.id) ?? null,
       poll: deleted ? null : pollsByMessage.get(row.id) ?? null,

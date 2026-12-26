@@ -1,6 +1,4 @@
 import {
-  apiJson,
-  getBountyHallData,
   getChatBootstrap,
   getChatUsers,
   getDriveBootstrap,
@@ -10,13 +8,11 @@ import {
   getWorkLogOptions,
   getWorkLogReport,
   searchDriveRequest,
-  type BountyHallData,
   type ChatBootstrapResponse,
   type ChatUsersResponse,
   type DriveBootstrapResponse,
   type DriveSearchResponse,
   type PersonalBackgroundsData,
-  type ReportsPageData,
   type WorkLogDayResponse,
   type VisualBackgroundScene,
 } from "./apiClient";
@@ -48,7 +44,6 @@ export type ReadModelQuery<T> = {
 };
 
 const keys = {
-  bounties: "bounties",
   chatBootstrap: "chat.bootstrap",
   chatUsers: "chat.users",
   driveBootstrap: "drive.bootstrap",
@@ -58,7 +53,6 @@ const keys = {
   workLogDay: (userId: string, date: string) => `work-logs.day:${encodeURIComponent(userId)}:${date}`,
   workLogOptions: "work-logs.options",
   workLogReport: (from: string, to: string, scope: WorkLogReportScope) => `work-logs.report:${from}:${to}:${scope}`,
-  reports: "reports",
 } as const;
 
 function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number): ReadModelQuery<T> {
@@ -71,11 +65,6 @@ function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number)
     subscribe: (listener: () => void) => subscribeReadModel(key, listener),
   };
 }
-
-export const bountyHallQuery = cachedQuery(keys.bounties, getBountyHallData, 30_000);
-export const bountyHallSnapshot = () => bountyHallQuery.snapshot();
-export const loadBountyHall = (options?: ReadModelLoadOptions) => bountyHallQuery.load(options);
-export const invalidateBountyHall = () => bountyHallQuery.invalidate();
 
 export const chatBootstrapSnapshot = () => readModelSnapshot<ChatBootstrapResponse>(keys.chatBootstrap);
 export const loadChatBootstrap = (options?: ReadModelLoadOptions) =>
@@ -177,12 +166,6 @@ export function setWorkLogDaySnapshot(
   setReadModelSnapshot(keys.workLogDay(scopedUserId, date), value);
   return true;
 }
-
-export const reportsPageQuery = cachedQuery(keys.reports, () => apiJson<ReportsPageData>("/api/reports-page"), 30_000);
-export const reportsPageSnapshot = () => reportsPageQuery.snapshot();
-export const loadReportsPage = (options?: ReadModelLoadOptions) => reportsPageQuery.load(options);
-export const invalidateReportsPage = () => reportsPageQuery.invalidate();
-export const subscribeReportsPage = (listener: () => void) => reportsPageQuery.subscribe(listener);
 
 function localToday() {
   const now = new Date();

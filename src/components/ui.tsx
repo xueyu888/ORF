@@ -1,26 +1,8 @@
 import { Loader2, type LucideIcon } from "lucide-react";
 import { clsx } from "clsx";
 import type { ButtonHTMLAttributes, HTMLAttributes, ReactNode } from "react";
-import type { Priority, TaskStatus, WorkStatus } from "../types/orf";
 import { EmptyState as PrimitiveEmptyState } from "./primitives/EmptyState";
 import { UserAvatar } from "./UserAvatar";
-import { statusLabel } from "../utils/labels";
-
-const statusClasses: Record<WorkStatus | TaskStatus | Priority, string> = {
-  "On Track": "orf-badge-success",
-  "At Risk": "orf-badge-warning",
-  Blocked: "orf-badge-danger",
-  Draft: "orf-badge-neutral",
-  Backlog: "orf-badge-neutral",
-  Todo: "orf-badge-info",
-  "In Progress": "orf-badge-accent",
-  "In Review": "orf-badge-accent",
-  Done: "orf-badge-success",
-  Low: "orf-badge-neutral",
-  Medium: "orf-badge-info",
-  High: "orf-badge-warning",
-  Critical: "orf-badge-danger",
-};
 
 export function Card({
   children,
@@ -97,27 +79,6 @@ export function IconButton({
     >
       {loading ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Icon className="h-4 w-4" aria-hidden="true" />}
     </button>
-  );
-}
-
-export function StatusBadge({ status }: { status: WorkStatus | TaskStatus | Priority }) {
-  return (
-    <span className={clsx("orf-status-tag orf-status-badge", statusClasses[status])}>
-      {statusLabel(status)}
-    </span>
-  );
-}
-
-export function ConfidenceBadge({ value }: { value: number }) {
-  const color = value >= 75 ? "orf-badge-success" : value >= 60 ? "orf-badge-warning" : "orf-badge-danger";
-  return <span className={clsx("orf-status-tag orf-status-badge", color)}>信心 {value}%</span>;
-}
-
-export function ProgressBar({ value, className }: { value: number; className?: string }) {
-  return (
-    <div className={clsx("orf-progress-track orf-progress-bar orf-status-tag", className)}>
-      <div className="orf-progress-fill orf-progress-bar-fill orf-status-tag" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />
-    </div>
   );
 }
 

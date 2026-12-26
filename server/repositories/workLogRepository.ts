@@ -24,7 +24,6 @@ import {
 } from "@orf/contracts/domain/orfWorkLogs";
 import { normalizeWorkLogCategoryDisplayName, normalizeWorkLogEntryInput, workLogIssueSnapshot, type WorkLogDayEntryInput } from "../workLogs/workLogEntryInput";
 import { requireFeedbackReferenceProvider } from "../references/feedbackReferenceRegistry";
-import { findLegacyWorkLogObjective, legacySuggestionTarget } from "../workLogs/legacyWorkLogObjectives";
 import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { db } from "../db/client";
 import { commentThreads, teamMembers, users, workLogCategories, workLogClassificationDecisions, workLogEntries } from "../db/schema";
@@ -45,13 +44,11 @@ export type WorkLogDaySaveOutcome =
         | "categoryForbidden"
         | "classificationConflict"
         | "emptyBody"
-        | "estimateRequired"
+        | "archivedClassification"
         | "invalidCategory"
         | "invalidDuration"
-        | "invalidEstimate"
         | "invalidIssue"
-        | "invalidObjective"
-        | "objectiveRequired";
+        | "notWritable";
     };
 
 export type WorkLogActivityQuery = {
@@ -202,9 +199,6 @@ async function suggestedWorkLogClassificationSnapshot(input: {
   user: AuthenticatedOrfUser;
 }) {
   const { suggestion } = input;
-  if (suggestion.kind === "objective") {
-    return legacySuggestionTarget(input.scope, suggestion.objectiveId ?? "");
-  }
   if (suggestion.kind === "category") {
     const categoryId = suggestion.categoryId ?? "";
     const builtInCategory = listBuiltInWorkLogCategoryOptions(input.user).find((category) => category.id === categoryId);
@@ -353,20 +347,13 @@ async function prepareWorkLogEntry(
   const normalized = normalizeWorkLogEntryInput(user, input, existing);
   if (normalized.status !== "ok") return normalized;
 
-  const { patch, newIssueId, newObjectiveId, categoryInput } = normalized;
+  const { patch, newIssueId, categoryInput } = normalized;
   if (newIssueId) {
     const [issue] = await requireFeedbackReferenceProvider().getReferences(
       { storageScopeId: runtimeScopeStorageId(scope) }, [newIssueId],
     );
     if (!issue) return { status: "invalid" as const, reason: "invalidIssue" as const };
     Object.assign(patch, workLogIssueSnapshot(issue));
-  }
-  if (newObjectiveId) {
-    const objective = await findLegacyWorkLogObjective(newObjectiveId, user, scope);
-    if (!objective) return { status: "invalid" as const, reason: "invalidObjective" as const };
-    patch.objectiveId = objective.id;
-    patch.objectiveIdSnapshot = objective.id;
-    patch.objectiveTitleSnapshot = objective.title;
   }
   if (categoryInput) {
     const result = await resolveOrCreateWorkLogCategoryForInput({ ...categoryInput, scope, user });

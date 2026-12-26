@@ -1,5 +1,3 @@
-import { objectiveFlowStatuses } from "../../domain/orfLifecycle";
-import type { WorkLogObjectiveOption } from "../../types/orf";
 import {
   isClientStorageAvailable,
   readStorage,
@@ -16,11 +14,9 @@ import {
 export type StoredWorkLogEditorDraft = {
   draft: WorkLogEditorDraft;
   savedAt: string;
-  selectedObjective: WorkLogObjectiveOption | null;
 };
 
 const workLogEditorDraftStorageVersion = 1;
-const objectiveFlowStatusSet = new Set<string>(objectiveFlowStatuses);
 
 export type WorkLogEditorDraftMoveResult = "moved" | "targetOccupied" | "unavailable";
 
@@ -64,42 +60,22 @@ function parseStoredDraft(value: unknown): WorkLogEditorDraft {
     editingEntryId: cleanNullableString(value.editingEntryId, 200),
     editingEntryWorkDateSnapshot: cleanNullableString(value.editingEntryWorkDateSnapshot, 32),
     issueId: value.issueId === undefined ? undefined : cleanNullableString(value.issueId, 200),
-    objectiveId: cleanString(value.objectiveId, 200).trim(),
-    objectiveTitleSnapshot: cleanNullableString(value.objectiveTitleSnapshot, 200),
+    objectiveTitleSnapshot: cleanNullableString(value.objectiveTitleSnapshot, 200) ?? cleanNullableString(value.objectiveId, 200),
     preserveExistingClassification: value.preserveExistingClassification === true,
-    progressEstimatePercent: cleanNullableInteger(value.progressEstimatePercent, 0, 100),
+    remainingEstimatePercentSnapshot: cleanNullableInteger(value.remainingEstimatePercentSnapshot, 0, 100),
   };
-  if (draft.classificationKind === "objective") {
-    return { ...draft, categoryId: "", categoryName: "" };
+  if (draft.classificationKind === "category") return draft;
+  if (draft.classificationKind === "objective" && draft.editingEntryId) {
+    return { ...draft, categoryId: "", categoryName: "", preserveExistingClassification: true };
   }
-  if (draft.classificationKind === "category") {
-    return { ...draft, objectiveId: "", progressEstimatePercent: null };
-  }
+  // Keep unsent text from pre-retirement drafts, but never restore an unpublished goal binding.
   return {
     ...draft,
     categoryId: "",
     categoryName: "",
-    objectiveId: "",
-    progressEstimatePercent: null,
-  };
-}
-
-function parseStoredObjective(value: unknown): WorkLogObjectiveOption | null {
-  if (!isRecord(value)) return null;
-  const id = cleanString(value.id, 200).trim();
-  const title = cleanString(value.title, 200).trim();
-  const flowStatus = cleanString(value.flowStatus, 40);
-  const finalDueAt = cleanString(value.finalDueAt, 32).trim();
-  if (!id || !title || !objectiveFlowStatusSet.has(flowStatus) || !finalDueAt) {
-    return null;
-  }
-  return {
-    id,
-    title,
-    flowStatus: flowStatus as WorkLogObjectiveOption["flowStatus"],
-    finalDueAt,
-    isUserChallenger: value.isUserChallenger === true,
-    latestRemainingEstimatePercent: cleanNullableInteger(value.latestRemainingEstimatePercent, 0, 100),
+    classificationKind: "uncategorized",
+    preserveExistingClassification: false,
+    ...(!draft.editingEntryId && { objectiveTitleSnapshot: null, remainingEstimatePercentSnapshot: null }),
   };
 }
 
@@ -127,7 +103,6 @@ export function parseStoredWorkLogEditorDraft(raw: string | null): StoredWorkLog
     return {
       draft,
       savedAt: cleanString(payload.savedAt, 64),
-      selectedObjective: parseStoredObjective(payload.selectedObjective),
     };
   } catch {
     return null;
@@ -142,7 +117,6 @@ export function readStoredWorkLogEditorDraft(input: { userId: string; workDate: 
 
 export function writeStoredWorkLogEditorDraft(input: {
   draft: WorkLogEditorDraft;
-  selectedObjective?: WorkLogObjectiveOption | null;
   userId: string;
   workDate: string;
 }) {
@@ -153,27 +127,22 @@ export function writeStoredWorkLogEditorDraft(input: {
   }
   writeStorage(
     "workLogEditorDraft",
-    serializeStoredWorkLogEditorDraft(input.draft, input.selectedObjective),
+    serializeStoredWorkLogEditorDraft(input.draft),
     { suffix },
   );
 }
 
-function serializeStoredWorkLogEditorDraft(
-  draft: WorkLogEditorDraft,
-  selectedObjective?: WorkLogObjectiveOption | null,
-) {
+function serializeStoredWorkLogEditorDraft(draft: WorkLogEditorDraft) {
   return JSON.stringify({
     version: workLogEditorDraftStorageVersion,
     savedAt: new Date().toISOString(),
     draft,
-    selectedObjective: selectedObjective ?? null,
   });
 }
 
 export function moveStoredWorkLogEditorDraft(input: {
   draft: WorkLogEditorDraft;
   fromWorkDate: string;
-  selectedObjective?: WorkLogObjectiveOption | null;
   toWorkDate: string;
   userId: string;
 }): WorkLogEditorDraftMoveResult {
@@ -188,7 +157,7 @@ export function moveStoredWorkLogEditorDraft(input: {
   const wroteTarget = workLogEditorDraftHasAutosaveContent(input.draft)
     ? writeStorage(
         "workLogEditorDraft",
-        serializeStoredWorkLogEditorDraft(input.draft, input.selectedObjective),
+        serializeStoredWorkLogEditorDraft(input.draft),
         { suffix: toSuffix },
       )
     : removeStorage("workLogEditorDraft", { suffix: toSuffix });

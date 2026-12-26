@@ -9,7 +9,6 @@ import {
   enableScopedUser,
   getRegistrationRequests,
   getScopedUsers,
-  type HasUserReference,
   recordUserOnlineActivity,
   rejectRegistrationRequest,
   resetScopedUserPassword,
@@ -56,7 +55,7 @@ function publishUsersInvalidation(scope: Parameters<typeof runtimeScopeStorageId
   });
 }
 
-export function registerUserRoutes(app: FastifyInstance, hasExternalReference: HasUserReference) {
+export function registerUserRoutes(app: FastifyInstance) {
   app.get("/api/users/directory", async (request, reply) => {
     const context = await requireUserScopeContext(request, reply);
     if (!context) return reply;
@@ -194,7 +193,7 @@ export function registerUserRoutes(app: FastifyInstance, hasExternalReference: H
     }
 
     const params = userParamsSchema.parse(request.params);
-    const users = await deleteScopedUser(context.scope, context.user.id, params.userId, hasExternalReference);
+    const users = await deleteScopedUser(context.scope, context.user.id, params.userId);
     publishUsersInvalidation(context.scope, context.user.id, params.userId);
     return { users };
   });

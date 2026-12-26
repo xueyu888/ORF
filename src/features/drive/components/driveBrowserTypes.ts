@@ -14,7 +14,7 @@ import { compareDriveNodes } from "../drivePresentation";
 export type DriveContextOption = {
   id: string;
   title: string;
-  type: Exclude<DriveContextType, "chatChannel" | "chatMessage" | "chatThread">;
+  type: Extract<DriveContextType, "project" | "feedback" | "workLog">;
 };
 
 export type DriveUploaderOption = {
@@ -49,9 +49,6 @@ export type DriveCollectionKey =
   | "recent"
   | "mine"
   | "chat"
-  | "objective"
-  | "result"
-  | "task"
   | "feedback"
   | "workLog"
   | "trash"
@@ -122,17 +119,7 @@ export function hasNode(root: DriveNode, childrenByFolderId: Map<string, DriveNo
   return Boolean(findNode(root, childrenByFolderId, nodeId));
 }
 
-export function contextTypeLabel(type: DriveContextType) {
-  if (type === "project") return "项目";
-  if (type === "objective") return "目标";
-  if (type === "result") return "指标";
-  if (type === "task") return "任务";
-  if (type === "feedback") return "反馈";
-  if (type === "workLog") return "工作日志";
-  if (type === "chatMessage") return "聊天消息";
-  if (type === "chatThread") return "聊天话题";
-  return "群聊";
-}
+export { driveContextTypeLabel as contextTypeLabel } from "../../../types/orf";
 
 export function collectionTitle(key: DriveCollectionKey, mode: DriveMode) {
   if (key === "all") return "全部资源";
@@ -140,9 +127,6 @@ export function collectionTitle(key: DriveCollectionKey, mode: DriveMode) {
   if (key === "recent") return "最近更新";
   if (key === "mine") return "我上传的";
   if (key === "chat") return "聊天资源";
-  if (key === "objective") return "目标资源";
-  if (key === "result") return "指标资源";
-  if (key === "task") return "任务资源";
   if (key === "feedback") return "反馈资源";
   if (key === "workLog") return "日志资源";
   if (key === "trash") return "已删除资源";
@@ -155,9 +139,6 @@ export function collectionDescription(key: DriveCollectionKey, mode: DriveMode, 
   if (key === "recent") return "按更新时间查看最近触达的团队资料。";
   if (key === "mine") return "只显示当前账号上传或创建的资源。";
   if (key === "chat") return "来自群聊绑定、频道上传和聊天资源流。";
-  if (key === "objective") return "关联到目标的说明、证据和过程资料。";
-  if (key === "result") return "关联到指标的证明、截图和交付资料。";
-  if (key === "task") return "关联到任务和行动项的执行资料。";
   if (key === "feedback") return "关联到反馈的问题截图、日志和复现材料。";
   if (key === "workLog") return "关联到工作日志的当天过程资料。";
   if (key === "trash") return "已删除但仍可恢复的资源。";

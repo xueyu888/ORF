@@ -2,8 +2,6 @@ export {
   UiFeedbackProvider,
   useUiFeedback,
   useUiFeedbackActions,
-  type ModalState,
-  type ModalType,
   type ToastMessage,
   type UiFeedbackActionsValue,
   type UiFeedbackContextValue,

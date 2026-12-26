@@ -2,18 +2,14 @@ import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { clsx } from "clsx";
 import {
   BellRing,
-  CheckSquare,
   Clock3,
   Compass,
   CornerDownLeft,
-  Flag,
   Inbox,
-  ListChecks,
   Loader2,
   Moon,
   Search,
   Sun,
-  Target,
   X,
 } from "lucide-react";
 import {
@@ -45,9 +41,7 @@ import {
 } from "../features/workbench-navigation";
 import { useDraggableFloating } from "../hooks/useDraggableFloating";
 import { preloadRouteExperience } from "../routing/routePreload";
-import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
-import type { LegacyCommandTargets } from "../domain/orfReadModel";
-import { apiJson, getChatBootstrap, searchDriveRequest, saveUserPreferences } from "../state/apiClient";
+import { getChatBootstrap, searchDriveRequest, saveUserPreferences } from "../state/apiClient";
 import {
   getActiveAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -56,7 +50,6 @@ import {
   useDirectory,
   useAttentionRealtime,
   useAuthSession,
-  useRealtimeInvalidations,
   useUiFeedbackActions,
 } from "../state/contexts";
 import { dispatchPersonalPreferencesChanged } from "../utils/personalPreferences";
@@ -115,14 +108,6 @@ function renderKindIcon(kind: CommandPaletteIconKind) {
       return <Moon className="orf-command-palette-icon-svg" aria-hidden="true" />;
     case "attention":
       return <BellRing className="orf-command-palette-icon-svg" aria-hidden="true" />;
-    case "objective":
-      return <Flag className="orf-command-palette-icon-svg" aria-hidden="true" />;
-    case "metric":
-      return <Target className="orf-command-palette-icon-svg" aria-hidden="true" />;
-    case "task":
-      return <CheckSquare className="orf-command-palette-icon-svg" aria-hidden="true" />;
-    case "subtask":
-      return <ListChecks className="orf-command-palette-icon-svg" aria-hidden="true" />;
     case "feedback":
       return <Inbox className="orf-command-palette-icon-svg" aria-hidden="true" />;
     case "recent":
@@ -131,26 +116,6 @@ function renderKindIcon(kind: CommandPaletteIconKind) {
     default:
       return <Compass className="orf-command-palette-icon-svg" aria-hidden="true" />;
   }
-}
-
-const emptyTargets: LegacyCommandTargets = { objectives: [], results: [], tasks: [] };
-
-function useLegacyCommandTargets(open: boolean) {
-  const { readModelInvalidations, realtimeConnectionEpoch } = useRealtimeInvalidations();
-  const key = readModelInvalidationKey(readModelInvalidations, "taskManagement");
-  const [targets, setTargets] = useState(emptyTargets);
-  useEffect(() => {
-    if (!open) {
-      setTargets(emptyTargets);
-      return;
-    }
-    const controller = new AbortController();
-    void apiJson<LegacyCommandTargets>("/api/legacy/command-targets", { signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setTargets(data); })
-      .catch(() => { if (!controller.signal.aborted) setTargets(emptyTargets); });
-    return () => controller.abort();
-  }, [open, key, realtimeConnectionEpoch]);
-  return targets;
 }
 
 export function CommandMenu({
@@ -164,10 +129,9 @@ export function CommandMenu({
 }) {
   const location = useLocation();
   const workbenchNavigation = useWorkbenchNavigation();
-  const { currentUser, logout, permissionRules } = useAuthSession();
+  const { currentUser, logout } = useAuthSession();
   const { attentionState } = useAttentionRealtime();
   const { projects } = useDirectory();
-  const legacyTargets = useLegacyCommandTargets(open);
   const { notify } = useUiFeedbackActions();
   const isCompactMobile = useIsCompactMobileSheet();
 
@@ -300,9 +264,7 @@ export function CommandMenu({
       currentHref,
       currentUser,
       lastLocation,
-      permissionRules,
       query,
-      legacyTargets,
       storedStack,
       webModuleCommandItems,
       workbenchStack: workbenchNavigation.stack,
@@ -314,9 +276,7 @@ export function CommandMenu({
     currentHref,
     currentUser,
     open,
-    permissionRules,
     query,
-    legacyTargets,
     webModuleCommandItems,
     workbenchNavigation.stack,
   ]);

@@ -1,3 +1,4 @@
+import { legacyArchivePath } from "@orf/contracts/types/orf";
 import { workLogEntryClassification } from "../../../domain/orfWorkLogs";
 import { clsx } from "clsx";
 import {
@@ -191,9 +192,7 @@ function WorkLogActivityCard({
             <NotebookPen className="h-3.5 w-3.5" />
           )}
           {classification.objectiveId ? (
-            <Link
-              to={`/tasks#objective:${encodeURIComponent(classification.objectiveId)}`}
-            >
+            <Link to={legacyArchivePath}>
               {classification.title}
             </Link>
           ) : (

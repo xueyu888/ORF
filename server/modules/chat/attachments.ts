@@ -9,6 +9,7 @@ import {
   type ResolvedByteRange,
 } from "../../http/byteRange";
 import {
+  archivedChatNotificationSql,
   e2eNotificationActorNameSqlPattern,
   normalizedE2eNotificationViewerEmails,
 } from "../notifications/isolationPolicy";
@@ -159,6 +160,7 @@ export async function getChatAttachmentContent(
       LEFT JOIN chat_messages m ON m.id = a.message_id
       WHERE a.id = $1
         AND a.team_id = $2
+        AND NOT ${archivedChatNotificationSql("m")}
         AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
       LIMIT 1
     `,

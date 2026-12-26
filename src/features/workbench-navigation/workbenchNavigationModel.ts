@@ -1,3 +1,4 @@
+import { isLegacyArchiveLink } from "@orf/contracts/types/orf";
 import { isFeedbackPath } from "@orf/feedback-module/contracts";
 
 export const workbenchNavigationSources = ["command", "deepLink", "notification", "route", "search", "user"] as const;
@@ -5,15 +6,13 @@ export const workbenchNavigationSources = ["command", "deepLink", "notification"
 export type WorkbenchNavigationSource = (typeof workbenchNavigationSources)[number];
 
 export type WorkbenchRouteKey =
-  | "bounties"
+  | "archive"
   | "chat"
   | "feedback"
   | "projects"
-  | "reports"
   | "resources"
   | "settings"
   | "system"
-  | "tasks"
   | "workLogs";
 
 export type WorkbenchViewportPosition = {
@@ -78,15 +77,13 @@ export function workbenchRouteKeyFromHref(href: string): WorkbenchRouteKey | nul
   const normalized = normalizeWorkbenchHref(href);
   if (!normalized) return null;
   const pathname = normalized.split(/[?#]/, 1)[0] || "/";
-  if (pathname === "/bounties" || pathname.startsWith("/bounties/")) return "bounties";
+  if (isLegacyArchiveLink(normalized)) return "archive";
   if (pathname === "/chat" || pathname.startsWith("/chat/")) return "chat";
   if (/^\/projects(?:\/[^/]+)?$/.test(pathname)) return "projects";
   if (isFeedbackPath(pathname)) return "feedback";
-  if (pathname === "/reports" || pathname.startsWith("/reports/")) return "reports";
   if (pathname === "/resources" || pathname.startsWith("/resources/")) return "resources";
   if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
   if (pathname === "/system" || pathname.startsWith("/system/")) return "system";
-  if (pathname === "/tasks" || pathname.startsWith("/tasks/")) return "tasks";
   if (pathname === "/work-logs" || pathname.startsWith("/work-logs/")) return "workLogs";
   return null;
 }

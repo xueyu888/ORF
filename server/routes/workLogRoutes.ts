@@ -13,7 +13,6 @@ import {
   listWorkLogActivity,
   updateMyWorkLogEntry,
 } from "../repositories/workLogRepository";
-import { listWorkLogObjectiveOptions } from "../workLogs/legacyWorkLogObjectives";
 import { listWorkLogComments } from "../workLogs/workLogCommentTarget";
 import {
   isWorkLogClassificationSuggestionConfigured,
@@ -32,11 +31,6 @@ const myDayQuerySchema = z.object({
   date: dateSchema,
 });
 
-const objectiveOptionsQuerySchema = z.object({
-  mode: z.enum(["default", "search"]).default("default"),
-  q: z.string().trim().max(80).optional(),
-});
-
 const myDayParamsSchema = z.object({
   date: dateSchema,
 });
@@ -50,16 +44,7 @@ const commentQuerySchema = z.object({
 
 const classificationDecisionSuggestionSchema = z.discriminatedUnion("kind", [
   z.object({
-    kind: z.literal("objective"),
-    objectiveId: z.string().trim().min(1),
-    categoryId: z.null().optional(),
-    categoryName: z.null().optional(),
-    confidence: z.number().min(0).max(1),
-    reason: z.string().trim().max(80).nullish(),
-  }),
-  z.object({
     kind: z.literal("category"),
-    objectiveId: z.null().optional(),
     categoryId: z.string().trim().min(1),
     categoryName: z.null().optional(),
     confidence: z.number().min(0).max(1),
@@ -67,7 +52,6 @@ const classificationDecisionSuggestionSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("newCategory"),
-    objectiveId: z.null().optional(),
     categoryId: z.null().optional(),
     categoryName: z.string().trim().min(1).max(48),
     confidence: z.number().min(0).max(1),
@@ -75,7 +59,6 @@ const classificationDecisionSuggestionSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("uncategorized"),
-    objectiveId: z.null().optional(),
     categoryId: z.null().optional(),
     categoryName: z.null().optional(),
     confidence: z.number().min(0).max(1),
@@ -136,15 +119,13 @@ const reportQuerySchema = z
 
 function workLogSaveFailureMessage(reason: string) {
   if (reason === "categoryForbidden") return "当前账号不能使用该工作日志分类";
-  if (reason === "classificationConflict") return "工作日志只能选择一个目标或一个分类";
+  if (reason === "classificationConflict") return "工作日志只能选择一个分类";
   if (reason === "emptyBody") return "工作日志内容不能为空";
-  if (reason === "estimateRequired") return "请填写目标进度估计";
+  if (reason === "archivedClassification") return "历史目标和进度仅供查看，不能修改";
   if (reason === "invalidCategory") return "工作日志分类不存在或不能使用";
   if (reason === "invalidDuration") return "记录时间必须是 1-1440 分钟的整数";
-  if (reason === "invalidEstimate") return "目标进度估计必须是 0-100 的整数";
   if (reason === "invalidIssue") return "问题不存在或不属于当前团队";
-  if (reason === "objectiveRequired") return "当前账号填写工作日志时必须选择目标";
-  return "目标不存在或当前用户不能给该目标填写工作日志";
+  return "当前账号不能填写工作日志";
 }
 
 async function workLogOptions({ scope, user }: { scope: RuntimeScope; user: AuthenticatedOrfUser }) {
@@ -216,23 +197,6 @@ export function registerWorkLogRoutes(app: FastifyInstance) {
     const context = await requireUserScopeContext(request, reply);
     if (!context) return reply;
     return workLogOptions(context);
-  });
-
-  app.get("/api/work-logs/objectives", async (request, reply) => {
-    const context = await requireUserScopeContext(request, reply);
-    if (!context) {
-      return reply;
-    }
-
-    const query = objectiveOptionsQuerySchema.parse(request.query);
-    const [options, objectives] = await Promise.all([
-      workLogOptions(context),
-      listWorkLogObjectiveOptions(context.user, context.scope, {
-        mode: query.mode,
-        searchQuery: query.q,
-      }),
-    ]);
-    return { ...options, objectives };
   });
 
   app.post("/api/work-logs/classification-suggestion", async (request, reply) => {

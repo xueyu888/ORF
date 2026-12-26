@@ -75,7 +75,7 @@ export function WorkLogsPage() {
   const linkedCommentId = commentIdFromSearch(location.search);
   const { currentUser, permissionRules } = useAuthSession();
   const { notify } = useUiFeedbackActions();
-  const { dismissSystemBroadcast, refreshWorkLogReminderState, systemBroadcasts } = useAttentionRealtime();
+  const { refreshWorkLogReminderState } = useAttentionRealtime();
   const [linkedActivityEntry, setLinkedActivityEntry] =
     useState<WorkLogActivityItem | null>(null);
   const [activityExpanded, setActivityExpanded] = useState(false);
@@ -266,7 +266,6 @@ export function WorkLogsPage() {
             currentUser={currentUser}
             dayError={day.error}
             dayLoading={day.loading}
-            dismissSystemBroadcast={dismissSystemBroadcast}
             entries={myEntries}
             flushDraftRef={flushDraftRef}
             linkedEntryId={linkedActivityEntryVisible ? null : linkedWorkLogEntryId}
@@ -278,7 +277,6 @@ export function WorkLogsPage() {
             onRefreshOptions={options.refresh}
             onRefreshSummaries={refreshSummaries}
             refreshWorkLogReminderState={refreshWorkLogReminderState}
-            systemBroadcasts={systemBroadcasts}
             viewDate={viewDate}
           />
         </div>

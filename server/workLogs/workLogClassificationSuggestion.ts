@@ -37,7 +37,7 @@ export async function suggestWorkLogClassification({
           role: "system",
           content: [
             "你是 ORF 工作日志分类助手。只返回 JSON，不要解释。",
-            "工作日志不关联目标。你只能根据日志内容选择候选分类，或者建议新建分类。",
+            "你只能根据日志内容选择候选分类，或者建议新建分类。",
             "适合已有分类时选择 category；适合新分类时建议 newCategory；不需要分类时返回 uncategorized。",
             "返回结构：{\"kind\":\"category|newCategory|uncategorized\",\"categoryId\":string|null,\"categoryName\":string|null,\"confidence\":0..1,\"reason\":string}",
           ].join("\n"),
@@ -79,18 +79,18 @@ function normalizeSuggestion(
   const categoryName = typeof parsed.categoryName === "string" ? normalizeSuggestedCategoryName(parsed.categoryName) : "";
 
   if (kind === "category" && options.categories.some((category) => category.id === categoryId)) {
-    return { kind: "category", objectiveId: null, categoryId, categoryName: null, confidence, reason };
+    return { kind: "category", categoryId, categoryName: null, confidence, reason };
   }
 
   if (categoryName) {
     const existingCategory = options.categories.find((category) => category.name.toLocaleLowerCase() === categoryName.toLocaleLowerCase());
     if (existingCategory) {
-      return { kind: "category", objectiveId: null, categoryId: existingCategory.id, categoryName: null, confidence, reason };
+      return { kind: "category", categoryId: existingCategory.id, categoryName: null, confidence, reason };
     }
-    return { kind: "newCategory", objectiveId: null, categoryId: null, categoryName, confidence, reason };
+    return { kind: "newCategory", categoryId: null, categoryName, confidence, reason };
   }
 
-  return { kind: "uncategorized", objectiveId: null, categoryId: null, categoryName: null, confidence, reason };
+  return { kind: "uncategorized", categoryId: null, categoryName: null, confidence, reason };
 }
 
 function parseSuggestionJson(raw: string): RawSuggestion | null {

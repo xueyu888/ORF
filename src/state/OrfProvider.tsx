@@ -34,7 +34,6 @@ export {
 
 function OrfSessionBoundary({ children }: { children: ReactNode }) {
   const { authSessionGeneration, authUserId, currentUser } = useAuthSession();
-  const { closeModal } = useUiFeedbackActions();
   const [sessionState, setSessionState] = useState<{
     authSessionGeneration: number;
     generation: number;
@@ -62,7 +61,6 @@ function OrfSessionBoundary({ children }: { children: ReactNode }) {
     clearChatFeedSessionCache();
     clearPreparedVisualBackgrounds();
     if (previousUserId !== null && identityChanged) {
-      closeModal();
       clearUserScopedStorage({ userId: previousUserId });
       clearWorkbenchNavigationMemory(previousUserId);
       void clearUserVisualBackgroundCache(previousUserId);
@@ -73,7 +71,7 @@ function OrfSessionBoundary({ children }: { children: ReactNode }) {
       role: currentUser?.role,
       userId: authUserId,
     }));
-  }, [authSessionGeneration, authUserId, closeModal, currentUser?.role, identityChanged, sessionChanged, sessionState.userId]);
+  }, [authSessionGeneration, authUserId, currentUser?.role, identityChanged, sessionChanged, sessionState.userId]);
 
   if (sessionChanged) {
     return null;

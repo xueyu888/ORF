@@ -32,8 +32,6 @@ loadEnvFile(envFile);
 
 const authBaseUrl = process.env.ORY_PUBLIC_URL ?? 'http://127.0.0.1:4433';
 const storageBaseUrl = process.env.OBJECT_STORAGE_ENDPOINT ?? 'http://127.0.0.1:9000';
-const localSettlementBaseUrl = process.env.ORF_LOCAL_SETTLEMENT_SERVICE_URL ?? 'http://127.0.0.1:8799';
-const localSettlementSystemdUnit = process.env.ORF_LOCAL_SETTLEMENT_SYSTEMD_UNIT ?? 'orf-local-private-service.service';
 let databaseToolsPromise;
 
 const appServices = {
@@ -64,13 +62,6 @@ const dependencyServices = {
     script: isLocalServiceUrl(storageBaseUrl) ? 'storage:dev' : undefined,
     url: `${trimSlash(storageBaseUrl)}/minio/health/live`,
     displayUrl: storageBaseUrl,
-  },
-  settlement: {
-    optional: true,
-    start: isLocalServiceUrl(localSettlementBaseUrl) ? startLocalSettlementService : undefined,
-    startLabel: `systemctl --user start ${localSettlementSystemdUnit}`,
-    url: `${trimSlash(localSettlementBaseUrl)}/health`,
-    displayUrl: localSettlementBaseUrl,
   },
 };
 
@@ -851,45 +842,30 @@ async function prepareRuntimeDependencies() {
       continue;
     }
 
-    if (!service.script && !service.start) {
-      const log = service.optional ? console.warn : console.error;
-      log(`${name} is not healthy: ${health.message}`);
+    if (!service.script) {
+      console.error(`${name} is not healthy: ${health.message}`);
       if (name === 'database') {
         console.error('Set DATABASE_URL or REMOTE_DATABASE_URL in .env, then run node scripts/verify-db.mjs.');
       } else {
-        log(`${name} is configured as a shared/remote dependency at ${service.displayUrl}; not starting a local replacement.`);
-      }
-      if (service.optional) {
-        console.warn(`${name} is optional for startup; continuing without it.`);
-        continue;
+        console.error(`${name} is configured as a shared/remote dependency at ${service.displayUrl}; not starting a local replacement.`);
       }
       process.exitCode = 1;
       return false;
     }
 
-    const startLabel = service.script ? `npm run ${service.script}` : service.startLabel ?? `start ${name}`;
+    const startLabel = `npm run ${service.script}`;
     console.log(`${name} is not healthy (${health.message}); running ${startLabel}`);
-    const code = service.start ? await service.start() : await runNpmScriptCommand(service.script, []);
+    const code = await runNpmScriptCommand(service.script, []);
     if (code !== 0) {
-      const log = service.optional ? console.warn : console.error;
-      log(`${name} failed to start via ${startLabel}`);
-      if (service.optional) {
-        console.warn(`${name} is optional for startup; continuing without it.`);
-        continue;
-      }
+      console.error(`${name} failed to start via ${startLabel}`);
       process.exitCode = code;
       return false;
     }
 
     const ready = await waitForServiceHealth(service, 30000);
     if (!ready.ok) {
-      const log = service.optional ? console.warn : console.error;
-      log(`${name} did not become healthy: ${ready.message}`);
-      log(`Check ${startLabel} and ${service.displayUrl}`);
-      if (service.optional) {
-        console.warn(`${name} is optional for startup; continuing without it.`);
-        continue;
-      }
+      console.error(`${name} did not become healthy: ${ready.message}`);
+      console.error(`Check ${startLabel} and ${service.displayUrl}`);
       process.exitCode = 1;
       return false;
     }
@@ -1360,14 +1336,6 @@ async function checkBackendHealth() {
     ms: baseHealth.ms + authHealth.ms,
     message: 'ok',
   };
-}
-
-async function startLocalSettlementService() {
-  return await runCommand('systemctl', ['--user', 'start', localSettlementSystemdUnit], {
-    cwd: rootDir,
-    env: process.env,
-    stdio: 'inherit',
-  });
 }
 
 async function runNpmScriptCommand(script, scriptArgs) {

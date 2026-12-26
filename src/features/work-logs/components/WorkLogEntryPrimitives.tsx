@@ -1,3 +1,4 @@
+import { legacyArchivePath } from "@orf/contracts/types/orf";
 import { ExternalLink, MessageCircle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../../../components/ui";
@@ -67,10 +68,7 @@ export function WorkLogReportEntries({
           <article className="work-logs-report-entry" key={entry.id}>
             <div className="work-logs-report-entry-meta">
               {entry.objectiveId ? (
-                <Link
-                  to={`/tasks#objective:${encodeURIComponent(entry.objectiveId)}`}
-                  onClick={onClose}
-                >
+                <Link to={legacyArchivePath} onClick={onClose}>
                   {entry.classificationTitle}
                 </Link>
               ) : (

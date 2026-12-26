@@ -1,5 +1,4 @@
 import { ApiError } from "./apiClient";
-import { LocalSettlementResponseError, LocalSettlementUnavailableError } from "../services/localSettlementClient";
 
 export function userMutationFailureMessage(error: unknown, fallback: string) {
   if (error instanceof ApiError) {
@@ -93,54 +92,6 @@ export function avatarMutationFailureMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-export function bountyMutationFailureMessage(error: unknown, fallback: string) {
-  if (error instanceof ApiError) {
-    if (error.status === 401) {
-      return "登录已过期，请重新登录";
-    }
-
-    if (error.status === 403) {
-      return "你没有接受这个悬赏目标的权限";
-    }
-
-    if (error.status === 404) {
-      return "悬赏目标不存在，已刷新数据";
-    }
-
-    if (error.status === 409) {
-      if (error.message === "Objective already includes this challenger") {
-        return "你已经是这个目标的挑战者";
-      }
-
-      if (error.message === "Challenge application already exists") {
-        return "你已经申请过这个目标";
-      }
-
-      if (error.message === "Objective already recruited this challenger") {
-        return "你已被征召，请直接接受挑战";
-      }
-
-      if (error.message === "Objective final due date is too close to start confirmation") {
-        return "目标截止时间太近，不能接受征召";
-      }
-
-      if (
-        error.message === "Objective is not open for challenge acceptance" ||
-        error.message === "Objective is not open for challenge applications" ||
-        error.message === "Objective status does not allow this operation"
-      ) {
-        return "目标状态已变化，请刷新后再试";
-      }
-
-      return error.message || "目标状态已变化，请刷新后再试";
-    }
-
-    return error.message || fallback;
-  }
-
-  return fallback;
-}
-
 export function businessMutationFailureMessage(error: unknown, fallback: string) {
   if (error instanceof ApiError) {
     if (error.status === 401) {
@@ -156,79 +107,11 @@ export function businessMutationFailureMessage(error: unknown, fallback: string)
     }
 
     if (error.status === 409) {
-      if (error.message === "Feedback owner must be an active member") {
-        return "反馈处理人必须是当前可用成员";
-      }
-      if (error.message === "Objective must have at least one calibrated result before freezing") {
-        return "目标至少需要一个已校准指标后才能冻结";
-      }
-      if (error.message === "Objective result points must be calibrated before freezing") {
-        return "请先校准目标下所有指标积分，再完成对齐冻结";
-      }
-      if (error.message === "Objective is not open for reinforcement") {
-        return "目标当前阶段不能加派挑战者";
-      }
-      if (error.message === "Objective already includes all reinforcement candidates") {
-        return "选择的成员已经是目标挑战者";
-      }
-      if (error.message === "Metric execution completion is locked for this lifecycle state") {
-        return "目标当前阶段不能勾选指标完成";
-      }
       return error.message || "数据状态已变化，请刷新后再试";
-    }
-
-    if (error.status === 413) {
-      return "附件过大，请压缩后再上传";
-    }
-
-    if (error.status === 415) {
-      return "不支持这种附件类型";
-    }
-
-    if (error.status === 400) {
-      if (error.message === "Objective must have at least one calibrated result before freezing") {
-        return "目标至少需要一个已校准指标后才能冻结";
-      }
-      if (error.message === "Objective result points must be calibrated before freezing") {
-        return "请先校准目标下所有指标积分，再完成对齐冻结";
-      }
-      if (error.message === "Objective alignment request is invalid") {
-        return "对齐申请参数无效，请刷新后再试";
-      }
-      if (error.message === "Reestimate due time is required") {
-        return "请先设置新的重估截止时间";
-      }
-      if (error.message === "Reestimate reason is required") {
-        return "请先填写重新重估理由";
-      }
-      if (error.message === "Reestimate due time is invalid") {
-        return "新的重估截止时间无效";
-      }
-      if (error.message === "Reestimate due time must be in the future") {
-        return "新的重估截止时间必须晚于当前时间";
-      }
-      if (error.message === "Reestimate due time must not exceed objective final deadline") {
-        return "新的重估截止时间不能超过目标验收截止时间";
-      }
-      if (error.message === "Objective reinforcement candidates are invalid") {
-        return "加派成员必须是当前可用普通成员";
-      }
     }
 
     return error.message || fallback;
   }
 
   return fallback;
-}
-
-export function localSettlementMutationFailureMessage(error: unknown, fallback: string) {
-  if (error instanceof LocalSettlementUnavailableError) {
-    return `匿名互评结算服务不可用，请联系管理员确认 ORF 代理和共享结算服务状态：${error.baseUrl}`;
-  }
-
-  if (error instanceof LocalSettlementResponseError) {
-    return `共享匿名互评结算服务返回错误：${error.message}`;
-  }
-
-  return businessMutationFailureMessage(error, fallback);
 }

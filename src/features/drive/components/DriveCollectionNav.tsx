@@ -9,7 +9,7 @@ export function DriveCollectionNav({
   items: DriveCollectionItem[];
 }) {
   const primaryItems = items.filter((item) => item.key === "all" || item.key === "folders" || item.key === "recent" || item.key === "mine");
-  const contextItems = items.filter((item) => item.key === "chat" || item.key === "objective" || item.key === "result" || item.key === "task" || item.key === "feedback" || item.key === "workLog");
+  const contextItems = items.filter((item) => item.key === "chat" || item.key === "feedback" || item.key === "workLog");
   const recoveryItems = items.filter((item) => item.key === "trash");
   return (
     <nav className="orf-drive-collection-nav" aria-label="资源集合">

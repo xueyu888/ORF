@@ -1,7 +1,5 @@
-import { useCallback, useState, type Dispatch, type SetStateAction } from "react";
 import { ApiError, apiJson, type AuthSession } from "./apiClient";
-import { mergeUserDisplayProfiles } from "../domain/userDisplayProfile";
-import type { OrfState, OrfUser } from "../types/orf";
+import type { OrfUser } from "../types/orf";
 
 const AUTH_SESSION_TIMEOUT_MS = 8000;
 const AUTH_PASSWORD_TIMEOUT_MS = 2000;
@@ -62,29 +60,6 @@ export async function executeLogoutTeardown(options: {
 
 export type AuthResult = { ok: true; user: OrfUser } | { ok: false; message: string };
 export type ApiAuthenticationExpiryConfirmation = "authenticated" | "expired" | "unavailable";
-export type ConfirmApiAuthenticationExpiredInput = {
-  loadSession: () => Promise<AuthSession>;
-  setAuthConnectionError: Dispatch<SetStateAction<string | null>>;
-  setAuthUserId: Dispatch<SetStateAction<string | null>>;
-  setState: Dispatch<SetStateAction<OrfState>>;
-};
-
-function mergeAuthenticatedUser(state: OrfState, user: OrfUser): OrfState {
-  const users = state.users.filter((item) => item.id !== user.id && item.email.toLowerCase() !== user.email.toLowerCase());
-  return {
-    ...state,
-    users: [...users, user],
-    userProfiles: mergeUserDisplayProfiles(state.userProfiles, [user]),
-    currentUserId: user.id,
-  };
-}
-
-function persistAuthenticatedUser(user: OrfUser, setState: Dispatch<SetStateAction<OrfState>>) {
-  setState((current) => {
-    return mergeAuthenticatedUser(current, user);
-  });
-}
-
 export async function fetchCurrentAuthSession() {
   return apiJson<AuthSession>("/api/auth/session", {
     signal: AbortSignal.timeout(AUTH_SESSION_TIMEOUT_MS),
@@ -140,97 +115,19 @@ export function authFailureMessage(error: unknown, action: "login" | "registrati
   return "无法连接后端服务，请确认服务已启动";
 }
 
-export async function confirmApiAuthenticationExpiredSession(
-  input: ConfirmApiAuthenticationExpiredInput,
-): Promise<ApiAuthenticationExpiryConfirmation> {
+export async function confirmApiAuthenticationExpiredSession(input: {
+  loadSession: () => Promise<AuthSession>;
+  setAuthConnectionError: (error: string | null) => void;
+  setCurrentUser: (user: OrfUser | null) => void;
+}): Promise<ApiAuthenticationExpiryConfirmation> {
+  let session: AuthSession;
   try {
-    const session = await input.loadSession();
-    input.setAuthConnectionError(null);
-    if (!session.authenticated) {
-      input.setAuthUserId(null);
-      return "expired";
-    }
-
-    input.setAuthUserId(session.user.id);
-    persistAuthenticatedUser(session.user, input.setState);
-    return "authenticated";
+    session = await input.loadSession();
   } catch (error) {
     input.setAuthConnectionError(authFailureMessage(error, "login"));
     return "unavailable";
   }
-}
-
-export function useAuthSessionState(setState: Dispatch<SetStateAction<OrfState>>) {
-  const [authUserId, setAuthUserId] = useState<string | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authConnectionError, setAuthConnectionError] = useState<string | null>(null);
-
-  const refreshAuthSession = useCallback(async () => {
-    try {
-      const session = await fetchCurrentAuthSession();
-      setAuthConnectionError(null);
-      if (!session.authenticated) {
-        setAuthUserId(null);
-        return;
-      }
-
-      setAuthUserId(session.user.id);
-      persistAuthenticatedUser(session.user, setState);
-    } catch (error) {
-      setAuthConnectionError(authFailureMessage(error, "login"));
-      setAuthUserId(null);
-    } finally {
-      setAuthReady(true);
-    }
-  }, [setState]);
-
-  const confirmApiAuthenticationExpired = useCallback(async (): Promise<ApiAuthenticationExpiryConfirmation> => {
-    return confirmApiAuthenticationExpiredSession({
-      loadSession: fetchCurrentAuthSession,
-      setAuthConnectionError,
-      setAuthUserId,
-      setState,
-    });
-  }, [setState]);
-
-  const applyAuthSession = useCallback(
-    (session: AuthSession) => {
-      if (!session.authenticated) {
-        return { ok: false, message: "认证服务没有返回登录会话" } satisfies AuthResult;
-      }
-
-      setAuthUserId(session.user.id);
-      setAuthConnectionError(null);
-      persistAuthenticatedUser(session.user, setState);
-      return { ok: true, user: session.user } satisfies AuthResult;
-    },
-    [setState],
-  );
-
-  const authenticateWithPassword = useCallback(
-    async (path: "/api/auth/login" | "/api/auth/registration", body: unknown): Promise<AuthResult> => {
-      try {
-        return applyAuthSession(
-          await apiJson<AuthSession>(path, {
-            method: "POST",
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(AUTH_PASSWORD_TIMEOUT_MS),
-          }),
-        );
-      } catch (error) {
-        return { ok: false, message: authFailureMessage(error, path === "/api/auth/login" ? "login" : "registration") };
-      }
-    },
-    [applyAuthSession],
-  );
-
-  return {
-    authenticateWithPassword,
-    authConnectionError,
-    authReady,
-    authUserId,
-    confirmApiAuthenticationExpired,
-    refreshAuthSession,
-    setAuthUserId,
-  };
+  input.setAuthConnectionError(null);
+  input.setCurrentUser(session.user);
+  return session.authenticated ? "authenticated" : "expired";
 }

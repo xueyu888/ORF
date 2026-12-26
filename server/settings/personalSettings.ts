@@ -40,7 +40,7 @@ import {
 } from "./communityBackgrounds";
 import { ensurePrivateSettingsStorage, privateUserSettingsDirectory } from "./settingsStorage";
 
-const allowedLandingPaths = new Set(["/my-issues", "/inbox", "/triage", "/issues", "/projects", "/bounties", "/tasks", "/chat", "/feedback", "/reports"]);
+const allowedLandingPaths = new Set(["/my-issues", "/inbox", "/triage", "/issues", "/projects", "/chat"]);
 const maxPersonalBackgroundsPerUser = 20;
 let personalSettingsMutationQueue: Promise<void> = Promise.resolve();
 
@@ -140,12 +140,10 @@ function normalizeUserBackgroundPreferences(input: Partial<UserPreferences> | nu
 
 function normalizeUserPreferences(userId: string, input: Partial<UserPreferences> | null | undefined): UserPreferences {
   const fallback = defaultUserPreferences(userId);
-  const defaultLandingPath =
-    typeof input?.defaultLandingPath === "string" && allowedLandingPaths.has(input.defaultLandingPath)
-      ? input.defaultLandingPath
-      : input?.defaultLandingPath === null
-        ? null
-        : fallback.defaultLandingPath;
+  const storedLandingPath = input?.defaultLandingPath;
+  const defaultLandingPath = storedLandingPath === "/feedback" ? "/issues"
+    : storedLandingPath && allowedLandingPaths.has(storedLandingPath) ? storedLandingPath
+    : storedLandingPath ? "/my-issues" : fallback.defaultLandingPath;
   const backgrounds = normalizeUserBackgroundPreferences(input);
 
   return {

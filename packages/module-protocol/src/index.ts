@@ -40,7 +40,7 @@ export interface RuntimeLifecycleRegistry {
 }
 
 export type CommentTargetAccess = "allowed" | "forbidden" | "notFound";
-export type CommentTargetInvalidationModel = "feedback" | "taskManagement" | "workLogs";
+export type CommentTargetInvalidationModel = "feedback" | "workLogs";
 
 export type CommentTargetActor = {
   readonly canManageAllComments?: boolean;

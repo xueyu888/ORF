@@ -339,10 +339,3 @@ export async function getActiveMemberNotificationRecipientsByIds(teamId: string,
   );
   return rows.map((row) => row.id);
 }
-
-export async function getUserNameById(userId: string | null | undefined): Promise<string> {
-  const id = userId?.trim();
-  if (!id) return "";
-  const { rows } = await pool.query<{ name: string }>("SELECT name FROM users WHERE id = $1 LIMIT 1", [id]);
-  return rows[0]?.name ?? "";
-}

@@ -5,7 +5,6 @@ import type {
   ClientUpdateAvailable,
   OrfReadModelInvalidation,
   RealtimeEvent,
-  SystemBroadcast,
   WorkLogReminderRequiredRealtimeEvent,
   WorkLogReminderResolvedRealtimeEvent,
 } from "../../types/realtime";
@@ -18,7 +17,6 @@ import {
 type RealtimeEventOptions = {
   enabled: boolean;
   sessionKey?: string | null;
-  onBroadcast: (broadcast: SystemBroadcast) => void;
   onChatEvent?: (event: ChatRealtimeEvent) => void;
   onClientUpdateAvailable?: (update: ClientUpdateAvailable) => void;
   onWorkLogReminderRequired?: (event: WorkLogReminderRequiredRealtimeEvent) => void;
@@ -30,7 +28,6 @@ type RealtimeEventOptions = {
 export function useRealtimeEvents({
   enabled,
   sessionKey = null,
-  onBroadcast,
   onChatEvent,
   onClientUpdateAvailable,
   onWorkLogReminderRequired,
@@ -38,7 +35,6 @@ export function useRealtimeEvents({
   onNotification,
   onReadModelInvalidation,
 }: RealtimeEventOptions) {
-  const onBroadcastRef = useRef(onBroadcast);
   const onChatEventRef = useRef(onChatEvent);
   const onClientUpdateAvailableRef = useRef(onClientUpdateAvailable);
   const [connectionState, dispatchConnection] = useReducer(
@@ -49,10 +45,6 @@ export function useRealtimeEvents({
   const onWorkLogReminderResolvedRef = useRef(onWorkLogReminderResolved);
   const onNotificationRef = useRef(onNotification);
   const onReadModelInvalidationRef = useRef(onReadModelInvalidation);
-
-  useEffect(() => {
-    onBroadcastRef.current = onBroadcast;
-  }, [onBroadcast]);
 
   useEffect(() => {
     onNotificationRef.current = onNotification;
@@ -93,13 +85,6 @@ export function useRealtimeEvents({
       const payload = parseRealtimeEvent(event.data);
       if (payload?.kind === "notification.created") {
         onNotificationRef.current(payload.notification);
-      }
-    };
-    const handleBroadcast = (event: MessageEvent<string>) => {
-      if (closed) return;
-      const payload = parseRealtimeEvent(event.data);
-      if (payload?.kind === "system.broadcast") {
-        onBroadcastRef.current(payload.broadcast);
       }
     };
     const handleChatEvent = (event: MessageEvent<string>) => {
@@ -149,7 +134,6 @@ export function useRealtimeEvents({
     source.addEventListener("open", handleOpen);
     source.addEventListener("error", handleError);
     source.addEventListener("notification.created", handleNotification);
-    source.addEventListener("system.broadcast", handleBroadcast);
     source.addEventListener("chat.event", handleChatEvent);
     source.addEventListener("client.update.available", handleClientUpdateAvailable);
     source.addEventListener("orf.read-model.invalidated", handleReadModelInvalidation);
@@ -160,7 +144,6 @@ export function useRealtimeEvents({
       source.removeEventListener("open", handleOpen);
       source.removeEventListener("error", handleError);
       source.removeEventListener("notification.created", handleNotification);
-      source.removeEventListener("system.broadcast", handleBroadcast);
       source.removeEventListener("chat.event", handleChatEvent);
       source.removeEventListener("client.update.available", handleClientUpdateAvailable);
       source.removeEventListener("orf.read-model.invalidated", handleReadModelInvalidation);

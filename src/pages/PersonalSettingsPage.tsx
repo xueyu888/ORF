@@ -5,7 +5,6 @@ import { ImagePreviewDialog } from "../components/ImagePreviewDialog";
 import { PageScaffold } from "../components/PageScaffold";
 import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
-import { registeredWebModules } from "../config/webModuleRegistry";
 import { Button, Card } from "../components/ui";
 import { defaultUserDisplayPreferences, displayPreferenceLimits, type UserDisplayPreferences } from "../domain/settings/personalPreferences";
 import { userStatusLabel } from "../domain/userPresentation";
@@ -49,11 +48,7 @@ const landingOptions = [
   { label: "待分诊", value: "/triage" },
   { label: "全部问题", value: "/issues" },
   { label: "全部项目", value: "/projects" },
-  { label: "悬赏大厅", value: "/bounties" },
-  { label: "我的挑战", value: "/tasks" },
   { label: "聊天", value: "/chat" },
-  ...registeredWebModules.map((module) => ({ label: module.navigation.label, value: module.navigation.path })),
-  { label: "统计", value: "/reports" },
 ];
 
 const appearanceModeOptions: Array<{ description: string; icon: typeof Sun; label: string; value: AppearanceMode }> = [

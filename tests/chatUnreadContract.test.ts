@@ -684,7 +684,7 @@ test("system notification projection keeps repository fact owners separated", ()
     readFileSync(new URL("../server/app.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/chat/chatReactionNotification.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/feedback/feedbackNotificationPort.ts", import.meta.url), "utf8"),
-    readFileSync(new URL("../server/repositories/orfRepository.ts", import.meta.url), "utf8"),
+    readFileSync(new URL("../server/modules/comments/repository.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/workLogs/workLogReminderState.ts", import.meta.url), "utf8"),
     readFileSync(new URL("../server/workLogs/workLogSubmissionNotification.ts", import.meta.url), "utf8"),
   ].join("\n");

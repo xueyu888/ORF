@@ -1,6 +1,6 @@
 import { closeDb, pool } from "../server/db/client";
 import { formatNotificationChatBody } from "../server/notifications/notificationEventModel";
-import type { NotificationKind, NotificationTargetType } from "../src/types/orf";
+import { isLegacyNotification, type NotificationKind, type NotificationTargetType } from "@orf/contracts/types/orf";
 
 type NotificationRepairRow = {
   event_body: string;
@@ -9,6 +9,7 @@ type NotificationRepairRow = {
   event_target_href: string;
   event_target_id: string;
   event_target_type: string;
+  event_reply_target_type: string | null;
   event_title: string;
   kind: string;
   message_body: string | null;
@@ -27,20 +28,6 @@ type NotificationRepairPlan = {
 };
 
 const knownNotificationKinds = new Set<NotificationKind>([
-  "objective.published",
-  "challenge.application.created",
-  "challenge.application.approved",
-  "challenge.application.rejected",
-  "objective.recruitment.created",
-  "objective.reinforcement.added",
-  "objective.challenge.accepted",
-  "objective.alignment.requested",
-  "objective.alignment.reviewed",
-  "objective.loot.submitted",
-  "objective.revision.required",
-  "objective.peerReview.requested",
-  "objective.settlement.updated",
-  "objective.settled",
   "feedback.created",
   "feedback.comment.created",
   "feedback.lifecycle.changed",
@@ -54,7 +41,7 @@ const knownNotificationKinds = new Set<NotificationKind>([
   "worklog.reminder",
 ]);
 
-const knownTargetTypes = new Set<NotificationTargetType>(["objective", "objectiveLoot", "comment", "feedback", "workLog", "dataSync"]);
+const knownTargetTypes = new Set<NotificationTargetType>(["comment", "feedback", "workLog", "dataSync"]);
 const repairableNotificationKinds = [...knownNotificationKinds, "codex.task.completed"];
 
 function hasFlag(name: string) {
@@ -101,10 +88,6 @@ function dateFromHrefOrMetadata(href: string, metadata: Record<string, string> |
   }
 }
 
-function dateOnly(value: string) {
-  return /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : "";
-}
-
 function stripFeedbackDigestActionLink(body: string) {
   return body
     .replace(/\n{0,2}\[打开反馈列表\]\([^)]+\)\s*$/u, "")
@@ -123,19 +106,6 @@ function nextTargetHref(row: NotificationRepairRow) {
   if (row.kind === "worklog.reminder") {
     const date = dateFromHrefOrMetadata(row.event_target_href, metadata);
     return date ? `/work-logs?date=${encodeURIComponent(date)}&view=today` : row.event_target_href;
-  }
-
-  if (row.kind === "objective.settled" || row.kind === "objective.settlement.updated") {
-    const settledDate = dateOnly(metadata.settledAt ?? "");
-    if (!settledDate || !row.event_target_id) return row.event_target_href;
-    return `/reports?date=${encodeURIComponent(settledDate)}&objective=${encodeURIComponent(row.event_target_id)}`;
-  }
-
-  if (row.kind === "objective.loot.submitted" || row.kind === "objective.alignment.requested") {
-    const legacyMatch = row.event_target_href.match(/^\/objectives\/([^/]+)\/loot$/u);
-    if (legacyMatch?.[1]) {
-      return `/tasks/objectives/${legacyMatch[1]}/loot`;
-    }
   }
 
   if (row.kind.startsWith("comment.") || row.kind === "feedback.comment.created") {
@@ -170,6 +140,10 @@ function chatBodyFor(row: NotificationRepairRow, eventBody: string, targetHref: 
 }
 
 function repairPlanFor(row: NotificationRepairRow): NotificationRepairPlan | null {
+  if (isLegacyNotification({
+    kind: row.kind, targetType: row.event_target_type, replyTargetType: row.event_reply_target_type,
+    targetHref: row.event_target_href, metadata: row.event_metadata,
+  })) return null;
   const eventBody = eventBodyFor(row);
   const eventTargetHref = nextTargetHref(row);
   const body = chatBodyFor(row, eventBody, eventTargetHref);
@@ -211,6 +185,7 @@ async function loadRepairRows(limit: number | null) {
         ne.target_href AS event_target_href,
         ne.target_id AS event_target_id,
         ne.target_type AS event_target_type,
+        ne.reply_target_type AS event_reply_target_type,
         ne.metadata AS event_metadata,
         cm.id AS message_id,
         cm.body AS message_body,

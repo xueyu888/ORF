@@ -2,14 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Clock3,
-  FileText,
   Folder,
   Inbox,
-  ListChecks,
   Loader2,
   MessageSquare,
   NotebookPen,
-  Target,
   Trash2,
   UserRound,
 } from "lucide-react";
@@ -355,20 +352,6 @@ export function DriveBrowser({
     } finally {
       if (!signal.aborted) setResourceLoading(false);
     }
-    // Only the full resource browser expands a general search to legacy titles.
-    if (!nextQuery.trim() || input.source !== "all" || input.contextType !== "all") return;
-    try {
-      const extra = await onSearch({ ...input, source: "legacy" });
-      if (signal.aborted || !extra.length) return;
-      setSearchResults((current) => {
-        const byId = new Map(current.map((node) => [node.id, node]));
-        for (const node of extra) if (!byId.has(node.id)) byId.set(node.id, node);
-        return [...byId.values()];
-      });
-      setSelectedNodeId((current) => current ?? extra[0].id);
-    } catch {
-      if (!signal.aborted) notify("未能补充目标、指标和任务的搜索结果");
-    }
   };
 
   const runCollectionSearch = async (nextFilters: Partial<DriveSearchFilters>, nextQuery = "") => {
@@ -612,9 +595,6 @@ export function DriveBrowser({
     if (mode !== "search") return "folders";
     if (searchQuery.trim()) return "search";
     if (searchFilters.source === "chat") return "chat";
-    if (searchFilters.source === "objective") return "objective";
-    if (searchFilters.source === "result") return "result";
-    if (searchFilters.source === "task") return "task";
     if (searchFilters.source === "feedback") return "feedback";
     if (searchFilters.source === "workLog") return "workLog";
     if (currentUserId && searchFilters.uploaderId === currentUserId) return "mine";
@@ -664,27 +644,6 @@ export function DriveBrowser({
       key: "chat",
       label: "聊天资源",
       onSelect: () => void runCollectionSearch({ source: "chat" }),
-    },
-    {
-      description: "目标说明、证据和附件",
-      icon: Target,
-      key: "objective",
-      label: "目标资源",
-      onSelect: () => void runCollectionSearch({ source: "objective" }),
-    },
-    {
-      description: "指标证明和过程材料",
-      icon: FileText,
-      key: "result",
-      label: "指标资源",
-      onSelect: () => void runCollectionSearch({ source: "result" }),
-    },
-    {
-      description: "任务执行资料",
-      icon: ListChecks,
-      key: "task",
-      label: "任务资源",
-      onSelect: () => void runCollectionSearch({ source: "task" }),
     },
     {
       description: "反馈截图、日志和证据",

@@ -99,6 +99,9 @@ export function registerProjectRoutes(app: FastifyInstance, referenceChecks: rea
     const outcome = await deleteProject(projectId, context, referenceChecks);
     if (outcome.status === "forbidden") return reply.code(403).send({ error: "仅本团队管理员可删除项目" });
     if (outcome.status === "notFound") return reply.code(404).send({ error: "Project not found" });
+    if (outcome.status === "archiveRequired") {
+      return reply.code(409).send({ error: "该项目存在历史归档或关联问题，请改用归档", project: outcome.project });
+    }
     if (outcome.status === "inUse") {
       return reply.code(409).send({ error: "项目已有引用或进展，请归档保留历史", project: outcome.project });
     }

@@ -9,7 +9,7 @@ import type {
 } from "@orf/contracts/types/orf";
 import { avatarUrlForUser } from "../../users/avatar/avatarRepository";
 import { nowIso } from "../../repositories/chatRepositoryModel";
-import type { NotificationDeliveryStatus } from "./eventModel";
+import { archivedNotificationContent, type NotificationDeliveryStatus } from "./eventModel";
 
 export const SYSTEM_BOT_NAME = "ORF 系统通知";
 
@@ -94,7 +94,7 @@ export function isPgUniqueViolation(error: unknown) {
 }
 
 export function toNotification(row: NotificationEventRow): AppNotification {
-  return {
+  const notification: AppNotification = {
     id: row.id,
     kind: row.kind,
     recipientUserId: row.recipient_user_id,
@@ -122,4 +122,8 @@ export function toNotification(row: NotificationEventRow): AppNotification {
     createdAt: iso(row.created_at) ?? nowIso(),
     metadata: row.metadata ?? {},
   };
+  const archive = archivedNotificationContent(notification);
+  return archive
+    ? { ...notification, ...archive, deliveryClass: "ordinary", attentionLevel: "normal", recipientReasons: [] }
+    : notification;
 }

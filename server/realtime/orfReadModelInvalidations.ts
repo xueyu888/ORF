@@ -9,18 +9,3 @@ export function publishOrfDataInvalidation({
 }: Omit<OrfReadModelInvalidation, "createdAt" | "id"> & { teamId: string }) {
   publishRealtimeReadModelInvalidation(teamId, event);
 }
-
-export function publishObjectiveInvalidation(input: {
-  actorUserId?: string | null;
-  reason: Extract<OrfDataInvalidationReason, `objective.${string}`>;
-  objectiveId: string;
-  teamId: string;
-}) {
-  publishOrfDataInvalidation({
-    actorUserId: input.actorUserId,
-    models: ["taskManagement", "bountyHall"],
-    reason: input.reason,
-    target: { id: input.objectiveId, type: "objective" },
-    teamId: input.teamId,
-  });
-}

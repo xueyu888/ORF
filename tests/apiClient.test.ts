@@ -11,14 +11,14 @@ import {
   type ChatBootstrapResponse,
   type UserPreferences,
 } from "../src/state/apiClient";
+import { normalizeFilterPreferenceKey, normalizeUserFilterPreferences } from "../src/domain/settings/filterPreferences";
 import { activeDirectoryMembers } from "../src/domain/userDisplayProfile";
 import { subscribeRealtimeEvents } from "../server/realtime/realtimeEventBus";
 import { readModelInvalidationKey, recordReadModelInvalidation } from "../src/features/realtime/readModelInvalidations";
 import { confirmApiAuthenticationExpiredSession } from "../src/state/orfProviderAuth";
-import { loadEmptyOrfStateSnapshot } from "../src/state/orfStateSnapshot";
 import type { AuthSession } from "../src/state/apiClient";
 import type { OrfReadModelInvalidation } from "../src/types/realtime";
-import type { OrfState, OrfUser } from "../src/types/orf";
+import type { OrfUser } from "../src/types/orf";
 import {
   clearReadModelCache,
   invalidateReadModel,
@@ -41,7 +41,7 @@ function userPreferences(userId: string, overrides: Partial<UserPreferences> = {
   return {
     backgrounds: {},
     appearanceMode: "light",
-    defaultLandingPath: "/bounties",
+    defaultLandingPath: "/inbox",
     display: {
       contentFontSize: 14,
       contrast: "default",
@@ -94,7 +94,7 @@ test("apiJson hides HTML gateway error pages behind a readable service message",
     })) as typeof fetch;
 
   await assert.rejects(
-    apiJson("/api/work-logs/objectives"),
+    apiJson("/api/work-logs/options"),
     (error) => {
       assert.ok(error instanceof ApiError);
       assert.equal(error.status, 502);
@@ -104,12 +104,32 @@ test("apiJson hides HTML gateway error pages behind a readable service message",
   );
 });
 
+test("user filter preferences normalize keys and list values", () => {
+  assert.equal(normalizeFilterPreferenceKey(" issues.list "), "issues.list");
+  assert.equal(normalizeFilterPreferenceKey("bad key"), null);
+
+  assert.deepEqual(
+    normalizeUserFilterPreferences({
+      "bad key": { values: { status: ["triage"] }, version: 1 },
+      "issues.list": { values: { empty: " ", status: ["triage", "triage", " closed "] }, version: 1 },
+    }),
+    {
+      "issues.list": {
+        values: {
+          status: ["triage", "closed"],
+        },
+        version: 1,
+      },
+    },
+  );
+});
+
 test("getUserPreferences reuses the same user request and cache without crossing users", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: string[] = [];
   const requestCaches: Array<RequestCache | undefined> = [];
   const responses = [
-    userPreferences("user-a", { defaultLandingPath: "/tasks" }),
+    userPreferences("user-a", { defaultLandingPath: "/my-issues" }),
     userPreferences("user-b", { defaultLandingPath: "/chat" }),
   ];
 
@@ -136,12 +156,12 @@ test("getUserPreferences reuses the same user request and cache without crossing
     getUserPreferences({ userId: "user-a" }),
     getUserPreferences({ userId: "user-a" }),
   ]);
-  assert.equal(first.defaultLandingPath, "/tasks");
-  assert.equal(second.defaultLandingPath, "/tasks");
+  assert.equal(first.defaultLandingPath, "/my-issues");
+  assert.equal(second.defaultLandingPath, "/my-issues");
   assert.equal(requests.length, 1);
 
   const cached = await getUserPreferences({ userId: "user-a" });
-  assert.equal(cached.defaultLandingPath, "/tasks");
+  assert.equal(cached.defaultLandingPath, "/my-issues");
   assert.equal(requests.length, 1);
 
   const otherUser = await getUserPreferences({ userId: "user-b" });
@@ -203,8 +223,8 @@ test("personal preference reads do not retry authorization or contract failures"
 test("saveUserPreferences replaces the cached preferences fact", async (t) => {
   const originalFetch = globalThis.fetch;
   const requests: Array<{ body: string | null; method: string; url: string }> = [];
-  const initial = userPreferences("user-a", { defaultLandingPath: "/tasks" });
-  const saved = userPreferences("user-a", { appearanceMode: "dark", defaultLandingPath: "/reports" });
+  const initial = userPreferences("user-a", { defaultLandingPath: "/my-issues" });
+  const saved = userPreferences("user-a", { appearanceMode: "dark", defaultLandingPath: "/issues" });
 
   t.after(() => {
     globalThis.fetch = originalFetch;
@@ -225,15 +245,15 @@ test("saveUserPreferences replaces the cached preferences fact", async (t) => {
     });
   }) as typeof fetch;
 
-  assert.equal((await getUserPreferences({ userId: "user-a" })).defaultLandingPath, "/tasks");
-  const updated = await saveUserPreferences({ appearanceMode: "dark", defaultLandingPath: "/reports" });
-  assert.equal(updated.defaultLandingPath, "/reports");
+  assert.equal((await getUserPreferences({ userId: "user-a" })).defaultLandingPath, "/my-issues");
+  const updated = await saveUserPreferences({ appearanceMode: "dark", defaultLandingPath: "/issues" });
+  assert.equal(updated.defaultLandingPath, "/issues");
   assert.equal(updated.appearanceMode, "dark");
   assert.equal((await getUserPreferences({ userId: "user-a" })).appearanceMode, "dark");
   assert.deepEqual(requests.map((request) => request.method), ["GET", "PUT"]);
   assert.deepEqual(JSON.parse(requests[1]?.body ?? "{}"), {
     appearanceMode: "dark",
-    defaultLandingPath: "/reports",
+    defaultLandingPath: "/issues",
   });
 });
 
@@ -405,52 +425,38 @@ test("readModelInvalidationKey can separate presence updates from structural use
   );
 });
 
-test("unrelated directory and work log events cannot evict objective or self refresh keys", () => {
-  const task: OrfReadModelInvalidation = {
-    createdAt: "2026-07-04T01:00:00.000Z", id: "objective", models: ["taskManagement", "bountyHall"], reason: "objective.changed",
+test("unrelated directory and work log events cannot evict feedback or self refresh keys", () => {
+  const issue: OrfReadModelInvalidation = {
+    createdAt: "2026-07-04T01:00:00.000Z", id: "feedback", models: ["feedback", "projects"], reason: "feedback.changed",
   };
   const self: OrfReadModelInvalidation = {
-    ...task, id: "profile", models: ["users"], reason: "user.changed", target: { type: "user", id: "self" },
+    ...issue, id: "profile", models: ["users"], reason: "user.changed", target: { type: "user", id: "self" },
   };
-  let events = [self, task];
+  let events = [self, issue];
   for (let i = 0; i < 100; i++) {
     events = recordReadModelInvalidation(events, {
       ...self, id: "profile-" + i, target: { type: "user", id: "other" },
     }, "self");
     events = recordReadModelInvalidation(events, {
-      ...task, id: "comment-" + i, models: ["workLogs"], reason: "comment.changed",
+      ...issue, id: "comment-" + i, models: ["workLogs"], reason: "comment.changed",
     }, "self");
   }
   assert.equal(events.length, 4);
-  assert.equal(readModelInvalidationKey(events, "taskManagement"), readModelInvalidationKey([task], "taskManagement"));
+  assert.equal(readModelInvalidationKey(events, "feedback"), readModelInvalidationKey([issue], "feedback"));
   assert.equal(readModelInvalidationKey(events, "users", { targetId: "self" }), readModelInvalidationKey([self], "users"));
-  const next = recordReadModelInvalidation(events, { ...task, id: "next", models: ["taskManagement"] }, "self");
-  assert.equal(readModelInvalidationKey(next, "bountyHall"), readModelInvalidationKey([task], "bountyHall"));
-  assert.notEqual(readModelInvalidationKey(next, "taskManagement"), readModelInvalidationKey(events, "taskManagement"));
+  const next = recordReadModelInvalidation(events, { ...issue, id: "next", models: ["feedback"] }, "self");
+  assert.equal(readModelInvalidationKey(next, "projects"), readModelInvalidationKey([issue], "projects"));
+  assert.notEqual(readModelInvalidationKey(next, "feedback"), readModelInvalidationKey(events, "feedback"));
 });
 
 function createAuthStateRecorder() {
-  let state = loadEmptyOrfStateSnapshot();
-  const authUserIds: Array<string | null> = [];
+  const users: Array<OrfUser | null> = [];
   const connectionErrors: Array<string | null> = [];
-
   return {
-    authUserIds,
+    users,
     connectionErrors,
-    get state() {
-      return state;
-    },
-    setAuthConnectionError(value: string | null | ((current: string | null) => string | null)) {
-      const next = typeof value === "function" ? value(connectionErrors.at(-1) ?? null) : value;
-      connectionErrors.push(next);
-    },
-    setAuthUserId(value: string | null | ((current: string | null) => string | null)) {
-      const next = typeof value === "function" ? value(authUserIds.at(-1) ?? null) : value;
-      authUserIds.push(next);
-    },
-    setState(value: OrfState | ((current: OrfState) => OrfState)) {
-      state = typeof value === "function" ? value(state) : value;
-    },
+    setAuthConnectionError: (message: string | null) => { connectionErrors.push(message); },
+    setCurrentUser: (user: OrfUser | null) => { users.push(user); },
   };
 }
 
@@ -503,12 +509,11 @@ test("authentication expiry confirmation keeps the session when auth dependency 
       throw new ApiError(503, "/api/auth/session", "数据服务暂时不可用，请稍后重试。");
     },
     setAuthConnectionError: recorder.setAuthConnectionError,
-    setAuthUserId: recorder.setAuthUserId,
-    setState: recorder.setState,
+    setCurrentUser: recorder.setCurrentUser,
   });
 
   assert.equal(result, "unavailable");
-  assert.deepEqual(recorder.authUserIds, []);
+  assert.deepEqual(recorder.users, []);
   assert.equal(recorder.connectionErrors.at(-1), "数据服务暂时不可用，请稍后重试。");
 });
 
@@ -518,12 +523,11 @@ test("authentication expiry confirmation clears the user only after session endp
   const result = await confirmApiAuthenticationExpiredSession({
     loadSession: async (): Promise<AuthSession> => ({ authenticated: false, user: null }),
     setAuthConnectionError: recorder.setAuthConnectionError,
-    setAuthUserId: recorder.setAuthUserId,
-    setState: recorder.setState,
+    setCurrentUser: recorder.setCurrentUser,
   });
 
   assert.equal(result, "expired");
-  assert.deepEqual(recorder.authUserIds, [null]);
+  assert.deepEqual(recorder.users, [null]);
 });
 
 test("authentication expiry confirmation restores the authenticated user when the session is still valid", async () => {
@@ -532,12 +536,10 @@ test("authentication expiry confirmation restores the authenticated user when th
   const result = await confirmApiAuthenticationExpiredSession({
     loadSession: async (): Promise<AuthSession> => ({ authenticated: true, user: activeUser }),
     setAuthConnectionError: recorder.setAuthConnectionError,
-    setAuthUserId: recorder.setAuthUserId,
-    setState: recorder.setState,
+    setCurrentUser: recorder.setCurrentUser,
   });
 
   assert.equal(result, "authenticated");
-  assert.deepEqual(recorder.authUserIds, [activeUser.id]);
-  assert.equal(recorder.state.currentUserId, activeUser.id);
-  assert.equal(recorder.state.users.find((user) => user.id === activeUser.id)?.email, activeUser.email);
+  assert.deepEqual(recorder.users, [activeUser]);
+  assert.equal(recorder.connectionErrors.at(-1), null);
 });

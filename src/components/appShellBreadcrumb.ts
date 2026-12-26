@@ -1,3 +1,4 @@
+import { isLegacyArchiveLink } from "@orf/contracts/types/orf";
 import { registeredWebModules, webModuleBreadcrumb } from "../config/webModuleRegistry";
 
 function webModuleTitleMap() {
@@ -9,8 +10,6 @@ function webModuleTitleMap() {
 
 const titleMap: Record<string, string> = {
   dashboard: "ORF 仪表盘",
-  bounties: "悬赏大厅",
-  tasks: "我的挑战",
   "work-logs": "工作日志",
   drive: "资源",
   resources: "资源",
@@ -19,7 +18,6 @@ const titleMap: Record<string, string> = {
   notifications: "聊天",
   "strategy-map": "策略地图",
   "ai-evaluation": "AI 评估",
-  reports: "统计",
   system: "系统管理",
   members: "成员管理",
   permissions: "权限管理",
@@ -32,6 +30,7 @@ export function breadcrumb(pathname: string) {
     return moduleBreadcrumb;
   }
 
+  if (isLegacyArchiveLink(pathname)) return "历史归档";
   if (pathname === "/projects") return "全部项目";
   if (pathname.startsWith("/projects/")) return "项目 / 交付概览";
 
@@ -45,10 +44,6 @@ export function breadcrumb(pathname: string) {
 
   if (/^\/resources\/[^/]+\/?$/.test(pathname)) {
     return "资源 / 详情";
-  }
-
-  if (/^\/tasks\/objectives\/[^/]+\/loot\/?$/.test(pathname)) {
-    return "目标战利品";
   }
 
   if (/^\/settings\/?$/.test(pathname)) {

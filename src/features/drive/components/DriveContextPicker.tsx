@@ -1,19 +1,13 @@
 import { useEffect, useState } from "react";
 import { SelectMenu } from "../../../components/SelectMenu";
-import { Button } from "../../../components/ui";
 import { getFeedbackReferences, type FeedbackReferenceSummary } from "../../../feedback/feedbackWebClient";
-import { getLegacyDriveContextOptions } from "../../../state/api/driveApi";
 import { useDirectory } from "../../../state/OrfProvider";
-import type { LegacyDriveContextOption } from "../../../types/orf";
 import { contextTypeLabel, type DriveContextOption } from "./driveBrowserTypes";
-
-type LegacyOptions = { status: "idle" | "loading" | "failed" } | { status: "ready"; options: LegacyDriveContextOption[] };
 
 export function DriveContextPicker({ onSelect }: { onSelect: (option: DriveContextOption) => void }) {
   const { projects } = useDirectory();
   const [query, setQuery] = useState("");
   const [feedback, setFeedback] = useState<FeedbackReferenceSummary[] | null>([]);
-  const [legacy, setLegacy] = useState<LegacyOptions>({ status: "idle" });
 
   useEffect(() => {
     const controller = new AbortController();
@@ -30,19 +24,9 @@ export function DriveContextPicker({ onSelect }: { onSelect: (option: DriveConte
     };
   }, [query]);
 
-  useEffect(() => {
-    if (legacy.status !== "loading") return;
-    const controller = new AbortController();
-    void getLegacyDriveContextOptions(controller.signal)
-      .then((options) => { if (!controller.signal.aborted) setLegacy({ status: "ready", options }); })
-      .catch(() => { if (!controller.signal.aborted) setLegacy({ status: "failed" }); });
-    return () => controller.abort();
-  }, [legacy.status]);
-
   const items: DriveContextOption[] = [
     ...projects.map(({ id, name }) => ({ id, title: name, type: "project" as const })),
     ...(feedback ?? []).map((item) => ({ ...item, type: "feedback" as const })),
-    ...(legacy.status === "ready" ? legacy.options : []),
   ];
   const options = items.map((item) => ({
     value: `${item.type}:${item.id}`,
@@ -66,11 +50,6 @@ export function DriveContextPicker({ onSelect }: { onSelect: (option: DriveConte
         options={options}
       />
       {feedback === null && <p role="alert">反馈查询失败，请重新搜索</p>}
-      {legacy.status !== "ready" ? (
-        <Button type="button" variant="secondary" loading={legacy.status === "loading"} onClick={() => setLegacy({ status: "loading" })}>
-          {legacy.status === "failed" ? "重新加载目标、指标和任务" : "加载目标、指标和任务"}
-        </Button>
-      ) : !legacy.options.length && <p>没有可关联的目标、指标或任务</p>}
     </>
   );
 }

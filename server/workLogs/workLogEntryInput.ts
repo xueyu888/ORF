@@ -3,7 +3,6 @@ import type { FeedbackReferenceSummary } from "@orf/feedback-module/contracts";
 import {
   canSaveUnscopedWorkLog,
   canUseWorkLogCategoryInput,
-  requiresObjectiveProgressEstimate,
 } from "@orf/contracts/domain/orfWorkLogs";
 import type { AuthenticatedOrfUser } from "../auth/accessPolicy";
 
@@ -24,8 +23,7 @@ type WorkLogEntryPatch = Pick<WorkLogEntry,
   | "bodyMarkdown"
   | "issueId" | "issueKeySnapshot" | "issueTitleSnapshot"
   | "categoryId" | "categoryIdSnapshot" | "categoryNameSnapshot"
-  | "objectiveId" | "objectiveIdSnapshot" | "objectiveTitleSnapshot"
-  | "remainingEstimatePercent" | "durationMinutes"
+  | "durationMinutes"
 >;
 
 export function workLogIssueSnapshot(issue: FeedbackReferenceSummary | null) {
@@ -43,7 +41,7 @@ export function normalizeWorkLogCategoryDisplayName(value: string) {
 export function normalizeWorkLogEntryInput(
   user: Pick<AuthenticatedOrfUser, "name" | "role" | "status">,
   input: WorkLogDayEntryInput,
-  existing?: WorkLogEntryPatch,
+  existing?: Pick<WorkLogEntry, "objectiveIdSnapshot" | "remainingEstimatePercent" | "categoryIdSnapshot" | "issueId">,
 ) {
   const objectiveId = input.objectiveId?.trim() || null;
   const categoryId = input.categoryId?.trim() || null;
@@ -54,33 +52,19 @@ export function normalizeWorkLogEntryInput(
   if (!bodyMarkdown) {
     return { status: "invalid" as const, reason: "emptyBody" as const };
   }
-  if (preserve && (objectiveId || categoryId || categoryName)) {
+  // Older forms can echo snapshots or null placeholders. Never include them in the write set.
+  if ((objectiveId && objectiveId !== existing?.objectiveIdSnapshot) ||
+      (remainingEstimatePercent != null && remainingEstimatePercent !== existing?.remainingEstimatePercent)) {
+    return { status: "invalid" as const, reason: "archivedClassification" as const };
+  }
+  if ((preserve && (categoryId || categoryName)) || (categoryId && categoryName)) {
     return { status: "invalid" as const, reason: "classificationConflict" as const };
   }
-  if ((objectiveId && (categoryId || categoryName)) || (categoryId && categoryName)) {
-    return { status: "invalid" as const, reason: "classificationConflict" as const };
-  }
-  if (
-    !objectiveId &&
-    !categoryId &&
-    !categoryName &&
-    !preserve &&
-    !canSaveUnscopedWorkLog(user)
-  ) {
-    return { status: "invalid" as const, reason: "objectiveRequired" as const };
+  if (!categoryId && !categoryName && !canSaveUnscopedWorkLog(user)) {
+    return { status: "invalid" as const, reason: "notWritable" as const };
   }
   if ((categoryId || categoryName) && !canUseWorkLogCategoryInput(user, { categoryId, categoryName })) {
     return { status: "invalid" as const, reason: "categoryForbidden" as const };
-  }
-  if (
-    remainingEstimatePercent != null &&
-    (!Number.isInteger(remainingEstimatePercent) || remainingEstimatePercent < 0 || remainingEstimatePercent > 100)
-  ) {
-    return { status: "invalid" as const, reason: "invalidEstimate" as const };
-  }
-  const newObjectiveId = objectiveId !== existing?.objectiveIdSnapshot ? objectiveId : null;
-  if (newObjectiveId && requiresObjectiveProgressEstimate(user) && remainingEstimatePercent == null) {
-    return { status: "invalid" as const, reason: "estimateRequired" as const };
   }
   if (
     durationMinutes != null &&
@@ -93,19 +77,13 @@ export function normalizeWorkLogEntryInput(
   const patch: WorkLogEntryPatch = { bodyMarkdown };
   if (durationMinutes !== undefined) patch.durationMinutes = durationMinutes;
   if (input.issueId === null) Object.assign(patch, workLogIssueSnapshot(null));
-  // Older forms also send null placeholders while preserving or reclassifying a log.
-  const preservingGoal = preserve && (existing.objectiveIdSnapshot || existing.objectiveTitleSnapshot);
-  if (remainingEstimatePercent !== undefined && (newObjectiveId || (remainingEstimatePercent !== null && (objectiveId || preservingGoal)))) {
-    patch.remainingEstimatePercent = remainingEstimatePercent;
-  }
   const preserveCategory = preserve
-    || (!objectiveId && input.categoryId === undefined && input.categoryName === undefined)
+    || (input.categoryId === undefined && input.categoryName === undefined)
     || (categoryId !== null && categoryId === existing?.categoryIdSnapshot);
   return {
     status: "ok" as const,
     patch,
     newIssueId: input.issueId && input.issueId !== existing?.issueId ? input.issueId : null,
-    newObjectiveId,
     categoryInput: preserveCategory ? null : { categoryId, categoryName },
   };
 }

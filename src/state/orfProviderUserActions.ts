@@ -8,7 +8,7 @@ import {
 } from "./apiClient";
 import { type AuthSessionSnapshot } from "./authSessionGuard";
 import { avatarMutationFailureMessage, userMutationFailureMessage } from "./orfProviderMutationMessages";
-import type { OrfState, OrfUser, UserRole } from "../types/orf";
+import type { OrfUser, PermissionRule, UserRole } from "../types/orf";
 
 interface UserActionOptions {
   clearSessionIfUserMatches: (userId: string) => void;
@@ -20,7 +20,7 @@ interface UserActionOptions {
   applyUsers: (users: OrfUser[]) => void;
   syncCurrentUser: (user: OrfUser, options?: { ignorePresenceOnly?: boolean }) => void;
   syncPermissionRules: (
-    rules: OrfState["permissionRules"],
+    rules: PermissionRule[],
     expectedSession: AuthSessionSnapshot,
   ) => boolean;
 }
@@ -95,7 +95,7 @@ export function useOrfProviderUserActions({
           mutateUsers(registrationPath(userId) + "/approve", "PATCH", undefined, "注册申请已通过", "注册审核失败"),
         rejectRegistrationRequest: (userId: string) =>
           mutateUsers(registrationPath(userId) + "/reject", "PATCH", undefined, "注册申请已拒绝", "注册审核失败"),
-        updateRolePermissionRules: async (role: UserRole, rules: OrfState["permissionRules"]) => {
+        updateRolePermissionRules: async (role: UserRole, rules: PermissionRule[]) => {
           const capturedSession = getAuthSessionSnapshot();
           if (!capturedSession.userId) {
             return false;

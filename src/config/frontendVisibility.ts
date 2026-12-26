@@ -30,14 +30,11 @@ function webModuleVisibilityByPath() {
 }
 
 export const frontendVisibilityByPath: Record<string, FrontendVisibilityKey> = {
-  "/bounties": "nav.bounties",
-  "/tasks": "nav.tasks",
   "/work-logs": "nav.workLogs",
   "/drive": "nav.drive",
   "/resources": "nav.drive",
   "/chat": "nav.chat",
   ...webModuleVisibilityByPath(),
-  "/reports": "nav.reports",
   "/settings": "page.personalSettings",
   "/system": "page.systemManagement",
   "/system/members": "page.systemMembers",

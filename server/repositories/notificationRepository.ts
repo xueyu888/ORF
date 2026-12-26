@@ -4,7 +4,6 @@ export {
   getActiveAdminNotificationRecipients,
   getActiveMemberNotificationRecipientsByIds,
   getActiveTeamNotificationRecipients,
-  getUserNameById,
   publishCommittedNotificationEvent,
   type NotificationEventInput,
 } from "../modules/notifications/eventsRepository";

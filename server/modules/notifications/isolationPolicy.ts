@@ -1,4 +1,19 @@
+import { archivedTargets, legacyArchiveLinkPattern, legacyNotificationKindPattern } from "@orf/contracts/types/orf";
+import { escapeLiteral } from "pg";
 import { notificationResourceVisibleSql } from "./resourceAccess";
+
+// Apply the same archive boundary before SQL search, previews and attachment lookups.
+const archivedTargetLiterals = [...archivedTargets].map(escapeLiteral).join(", ");
+export function archivedChatNotificationSql(alias: "m" | "cm" | "ct") {
+  const metadata = `${alias}.system_metadata`;
+  return `COALESCE(${alias}.source = 'system' AND (
+    ${metadata}->>'kind' ~ ${escapeLiteral(legacyNotificationKindPattern.source)}
+    OR ${metadata}->>'targetHref' ~ ${escapeLiteral(legacyArchiveLinkPattern.source)}
+    OR ${metadata}->>'targetType' IN (${archivedTargetLiterals})
+    OR ${metadata}->>'replyTargetType' IN (${archivedTargetLiterals})
+    OR ${metadata}#>>'{metadata,targetType}' IN (${archivedTargetLiterals})
+  ), false)`;
+}
 
 export const E2E_NOTIFICATION_ACTOR_NAME_MARKER = "E2E";
 export const E2E_NOTIFICATION_ACTOR_NAME_SQL_PATTERN = `%${E2E_NOTIFICATION_ACTOR_NAME_MARKER}%`;

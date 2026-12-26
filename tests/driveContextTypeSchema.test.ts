@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { activeDriveContextTypes } from "@orf/contracts/types/orf";
 import { validateDriveContextTypeEnum } from "../server/db/schemaGuard";
 import {
   driveContextProviderTypes,
@@ -14,6 +15,10 @@ import {
   prepareDriveFolderCreationSubmission,
   updateDriveFolderCreationName,
 } from "../src/features/drive/driveFolderCreationSession";
+
+test("only current drive contexts can be chosen for new links or searches", () => {
+  assert.deepEqual(activeDriveContextTypes, ["project", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"]);
+});
 
 test("drive context type enum covers work resource link targets", () => {
   assert.deepEqual(validateDriveContextTypeEnum({
@@ -36,7 +41,6 @@ test("drive context type enum reports missing work resource link targets", () =>
 
 test("drive searches resolve only linked references, including feedback beyond the first page", async () => {
   const links = Array.from({ length: 152 }, (_, index) => ({ contextId: String(index), contextType: "feedback" as const }));
-  let legacyReads = 0;
   registerDriveContextProvider({
     protocolVersion: 1,
     type: "feedback",
@@ -49,26 +53,18 @@ test("drive searches resolve only linked references, including feedback beyond t
       return contextIds?.slice(0, limit).filter((id) => id === "151").map((id) => ({ id, title: "日志" })) ?? [];
     },
   });
-  const mixed = [...links, { contextId: "151", contextType: "objective" as const }];
-  assert.equal((await resolveDriveContextTitles("team", mixed)).get("feedback")?.size, links.length);
-  registerDriveContextProvider({
-    protocolVersion: 1,
-    type: "objective",
-    async getReferences() { legacyReads++; return [{ id: "151", title: "目标" }]; },
-    async searchReferences() { throw new Error("Legacy search must stay offline"); },
-  }, "legacy");
-  for (const source of ["all", "project", "workLog", "feedback", "chat"] as const) {
-    const types = driveContextProviderTypes({ source });
-    const titles = await resolveDriveContextTitles("team", mixed, types, "日志");
-    assert.equal(titles.get("feedback")?.get("151"), "日志");
-    assert.equal(titles.has("objective"), false);
-  }
-  await resolveDriveContextTitles("team", links);
-  assert.equal(legacyReads, 0);
-  assert.deepEqual(driveContextProviderTypes({ source: "legacy" }), ["objective"]);
+  const mixed = [
+    ...links,
+    ...(["objective", "result", "task"] as const).map((contextType) => ({ contextId: "151", contextType })),
+  ];
+  assert.deepEqual(driveContextProviderTypes(), ["feedback"]);
   const titles = await resolveDriveContextTitles("team", mixed);
+  assert.equal(titles.get("feedback")?.size, links.length);
   assert.equal(titles.get("feedback")?.get("151"), "反馈 151");
-  assert.equal(titles.get("objective")?.get("151"), "目标");
+  const search = await resolveDriveContextTitles("team", mixed, driveContextProviderTypes(), "日志");
+  assert.equal(search.get("feedback")?.get("151"), "日志");
+  assert.deepEqual([...titles.keys()], ["feedback"]);
+  assert.deepEqual([...search.keys()], ["feedback"]);
 });
 
 test("drive folder creation session keeps blank names editable until submit", () => {

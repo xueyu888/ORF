@@ -1,3 +1,4 @@
+import { activeDriveContextTypes } from "@orf/contracts/types/orf";
 import type { Readable } from "node:stream";
 import type {
   DriveContextType,
@@ -32,6 +33,7 @@ import {
 import { resolveWorkLogAccess } from "../../workLogs/workLogAccess";
 import { sendChatMessage, type ChatActor } from "../chat";
 import {
+  driveChatContextTitleSql,
   nodeHasRestrictedAudience,
   recordDriveEvent,
   resolveDriveContext,
@@ -107,7 +109,7 @@ export async function searchDriveNodes(
 ): Promise<Outcome<{ nodes: DriveNode[] }>> {
   if (!actor.canRead) return { status: "forbidden" };
   const teamId = storageTeamId(actor);
-  const params: unknown[] = [teamId];
+  const params: unknown[] = [teamId, activeDriveContextTypes];
   const conditions = ["n.team_id = $1", "n.parent_id IS NOT NULL", driveNodeVisibleSql("n", actor.id)];
   const status = input.status ?? (input.scope === "trash" ? "trash" : "active");
   if (status === "trash") {
@@ -132,16 +134,8 @@ export async function searchDriveNodes(
   } else if (input.updated === "30d") {
     conditions.push("n.updated_at >= now() - interval '30 days'");
   }
-  const referenceTypes = driveContextProviderTypes(input);
-  if (input.source === "legacy") {
-    if (!referenceTypes.length) return ok({ nodes: [] });
-    params.push(referenceTypes);
-    conditions.push(`EXISTS (
-      SELECT 1 FROM drive_node_context_links link
-      WHERE link.team_id = n.team_id AND link.node_id = n.id
-        AND link.context_type = ANY($${params.length}::drive_context_type[])
-    )`);
-  } else if (input.source === "manual") {
+  const referenceTypes = driveContextProviderTypes();
+  if (input.source === "manual") {
     conditions.push("jsonb_array_length(search_meta.search_contexts) = 0");
   } else if (input.source === "chat") {
     conditions.push(`EXISTS (
@@ -249,8 +243,8 @@ export async function searchDriveNodes(
                        WHEN l.context_type = 'project' THEN p.name
                        WHEN l.context_type = 'workLog' THEN wl.work_date || ' · ' || wl.author_name_snapshot
                        WHEN l.context_type = 'chatChannel' THEN COALESCE(c.display_name, c.name)
-                       WHEN l.context_type = 'chatMessage' THEN COALESCE(NULLIF(left(regexp_replace(cm.body, '\\s+', ' ', 'g'), 80), ''), '聊天消息')
-                       WHEN l.context_type = 'chatThread' THEN COALESCE(NULLIF(left(regexp_replace(ct.body, '\\s+', ' ', 'g'), 80), ''), '聊天话题')
+                       WHEN l.context_type = 'chatMessage' THEN COALESCE(${driveChatContextTitleSql("cm")}, '聊天消息')
+                       WHEN l.context_type = 'chatThread' THEN COALESCE(${driveChatContextTitleSql("ct")}, '聊天话题')
                        ELSE NULL
                      END,
                      l.context_id
@@ -265,6 +259,7 @@ export async function searchDriveNodes(
             LEFT JOIN chat_messages ct ON ct.id = l.context_id AND ct.team_id = l.team_id AND ct.deleted_at IS NULL AND ct.root_message_id IS NULL AND l.context_type = 'chatThread'
             WHERE l.team_id = n.team_id
               AND l.node_id = n.id
+              AND l.context_type = ANY($2::drive_context_type[])
             UNION ALL
             SELECT 'chatChannel' AS context_type,
                    channel.id AS context_id,

@@ -1,5 +1,4 @@
-/* The shell owns the top bar and navigation. Let flex size the feed even
-   when the broadcast banner takes up part of the available height. */
+/* The shell owns the top bar and navigation. Let flex size the feed. */
 .orf-app-shell[data-chat-page="true"] .orf-shell-body {
   height: 100dvh;
   overflow: hidden;

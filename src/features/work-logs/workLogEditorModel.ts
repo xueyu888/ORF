@@ -5,7 +5,6 @@ import type {
   WorkLogClassificationKind,
   WorkLogClassificationSuggestion,
   WorkLogEntry,
-  WorkLogObjectiveOption,
 } from "../../types/orf";
 
 export type WorkLogEditorDraft = {
@@ -17,10 +16,9 @@ export type WorkLogEditorDraft = {
   editingEntryId: string | null;
   editingEntryWorkDateSnapshot: string | null;
   issueId?: string | null;
-  objectiveId: string;
   objectiveTitleSnapshot?: string | null;
   preserveExistingClassification?: boolean;
-  progressEstimatePercent: number | null;
+  remainingEstimatePercentSnapshot?: number | null;
 };
 
 export type WorkLogEditorDraftPatch = Partial<
@@ -31,9 +29,7 @@ export type WorkLogEditorDraftPatch = Partial<
     | "categoryName"
     | "classificationKind"
     | "issueId"
-    | "objectiveId"
     | "preserveExistingClassification"
-    | "progressEstimatePercent"
   >
 >;
 
@@ -49,8 +45,7 @@ export type WorkLogClassificationSelectValue =
   | "historical:category"
   | "historical:objective"
   | "uncategorized"
-  | `category:${string}`
-  | `objective:${string}`;
+  | `category:${string}`;
 
 export type WorkLogClassificationChoice = {
   value: WorkLogClassificationSelectValue;
@@ -58,10 +53,6 @@ export type WorkLogClassificationChoice = {
   description?: string;
   disabled?: boolean;
   alwaysVisible?: boolean;
-};
-
-type WorkLogObjectiveOptionLookup = {
-  objectives?: WorkLogObjectiveOption[];
 };
 
 export const workLogStatusUpdateTemplateSections = [
@@ -122,11 +113,6 @@ export function workLogProgressEstimatePercentFromRemaining(value: number | null
   return 100 - normalizeWorkLogEstimatePercent(value);
 }
 
-export function workLogRemainingEstimatePercentFromProgress(value: number | null | undefined) {
-  if (value === null || value === undefined) return null;
-  return 100 - normalizeWorkLogEstimatePercent(value);
-}
-
 export const blankWorkLogEditorDraft = (): WorkLogEditorDraft => ({
   bodyMarkdown: workLogStatusUpdateTemplateMarkdown,
   categoryId: "",
@@ -134,8 +120,6 @@ export const blankWorkLogEditorDraft = (): WorkLogEditorDraft => ({
   classificationKind: "uncategorized",
   editingEntryId: null,
   editingEntryWorkDateSnapshot: null,
-  objectiveId: "",
-  progressEstimatePercent: null,
 });
 
 function workLogStatusUpdateSectionKey(line: string): WorkLogStatusUpdateTemplateKey | null {
@@ -234,9 +218,7 @@ export function workLogEditorDraftHasContent(draft: WorkLogEditorDraft) {
       workLogBodyMarkdownHasUserContent(draft.bodyMarkdown) ||
       draft.issueId ||
       draft.categoryId.trim() ||
-      draft.categoryName.trim() ||
-      draft.objectiveId.trim() ||
-      draft.progressEstimatePercent !== null,
+      draft.categoryName.trim(),
   );
 }
 
@@ -247,7 +229,7 @@ export function createWorkLogEditorSession(input: {
   workDate: string;
 }): WorkLogEditorSession {
   return {
-    draft: workLogEditorDraftWithoutObjectiveSelection(input.draft ?? blankWorkLogEditorDraft()),
+    draft: input.draft ?? blankWorkLogEditorDraft(),
     revision: (input.previousRevision ?? 0) + 1,
     userId: input.userId,
     workDate: input.workDate,
@@ -260,7 +242,7 @@ export function applyWorkLogEditorSessionDraftPatch(
 ): WorkLogEditorSession {
   return {
     ...session,
-    draft: workLogEditorDraftWithoutObjectiveSelection(applyWorkLogEditorDraftPatch(session.draft, patch)),
+    draft: applyWorkLogEditorDraftPatch(session.draft, patch),
   };
 }
 
@@ -298,8 +280,7 @@ export function applyWorkLogEditorDraftPatch(
   const changesClassification =
     patch.categoryId !== undefined ||
     patch.categoryName !== undefined ||
-    patch.classificationKind !== undefined ||
-    patch.objectiveId !== undefined;
+    patch.classificationKind !== undefined;
   const next = {
     ...draft,
     ...patch,
@@ -310,56 +291,20 @@ export function applyWorkLogEditorDraftPatch(
           ? false
           : draft.preserveExistingClassification,
   };
-  if (patch.classificationKind === "objective") {
-    return {
-      ...next,
-      categoryId: "",
-      categoryName: "",
-      classificationKind: "objective",
-    };
+  if (patch.classificationKind === "objective" || patch.classificationKind === "uncategorized") {
+    return { ...next, categoryId: "", categoryName: "" };
   }
-  if (patch.classificationKind === "uncategorized") {
-    return {
-      ...next,
-      categoryId: "",
-      categoryName: "",
-      objectiveId: "",
-      progressEstimatePercent: null,
-    };
+  if (patch.categoryId !== undefined || patch.categoryName !== undefined) {
+    return { ...next, classificationKind: "category" };
   }
-  if (
-    patch.classificationKind === "category" ||
-    patch.categoryId !== undefined ||
-    patch.categoryName !== undefined
-  ) {
-    return {
-      ...next,
-      classificationKind: "category",
-      objectiveId: "",
-      progressEstimatePercent: null,
-    };
-  }
-  if (patch.objectiveId !== undefined) {
-    return {
-      ...next,
-      categoryId: "",
-      categoryName: "",
-      classificationKind: "objective",
-    };
-  }
-  return next.classificationKind === "objective"
-    ? next
-    : { ...next, progressEstimatePercent: null };
+  return next;
 }
 
 export function workLogEditorDraftFromEntry(entry: WorkLogEntry): WorkLogEditorDraft {
   const classification = workLogEntryClassification(entry);
   const preserveExistingClassification =
-    classification.kind === "objective"
-      ? !entry.objectiveIdSnapshot && Boolean(entry.objectiveTitleSnapshot)
-      : classification.kind === "category"
-        ? !entry.categoryIdSnapshot && Boolean(entry.categoryNameSnapshot)
-        : false;
+    classification.kind === "objective" ||
+    (classification.kind === "category" && !entry.categoryIdSnapshot && Boolean(entry.categoryNameSnapshot));
   return {
     bodyMarkdown: entry.bodyMarkdown,
     categoryId: classification.kind === "category" ? entry.categoryIdSnapshot ?? "" : "",
@@ -369,38 +314,16 @@ export function workLogEditorDraftFromEntry(entry: WorkLogEntry): WorkLogEditorD
     editingEntryId: entry.id,
     editingEntryWorkDateSnapshot: entry.workDate,
     issueId: entry.issueId,
-    objectiveId: classification.kind === "objective" ? entry.objectiveIdSnapshot ?? "" : "",
-    objectiveTitleSnapshot: entry.objectiveTitleSnapshot,
+    objectiveTitleSnapshot: entry.objectiveTitleSnapshot || entry.objectiveIdSnapshot,
     preserveExistingClassification,
-    progressEstimatePercent: workLogProgressEstimatePercentFromRemaining(entry.remainingEstimatePercent),
+    remainingEstimatePercentSnapshot: entry.remainingEstimatePercent,
   };
-}
-
-/** New drafts are goal-free; edits keep the existing goal snapshot read-only. */
-export function workLogEditorDraftWithoutObjectiveSelection(draft: WorkLogEditorDraft): WorkLogEditorDraft {
-  if (draft.classificationKind !== "objective") return draft;
-  if (!draft.editingEntryId) {
-    return applyWorkLogEditorDraftPatch(draft, { classificationKind: "uncategorized" });
-  }
-  return {
-    ...draft,
-    objectiveId: "",
-    objectiveTitleSnapshot: draft.objectiveTitleSnapshot || draft.objectiveId || "历史目标",
-    preserveExistingClassification: true,
-  };
-}
-
-export function parseWorkLogProgressEstimateInput(value: string) {
-  if (!value.trim()) return null;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return null;
-  return normalizeWorkLogEstimatePercent(parsed);
 }
 
 export function canonicalWorkLogEditorDraft(draft: WorkLogEditorDraft) {
-  const preservesExistingClassification = workLogEditorDraftPreservesExistingClassification(draft);
   return {
     bodyMarkdown: draft.bodyMarkdown.trim(),
+    ...(workLogEditorDraftPreservesExistingClassification(draft) ? { preserveExistingClassification: true } : {}),
     ...(draft.issueId ? { issueId: draft.issueId } : {}),
     categoryId:
       draft.classificationKind === "category"
@@ -410,20 +333,11 @@ export function canonicalWorkLogEditorDraft(draft: WorkLogEditorDraft) {
       draft.classificationKind === "category" && !draft.categoryId.trim()
         ? draft.categoryName.trim() || null
         : null,
-    objectiveId:
-      draft.classificationKind === "objective"
-        ? draft.objectiveId.trim() || null
-        : null,
-    remainingEstimatePercent:
-      draft.classificationKind === "objective" &&
-        (draft.objectiveId.trim() || preservesExistingClassification)
-        ? workLogRemainingEstimatePercentFromProgress(draft.progressEstimatePercent)
-        : null,
   };
 }
 
 export function canonicalWorkLogEntryForEdit(entry: WorkLogEntry) {
-  return canonicalWorkLogEditorDraft(workLogEditorDraftWithoutObjectiveSelection(workLogEditorDraftFromEntry(entry)));
+  return canonicalWorkLogEditorDraft(workLogEditorDraftFromEntry(entry));
 }
 
 export function validateWorkLogEditorDraft(
@@ -432,20 +346,12 @@ export function validateWorkLogEditorDraft(
     allowCategories: boolean;
     allowNewCategory?: boolean;
     allowUncategorized: boolean;
-    requireObjectiveProgressEstimate?: boolean;
   },
 ) {
   const entry = canonicalWorkLogEditorDraft(draft);
   const preservesExistingClassification = workLogEditorDraftPreservesExistingClassification(draft);
-  if (
-    draft.classificationKind === "objective" &&
-    !entry.objectiveId &&
-    !preservesExistingClassification
-  ) {
-    return "请选择目标";
-  }
   if (draft.classificationKind === "uncategorized" && !options.allowUncategorized) {
-    return "请选择目标";
+    return "当前账号不能保存未归类日志";
   }
   if (
     draft.classificationKind === "category" &&
@@ -470,14 +376,6 @@ export function validateWorkLogEditorDraft(
   ) {
     return "请填写分类名称";
   }
-  if (
-    draft.classificationKind === "objective" &&
-    !preservesExistingClassification &&
-    options.requireObjectiveProgressEstimate &&
-    draft.progressEstimatePercent === null
-  ) {
-    return "请填写目标进度估计";
-  }
   if (!workLogBodyMarkdownHasUserContent(entry.bodyMarkdown)) {
     return "工作日志内容不能为空";
   }
@@ -492,9 +390,6 @@ export function classificationSelectValueFromDraft(
       ? "historical:category"
       : "historical:objective";
   }
-  if (draft.classificationKind === "objective" && draft.objectiveId) {
-    return `objective:${draft.objectiveId}`;
-  }
   if (draft.classificationKind === "category") {
     return draft.categoryId ? `category:${draft.categoryId}` : "category:new";
   }
@@ -503,14 +398,12 @@ export function classificationSelectValueFromDraft(
 
 export function workLogDraftPatchFromClassificationSelect(
   value: WorkLogClassificationSelectValue,
-  options: WorkLogObjectiveOptionLookup = {},
 ): WorkLogEditorDraftPatch {
   if (value === "historical:objective") {
     return {
       categoryId: "",
       categoryName: "",
       classificationKind: "objective",
-      objectiveId: "",
       preserveExistingClassification: true,
     };
   }
@@ -519,21 +412,7 @@ export function workLogDraftPatchFromClassificationSelect(
       categoryId: "",
       categoryName: "",
       classificationKind: "category",
-      objectiveId: "",
       preserveExistingClassification: true,
-      progressEstimatePercent: null,
-    };
-  }
-  if (value.startsWith("objective:")) {
-    const objectiveId = value.slice("objective:".length);
-    const objective = options.objectives?.find((item) => item.id === objectiveId);
-    return {
-      categoryId: "",
-      categoryName: "",
-      classificationKind: "objective",
-      objectiveId,
-      preserveExistingClassification: false,
-      progressEstimatePercent: workLogProgressEstimatePercentFromRemaining(objective?.latestRemainingEstimatePercent),
     };
   }
   if (value.startsWith("category:") && value !== "category:new") {
@@ -541,37 +420,27 @@ export function workLogDraftPatchFromClassificationSelect(
       categoryId: value.slice("category:".length),
       categoryName: "",
       classificationKind: "category",
-      objectiveId: "",
       preserveExistingClassification: false,
-      progressEstimatePercent: null,
     };
   }
   if (value === "category:new") {
     return {
       categoryId: "",
       classificationKind: "category",
-      objectiveId: "",
       preserveExistingClassification: false,
-      progressEstimatePercent: null,
     };
   }
   return {
     categoryId: "",
     categoryName: "",
     classificationKind: "uncategorized",
-    objectiveId: "",
     preserveExistingClassification: false,
-    progressEstimatePercent: null,
   };
 }
 
 export function workLogDraftPatchFromSuggestion(
   suggestion: WorkLogClassificationSuggestion,
-  options: WorkLogObjectiveOptionLookup = {},
 ): WorkLogEditorDraftPatch {
-  if (suggestion.kind === "objective" && suggestion.objectiveId) {
-    return workLogDraftPatchFromClassificationSelect(`objective:${suggestion.objectiveId}`, options);
-  }
   if (suggestion.kind === "category" && suggestion.categoryId) {
     return workLogDraftPatchFromClassificationSelect(`category:${suggestion.categoryId}`);
   }
@@ -580,8 +449,6 @@ export function workLogDraftPatchFromSuggestion(
       categoryId: "",
       categoryName: suggestion.categoryName,
       classificationKind: "category",
-      objectiveId: "",
-      progressEstimatePercent: null,
     };
   }
   return workLogDraftPatchFromClassificationSelect("uncategorized");
@@ -591,12 +458,6 @@ export function suggestionMatchesWorkLogDraft(
   suggestion: WorkLogClassificationSuggestion,
   draft: WorkLogEditorDraft,
 ) {
-  if (suggestion.kind === "objective") {
-    return (
-      draft.classificationKind === "objective" &&
-      draft.objectiveId === suggestion.objectiveId
-    );
-  }
   if (suggestion.kind === "category") {
     return (
       draft.classificationKind === "category" &&
@@ -615,20 +476,11 @@ export function suggestionMatchesWorkLogDraft(
 
 export function workLogSuggestionLabel(
   suggestion: WorkLogClassificationSuggestion,
-  options: {
-    categories: WorkLogCategoryOption[];
-    objectives: WorkLogObjectiveOption[];
-  },
+  categories: WorkLogCategoryOption[],
 ) {
-  if (suggestion.kind === "objective" && suggestion.objectiveId) {
-    return (
-      options.objectives.find((objective) => objective.id === suggestion.objectiveId)
-        ?.title ?? "匹配目标"
-    );
-  }
   if (suggestion.kind === "category" && suggestion.categoryId) {
     return (
-      options.categories.find((category) => category.id === suggestion.categoryId)
+      categories.find((category) => category.id === suggestion.categoryId)
         ?.name ?? "匹配分类"
     );
   }
@@ -735,7 +587,7 @@ export function buildWorkLogClassificationChoices(
 export function workLogEditorDraftPreservesExistingClassification(draft: WorkLogEditorDraft) {
   if (!draft.editingEntryId || draft.preserveExistingClassification !== true) return false;
   if (draft.classificationKind === "objective") {
-    return Boolean(draft.objectiveTitleSnapshot && !draft.objectiveId.trim());
+    return Boolean(draft.objectiveTitleSnapshot);
   }
   if (draft.classificationKind === "category") {
     return Boolean(

@@ -1,7 +1,6 @@
 /* controls.css: owned styles only; global visual semantics come from design tokens. */
 
 :is(input, textarea):where(
-  .orf-metric-inspector-textarea,
   .orf-select-search input,
   .orf-rich-text-editor-content,
   .orf-rich-text-link-editor input,
@@ -10,105 +9,12 @@
   outline: 0;
 }
 
-:root textarea.orf-metric-inspector-textarea:focus,
 .orf-select-search:focus-within,
 .orf-rich-text-editor:focus-within:has(textarea.orf-rich-text-editor-content:focus),
 .orf-rich-text-link-editor input:focus,
 .orf-related-resource-search:focus-within {
   border-color: var(--orf-accent-border);
   box-shadow: var(--orf-focus-ring);
-}
-
-.orf-objective-icon,
-.orf-metric-icon {
-  position: relative;
-  overflow: hidden;
-  border-radius: var(--orf-radius-sm);
-  box-shadow: var(--orf-shadow-sm);
-}
-
-.orf-objective-icon-open {
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-  box-shadow: inset 0 0 0 1px var(--orf-accent-border);
-}
-
-.orf-objective-icon-complete {
-  background: var(--orf-neutral-bg);
-  color: var(--orf-neutral-text);
-  box-shadow: inset 0 0 0 1px var(--orf-neutral-border);
-}
-
-.orf-metric-icon-todo {
-  background: linear-gradient(135deg, #e0d3bd 0%, #fff5de 100%);
-}
-
-.orf-metric-icon-active {
-  background: linear-gradient(135deg, #31c6c0 0%, #3da6f5 100%);
-}
-
-.orf-metric-icon-review {
-  background: linear-gradient(135deg, #d79c3f 0%, #ffe08a 100%);
-}
-
-.orf-metric-icon-done {
-  background: linear-gradient(135deg, #139c87 0%, #5fd79d 100%);
-}
-
-.orf-metric-icon-button {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: var(--orf-icon-target-size);
-  height: var(--orf-icon-target-size);
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  padding: 0;
-  color: inherit;
-  cursor: pointer;
-}
-
-.orf-metric-icon-button:focus-visible {
-  outline: var(--orf-focus-outline);
-  outline-offset: 2px;
-}
-
-.orf-metric-icon-interactive {
-  transition:
-    box-shadow var(--orf-duration-fast) var(--orf-ease-standard),
-    transform var(--orf-duration-fast) var(--orf-ease-standard);
-}
-
-.orf-metric-icon-button:hover .orf-metric-icon-interactive {
-  transform: translateY(-1px);
-  box-shadow: var(--orf-shadow-sm);
-}
-
-.orf-metric-icon-check {
-  color: rgba(255, 255, 255, 0.96);
-  stroke-width: 2.8;
-  transform-origin: center;
-  transition:
-    opacity var(--orf-duration-fast) var(--orf-ease-standard),
-    transform var(--orf-duration-fast) var(--orf-ease-standard);
-}
-
-.orf-metric-icon-unchecked .orf-metric-icon-check {
-  opacity: 0;
-  transform: scale(0.72);
-}
-
-.orf-metric-icon-button:hover .orf-metric-icon-unchecked .orf-metric-icon-check,
-.orf-metric-icon-button:focus-visible .orf-metric-icon-unchecked .orf-metric-icon-check {
-  opacity: 0.52;
-  transform: scale(0.9);
-}
-
-.orf-metric-icon-checked .orf-metric-icon-check {
-  opacity: 1;
-  transform: scale(1);
 }
 
 /* Selection controls share one geometry and state model. */
@@ -543,56 +449,6 @@
   padding: 0 11px;
   font-size: var(--orf-text-xs);
   font-weight: var(--orf-weight-semibold);
-}
-
-.orf-comment-count-badge {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 7px;
-  appearance: none;
-  border-radius: var(--orf-radius-pill);
-  border: 1px solid var(--orf-success-border);
-  background: color-mix(in srgb, var(--orf-success-bg) 72%, var(--orf-surface-control));
-  color: var(--orf-success-text);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: var(--orf-text-2xs);
-  font-weight: var(--orf-weight-semibold);
-  line-height: 1;
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-surface-highlight) 48%, transparent);
-  transition:
-    color var(--orf-duration-base) var(--orf-ease-standard),
-    opacity var(--orf-duration-base) var(--orf-ease-standard),
-    box-shadow var(--orf-duration-base) var(--orf-ease-standard);
-}
-
-.orf-comment-count-badge[data-empty="true"] {
-  width: 28px;
-  padding: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.orf-row-active .orf-comment-count-badge[data-empty="true"],
-.orf-comment-count-badge[data-empty="true"]:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.orf-comment-count-badge:hover {
-  border-color: var(--orf-accent-border);
-  background: color-mix(in srgb, var(--orf-success-bg) 62%, var(--orf-surface-control-hover));
-  color: var(--orf-accent-text);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--orf-surface-highlight) 56%, transparent);
-}
-
-.orf-comment-count-badge svg {
-  stroke-width: 2.3;
 }
 
 @media (hover: none) {
@@ -1773,7 +1629,6 @@
 @media (max-width: 960px) {
   :root :is(
     .orf-segmented-option,
-    .orf-comment-count-badge,
     .orf-comment-message-actions .orf-control,
     .orf-comment-message-more-menu button,
     .orf-comment-reply-count,
@@ -1858,7 +1713,6 @@
 
 @media (max-width: 640px) {
   .orf-select-search input,
-  .orf-metric-inspector-textarea,
   .orf-rich-text-link-editor input,
   .orf-related-resource-search input {
     font-size: 16px;

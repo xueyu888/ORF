@@ -1,3 +1,4 @@
+import { activeDriveContextTypes, driveContextTypeLabel } from "@orf/contracts/types/orf";
 import type { PoolClient } from "pg";
 import type {
   ChatDriveLink,
@@ -224,20 +225,8 @@ export function driveNodeDto(row: DriveRow): DriveNode {
   };
 }
 
-function isDriveContextType(value: string): value is DriveContextType {
-  return ["project", "objective", "result", "task", "feedback", "workLog", "chatChannel", "chatMessage", "chatThread"].includes(value);
-}
-
-function driveContextTypeLabel(type: DriveContextType) {
-  if (type === "project") return "项目";
-  if (type === "objective") return "目标";
-  if (type === "result") return "指标";
-  if (type === "task") return "任务";
-  if (type === "feedback") return "反馈";
-  if (type === "workLog") return "工作日志";
-  if (type === "chatMessage") return "聊天消息";
-  if (type === "chatThread") return "聊天话题";
-  return "群聊";
+function isActiveDriveContextType(value: string): value is DriveContextType {
+  return activeDriveContextTypes.some((type) => type === value);
 }
 
 function parseDriveSearchContexts(value: unknown): DriveSearchMeta["contexts"] {
@@ -246,7 +235,7 @@ function parseDriveSearchContexts(value: unknown): DriveSearchMeta["contexts"] {
     if (!item || typeof item !== "object") return [];
     const input = item as Record<string, unknown>;
     if (typeof input.contextId !== "string" || typeof input.contextType !== "string") return [];
-    if (!isDriveContextType(input.contextType)) return [];
+    if (!isActiveDriveContextType(input.contextType)) return [];
     const title = typeof input.contextTitle === "string" && input.contextTitle.trim()
       ? input.contextTitle.trim()
       : driveContextTypeLabel(input.contextType);
@@ -349,13 +338,14 @@ export function driveFileVersionDto(row: DriveFileVersionRow): DriveFileVersion 
 }
 
 export function driveNodeEventDto(row: DriveNodeEventRow): DriveNodeEvent {
+  const metadata = row.metadata ?? {};
   return {
     id: row.id,
     nodeId: row.node_id,
     actorUserId: row.actor_user_id,
     actorName: row.actor_name,
     action: row.action,
-    metadata: row.metadata ?? {},
+    metadata: typeof metadata.contextType === "string" && !isActiveDriveContextType(metadata.contextType) ? {} : metadata,
     createdAt: iso(row.created_at) ?? nowIso(),
   };
 }

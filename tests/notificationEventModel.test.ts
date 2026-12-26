@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  archivedChatNotification,
+  archivedNotificationContent,
   buildCommentNotificationContent,
   buildNotificationSystemMetadata,
   commentNotificationImageAttachmentIdsFromMetadata,
@@ -22,6 +24,7 @@ import {
   parseE2eNotificationViewerEmails,
   shouldSuppressE2eActorNotificationForRecipient,
 } from "../server/notifications/notificationIsolationPolicy";
+import { isLegacyArchiveLink, isLegacyNotification } from "@orf/contracts/types/orf";
 import { notificationPolicy } from "../server/notifications/policies/registry";
 import { createFeedbackNotificationPresentationProvider } from "@orf/feedback-module/testing";
 import { notificationPresentationFor, registerNotificationPresentationProvider } from "../server/notifications/presentationRegistry";
@@ -32,6 +35,7 @@ import {
 } from "../server/notifications/dataSyncNotificationModel";
 import { workLogSubmissionNotificationBody } from "../server/workLogs/workLogSubmissionNotification";
 import { buildChatReactionNotificationPlan } from "../server/chat/chatReactionNotification";
+import { chatMessageContent } from "../server/modules/chat/shared";
 import type { NotificationKind, NotificationTargetType } from "../src/types/orf";
 
 const feedbackNotificationPresentationProvider = createFeedbackNotificationPresentationProvider();
@@ -255,8 +259,8 @@ test("notification actions use the target-specific label", () => {
     targetType: "objective",
     title: "目标已结算",
   }), {
-    href: "/reports?date=2026-08-04&objective=objective-1",
-    label: "打开统计",
+    href: "/archive/legacy",
+    label: "查看历史归档",
   });
 });
 
@@ -277,29 +281,15 @@ test("known notification kinds have explicit action labels", () => {
     targetHref: string;
     targetType: NotificationTargetType;
   }> = [
-    { kind: "objective.published", label: "打开悬赏", targetHref: "/bounties#objective:objective-1", targetType: "objective" },
-    { kind: "challenge.application.created", label: "处理申请", targetHref: "/tasks#objective:objective-1", targetType: "objective" },
-    { kind: "challenge.application.approved", label: "打开悬赏", targetHref: "/bounties#objective:objective-1", targetType: "objective" },
-    { kind: "challenge.application.rejected", label: "打开悬赏", targetHref: "/bounties#objective:objective-1", targetType: "objective" },
-    { kind: "objective.recruitment.created", label: "响应征召", targetHref: "/bounties#objective:objective-1", targetType: "objective" },
-    { kind: "objective.reinforcement.added", label: "打开我的挑战", targetHref: "/tasks#objective:objective-1", targetType: "objective" },
-    { kind: "objective.challenge.accepted", label: "打开挑战", targetHref: "/tasks#objective:objective-1", targetType: "objective" },
-    { kind: "objective.alignment.requested", label: "处理对齐", targetHref: "/tasks#objective:objective-1", targetType: "objective" },
-    { kind: "objective.alignment.reviewed", label: "查看对齐", targetHref: "/tasks#objective:objective-1", targetType: "objective" },
-    { kind: "objective.loot.submitted", label: "验收战利品", targetHref: "/tasks/objectives/objective-1/loot", targetType: "objectiveLoot" },
-    { kind: "objective.revision.required", label: "打开战利品", targetHref: "/tasks/objectives/objective-1/loot", targetType: "objective" },
-    { kind: "objective.peerReview.requested", label: "检查互评", targetHref: "/tasks/objectives/objective-1/loot", targetType: "objective" },
-    { kind: "objective.settlement.updated", label: "打开统计", targetHref: "/reports?date=2026-08-04&objective=objective-1", targetType: "objective" },
-    { kind: "objective.settled", label: "打开统计", targetHref: "/reports?date=2026-08-04&objective=objective-1", targetType: "objective" },
     { kind: "feedback.created", label: "打开反馈", targetHref: "/feedback/feedback-1", targetType: "feedback" },
     { kind: "feedback.comment.created", label: "打开评论", targetHref: "/feedback/feedback-1?comment=comment-1", targetType: "feedback" },
     { kind: "feedback.follow_up.created", label: "打开评论", targetHref: "/feedback/feedback-1?comment=comment-1", targetType: "feedback" },
     { kind: "feedback.lifecycle.changed", label: "打开反馈", targetHref: "/feedback/feedback-1", targetType: "feedback" },
     { kind: "feedback.assignee.changed", label: "打开反馈", targetHref: "/feedback/feedback-1", targetType: "feedback" },
     { kind: "feedback.assignee.digest", label: "打开反馈列表", targetHref: "/feedback?state=open&assignee=user-1", targetType: "feedback" },
-    { kind: "comment.reply.created", label: "打开评论", targetHref: "/tasks?comment=comment-1#objective:objective-1", targetType: "comment" },
-    { kind: "comment.thread.status.changed", label: "打开评论", targetHref: "/tasks?comment=thread-1#objective:objective-1", targetType: "comment" },
-    { kind: "comment.mention.created", label: "打开评论", targetHref: "/tasks?comment=comment-1#objective:objective-1", targetType: "comment" },
+    { kind: "comment.reply.created", label: "打开评论", targetHref: "/work-logs?entry=log-1&comment=comment-1", targetType: "comment" },
+    { kind: "comment.thread.status.changed", label: "打开评论", targetHref: "/work-logs?entry=log-1&comment=thread-1", targetType: "comment" },
+    { kind: "comment.mention.created", label: "打开评论", targetHref: "/work-logs?entry=log-1&comment=comment-1", targetType: "comment" },
     { kind: "chat.reaction.created", label: "打开消息", targetHref: "/chat/channel-1?message=message-1", targetType: "chatMessage" },
     { kind: "data.sync.conflict", label: "打开通知中心", targetHref: "/chat/system/personalNotifications", targetType: "dataSync" },
     { kind: "worklog.submitted", label: "打开工作日志", targetHref: "/work-logs?date=2026-08-04&view=today&entry=worklog-1", targetType: "workLog" },
@@ -358,17 +348,54 @@ test("comment notification content quotes text around image previews", () => {
   assert.deepEqual(commentNotificationImageAttachmentIdsFromMetadata(content.metadata), ["image-1"]);
 });
 
-test("settlement notifications are personal reminders without comment reply target", () => {
-  assert.deepEqual(notificationPolicy("objective.settlement.updated"), {
-    kind: "objective.settlement.updated",
-    replyTarget: "none",
-    stream: "personalNotification",
-  });
-  assert.deepEqual(notificationPolicy("objective.settled"), {
-    kind: "objective.settled",
-    replyTarget: "none",
-    stream: "personalNotification",
-  });
+test("retired notification kinds only open the archive and cannot publish new events", () => {
+  for (const kind of [
+    "objective.published",
+    "challenge.application.created",
+    "challenge.application.approved",
+    "challenge.application.rejected",
+    "objective.recruitment.created",
+    "objective.reinforcement.added",
+    "objective.challenge.accepted",
+    "objective.alignment.requested",
+    "objective.alignment.reviewed",
+    "objective.loot.submitted",
+    "objective.revision.required",
+    "objective.peerReview.requested",
+    "objective.settlement.updated",
+    "objective.settled",
+  ]) {
+    assert.throws(() => notificationPolicy(kind), /not registered/);
+    const event = {
+      kind, targetHref: "/tasks", targetType: "objective" as const,
+      title: "历史业务通知", body: "旧业务内容",
+      metadata: { notificationActionLabel: "处理申请", targetTitle: "受限标题" },
+    };
+    assert.deepEqual(notificationActionFor(event), { href: "/archive/legacy", label: "查看历史归档" });
+    assert.deepEqual(archivedNotificationContent(event), {
+      title: event.title, body: "旧目标与结算体系已退役，无需处理。", targetHref: "/archive/legacy",
+      replyTargetId: null, replyTargetType: null, metadata: {},
+    });
+    assert.doesNotMatch(formatNotificationChatBody(event), /旧业务内容|处理申请|受限标题/);
+  }
+});
+
+test("old target links and comment replies retain archive semantics without affecting work logs or issues", () => {
+  for (const href of [
+    "/tasks?comment=comment-1#objective:objective-1", "/tasks#action:1", "/bounties#bounty:1",
+    "/tasks/objectives/obj-1/loot", "/objectives/obj-1/loot", "/reports", "/archive/legacy",
+  ]) {
+    assert.equal(isLegacyArchiveLink(href), true);
+    assert.deepEqual(notificationActionFor({
+      body: "正文", kind: "comment.reply.created", targetHref: href, targetType: "comment", title: "回复",
+    }), { href: "/archive/legacy", label: "查看历史归档" });
+  }
+  for (const href of ["/tasks", "/bounties", "/feedback/a?comment=b", "/work-logs?entry=a"]) {
+    assert.equal(isLegacyArchiveLink(href), false);
+  }
+  assert.equal(isLegacyNotification({ kind: "comment.mention.created", metadata: { targetType: "subtask" } }), true);
+  assert.equal(isLegacyNotification({ targetType: "comment", replyTargetType: "workLog" }), false);
+  assert.equal(archivedChatNotification({ kind: "comment.reply.created", targetHref: "/feedback/fb-1" }), null);
 });
 
 test("chat reaction notifications target the displayed message author only for a new reaction", () => {
@@ -518,17 +545,49 @@ test("data sync event payload keeps raw data outbox facts as metadata", () => {
   });
 });
 
-test("revision and peer review notifications point back to the objective", () => {
-  assert.deepEqual(notificationPolicy("objective.revision.required"), {
-    kind: "objective.revision.required",
-    replyTarget: "notification-target",
-    stream: "personalNotification",
+test("historical chat projections keep a readable title and receipt identity without stale references", () => {
+  const projection = archivedChatNotification({
+    kind: "objective.peerReview.requested", title: "旧互评通知",
+    notificationEventId: "event-1", targetHref: "/tasks/objectives/obj-1/loot",
+    metadata: { targetTitle: "受限标题" }, replyTargetType: "objective", replyTargetId: "obj-1",
+    reference: { internal: "受限引用" }, referenceNamespace: "legacy",
   });
-  assert.deepEqual(notificationPolicy("objective.peerReview.requested"), {
-    kind: "objective.peerReview.requested",
-    replyTarget: "notification-target",
-    stream: "personalNotification",
-  });
+  assert.equal(projection?.system.notificationEventId, "event-1");
+  assert.equal(projection?.system.targetHref, "/archive/legacy");
+  assert.match(projection?.body ?? "", /旧互评通知/);
+  assert.match(projection?.body ?? "", /查看历史归档/);
+  assert.doesNotMatch(JSON.stringify(projection), /受限|replyTarget|objectives|obj-1|referenceNamespace/);
+});
+
+test("channel previews, quoted messages and attachments use only the visible notification content", () => {
+  const attachment = {
+    id: "image-1", fileName: "受限图片.png", fileSize: 123, mimeType: "image/png",
+    previewKind: "image" as const, contentUrl: "/attachments/image-1", createdAt: "2026-04-01",
+  };
+  const archived = chatMessageContent({
+    source: "system", body: "受限结算记录",
+    system_metadata: {
+      actorUserId: "member-1", kind: "comment.reply.created", title: "历史评论",
+      targetHref: "/tasks#objective:1", metadata: { commentImageAttachmentIds: "image-1" },
+    },
+  }, [attachment]);
+  assert.match(archived.body, /历史评论/);
+  assert.equal(archived.system?.targetHref, "/archive/legacy");
+  assert.deepEqual(archived.attachments, []);
+  assert.doesNotMatch(JSON.stringify(archived), /受限|image-1|objective:1/);
+  assert.equal(buildChatReactionNotificationPlan({
+    actorName: "其他成员", actorUserId: "member-2", emojiName: "one", teamId: "team-1",
+    reacting: true, reactionChanged: true,
+    message: { ...archived, id: "message-1", source: "system", channelId: "channel-1", authorUserId: "system" },
+  }), null);
+
+  const current = { kind: "comment.reply.created", targetHref: "/feedback/1" };
+  assert.deepEqual(chatMessageContent({
+    source: "system", body: "问题回复", system_metadata: current,
+  }, [attachment]), { body: "问题回复", system: current, attachments: [attachment] });
+  assert.deepEqual(chatMessageContent({
+    source: "user", body: "普通聊天", system_metadata: { targetHref: "/reports" },
+  }, [attachment]), { body: "普通聊天", system: null, attachments: [attachment] });
 });
 
 test("feedback assignee change notifications stay replyable on the feedback target", () => {

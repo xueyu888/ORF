@@ -7,9 +7,11 @@ function nextCounter() {
   return idCounter.toString(36);
 }
 
-export function makeFeedbackId(request?: { teamId: string; userId: string; requestId: string }) {
+export function makeFeedbackId(request?: { teamId: string; userId: string; requestId: string } | { teamId: string; externalId: string }) {
   if (request) {
-    const scope = JSON.stringify([request.teamId, request.userId, request.requestId]);
+    const scope = JSON.stringify("externalId" in request
+      ? [request.teamId, request.externalId]
+      : [request.teamId, request.userId, request.requestId]);
     return `fb-${createHash("sha256").update(scope).digest("hex")}`;
   }
   return `fb-${Date.now()}-${nextCounter()}-${randomUUID()}`;

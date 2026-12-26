@@ -1,4 +1,4 @@
-import { BellRing, Plus, Search, Shield } from "lucide-react";
+import { BellRing, Plus, Search } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { type CSSProperties, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "./Sidebar";
@@ -14,7 +14,6 @@ import { useIssueCounts } from "../feedback/useIssueCounts";
 import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
 import { webModuleCanCreate, webModuleMatchesPath } from "../config/webModuleRegistry";
 import { AttentionDrawer } from "../features/attention/AttentionDrawer";
-import { SystemBroadcastBanner } from "../features/notifications/components/SystemBroadcastBanner";
 import { ClientUpdateCenterDialog } from "../features/client-updates/ClientUpdateCenterDialog";
 import { ClientUpdateNotice } from "../features/client-updates/ClientUpdateNotice";
 import { clientUpdateCenterOpenEvent, type ClientUpdateCenterOpenRequest } from "../features/client-updates/clientUpdateCenterEvents";
@@ -149,7 +148,7 @@ export function AppShell() {
 function AppShellFrame() {
   const location = useLocation();
   const { currentUser } = useAuthSession();
-  const { attentionState, dismissSystemBroadcast, systemBroadcasts } = useAttentionRealtime();
+  const { attentionState } = useAttentionRealtime();
   const { notify } = useUiFeedbackActions();
   const currentUserId = currentUser?.id ?? null;
   const counts = useIssueCounts(currentUserId);
@@ -414,7 +413,6 @@ function AppShellFrame() {
     unfocused: !windowFocused,
     viewport: viewportSize.workspace,
   });
-  const isBountyHall = !isChatPage && shellDisplayPath.startsWith("/bounties");
   const isFeedbackPage = webModuleMatchesPath("feedback", shellDisplayPath);
   const isWorkspace = /^\/(inbox|my-issues|triage|projects|issues)(\/|$)/.test(shellDisplayPath)
     || /^\/feedback\/(?!labels$).+/.test(shellDisplayPath);
@@ -430,7 +428,6 @@ function AppShellFrame() {
         <div
           ref={shellRef}
           className="orf-app-shell"
-          data-bounty-hall={isBountyHall ? "true" : "false"}
           data-chat-page={isChatPage ? "true" : "false"}
           data-feedback-page={isFeedbackPage ? "true" : "false"}
           data-page-scene={pageBackgroundScene ?? "none"}
@@ -481,11 +478,6 @@ function AppShellFrame() {
                 shellDisplayPath === "/my-issues" || shellDisplayPath === "/inbox" ? "个人焦点" :
                   workbenchToolbar || savedIndex ? "团队问题" : undefined
               } role="heading" aria-level={1}>
-                {isBountyHall && (
-                  <span className="orf-topbar-title-icon" aria-hidden="true">
-                    <Shield className="h-4 w-4" />
-                  </span>
-                )}
                 {titleParts.slice(0, -1).map((part, index) => (
                   <span className="orf-topbar-breadcrumb-parent" key={index}>
                     {part}<span className="orf-topbar-breadcrumb-separator"> / </span>
@@ -536,7 +528,6 @@ function AppShellFrame() {
                 <DesktopWindowControls enabled={desktopChromeEnabled} />
               </div>
             </header>
-            <SystemBroadcastBanner broadcasts={systemBroadcasts} onDismiss={dismissSystemBroadcast} />
             <ClientUpdateNotice />
             <main
               className="orf-main-content"

@@ -1,3 +1,4 @@
+import { isLegacyArchiveLink, legacyArchivePath } from "@orf/contracts/types/orf";
 import type {
   AppNotification,
   ChatUnreadSummary,
@@ -50,12 +51,6 @@ const WORK_LOG_TARGET_PATH = "/work-logs";
 
 const urgentNotificationKinds = new Set<string>([
   "data.sync.conflict",
-  "objective.alignment.requested",
-  "objective.loot.submitted",
-  "objective.peerReview.requested",
-  "objective.recruitment.created",
-  "objective.reinforcement.added",
-  "objective.revision.required",
   "worklog.reminder",
 ]);
 
@@ -64,19 +59,11 @@ const flashNotificationKinds = new Set<string>([
 ]);
 
 const toastNotificationKinds = new Set<string>([
-  "challenge.application.approved",
-  "challenge.application.created",
-  "challenge.application.rejected",
   "comment.reply.created",
   "comment.thread.status.changed",
-  "objective.alignment.reviewed",
-  "objective.challenge.accepted",
 ]);
 
 const badgeNotificationKinds = new Set<string>([
-  "objective.published",
-  "objective.settled",
-  "objective.settlement.updated",
   "worklog.submitted",
 ]);
 
@@ -199,7 +186,8 @@ export function normalizeAttentionTargetPath(targetHref: string | null | undefin
     const url = new URL(rawPath, "https://orf.local");
     if (url.origin !== "https://orf.local") return null;
     const targetPath = `${url.pathname}${url.search}${url.hash}`;
-    return isSafeAttentionTargetPath(targetPath) ? targetPath : null;
+    if (!isSafeAttentionTargetPath(targetPath)) return null;
+    return isLegacyArchiveLink(targetPath) ? legacyArchivePath : targetPath;
   } catch {
     return null;
   }
@@ -333,6 +321,7 @@ function notificationDisplayLevel(notification: AppNotification, targetPath: str
 }
 
 function notificationAttentionLevel(notification: AppNotification): Exclude<AttentionLevel, "none"> {
+  if (isLegacyArchiveLink(notification.targetHref)) return "badge";
   const kind = notification.kind;
   if (urgentNotificationKinds.has(kind)) return "urgent";
   if (flashNotificationKinds.has(kind)) return "flash";

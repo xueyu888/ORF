@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { hasRolePermission, normalizePermissionKeys, permissionKeys, type PermissionKey } from "@orf/contracts/config/permissions";
 import type { PermissionRule, UserRole } from "@orf/contracts/types/orf";
 import { db } from "../db/client";
@@ -19,14 +19,6 @@ export class PermissionConfigurationMissingError extends Error {
     super(`Permission configuration is missing for scope ${scopeId} and role ${role}`);
     this.name = "PermissionConfigurationMissingError";
   }
-}
-
-function normalizePermissionRules(role: UserRole, rules: readonly PermissionRule[]): PermissionRule[] {
-  if (role === "admin") {
-    return [];
-  }
-
-  return [{ role, permissions: normalizePermissionKeys(rules.find((rule) => rule.role === role)?.permissions ?? []) }];
 }
 
 export async function getPermissionRulesForScope(scope: RuntimeScope): Promise<PermissionRule[]> {
@@ -56,24 +48,23 @@ export async function replaceRolePermissionRules(scope: RuntimeScope, role: User
     throw new Error(`Role permissions are not persisted for ${role}`);
   }
 
-  const normalizedRules = normalizePermissionRules(role, rules);
-  const storageScopeId = runtimeScopeStorageId(scope);
-
-  await db.transaction(async (tx) => {
-    await tx.delete(rolePermissions).where(and(eq(rolePermissions.teamId, storageScopeId), eq(rolePermissions.role, role)));
-
-    await tx.insert(rolePermissions).values(
-      normalizedRules.map((rule) => ({
-        teamId: storageScopeId,
-        role: rule.role,
-        stage: permissionStorageStage,
-        resource: permissionStorageResource,
-        actions: rule.permissions,
-      })),
-    );
+  const permissions = normalizePermissionKeys(rules.find((rule) => rule.role === role)?.permissions ?? []);
+  // The one global JSONB array can contain keys from retired versions.
+  // Replace just the active keys atomically, leaving every other row untouched.
+  await db.insert(rolePermissions).values({
+    teamId: runtimeScopeStorageId(scope),
+    role,
+    stage: permissionStorageStage,
+    resource: permissionStorageResource,
+    actions: permissions,
+  }).onConflictDoUpdate({
+    target: [rolePermissions.teamId, rolePermissions.role, rolePermissions.stage, rolePermissions.resource],
+    set: {
+      actions: sql`(${rolePermissions.actions} - ARRAY[${sql.join(permissionKeys, sql`, `)}]::text[]) || excluded.actions`,
+    },
   });
 
-  return normalizedRules;
+  return [{ role, permissions }];
 }
 
 export async function getRolePermissionKeysForScope(scope: RuntimeScope, role: UserRole): Promise<PermissionKey[]> {

@@ -1,3 +1,4 @@
+import { activeDriveContextTypes } from "@orf/contracts/types/orf";
 import type { Readable } from "node:stream";
 import type { DriveContextType, DriveNodeDetails } from "@orf/contracts/types/orf";
 import { pool } from "../../db/client";
@@ -222,9 +223,10 @@ export async function deleteDriveContextLink(
       SELECT node_id, context_type, context_id, label
       FROM drive_node_context_links
       WHERE id = $1 AND team_id = $2 AND node_id = $3
+        AND context_type = ANY($4::drive_context_type[])
       LIMIT 1
     `,
-    [input.linkId, teamId, input.nodeId],
+    [input.linkId, teamId, input.nodeId, activeDriveContextTypes],
   );
   const link = rows[0];
   if (!link) return { status: "notFound" };

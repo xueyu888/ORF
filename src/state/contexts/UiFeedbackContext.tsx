@@ -1,13 +1,4 @@
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useRef, useState } from "react";
-import type { BountySource } from "../../types/orf";
-
-export type ModalType = "newResult" | "recruitChallengers" | "reinforceChallengers" | null;
-
-export interface ModalState {
-  type: ModalType;
-  objectiveId?: string;
-  source?: BountySource;
-}
 
 export interface ToastMessage {
   id: string;
@@ -18,13 +9,10 @@ export interface UiFeedbackActionsValue {
   notify: (message: string) => void;
   dismissToast: (id: string) => void;
   removeToast: (id: string) => void;
-  openModal: (modal: ModalState) => void;
-  closeModal: () => void;
 }
 
 export interface UiFeedbackContextValue extends UiFeedbackActionsValue {
   toasts: ToastMessage[];
-  modal: ModalState;
 }
 
 interface UiFeedbackInternalValue extends UiFeedbackActionsValue {
@@ -36,7 +24,6 @@ const UiFeedbackContext = createContext<UiFeedbackContextValue | null>(null);
 
 export function UiFeedbackProvider({ children }: { children: ReactNode }) {
   const toastEnabledRef = useRef(true);
-  const [modal, setModal] = useState<ModalState>({ type: null });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const setToastEnabled = useCallback((enabled: boolean) => {
@@ -56,37 +43,24 @@ export function UiFeedbackProvider({ children }: { children: ReactNode }) {
     setToasts((items) => items.filter((item) => item.id !== id));
   }, []);
 
-  const openModal = useCallback((nextModal: ModalState) => {
-    setModal(nextModal);
-  }, []);
-
-  const closeModal = useCallback(() => {
-    setModal({ type: null });
-  }, []);
-
   const internalActions = useMemo<UiFeedbackInternalValue>(
     () => ({
-      closeModal,
       dismissToast,
       notify,
-      openModal,
       removeToast: dismissToast,
       setToastEnabled,
     }),
-    [closeModal, dismissToast, notify, openModal, setToastEnabled],
+    [dismissToast, notify, setToastEnabled],
   );
 
   const feedbackValue = useMemo<UiFeedbackContextValue>(
     () => ({
-      closeModal,
       dismissToast,
-      modal,
       notify,
-      openModal,
       removeToast: dismissToast,
       toasts,
     }),
-    [closeModal, dismissToast, modal, notify, openModal, toasts],
+    [dismissToast, notify, toasts],
   );
 
   return (

@@ -1,33 +1,21 @@
 import type { LucideIcon } from "lucide-react";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { quickActions, quickPages, type NavigationPageItem, type QuickActionId } from "../config/navigation";
-import { hasPermission } from "../config/permissions";
 import type { RegisteredWebModuleCommandItem } from "../config/webModuleRegistry";
 import type { AppearanceMode } from "../features/appearance/appearanceMode";
-import { challengePathForTarget, parseChallengeTargetHash } from "../domain/legacyChallengeLinks";
 import type { WorkbenchLocation, WorkbenchNavigationStack } from "../features/workbench-navigation";
-import type { LegacyCommandTargets } from "../domain/orfReadModel";
-import type { OrfState, OrfUser } from "../types/orf";
-import { commandTypeLabel, statusLabel } from "../utils/labels";
+import type { OrfUser } from "../types/orf";
 import { breadcrumb } from "./appShellBreadcrumb";
 
-type Objective = LegacyCommandTargets["objectives"][number];
-type Result = LegacyCommandTargets["results"][number];
-type Task = LegacyCommandTargets["tasks"][number];
-
-export type CommandPaletteGroupId = "recent" | "pages" | "actions" | "entities" | "feedback";
+export type CommandPaletteGroupId = "recent" | "pages" | "actions" | "feedback";
 
 export type CommandPaletteIconKind =
   | "attention"
   | "feedback"
-  | "metric"
   | "moon"
-  | "objective"
   | "page"
   | "recent"
-  | "subtask"
-  | "sun"
-  | "task";
+  | "sun";
 
 type CommandPaletteItemBase = {
   readonly badge?: string;
@@ -72,23 +60,19 @@ export type BuildCommandPaletteInput = {
   readonly currentHref: string | null;
   readonly currentUser: OrfUser | null;
   readonly lastLocation: WorkbenchLocation | null;
-  readonly permissionRules: OrfState["permissionRules"];
   readonly query: string;
-  readonly legacyTargets: LegacyCommandTargets;
   readonly storedStack: WorkbenchNavigationStack;
   readonly webModuleCommandItems: readonly RegisteredWebModuleCommandItem[];
   readonly workbenchStack: WorkbenchNavigationStack;
 };
 
 const defaultRecentLimit = 5;
-const emptyQueryEntitiesLimit = 6;
 const searchQueryEntitiesLimit = 16;
 
 const groupTitles: Record<CommandPaletteGroupId, string> = {
   recent: "最近访问",
   pages: "页面导航",
   actions: "快捷操作",
-  entities: "目标 · 指标 · 任务",
   feedback: "问题 · 项目 · 频道 · 资源",
 };
 
@@ -99,6 +83,8 @@ const quickPagesByPath = new Map<string, NavigationPageItem>(
       : [[page.path, page]]
   )),
 );
+
+const commandTypeLabel: Record<string, string> = { Action: "动作", Feedback: "反馈", Page: "页面" };
 
 export function commandTypeDisplayLabel(type: string) {
   return commandTypeLabel[type] ?? (type === "Recent" ? "最近" : type);
@@ -131,51 +117,21 @@ export function cycleActiveItemId(
 
 export function buildCommandPaletteSections(input: BuildCommandPaletteInput): CommandPaletteSections {
   const normalizedQuery = normalizeQuery(input.query);
-  const { objectives: visibleObjectives, results: visibleResults, tasks: visibleTasks } = input.legacyTargets;
-
-  const visibleObjectivesById = new Map(visibleObjectives.map((objective) => [objective.id, objective]));
-  const visibleResultsById = new Map(visibleResults.map((result) => [result.id, result]));
-  const visibleTasksById = new Map(visibleTasks.map((task) => [task.id, task]));
-  const visibleSubtasksById = new Map(
-    visibleTasks.flatMap((task) => task.checklist.map((item) => [item.id, { item, task }] as const)),
-  );
-
   const recentCandidates = buildRecentCommandItems({
     currentHref: input.currentHref,
     currentUser: input.currentUser,
     lastLocation: input.lastLocation,
     storedStack: input.storedStack,
-    visibleObjectivesById,
-    visibleResultsById,
-    visibleSubtasksById,
-    visibleTasksById,
     workbenchStack: input.workbenchStack,
   });
 
   const pageCandidates = buildPageCommandItems(input.currentUser);
-  const actionCandidates = buildActionCommandItems({
-    appearanceMode: input.appearanceMode,
-    attentionBody: input.attentionBody,
-    attentionCount: input.attentionCount,
-    currentUser: input.currentUser,
-    permissionRules: input.permissionRules,
-  });
-  const entityCandidates = buildEntityCommandItems({
-    visibleObjectives,
-    visibleObjectivesById,
-    visibleResults,
-    visibleTasks,
-  });
+  const actionCandidates = buildActionCommandItems(input);
   const feedbackCandidates = buildFeedbackCommandItems(input.webModuleCommandItems);
 
   const recentItems = filterAndRankItems(recentCandidates, normalizedQuery, defaultRecentLimit);
   const pageItems = filterAndRankItems(pageCandidates, normalizedQuery);
   const actionItems = filterAndRankItems(actionCandidates, normalizedQuery);
-  const entityItems = filterAndRankItems(
-    entityCandidates,
-    normalizedQuery,
-    normalizedQuery ? searchQueryEntitiesLimit : emptyQueryEntitiesLimit,
-  );
   const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery, searchQueryEntitiesLimit);
 
   const groupEntries: Array<{ id: CommandPaletteGroupId; items: readonly CommandPaletteItem[] }> = [
@@ -183,7 +139,6 @@ export function buildCommandPaletteSections(input: BuildCommandPaletteInput): Co
     { id: "recent", items: recentItems },
     { id: "pages", items: pageItems },
     { id: "actions", items: actionItems },
-    { id: "entities", items: entityItems },
   ];
 
   const groups: CommandPaletteGroup[] = groupEntries
@@ -203,20 +158,12 @@ function buildRecentCommandItems({
   currentUser,
   lastLocation,
   storedStack,
-  visibleObjectivesById,
-  visibleResultsById,
-  visibleSubtasksById,
-  visibleTasksById,
   workbenchStack,
 }: {
   currentHref: string | null;
   currentUser: OrfUser | null;
   lastLocation: WorkbenchLocation | null;
   storedStack: WorkbenchNavigationStack;
-  visibleObjectivesById: ReadonlyMap<string, Objective>;
-  visibleResultsById: ReadonlyMap<string, Result>;
-  visibleSubtasksById: ReadonlyMap<string, { item: Task["checklist"][number]; task: Task }>;
-  visibleTasksById: ReadonlyMap<string, Task>;
   workbenchStack: WorkbenchNavigationStack;
 }): CommandPaletteNavigateItem[] {
   const rawLocations: WorkbenchLocation[] = [
@@ -252,13 +199,8 @@ function buildRecentCommandItems({
 
   const items: CommandPaletteNavigateItem[] = [];
   for (const location of orderedLocations) {
-    const resolved = resolveRecentLocationItem(location, {
-      currentUser,
-      visibleObjectivesById,
-      visibleResultsById,
-      visibleSubtasksById,
-      visibleTasksById,
-    });
+    if (location.routeKey === "archive") continue;
+    const resolved = resolveRecentLocationItem(location, currentUser);
     if (resolved) {
       items.push(resolved);
     }
@@ -268,13 +210,7 @@ function buildRecentCommandItems({
 
 function resolveRecentLocationItem(
   location: WorkbenchLocation,
-  context: {
-    currentUser: OrfUser | null;
-    visibleObjectivesById: ReadonlyMap<string, Objective>;
-    visibleResultsById: ReadonlyMap<string, Result>;
-    visibleSubtasksById: ReadonlyMap<string, { item: Task["checklist"][number]; task: Task }>;
-    visibleTasksById: ReadonlyMap<string, Task>;
-  },
+  currentUser: OrfUser | null,
 ): CommandPaletteNavigateItem | null {
   let parsedUrl: URL;
   try {
@@ -284,92 +220,11 @@ function resolveRecentLocationItem(
   }
 
   const pathname = normalizePathname(parsedUrl.pathname);
-  if (!canShowFrontendPath(context.currentUser, pathname)) {
+  if (!canShowFrontendPath(currentUser, pathname)) {
     return null;
   }
-  if (pathname === "/settings" && !canShowFrontend(context.currentUser, "nav.personalSettings")) {
+  if (pathname === "/settings" && !canShowFrontend(currentUser, "nav.personalSettings")) {
     return null;
-  }
-
-  const target = parseChallengeTargetHash(parsedUrl.hash);
-  if (target) {
-    if (target.type === "objective") {
-      const objective = context.visibleObjectivesById.get(target.id);
-      if (!objective) return null;
-      return {
-        groupId: "recent",
-        iconKind: "objective",
-        id: `recent:${location.href}`,
-        kind: "navigate",
-        label: objective.title,
-        path: location.href,
-        searchText: `${objective.title} ${objective.cycle} ${location.href} 最近访问 目标`,
-        subtitle: `${breadcrumb(pathname)} · 目标`,
-        type: "Recent",
-      };
-    }
-    if (target.type === "bounty") {
-      const result = context.visibleResultsById.get(target.id);
-      if (!result) return null;
-      const parentObjective = context.visibleObjectivesById.get(result.objectiveId);
-      return {
-        groupId: "recent",
-        iconKind: "metric",
-        id: `recent:${location.href}`,
-        kind: "navigate",
-        label: result.title,
-        path: location.href,
-        searchText: `${result.title} ${parentObjective?.title ?? ""} ${location.href} 最近访问 指标`,
-        subtitle: parentObjective ? `${parentObjective.title} · 指标` : `${breadcrumb(pathname)} · 指标`,
-        type: "Recent",
-      };
-    }
-    if (target.type === "action") {
-      const task = context.visibleTasksById.get(target.id);
-      if (!task) return null;
-      return {
-        groupId: "recent",
-        iconKind: "task",
-        id: `recent:${location.href}`,
-        kind: "navigate",
-        label: `${task.id} ${task.title}`,
-        path: location.href,
-        searchText: `${task.id} ${task.title} ${task.assignee} ${location.href} 最近访问 行动项`,
-        subtitle: `${breadcrumb(pathname)} · 行动项`,
-        type: "Recent",
-      };
-    }
-    const subtaskMatch = context.visibleSubtasksById.get(target.id);
-    if (!subtaskMatch) return null;
-    return {
-      groupId: "recent",
-      iconKind: "subtask",
-      id: `recent:${location.href}`,
-      kind: "navigate",
-      label: subtaskMatch.item.label,
-      path: location.href,
-      searchText: `${subtaskMatch.item.label} ${subtaskMatch.task.id} ${subtaskMatch.task.title} ${location.href} 最近访问 子任务`,
-      subtitle: `${subtaskMatch.task.id} · 子任务`,
-      type: "Recent",
-    };
-  }
-
-  const lootMatch = pathname.match(/^\/tasks\/objectives\/([^/]+)\/loot$/);
-  if (lootMatch) {
-    const objectiveId = decodePathSegment(lootMatch[1]);
-    const objective = context.visibleObjectivesById.get(objectiveId);
-    if (!objective) return null;
-    return {
-      groupId: "recent",
-      iconKind: "objective",
-      id: `recent:${location.href}`,
-      kind: "navigate",
-      label: `${objective.title} · 战利品`,
-      path: location.href,
-      searchText: `${objective.title} 战利品 验收 ${location.href} 最近访问`,
-      subtitle: "目标战利品",
-      type: "Recent",
-    };
   }
 
   if (pathname === "/chat/system/personalNotifications") {
@@ -464,186 +319,69 @@ function buildActionCommandItems({
   appearanceMode,
   attentionBody,
   attentionCount,
-  currentUser,
-  permissionRules,
-}: {
-  appearanceMode: AppearanceMode;
-  attentionBody?: string;
-  attentionCount: number;
-  currentUser: OrfUser | null;
-  permissionRules: OrfState["permissionRules"];
-}): CommandPaletteActionItem[] {
+}: Pick<BuildCommandPaletteInput, "appearanceMode" | "attentionBody" | "attentionCount">): CommandPaletteActionItem[] {
   const attentionBadge = attentionCount > 0 ? (attentionCount > 99 ? "99+" : `${attentionCount} 条`) : undefined;
-  return quickActions
-    .filter((item) => (item.permission ? hasPermission(currentUser, permissionRules, item.permission) : true))
-    .map((item) => {
-      if (item.action === "toggleAppearance") {
-        const isDark = appearanceMode === "dark";
-        return {
-          action: item.action,
-          badge: isDark ? "当前暗色" : "当前亮色",
-          groupId: "actions",
-          iconKind: isDark ? "sun" : "moon",
-          id: `action:${item.action}`,
-          kind: "action",
-          label: item.label,
-          searchText: [
-            item.label,
-            isDark ? "切换到亮色外观" : "切换到暗色外观",
-            item.description,
-            ...(item.keywords ?? []),
-          ].join(" "),
-          subtitle: isDark ? "当前暗色外观，回车切换为亮色" : "当前亮色外观，回车切换为暗色",
-          tone: item.tone,
-          type: "Action",
-        };
-      }
-
-      if (item.action === "openAttention") {
-        return {
-          action: item.action,
-          badge: attentionBadge,
-          groupId: "actions",
-          icon: item.icon,
-          iconKind: "attention",
-          id: `action:${item.action}`,
-          kind: "action",
-          label: item.label,
-          searchText: [
-            item.label,
-            item.description,
-            attentionBody ?? "",
-            ...(item.keywords ?? []),
-          ].join(" "),
-          subtitle: attentionCount > 0
-            ? (attentionBody || `当前有 ${attentionCount} 条待关注提醒`)
-            : item.description,
-          tone: item.tone,
-          type: "Action",
-        };
-      }
-
+  return quickActions.map((item) => {
+    if (item.action === "toggleAppearance") {
+      const isDark = appearanceMode === "dark";
       return {
         action: item.action,
+        badge: isDark ? "当前暗色" : "当前亮色",
         groupId: "actions",
-        icon: item.icon,
-        iconKind: "page",
+        iconKind: isDark ? "sun" : "moon",
         id: `action:${item.action}`,
         kind: "action",
         label: item.label,
-        searchText: [item.label, item.description, ...(item.keywords ?? [])].join(" "),
-        subtitle: item.description,
+        searchText: [
+          item.label,
+          isDark ? "切换到亮色外观" : "切换到暗色外观",
+          item.description,
+          ...(item.keywords ?? []),
+        ].join(" "),
+        subtitle: isDark ? "当前暗色外观，回车切换为亮色" : "当前亮色外观，回车切换为暗色",
         tone: item.tone,
         type: "Action",
       };
-    });
-}
+    }
 
-function buildEntityCommandItems({
-  visibleObjectives,
-  visibleObjectivesById,
-  visibleResults,
-  visibleTasks,
-}: {
-  visibleObjectives: readonly Objective[];
-  visibleObjectivesById: ReadonlyMap<string, Objective>;
-  visibleResults: readonly Result[];
-  visibleTasks: readonly Task[];
-}): CommandPaletteNavigateItem[] {
-  const objectiveItems: CommandPaletteNavigateItem[] = visibleObjectives.map((objective) => ({
-    groupId: "entities",
-    iconKind: "objective",
-    id: `objective:${objective.id}`,
-    kind: "navigate",
-    label: objective.title,
-    path: challengePathForTarget({ type: "objective", id: objective.id }),
-    searchText: [
-      objective.title,
-      objective.description,
-      objective.whyItMatters,
-      objective.boundary,
-      objective.successDefinition,
-      objective.cycle,
-      objective.status,
-      statusLabel(objective.status),
-      objective.flowStatus,
-      ...objective.challengers,
-      ...objective.assignedChallengers,
-    ].join(" "),
-    subtitle: [objective.cycle, statusLabel(objective.status)].filter(Boolean).join(" · "),
-    type: "Objective",
-  }));
+    if (item.action === "openAttention") {
+      return {
+        action: item.action,
+        badge: attentionBadge,
+        groupId: "actions",
+        icon: item.icon,
+        iconKind: "attention",
+        id: `action:${item.action}`,
+        kind: "action",
+        label: item.label,
+        searchText: [
+          item.label,
+          item.description,
+          attentionBody ?? "",
+          ...(item.keywords ?? []),
+        ].join(" "),
+        subtitle: attentionCount > 0
+          ? (attentionBody || `当前有 ${attentionCount} 条待关注提醒`)
+          : item.description,
+        tone: item.tone,
+        type: "Action",
+      };
+    }
 
-  const metricItems: CommandPaletteNavigateItem[] = visibleResults.map((result) => {
-    const parentObjective = visibleObjectivesById.get(result.objectiveId);
     return {
-      groupId: "entities",
-      iconKind: "metric",
-      id: `metric:${result.id}`,
-      kind: "navigate",
-      label: result.title,
-      path: challengePathForTarget({ type: "bounty", id: result.id }),
-      searchText: [
-        result.title,
-        result.detail,
-        result.definer ?? "",
-        result.unit,
-        result.reviewCadence,
-        result.status,
-        statusLabel(result.status),
-        parentObjective?.title ?? "",
-      ].join(" "),
-      subtitle: parentObjective ? parentObjective.title : statusLabel(result.status),
-      type: "Metric",
-    };
-  });
-
-  const taskItems: CommandPaletteNavigateItem[] = visibleTasks.map((task) => {
-    const parentObjective = visibleObjectivesById.get(task.linkedObjectiveId);
-    const subtitleParts = [
-      parentObjective?.title,
-      statusLabel(task.status),
-      task.assignee || undefined,
-    ].filter(Boolean);
-    return {
-      groupId: "entities",
-      iconKind: "task",
-      id: `task:${task.id}`,
-      kind: "navigate",
-      label: `${task.id} ${task.title}`,
-      path: challengePathForTarget({ type: "action", id: task.id }),
-      searchText: [
-        task.id,
-        task.title,
-        task.description,
-        task.assignee,
-        task.priority,
-        statusLabel(task.priority),
-        task.status,
-        statusLabel(task.status),
-        parentObjective?.title ?? "",
-        ...task.tags,
-      ].join(" "),
-      subtitle: subtitleParts.join(" · "),
-      type: "Task",
-    };
-  });
-
-  const subtaskItems: CommandPaletteNavigateItem[] = visibleTasks.flatMap((task) =>
-    task.checklist.map((item) => ({
-      groupId: "entities",
-      iconKind: "subtask",
-      id: `subtask:${task.id}:${item.id}`,
-      kind: "navigate",
+      action: item.action,
+      groupId: "actions",
+      icon: item.icon,
+      iconKind: "page",
+      id: `action:${item.action}`,
+      kind: "action",
       label: item.label,
-      path: challengePathForTarget({ type: "subAction", id: item.id }),
-      searchText: `${item.label} ${task.id} ${task.title}`,
-      subtitle: `${task.id} ${task.title}`,
-      type: "Subtask",
-    })),
-  );
-
-  return [...objectiveItems, ...metricItems, ...taskItems, ...subtaskItems];
+      searchText: [item.label, item.description, ...(item.keywords ?? [])].join(" "),
+      subtitle: item.description,
+      tone: item.tone,
+      type: "Action",
+    };
+  });
 }
 
 function buildFeedbackCommandItems(
@@ -715,14 +453,6 @@ function normalizePathname(pathname: string) {
     return pathname.replace(/\/+$/, "");
   }
   return pathname;
-}
-
-function decodePathSegment(value: string) {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
 }
 
 function findRootPageForPathname(pathname: string): NavigationPageItem | undefined {

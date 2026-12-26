@@ -1,4 +1,4 @@
-import { visibleSystemNotificationMessageSql } from "../notifications/notificationIsolationPolicy";
+import { archivedChatNotificationSql, visibleSystemNotificationMessageSql } from "../notifications/notificationIsolationPolicy";
 
 type ChatUnreadMessageFactsSqlInput = {
   actorNamePatternParam: string;
@@ -92,7 +92,12 @@ export function chatUnreadMessageFactsSql(input: ChatUnreadMessageFactsSqlInput)
         WHEN dc.system_kind IS NOT NULL OR m.source = 'system' THEN 'system'
         ELSE 'normal'
       END AS reason
-    FROM chat_messages m
+    FROM (
+      SELECT cm.id, cm.team_id, cm.channel_id, cm.root_message_id, cm.author_user_id,
+        cm.created_at, cm.deleted_at, cm.source, cm.system_metadata,
+        CASE WHEN ${archivedChatNotificationSql("cm")} THEN '' ELSE cm.body END AS body
+      FROM chat_messages cm
+    ) m
     INNER JOIN chat_channel_members cm
       ON cm.channel_id = m.channel_id AND cm.user_id = ${input.userIdParam}
     INNER JOIN ${input.channelRelation} dc ON dc.id = m.channel_id

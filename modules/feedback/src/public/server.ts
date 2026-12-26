@@ -1,3 +1,5 @@
+import { createFeedbackCommand } from "../server/commands/applicationCoreCommands";
+import { createFeedbackDraft } from "../server/commands/createAndEdit";
 import type { FastifyInstance } from "fastify";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
@@ -11,6 +13,8 @@ import type {
   ReferenceProvider,
 } from "@orf/module-protocol";
 import {
+  isActiveFeedbackHuman,
+  type FeedbackCreateInput,
   type FeedbackReferenceSummary,
   type IssueReferenceQueries,
 } from "../contracts";
@@ -82,6 +86,22 @@ export type FeedbackSchemaGuard = ModuleSchemaGuard<unknown>;
 
 export function createFeedbackSchemaGuard(): FeedbackSchemaGuard {
   return createFeedbackModuleSchemaGuard();
+}
+
+// Offline imports are keyed by source, independent of which operator retries the import.
+export async function importTeamIssue(
+  ports: FeedbackRequiredPorts,
+  source: { teamId: string; externalId: string; actorUserId: string },
+  issue: Pick<FeedbackCreateInput, "title" | "description" | "projectId" | "causeCategories">,
+) {
+  const { teamId, externalId, actorUserId } = source;
+  const scope = { storageScopeId: teamId };
+  const actor = (await ports.userDirectory.listScopedUsers(scope)).find((user) => user.id === actorUserId);
+  if (!isActiveFeedbackHuman(actor)) throw new Error("提报人须为本团队已启用且绑定登录身份的成员");
+  const draft = createFeedbackDraft({ teamId, externalId });
+  const result = await createFeedbackCommand(ports, { ...issue, createIntent: "team" }, { ...actor, scope }, draft);
+  if (result.status !== "ok") throw new Error(`创建问题失败（${result.status}）`);
+  return { issueKey: result.issueKey, feedbackId: result.feedbackId, replayed: Boolean(result.replayed) };
 }
 
 export function registerFeedbackServerModule(host: FeedbackServerHost): FeedbackModuleHandle {

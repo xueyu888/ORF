@@ -26,6 +26,7 @@ export type FeedbackTargetTitleSync = (
 export type FeedbackWriteActor = Readonly<FeedbackActorSnapshot>;
 
 export type FeedbackCreateDraft = {
+  readonly replayScope: "author" | "team";
   readonly id: string;
   readonly createdAt: string;
 };

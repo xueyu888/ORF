@@ -14,6 +14,7 @@ const explicitMarkdownFiles = [
   "ARCHITECTURE.md",
   "AGENTS.md",
   "src/README.md",
+  "src/assets/orf-icons/README.md",
   "modules/feedback/README.md",
   "deploy/current-host/README.md",
   "deploy/local-wsl-postgres/README.md",
@@ -105,11 +106,15 @@ async function checkAllMarkdownFiles(files) {
     const rel = slash(path.relative(rootDir, filePath));
     const raw = await fs.readFile(filePath, "utf8");
     const lines = stripFencedCodeBlocksPreserveLines(raw);
+    const archived = rel.startsWith("docs/archive/");
 
     for (let index = 0; index < lines.length; index += 1) {
       const lineNumber = index + 1;
       const line = lines[index];
       const lineWithoutInlineCode = stripInlineCode(line);
+      if (archived && /^>\s*状态\s*[:：]\s*生效/.test(lineWithoutInlineCode)) {
+        errors.push(`[archive-status] ${rel}:${lineNumber} marks an archived document as active.`);
+      }
 
       // (b) Unescaped orf-attachment: / orf-user: pseudo-links
       const pseudoLinkPattern = /!?\[[^\]]*\]\(\s*(orf-(?:attachment|user):[^)\s]*)\s*\)/g;
@@ -126,7 +131,7 @@ async function checkAllMarkdownFiles(files) {
       }
 
       // (f) Repo-relative file paths written inside inline backtick code spans
-      if (!rel.startsWith("docs/archive/")) {
+      if (!archived) {
         const inlineCodePaths = extractInlineCodeRepoPaths(line, { sourceRel: rel });
         for (const candidate of inlineCodePaths) {
           const resolvedFromRoot = path.resolve(rootDir, candidate.normalizedPath);

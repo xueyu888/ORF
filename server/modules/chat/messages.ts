@@ -1,3 +1,4 @@
+import { isLegacyNotification } from "@orf/contracts/types/orf";
 import type { PermissionKey } from "@orf/contracts/config/permissions";
 import { CLIENT_CHAT_MESSAGE_ID_PATTERN, type ChatMessageSendRequest } from "@orf/contracts/domain/chatMessageSend";
 import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
@@ -193,6 +194,7 @@ export async function deliverChatPushDelivery(claim: ChatPushDeliveryClaim): Pro
     getMessageById(recipientActor, claim.messageId),
   ]);
   if (!channel || !message || message.deletedAt) return notApplicablePushDeliveryResult();
+  if (message.system && isLegacyNotification(message.system)) return notApplicablePushDeliveryResult();
 
   const membership = channel.members.find((member) => member.userId === claim.recipientUserId);
   if (!membership || membership.muted || claim.recipientUserId === message.authorUserId || claim.recipientUserId === message.system?.actorUserId) {

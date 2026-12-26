@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { isLegacyArchiveLink, legacyArchivePath } from "@orf/contracts/types/orf";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { AppFallbackPage } from "./components/AppFallback";
 import { Button } from "./components/ui";
@@ -12,16 +13,12 @@ import { getUserPreferences } from "./state/apiClient";
 import { useAuthSession } from "./state/contexts";
 import {
   AuthPage,
-  BountyHallPage,
-  ChallengePlanPage,
   ChatPage,
   DrivePage,
-  LegacyObjectiveRoutes,
-  LootSubmitPage,
   MembersPage,
   PermissionsPage,
   PersonalSettingsPage,
-  ReportsPage,
+  LegacyArchivePage,
   SystemManagementPage,
   SystemSettingsPage,
   WorkLogsPage,
@@ -34,11 +31,6 @@ export function App() {
     <Routes>
       <Route path="auth" element={<AuthRoute />} />
       <Route element={<RequireAuth />}>
-        <Route element={<LazyRoute><LegacyObjectiveRoutes /></LazyRoute>}>
-          <Route path="bounties" element={<LazyRoute><BountyHallPage /></LazyRoute>} />
-          <Route path="tasks" element={<LazyRoute><ChallengePlanPage /></LazyRoute>} />
-          <Route path="tasks/objectives/:objectiveId/loot" element={<LazyRoute><LootSubmitPage /></LazyRoute>} />
-        </Route>
         <Route index element={<WorkbenchHome />} />
         <Route path="projects" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
         <Route path="projects/:projectId" element={<LazyRoute><ProjectsPage /></LazyRoute>} />
@@ -54,7 +46,9 @@ export function App() {
           <Route key={id} path={routePath} element={<LazyRoute><Page /></LazyRoute>} />
         ))}
         <Route path="notifications" element={<Navigate to="/chat/system/personalNotifications" replace />} />
-        <Route path="reports" element={<LazyRoute><ReportsPage /></LazyRoute>} />
+        <Route path="tasks/objectives/:objectiveId/loot" element={<LazyRoute><LegacyArchivePage /></LazyRoute>} />
+        <Route path="reports/*" element={<LazyRoute><LegacyArchivePage /></LazyRoute>} />
+        <Route path={legacyArchivePath} element={<LazyRoute><LegacyArchivePage /></LazyRoute>} />
         <Route path="members" element={<Navigate to="/system/members" replace />} />
         <Route path="permissions" element={<Navigate to="/system/permissions" replace />} />
         <Route
@@ -99,10 +93,15 @@ export function App() {
             }
           />
         </Route>
-        <Route path="*" element={<Navigate to="/my-issues" replace />} />
+        <Route path="*" element={<FallbackRedirect />} />
       </Route>
     </Routes>
   );
+}
+
+function FallbackRedirect() {
+  const { pathname, search, hash } = useLocation();
+  return <Navigate to={isLegacyArchiveLink(pathname + search + hash) ? legacyArchivePath : "/my-issues"} replace />;
 }
 
 function WorkbenchHome() {
