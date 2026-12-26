@@ -1,4 +1,5 @@
 .issue-description[data-editable="true"] { cursor: text; }
+.issue-description-empty { margin: 0; color: var(--orf-text-muted); font-size: var(--orf-text-sm); font-style: italic; }
 .issue-description .issue-editor footer { flex-wrap: wrap; }
 .issue-description .issue-editor footer small {
   margin-inline-end: auto;

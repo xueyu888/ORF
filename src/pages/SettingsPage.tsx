@@ -298,8 +298,7 @@ function GitLabOrfChatSettingSection() {
   const [reconcileStatus, setReconcileStatus] = useState<RequestStatus>("idle");
 
   const isReconcileConfigured = Boolean(
-    settings?.config.enabled &&
-      settings.config.gitlabUrlConfigured &&
+    settings?.config.gitlabUrlConfigured &&
       settings.config.accessTokenConfigured &&
       settings.config.webhookUrlConfigured &&
       settings.config.webhookConfigured,
@@ -440,7 +439,7 @@ function GitLabOrfChatSettingSection() {
         {settings && (
           <>
             <div className="orf-settings-gitlab-summary" aria-label="GitLab 集成配置状态">
-              <GitLabStatusBadge label="集成" active={settings.config.enabled} />
+              <GitLabStatusBadge label="频道推送" active={settings.config.enabled} />
               <GitLabStatusBadge label="GitLab" active={settings.config.gitlabUrlConfigured} />
               <GitLabStatusBadge label="Token" active={settings.config.accessTokenConfigured} />
               <GitLabStatusBadge label="Webhook" active={settings.config.webhookUrlConfigured && settings.config.webhookConfigured} />

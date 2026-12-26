@@ -1,4 +1,4 @@
-import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, CalendarDays, ChevronRight, File, FolderKanban, Layers, Milestone, Pencil, Plus, Trash2 } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronRight, Download, File, FolderKanban, GitBranch, Layers, Milestone, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
@@ -6,9 +6,17 @@ import { Dialog } from "../components/primitives/Dialog";
 import { UserAvatar } from "../components/UserAvatar";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
+import {
+  formatImportSummaryMessage,
+  GitLabBatchOnboardDialog,
+  ProjectGitLabReposDialog,
+  type DiscoverableGitLabResponse,
+  type GitLabImportSummary,
+} from "../features/projects/GitLabOnboardingDialog";
 import { ProjectHealthDot, ProjectMark, ProjectStatusGlyph, projectHealthLabel, projectStatusLabel } from "../features/projects/ProjectGlyphs";
 import { useAuthSession, useDirectory, useUiFeedbackActions } from "../state/contexts";
 import { ApiError, apiJson } from "../state/api/httpClient";
+import type { ApiEnvelope } from "../state/apiClient";
 import type { ProjectWithStats } from "../state/useProjects";
 import { projectStatusValues, projectUpdateHealthValues, type ProjectMilestone, type ProjectPatch, type ProjectUpdate } from "../types/orf";
 import "../styles/pages/projects.css";
@@ -56,11 +64,15 @@ function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats"
 
 export default function ProjectsPage() {
   const { projectId } = useParams();
-  const { projects, projectsLoaded, createProject } = useDirectory();
+  const { projects, projectsLoaded, createProject, refreshProjects } = useDirectory();
   const { isAdmin, currentUser } = useAuthSession();
+  const { notify } = useUiFeedbackActions();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
+  const [onboardOpen, setOnboardOpen] = useState(false);
+  const [unboundRepoCount, setUnboundRepoCount] = useState(0);
+  const [gitlabGroupPath, setGitlabGroupPath] = useState("develop");
   const filter = params.get("filter") ?? "active";
   const [archive, setArchive] = useState<ProjectWithStats[] | null>(null);
   const [error, setError] = useState("");
@@ -74,6 +86,20 @@ export default function ProjectsPage() {
       .catch(() => { if (!controller.signal.aborted) setError("暂时无法加载归档项目"); });
     return () => controller.abort();
   }, [loadArchive, projects]);
+
+  useEffect(() => {
+    if (projectId || !isAdmin) return;
+    const controller = new AbortController();
+    void apiJson<ApiEnvelope<DiscoverableGitLabResponse>>("/api/gitlab/repositories", { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setUnboundRepoCount(res.data.unboundCount);
+        setGitlabGroupPath(res.data.groupPath || "develop");
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [projectId, isAdmin, projects]);
+
   const list = filter === "archived" ? archive ?? [] : filter === "all" ? [...projects, ...archive ?? []] :
     projects.filter((project) => project.status === "active");
   const project = projects.find((item) => item.id === projectId) ?? archive?.find((item) => item.id === projectId);
@@ -95,13 +121,41 @@ export default function ProjectsPage() {
     <header className="pj-filter">
       {Object.entries(filters).map(([key, label]) => <button key={key} aria-pressed={filter === key}
         onClick={() => setParams({ filter: key })}>{label}{key === filter && <small>{list.length}</small>}</button>)}
-      {isAdmin && <button className="pj-action" onClick={() => setParams({ filter, new: "1" })}><Plus size={15} />新建项目</button>}
+      <div className="pj-filter-actions">
+        {isAdmin && (
+          <button type="button" className="pj-action pj-gitlab-trigger" onClick={() => setOnboardOpen(true)}>
+            <GitBranch size={14} />从 GitLab 纳管
+            {unboundRepoCount > 0 && <span className="pj-unbound-pill">+{unboundRepoCount}</span>}
+          </button>
+        )}
+        {isAdmin && <button type="button" className="pj-action" onClick={() => setParams({ filter, new: "1" })}><Plus size={15} />新建项目</button>}
+      </div>
     </header>
+    {isAdmin && unboundRepoCount > 0 && (
+      <div className="pj-discovery-bar">
+        <span><GitBranch size={14} aria-hidden />在 GitLab <code>{gitlabGroupPath}</code> 群组发现 <strong>{unboundRepoCount}</strong> 个尚未纳管的仓库</span>
+        <button type="button" onClick={() => setOnboardOpen(true)}>一键纳管并同步 Issue</button>
+      </div>
+    )}
     <div className="pj-scroll">
       {error && <div role="alert">{error}</div>}
       {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
         <div className="pj-name"><ProjectMark id={p.id} size={22} />
-          <div><strong>{p.name}</strong><p>{p.summary || "尚未填写交付说明"}</p></div></div>
+          <div>
+            <strong>{p.name}</strong>
+            <p>{p.summary || "尚未填写交付说明"}</p>
+            {Boolean(p.gitlabRepositories?.length) && (
+              <div className="pj-repo-tags">
+                {p.gitlabRepositories!.slice(0, 3).map((repo) => (
+                  <span key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag">
+                    <GitBranch size={11} aria-hidden />{repo.gitlabProjectPath}
+                  </span>
+                ))}
+                {p.gitlabRepositories!.length > 3 && <span className="pj-repo-tag">+{p.gitlabRepositories!.length - 3}</span>}
+              </div>
+            )}
+          </div>
+        </div>
         <Status project={p} />
         <Lead id={p.leadUserId} />
         <span className="pj-date"><CalendarDays size={14} />{p.targetDate || "未设日期"}</span>
@@ -117,6 +171,16 @@ export default function ProjectsPage() {
         <button type="submit" className="pj-action" disabled={saving}>创建项目</button>
       </form>
     </Dialog>
+    <GitLabBatchOnboardDialog
+      open={onboardOpen}
+      onClose={() => setOnboardOpen(false)}
+      projects={projects}
+      notify={notify}
+      onCompleted={async () => {
+        await refreshProjects();
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      }}
+    />
   </section>;
 }
 
@@ -125,7 +189,9 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const { members, refreshProjects, projects } = useDirectory();
   const { notify } = useUiFeedbackActions();
   const [params, setParams] = useSearchParams();
-  const [modal, setModal] = useState<"edit" | "progress" | "archive" | null>(null);
+  const [modal, setModal] = useState<"edit" | "progress" | "archive" | "gitlab" | null>(null);
+  const [importingGitLab, setImportingGitLab] = useState(false);
+  const [activeGitLabInstanceKey, setActiveGitLabInstanceKey] = useState<string | null>(null);
   const [updates, setUpdates] = useState<ProjectUpdate[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -188,16 +254,94 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
     </article>;
   }
 
+  const boundRepos = project.gitlabRepositories ?? [];
+
+  useEffect(() => {
+    if (!isAdmin || boundRepos.length === 0) return;
+    const controller = new AbortController();
+    void apiJson<ApiEnvelope<DiscoverableGitLabResponse>>("/api/gitlab/repositories", { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setActiveGitLabInstanceKey(res.data.instanceKey || null);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [isAdmin, project.id, boundRepos.length]);
+
+  const activeBoundRepos = activeGitLabInstanceKey
+    ? boundRepos.filter((repo) => repo.instanceKey === activeGitLabInstanceKey)
+    : boundRepos;
+
+  async function importProjectGitLabIssues() {
+    if (importingGitLab || activeBoundRepos.length === 0) return;
+    const targetInstanceKey = activeGitLabInstanceKey ?? activeBoundRepos[0]?.instanceKey;
+    const targetRepos = targetInstanceKey
+      ? activeBoundRepos.filter((repo) => repo.instanceKey === targetInstanceKey)
+      : activeBoundRepos;
+    if (targetRepos.length === 0) return;
+    setImportingGitLab(true);
+    try {
+      const res = await apiJson<ApiEnvelope<GitLabImportSummary>>("/api/gitlab/issues/import", {
+        method: "POST",
+        body: JSON.stringify({
+          projectId: project.id,
+          ...(targetInstanceKey ? { instanceKey: targetInstanceKey } : {}),
+          gitlabProjectIds: targetRepos.map((repo) => repo.gitlabProjectId),
+          includeClosed: false,
+          includeNotes: true,
+        }),
+      });
+      notify(formatImportSummaryMessage(res.data));
+      await refreshProjects();
+      window.dispatchEvent(new Event("orf:issues-changed"));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "导入 GitLab 问题失败");
+    } finally {
+      setImportingGitLab(false);
+    }
+  }
+
   const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
   return <section className="pj-root">
     <header className="pj-overview">
       <div className="pj-title"><ProjectMark id={project.id} size={24} /><h2>{project.name}</h2><Status project={project} />
         {canMaintain && <button onClick={() => setModal("edit")} aria-label="编辑项目"><Pencil size={15} /></button>}
+        {isAdmin && <button onClick={() => setModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
         {isAdmin && <button onClick={() => setModal("archive")} aria-label={archiveAction} title={archiveAction}>
           {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
       </div>
       <p>{project.summary || "尚未填写交付说明"}</p>
-      <div className="pj-meta"><Lead id={project.leadUserId} /><span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span></div>
+      <div className="pj-meta">
+        <Lead id={project.leadUserId} />
+        <span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span>
+      </div>
+      {(boundRepos.length > 0 || isAdmin) && (
+        <div className="pj-overview-repos">
+          {boundRepos.map((repo) => (
+            /^https?:\/\//i.test(repo.gitlabProjectUrl) ? (
+              <a key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag pj-repo-link" href={repo.gitlabProjectUrl} target="_blank" rel="noreferrer">
+                <GitBranch size={12} aria-hidden />{repo.gitlabProjectPath}<ArrowUpRight size={11} aria-hidden />
+              </a>
+            ) : (
+              <span key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag">
+                <GitBranch size={12} aria-hidden />{repo.gitlabProjectPath}
+              </span>
+            )
+          ))}
+          {isAdmin && activeBoundRepos.length > 0 && (
+            <button type="button" className="pj-repo-action" disabled={importingGitLab} onClick={() => void importProjectGitLabIssues()}>
+              <Download size={12} aria-hidden />{importingGitLab ? "导入中…" : "导入开放 Issue"}
+            </button>
+          )}
+          {isAdmin && boundRepos.length > 0 && activeBoundRepos.length === 0 && (
+            <span className="pj-repo-tag" title="当前已切换 GitLab 实例，历史实例仓库暂不可导入">历史实例仓库</span>
+          )}
+          {isAdmin && boundRepos.length === 0 && (
+            <button type="button" className="pj-repo-action" onClick={() => setModal("gitlab")}>
+              <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
+            </button>
+          )}
+        </div>
+      )}
       <section className="pj-latest">
         <div><span>最新项目进展</span>{canMaintain && <button onClick={() => setModal("progress")}><Plus size={14} />发布进展</button>}</div>
         {latest ? progress(latest) : <p>{error || "还没有发布进展"}</p>}
@@ -224,7 +368,7 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         <span>{issue.title}</span><time>{issue.updatedAt.slice(0, 10)}</time>
       </Link>)}
     </div> : <div className="pj-issues"><ProjectIssues projectId={project.id} /></div>}
-    <Dialog open={!!modal} title={modal === "edit" ? "编辑交付信息" : modal === "progress" ? "发布项目进展" : archiveAction}
+    <Dialog open={!!modal && modal !== "gitlab"} title={modal === "edit" ? "编辑交付信息" : modal === "progress" ? "发布项目进展" : archiveAction}
       onClose={() => setModal(null)} size="sm">
       <form onSubmit={save} className="pj-form">
         {modal === "archive" ? <p>{project.archivedAt ? "恢复后，项目将重新出现在项目目录中。" : "归档后，保留全部问题、资源和进展记录。"}</p> :
@@ -248,6 +392,13 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         <button className="pj-action" type="submit" disabled={saving}>{modal === "progress" ? "发布进展" : modal === "archive" ? archiveAction : "保存"}</button>
       </form>
     </Dialog>
+    <ProjectGitLabReposDialog
+      open={modal === "gitlab"}
+      onClose={() => setModal(null)}
+      project={project}
+      notify={notify}
+      onCompleted={refreshProjects}
+    />
   </section>;
 }
 

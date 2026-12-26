@@ -18,6 +18,7 @@ import { IssueChildren } from "./IssueChildren";
 import { copyIssue } from "./IssueQuickMenu";
 import { IssuePriorityGlyph, IssueStageGlyph, IssueSkeleton, LabelDot } from "./IssueGlyphs";
 import { IssueExternalLinks } from "./IssueExternalLinks";
+import { IssueGitLabNotesSection, IssueGitLabSyncHeader } from "./IssueGitLabSyncPanel";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
 import { canEditIssueField, IssuePropertyMenu, type IssueField } from "./IssueProperties";
 import { feedbackIssueAssignee, feedbackIssueAuthor, feedbackIssueParticipants } from "./model/issueMetadata";
@@ -215,12 +216,14 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
             {bannerActions.map((action, index) => stageButton(action, index === 0 && !["withdraw", "reject_verification"].includes(action.id)))}
           </div>}
           <IssueTitle issue={issue} titleSave={titleSave} />
+          <IssueGitLabSyncHeader issue={issue} users={data.users} />
           <button className="issue-inline-state issue-control" onClick={() => setShowInspector(true)}>{stageGlyph}{stageLabel}
             <IssuePriorityGlyph priority={value.priority} />{assignee.name}<ChevronRight size={13} /></button>
           <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
           <IssueChildren issue={issue} />
           <IssueExternalLinks links={issue.externalLinks} />
           <IssueLinks issue={issue} relations={relations} />
+          <IssueGitLabNotesSection issue={issue} />
           <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
         </section>
       </div>

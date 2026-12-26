@@ -226,7 +226,10 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
 
   return (
     <section className="issue-discussion">
-      <h3>动态与评论</h3>
+      <h3>
+        {feedback.gitlabSync ? "ORF 内部跟进与动态" : "动态与评论"}
+        {feedback.gitlabSync && <small className="issue-discussion-private-hint">仅团队内部可见，不同步至 GitLab</small>}
+      </h3>
       <div className="feedback-issue-timeline">
         {timelineEntries.map((item) => {
           if (item.kind === "activity") {

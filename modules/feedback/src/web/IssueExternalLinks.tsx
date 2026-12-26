@@ -14,7 +14,7 @@ function CodeBadge({ link, extra = 0 }: { link: FeedbackExternalLink; extra?: nu
   const status = link.state === "opened" && link.isDraft ? "draft" : link.state;
   const { Icon, label } = states[status];
   return <span className="issue-code-badge" data-state={status}
-    title={["GitLab", !link.redacted && link.repoPath, link.displayRef, label, !link.redacted && link.title].filter(Boolean).join(" · ")}>
+    title={["GitLab", link.repoPath, link.displayRef, label, link.title].filter(Boolean).join(" · ")}>
     <Icon size={14} aria-hidden />
     <span>{link.displayRef}</span>
     <span className="issue-code-label">{label}</span>
@@ -32,15 +32,15 @@ export function IssueExternalLinks({ links }: Props) {
   return <section className="issue-code" aria-label="GitLab 代码关联">
     <h3>代码关联 <small>GitLab · {links.length}</small></h3>
     <ul>{links.map(link => {
-      const details = !link.redacted && [link.repoPath, link.branchName, link.authorName].filter(Boolean).join(" · ");
+      const details = [link.repoPath, link.branchName, link.authorName].filter(Boolean).join(" · ");
       const label = link.title || link.repoPath || link.displayRef;
       return <li key={link.id}>
         <CodeBadge link={link} />
         <div>
-          {link.redacted ? <small>仅显示编号和状态</small> : <>
-            {/^https?:\/\//i.test(link.url) ? <a href={link.url} target="_blank" rel="noreferrer">{label} <ArrowUpRight size={14} aria-hidden /></a> : label}
-            {details && <small>{details}</small>}
-          </>}
+          {/^https?:\/\//i.test(link.url)
+            ? <a href={link.url} target="_blank" rel="noreferrer">{label} <ArrowUpRight size={14} aria-hidden /></a>
+            : label}
+          {details && <small>{details}</small>}
         </div>
       </li>;
     })}</ul>

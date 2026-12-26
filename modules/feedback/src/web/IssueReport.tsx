@@ -66,8 +66,12 @@ export function IssueDescription({ teamId, titleSave, issue, users }: Descriptio
   }}>
     {editable && <button type="button" className="issue-control issue-edit" aria-label="编辑描述" disabled={refreshing}
       title="编辑描述" onClick={() => void edit()}><Pencil size={14} /></button>}
-    <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
-      mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
+    {issue.description.trim() || issue.reportAttachments.length > 0 ? (
+      <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
+        mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
+    ) : (
+      <p className="issue-description-empty">暂无正文，点击补充描述…</p>
+    )}
     {image && <ImagePreviewDialog preview={image} onClose={() => setImage(undefined)} />}
   </div>;
 }
@@ -97,7 +101,7 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
   const saving = state.phase === "saving";
   const pause = saving ? undefined : state.pause;
   const conflict = !saving && (pause === "conflict" || issue.version > base.version);
-  const allowed = issue.capabilities.canEditReport && !conflict && !missing && Boolean(body.trim());
+  const allowed = issue.capabilities.canEditReport && !conflict && !missing && Boolean(body.trim() || issue.gitlabSync);
 
   useLayoutEffect(() => {
     editorRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });

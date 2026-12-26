@@ -1,5 +1,6 @@
 import type { ManualOrder } from "./model/manualOrder";
 import { IssueMergeRequestBadge } from "./IssueExternalLinks";
+import { IssueGitLabSourceBadge } from "./IssueGitLabSyncPanel";
 import { GripVertical, CalendarDays, Check, ChevronDown, ChevronRight, CircleDashed, Layers, Ellipsis, CornerDownRight, Plus, Tag, UserRound, X } from "lucide-react";
 import { memo, useState, type DragEvent } from "react";
 import type { FeedbackIssueListItem, FeedbackStage, FeedbackWebIssue } from "../contracts";
@@ -87,6 +88,7 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
           event.preventDefault();
           open(issue);
         }}><span>{issue.title}</span></a>
+      <IssueGitLabSourceBadge sync={issue.gitlabSync} />
       <IssueMergeRequestBadge links={issue.externalLinks} />
       {Boolean(issue.subIssueStats?.total) && <a className="iw-progress" title="查看子问题"
         href={feedbackIssueHref(issueKey) + "#sub-issues"} onClick={event => {

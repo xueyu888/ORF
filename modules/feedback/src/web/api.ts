@@ -259,6 +259,39 @@ export async function saveUserPreferences(input: {
   return response.data;
 }
 
+export async function postIssueGitLabNote(feedbackId: string, body: string, clientRequestId?: string) {
+  return apiJson<{ data: { note: import("../contracts").FeedbackGitLabNoteRecord } }>(
+    `/api/issues/${encodeURIComponent(feedbackId)}/gitlab-notes`,
+    { method: "POST", body: JSON.stringify({ body, ...(clientRequestId ? { clientRequestId } : {}) }) },
+  );
+}
+
+export async function retryIssueGitLabNote(feedbackId: string, noteId: string) {
+  return apiJson<{ data: { status: "ok" } }>(
+    `/api/issues/${encodeURIComponent(feedbackId)}/gitlab-notes/${encodeURIComponent(noteId)}/retry`,
+    { method: "POST" },
+  );
+}
+
+export async function retryIssueGitLabSync(feedbackId: string) {
+  return apiJson<{ data: { status: "ok" } }>(
+    `/api/issues/${encodeURIComponent(feedbackId)}/gitlab-sync/retry`,
+    { method: "POST" },
+  );
+}
+
+export async function resolveIssueGitLabConflict(
+  feedbackId: string,
+  field: import("../contracts").FeedbackGitLabSyncField,
+  resolution: "keep_orf" | "use_gitlab",
+  expectedDetectedAt?: string,
+) {
+  return apiJson<{ data: { status: "ok" } }>(
+    `/api/issues/${encodeURIComponent(feedbackId)}/gitlab-sync/resolve`,
+    { method: "POST", body: JSON.stringify({ field, resolution, ...(expectedDetectedAt ? { expectedDetectedAt } : {}) }) },
+  );
+}
+
 export async function preflightFeedbackImport(file: File, referenceMappings?: FeedbackImportReferenceMappings) {
   const formData = new FormData();
   formData.set("file", file);
