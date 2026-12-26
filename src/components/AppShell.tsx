@@ -65,7 +65,6 @@ import {
 } from "../utils/personalPreferences";
 
 const shellMainMinimumWidthPx = 640;
-const desktopCompactSidebarBreakpointPx = 1180;
 const { IssueComposer, issueShortcut, openIssueComposer } = feedbackWebContribution;
 
 function clampShellSidebarWidth(width: number, viewportWidth: number) {
@@ -295,9 +294,6 @@ function AppShellFrame() {
   }, [currentUserId, notify]);
 
   const visibleSidebarWidth = clampShellSidebarWidth(sidebarWidth, viewportSize.width);
-  const autoCompactSidebar = (desktopChromeEnabled || viewportSize.width >= 961)
-    && viewportSize.width < desktopCompactSidebarBreakpointPx;
-  const effectiveSidebarCollapsed = sidebarCollapsed || autoCompactSidebar;
   const createSidebarWidthResolver = useCallback(() => {
     const startWidth = visibleSidebarWidth;
     return (deltaX: number) => clampShellSidebarWidth(startWidth + deltaX, viewportSize.width);
@@ -312,7 +308,7 @@ function AppShellFrame() {
 
   const shellSidebarResize = useHorizontalPanelResize<HTMLButtonElement>({
     createValueResolver: createSidebarWidthResolver,
-    disabled: effectiveSidebarCollapsed,
+    disabled: sidebarCollapsed,
     onChange: setSidebarWidth,
     onCommit: commitSidebarWidth,
   });
@@ -472,10 +468,9 @@ function AppShellFrame() {
           data-issue-workspace={isWorkspace}
           data-orf-appearance={appearanceMode}
           data-desktop-chrome={desktopChromeEnabled ? "true" : "false"}
-          data-desktop-compact={autoCompactSidebar ? "true" : "false"}
           data-orf-display-contrast={displayPreferences.contrast}
           data-orf-display-density={displayPreferences.density}
-          data-sidebar-collapsed={effectiveSidebarCollapsed ? "true" : "false"}
+          data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
           data-resizing-shell-sidebar={shellSidebarResize.resizing ? "true" : "false"}
           style={shellStyle}
         >
@@ -485,7 +480,7 @@ function AppShellFrame() {
             backgroundUrl={sidebarBackgroundUrl}
             backgroundCrop={sidebarBackgroundCrop}
             material={sidebarMaterial}
-            collapsed={effectiveSidebarCollapsed}
+            collapsed={sidebarCollapsed}
             onCollapsedChange={handleSidebarCollapsedChange}
             onOpenClientUpdateCenter={() => setClientUpdateCenter({ open: true })}
           />
@@ -494,7 +489,7 @@ function AppShellFrame() {
             className="orf-panel-resize-handle orf-shell-sidebar-resize-handle"
             aria-label="拖动调整全局侧边栏宽度"
             aria-orientation="vertical"
-            disabled={effectiveSidebarCollapsed}
+            disabled={sidebarCollapsed}
             title="拖动调整全局侧边栏宽度"
             {...shellSidebarResize.handleProps}
           />

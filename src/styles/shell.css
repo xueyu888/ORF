@@ -381,8 +381,7 @@
 
 .orf-sidebar-collapsed .orf-sidebar-label,
 .orf-sidebar-collapsed .orf-sidebar-group-title,
-.orf-app-shell[data-desktop-compact="true"] .orf-sidebar-toggle,
-.orf-app-shell[data-desktop-compact="false"] .orf-sidebar-collapsed .orf-sidebar-brand-main {
+.orf-sidebar-collapsed .orf-sidebar-brand-main {
   display: none;
 }
 

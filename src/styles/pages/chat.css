@@ -3892,6 +3892,17 @@ button.orf-chat-image-attachment {
   }
 }
 
+@container orf-chat-workspace (width < 741px) {
+  .orf-chat-page,
+  .orf-chat-page-with-panel {
+    grid-template-columns: minmax(180px, min(var(--orf-chat-left-sidebar-width), 34cqi)) 1px minmax(0, 1fr);
+  }
+
+  .orf-chat-page-with-panel .orf-chat-header-actions {
+    min-width: 0;
+  }
+}
+
 @media (max-width: 960px) {
   .orf-app-shell[data-chat-page="true"]:has(.orf-chat-page:is([data-chat-mobile-view="channel"], [data-chat-mobile-view="panel"])) {
     --orf-mobile-bottom-nav-height: 0px;
