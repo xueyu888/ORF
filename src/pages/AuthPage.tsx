@@ -108,7 +108,7 @@ export function AuthPage() {
       return;
     }
     setPassword("");
-    notify("无法读取已保存密码，请手动输入密码");
+    setAuthError("无法读取已保存密码，请手动输入密码");
   };
 
   const deleteSavedAccount = async (account: SavedCredentialAccount) => {
@@ -118,6 +118,7 @@ export function AuthPage() {
       setSelectedSavedAccountId("");
       setEmail("");
       setPassword("");
+      setAuthError("");
     }
   };
 
@@ -226,10 +227,6 @@ export function AuthPage() {
     };
   }, [cachedHero]);
 
-  useEffect(() => {
-    setAuthError("");
-  }, [email, mode, name, password]);
-
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!authReady || submitting) {
@@ -254,7 +251,6 @@ export function AuthPage() {
     const validationMessage = validateAuthInput(mode, { name: normalizedName, email: normalizedEmail, password: submissionPassword });
     if (validationMessage) {
       setAuthError(validationMessage);
-      notify(validationMessage);
       return;
     }
 
@@ -267,7 +263,6 @@ export function AuthPage() {
 
     if (!result.ok) {
       setAuthError(result.message);
-      notify(result.message);
       return;
     }
 
@@ -298,7 +293,6 @@ export function AuthPage() {
   };
 
   const title = mode === "login" ? "登录" : "创建账号";
-  const primaryLabel = mode === "login" ? "登录" : "创建账号";
   const switchLabel = mode === "login" ? "注册新账号" : "返回登录";
   const busyLabel = mode === "login" ? "正在登录" : "正在创建";
   const heroOptions = configuredHeroOptions.length > 0 ? configuredHeroOptions : cachedHero ? [cachedHero, ...authHeroOptions] : authHeroOptions;
@@ -315,7 +309,7 @@ export function AuthPage() {
   const rememberLabel = credentialProvider === "desktop" ? "记住到本机" : "让浏览器记住";
 
   return (
-    <main className="orf-auth-page">
+    <main className="orf-auth-page" data-desktop-chrome={desktopChromeEnabled}>
       <VisualBackgroundSlot
         frameClassName="orf-auth-hero-frame"
         imageClassName="orf-auth-hero-image"
@@ -323,44 +317,95 @@ export function AuthPage() {
         crop={selectedHero?.crop ?? defaultVisualBackgroundCrop}
       />
       <VisualMaterialLayer className="orf-auth-material" material={loginMaterial} role="workspace" />
-      {heroOptions.length > 1 && <span className="orf-auth-top-gradient" aria-hidden="true" />}
-      {desktopChromeEnabled && (
-        <div className="orf-auth-desktop-chrome" aria-label="窗口标题栏">
-          <DesktopWindowControls enabled />
-        </div>
-      )}
-      {heroOptions.length > 1 && (
-        <div className="orf-auth-hero-switch-zone" aria-label="选择登录页背景">
-          <div className="orf-auth-hero-dots" role="radiogroup" aria-label="登录页背景">
-            {heroOptions.map((option, index) => {
-              const selected = option.id === selectedHero?.id;
-              return (
-                <button
-                  key={option.id}
-                  className="orf-auth-hero-dot"
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  aria-label={`背景 ${index + 1}: ${option.label}`}
-                  data-selected={selected ? "true" : "false"}
-                  onClick={() => setSelectedHeroId(option.id)}
-                />
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       <section className="orf-auth-panel" aria-labelledby="auth-title">
         <div className="orf-auth-logo">
           <img className="orf-auth-logo-image" src={brandLogo} alt="ORF" draggable={false} />
         </div>
 
-        <div className="orf-auth-title-row">
-          <span />
-          <h1 id="auth-title">{title}</h1>
-          <span />
-        </div>
+        <h1 id="auth-title">{title}</h1>
+
+        <form className="orf-auth-form" onSubmit={submit} onChange={() => setAuthError("")} noValidate>
+          {mode === "register" && (
+            <AuthPill icon={User} id="auth-name" label="姓名">
+              <input
+                id="auth-name"
+                className="orf-auth-input"
+                autoComplete="name"
+                placeholder="姓名"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </AuthPill>
+          )}
+
+          <AuthPill icon={Mail} id="auth-email" label="邮箱">
+            <input
+              id="auth-email"
+              className="orf-auth-input"
+              type="email"
+              autoComplete={mode === "login" ? "username" : "email"}
+              placeholder="邮箱"
+              value={email}
+              onChange={(event) => {
+                const nextEmail = event.target.value;
+                const savedAccount = findSavedCredentialAccountByEmail(savedCredentialAccounts, nextEmail);
+                const nextSelectedAccountId = savedAccount?.id ?? "";
+                setEmail(nextEmail);
+                setSelectedSavedAccountId(nextSelectedAccountId);
+                if (nextSelectedAccountId !== selectedSavedAccountId) setPassword("");
+              }}
+              required
+            />
+          </AuthPill>
+
+          <AuthPill icon={LockKeyhole} id="auth-password" label="密码">
+            <input
+              id="auth-password"
+              aria-describedby={mode === "register" ? "auth-password-hint" : undefined}
+              className="orf-auth-input"
+              type={showPassword ? "text" : "password"}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              placeholder="密码"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+            <button
+              className="orf-auth-eye"
+              type="button"
+              aria-label={showPassword ? "隐藏密码" : "显示密码"}
+              title={showPassword ? "隐藏密码" : "显示密码"}
+              onClick={() => setShowPassword((value) => !value)}
+            >
+              {showPassword ? <EyeOff className="h-6 w-6" /> : <Eye className="h-6 w-6" />}
+            </button>
+          </AuthPill>
+
+          {mode === "register" && <small id="auth-password-hint">至少 8 位字符</small>}
+
+          <label className="orf-auth-remember">
+            <input
+              type="checkbox"
+              checked={rememberCredentials}
+              onChange={(event) => setRememberCredentials(event.target.checked)}
+            />
+            <span className="orf-auth-remember-box" aria-hidden="true">
+              {rememberCredentials && <Check className="h-4 w-4" />}
+            </span>
+            <span>{rememberLabel}</span>
+          </label>
+
+          {authError && (
+            <p className="orf-auth-error" role="alert">
+              {authError}
+            </p>
+          )}
+
+          <Button className="orf-auth-submit-action" size="lg" type="submit" disabled={!authReady || submitting}>
+            <span>{submitting ? busyLabel : title}</span>
+          </Button>
+        </form>
 
         {mode === "login" && savedCredentialAccounts.length > 0 && (
           <div className="orf-auth-saved-accounts" aria-label="已记住账号">
@@ -389,89 +434,6 @@ export function AuthPage() {
           </div>
         )}
 
-        <form className="orf-auth-form" onSubmit={submit} noValidate>
-          {mode === "register" && (
-            <AuthPill icon={User}>
-              <label className="sr-only" htmlFor="auth-name">姓名</label>
-              <input
-                id="auth-name"
-                className="orf-auth-input"
-                autoComplete="name"
-                placeholder="姓名"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                required
-              />
-            </AuthPill>
-          )}
-
-          <AuthPill icon={Mail}>
-            <label className="sr-only" htmlFor="auth-email">邮箱</label>
-            <input
-              id="auth-email"
-              className="orf-auth-input"
-              type="email"
-              autoComplete={mode === "login" ? "username" : "email"}
-              placeholder="邮箱"
-              value={email}
-              onChange={(event) => {
-                const nextEmail = event.target.value;
-                const savedAccount = findSavedCredentialAccountByEmail(savedCredentialAccounts, nextEmail);
-                const nextSelectedAccountId = savedAccount?.id ?? "";
-                setEmail(nextEmail);
-                setSelectedSavedAccountId(nextSelectedAccountId);
-                if (nextSelectedAccountId !== selectedSavedAccountId) setPassword("");
-              }}
-              required
-            />
-          </AuthPill>
-
-          <AuthPill icon={LockKeyhole}>
-            <label className="sr-only" htmlFor="auth-password">密码</label>
-            <input
-              id="auth-password"
-              className="orf-auth-input"
-              type={showPassword ? "text" : "password"}
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              placeholder="密码"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
-            <button
-              className="orf-auth-eye"
-              type="button"
-              aria-label={showPassword ? "隐藏密码" : "显示密码"}
-              title={showPassword ? "隐藏密码" : "显示密码"}
-              onClick={() => setShowPassword((value) => !value)}
-            >
-              {showPassword ? <EyeOff className="h-6 w-6" /> : <Eye className="h-6 w-6" />}
-            </button>
-          </AuthPill>
-
-          <label className="orf-auth-remember">
-            <input
-              type="checkbox"
-              checked={rememberCredentials}
-              onChange={(event) => setRememberCredentials(event.target.checked)}
-            />
-            <span className="orf-auth-remember-box" aria-hidden="true">
-              {rememberCredentials && <Check className="h-4 w-4" />}
-            </span>
-            <span>{rememberLabel}</span>
-          </label>
-
-          {authError && (
-            <p className="orf-auth-error" role="alert">
-              {authError}
-            </p>
-          )}
-
-          <Button className="orf-auth-submit-action" size="lg" type="submit" disabled={!authReady || submitting}>
-            <span>{submitting ? busyLabel : primaryLabel}</span>
-          </Button>
-        </form>
-
         <div className="orf-auth-separator">
           <span />
           <small>{mode === "login" ? "还没有账号？" : "已有账号？"}</small>
@@ -480,14 +442,53 @@ export function AuthPage() {
 
         <Button
           className="orf-auth-mode-switch"
-          variant="secondary"
+          variant="ghost"
           type="button"
           disabled={!authReady || submitting}
-          onClick={() => setMode((value) => (value === "login" ? "register" : "login"))}
+          onClick={() => {
+            setAuthError("");
+            setMode((value) => (value === "login" ? "register" : "login"));
+          }}
         >
           {switchLabel}
         </Button>
       </section>
+      {heroOptions.length > 1 && (
+        <div className="orf-auth-hero-switch-zone" aria-label="选择登录页背景">
+          <div className="orf-auth-hero-dots" role="radiogroup" aria-label="登录页背景">
+            {heroOptions.map((option, index) => {
+              const selected = option.id === selectedHero?.id;
+              return (
+                <button
+                  key={option.id}
+                  className="orf-auth-hero-dot"
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  aria-label={`背景 ${index + 1}: ${option.label}`}
+                  data-selected={selected ? "true" : "false"}
+                  tabIndex={selected ? 0 : -1}
+                  onKeyDown={(event) => {
+                    const previous = event.key === "ArrowLeft" || event.key === "ArrowUp";
+                    if (!previous && event.key !== "ArrowRight" && event.key !== "ArrowDown") return;
+                    event.preventDefault();
+                    const next = (index + (previous ? -1 : 1) + heroOptions.length) % heroOptions.length;
+                    setSelectedHeroId(heroOptions[next].id);
+                    event.currentTarget.parentElement?.querySelectorAll("button")[next]?.focus();
+                  }}
+                  onClick={() => setSelectedHeroId(option.id)}
+                />
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {desktopChromeEnabled && (
+        <div className="orf-auth-desktop-chrome" aria-label="窗口标题栏">
+          <DesktopWindowControls enabled />
+        </div>
+      )}
     </main>
   );
 }
@@ -519,11 +520,14 @@ function validateAuthInput(mode: AuthMode, input: { name: string; email: string;
   return "";
 }
 
-function AuthPill({ icon: Icon, children }: { icon: LucideIcon; children: ReactNode }) {
+function AuthPill({ icon: Icon, children, id, label }: { icon: LucideIcon; children: ReactNode; id: string; label: string }) {
   return (
-    <div className="orf-auth-pill">
-      <Icon className="orf-auth-pill-icon h-6 w-6" />
-      {children}
+    <div className="orf-auth-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="orf-auth-pill">
+        <Icon className="orf-auth-pill-icon" aria-hidden="true" />
+        {children}
+      </div>
     </div>
   );
 }
