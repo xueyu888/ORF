@@ -54,6 +54,24 @@ async function loadNotificationActorIsolationName(
   return rows[0]?.name?.trim() || input.actorName;
 }
 
+type ReceiptListener = (client: PoolClient, receipt: {
+  teamId: string;
+  targetId: string;
+  userId: string;
+  actorUserId: string | null;
+  kind: string;
+  deliveredAt: Date;
+  deliveryClass: string;
+  attentionLevel: string;
+}) => Promise<void>;
+
+const receiptListeners = new Map<string, ReceiptListener>();
+
+export function registerReceiptListener(targetType: string, listener: ReceiptListener) {
+  if (receiptListeners.has(targetType)) throw new Error(`Duplicate receipt listener for ${targetType}`);
+  receiptListeners.set(targetType, listener);
+}
+
 async function insertNotificationEvent(
   client: PoolClient,
   input: NotificationEventInput,
@@ -143,6 +161,21 @@ async function insertNotificationEvent(
         normalizedE2eNotificationViewerEmails(),
       ],
     );
+
+    // Observe only receipts actually inserted, in the same transaction as their outbox.
+    const target = input.targetType === "comment" ? input.metadata : input;
+    const listener = target?.targetType && receiptListeners.get(target.targetType);
+    if (listener && target?.targetId && receiptRows.rows.length) {
+      const facts = new Map(recipients.map(fact => [fact.userId, fact]));
+      for (const row of receiptRows.rows.sort((a, b) => a.recipient_user_id.localeCompare(b.recipient_user_id))) {
+        const recipient = facts.get(row.recipient_user_id)!;
+        await listener(client, {
+          teamId: input.teamId, targetId: target.targetId, userId: recipient.userId,
+          actorUserId: input.actorUserId ?? null, kind: input.kind, deliveredAt: new Date(row.delivered_at),
+          deliveryClass: recipient.deliveryClass, attentionLevel: recipient.attentionLevel,
+        });
+      }
+    }
 
     if ((input.stream === "personalNotification" || isolatedE2eActor) && receiptRows.rows.length > 0) {
       await client.query(

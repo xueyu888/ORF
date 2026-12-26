@@ -1,0 +1,23 @@
+.issue-description[data-editable="true"] { cursor: text; }
+.issue-description .issue-editor footer { flex-wrap: wrap; }
+.issue-description .issue-editor footer small {
+  margin-inline-end: auto;
+  font-size: var(--orf-text-xs);
+  color: var(--orf-text-muted);
+}
+.issue-description .issue-conflict {
+  margin-block: 8px;
+  border-radius: var(--orf-radius-sm);
+  overflow-wrap: anywhere;
+}
+.issue-description .issue-conflict details { max-height: 30dvh; overflow: auto; }
+.issue-description .issue-conflict summary { cursor: pointer; }
+.issue-description .orf-rich-text-editor-content { max-height: 54dvh; }
+
+@media (max-width: 960px) {
+  .issue-description .issue-control {
+    min-width: var(--orf-touch-target-size);
+    min-height: var(--orf-touch-target-size);
+  }
+  .issue-description .orf-rich-text-editor-content { font-size: 16px; }
+}

@@ -1,7 +1,26 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, check, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { chatChannels, chatMessages } from "./chat";
 import { teams, users } from "./usersAndTeams";
+
+export const gitLabIssueSyncRules = pgTable("gitlab_issue_sync_rules", {
+  id: text("id").primaryKey(),
+  teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+  gitlabInstanceKey: text("gitlab_instance_key").notNull(),
+  scope: text("scope").$type<"group" | "project">().notNull(),
+  gitlabGroupPath: text("gitlab_group_path").notNull(),
+  gitlabProjectId: text("gitlab_project_id"),
+  gitlabProjectPath: text("gitlab_project_path"),
+  metadataMode: text("metadata_mode").$type<"minimal" | "full">().notNull().default("minimal"),
+  enabled: boolean("enabled").notNull().default(true),
+  createdByUserId: text("created_by_user_id"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, t => [
+  check("gitlab_issue_sync_rules_scope_check", sql`${t.scope} in ('project','group')`),
+  check("gitlab_issue_sync_rules_metadata_mode_check", sql`${t.metadataMode} in ('minimal','full')`),
+  index("gitlab_issue_rules_instance_idx").on(t.gitlabInstanceKey, t.teamId),
+]);
 
 export const gitLabOrfChannelSubscriptions = pgTable(
   "gitlab_orf_channel_subscriptions",

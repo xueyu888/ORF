@@ -18,7 +18,8 @@ import {
   issueGroups, optimisticItems, withChanges, workbenchLocation, type QueryChanges, type WorkbenchLocation,
 } from "./model/workbench";
 import { IssueQuickMenu, type QuickTarget } from "./IssueQuickMenu";
-import { bulkLimit } from "../contracts";
+import { useManualOrder } from "./model/manualOrder";
+import { useRangeSelect } from "./model/rangeSelect";
 import { issueShortcut, shortcutField } from "./shortcuts";
 
 function useWorkbenchList(query: string, invalidationKey: string) {
@@ -170,10 +171,8 @@ function WorkbenchContent({ state, session, update, saved }: {
     navigate(feedbackIssueHref(issue.issueKey) + hash, { state: { issueReturn: location.pathname + location.search } });
   }, [collapsed, location.pathname, location.search, navigate, positionKey, split]);
 
-  const toggle = useCallback((id: string) => {
-    if (selected.size >= bulkLimit && !selected.has(id)) return session.notify(`每次最多选择 ${bulkLimit} 个问题`);
-    setSelected(current => toggleMembership(current, id));
-  }, [selected, session.notify]);
+  const toggle = useRangeSelect(rows, selected, setSelected, session.notify, location.key, collapsed);
+  const order = useManualOrder(rows, state, session.notify, refresh);
   const edit = useCallback((next: EditSelection) => {
     if (next.issues.length === 1) setCursor(next.issues[0].id);
     setMenu(next);
@@ -244,7 +243,7 @@ function WorkbenchContent({ state, session, update, saved }: {
               {triage && !list.counts.triage && state.view === "triage" ? "待分诊已清空" : "没有符合条件的问题"}
             </div>
           )}
-          {ready && (items.length > 0 || board) && <IssueRows
+          {ready && (items.length > 0 || board) && <IssueRows order={order}
             quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} collapsed={collapsed}
             collapse={(key) => setCollapsed((current) => toggleMembership(current, key))}
             projectId={projectId} board={board} now={now} due={due} notify={session.notify}
@@ -259,7 +258,7 @@ function WorkbenchContent({ state, session, update, saved }: {
       {quick && <IssueQuickMenu target={quick} selected={selected.has(quick.issue.id)} select={() => toggle(quick.issue.id)}
         close={() => setQuick(undefined)}
         edit={field => edit({ field, issues: [quick.issue], anchor: quick.anchor, point: quick.point })} />}
-      {menu && <IssuePropertyMenu {...menu} labels={list.labelOptions.map(({ value }) => value)}
+      {menu && <IssuePropertyMenu {...menu} projects={data?.projects} labels={list.labelOptions.map(({ value }) => value)}
         onOptimistic={setOptimistic} onBulkSaved={failed => setSelected(new Set(failed))} onClose={() => {
           if (document.activeElement === menu.anchor) {
             menu.anchor.closest<HTMLElement>(".iw-row")?.focus({ preventScroll: true });

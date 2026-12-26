@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import pg from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { createFeedbackReferenceProvider } from "@orf/feedback-module/testing";
 import { canPatchProject, projectActorForTeam } from "../server/modules/projects/policy";
 
 test("项目写入按所在团队复验角色，外队管理员、未绑定或停用成员不能取得管理权", () => {
@@ -55,4 +58,24 @@ test("项目被历史归档引用时在事务内拒绝删除，不能清空原�
   assert.equal(outcome.status, "archiveRequired");
   assert.ok(statements.some((sql) => sql.includes('from "projects"') && sql.endsWith("for update")));
   assert.ok(statements.every((sql) => !/^(?:delete|update|insert)/i.test(sql)));
+});
+
+test("项目与里程碑按同一采纳集合计算解决率，未采纳的已解决记录不能使进度超过 100%", async t => {
+  const client = new pg.Client();
+  t.mock.method(client, "query", async () => ({ rows: [
+    ["m", "closed", "resolved", true, false],
+    ["m", "closed", "resolved", false, false],
+    ["m", "closed", "duplicate", true, false],
+    ["m", "closed", "not_needed", true, false],
+    ["m", "triage", null, true, false],
+    ["other", "closed", "resolved", false, false],
+  ] }));
+  const provider = createFeedbackReferenceProvider(drizzle(client));
+  const scope = { storageScopeId: "team" };
+  const ids = ["m", "other", "empty"];
+  const stats = await provider.getMilestoneStats(scope, ids);
+  assert.deepEqual(stats, await provider.getProjectStats(scope, ids));
+  assert.deepEqual([stats.m.resolved, stats.m.adoptedTotal, stats.m.resolutionRate], [2, 1, 1]);
+  assert.equal(stats.other.resolutionRate, null);
+  assert.equal(stats.empty.resolutionRate, null);
 });

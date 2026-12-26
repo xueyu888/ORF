@@ -31,7 +31,15 @@ export type FeedbackWebUserSummary = {
   name: string;
 };
 
+export type FeedbackMilestone = {
+  id: string;
+  projectId: string;
+  name: string;
+  archivedAt: string | null;
+};
+
 export type FeedbackWebProject = {
+  milestones?: FeedbackMilestone[];
   createdAt: string;
   id: string;
   name: string;
@@ -97,7 +105,33 @@ export type SubIssueStats = { total: number; resolved: number; open: number };
 export type FeedbackParentSummary = Pick<FeedbackWebIssue, "id" | "title" | "issueKey" | "stage" | "resolution">;
 export type FeedbackSubIssue = FeedbackParentSummary & { version: number };
 
+export type FeedbackExternalLink = {
+  id: string;
+  linkKind: "merge_request" | "commit";
+  displayRef: string;
+  state: "opened" | "merged" | "closed" | "committed";
+  isDraft: boolean;
+  updatedAt: string;
+  redacted: boolean;
+  title: string;
+  branchName: string;
+  authorName: string;
+  repoPath: string;
+  url: string;
+};
+
+export type FeedbackExternalEvent = Pick<FeedbackExternalLink,
+  "linkKind" | "displayRef" | "state" | "isDraft" | "title" | "branchName" | "authorName" | "url"
+> & {
+  externalKey: string;
+  externalUpdatedAt: string | null;
+  issueKeys: string[];
+};
+
 export type FeedbackWebIssue = {
+  milestoneId?: string | null;
+  sortOrder?: string | null;
+  externalLinks?: FeedbackExternalLink[];
   parentId?: string | null;
   parentKey?: string | null;
   subIssueStats?: SubIssueStats;
@@ -165,6 +199,7 @@ export type FeedbackWebCommentThread = {
 };
 
 export type FeedbackIssueReadModelData = {
+  teamId?: string;
   comments: FeedbackWebCommentThread[];
   feedback: FeedbackWebIssue[];
   list?: FeedbackIssueListProjection;
@@ -253,7 +288,18 @@ export type FeedbackSubscription = {
   mode: FeedbackSubscriptionMode;
 };
 
+export type FeedbackInboxFilter = "all" | "unread" | "snoozed";
+export type FeedbackInboxCounts = {
+  unreadCount: number;
+  snoozeDueCount: number;
+  activeCount: number;
+  snoozedCount: number;
+  nextWakeAt: string | null;
+};
+
 export type FeedbackInboxItem = FeedbackReferenceSummary & {
+  snoozeDue: boolean;
+  snoozedUntil: string | null;
   resolution: FeedbackResolution | null;
   stage: FeedbackStage;
   unread: boolean;
@@ -270,6 +316,7 @@ export type FeedbackReferenceScope = { readonly storageScopeId: string };
 
 export interface IssueReferenceQueries {
   getReferences(scope: FeedbackReferenceScope, ids: readonly string[]): Promise<readonly FeedbackReferenceSummary[]>;
+  getMilestoneStats(scope: FeedbackReferenceScope, ids: readonly string[]): Promise<Readonly<Record<string, FeedbackProjectStats>>>;
   getProjectStats(scope: FeedbackReferenceScope, ids: readonly string[]): Promise<Readonly<Record<string, FeedbackProjectStats>>>;
   getParticipatedIssues(scope: FeedbackReferenceScope, userId: string, date: string): Promise<readonly FeedbackReferenceSummary[]>;
 }

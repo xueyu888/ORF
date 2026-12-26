@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import {
+  feedbackIssueIdsFromBranch, feedbackIssueIdsFromText, type FeedbackExternalEvent,
+} from "@orf/feedback-module/contracts";
+import {
   formatGitPushChatMessage,
   newestFirstPushCommits,
   type GitPushCommit,
@@ -194,7 +197,7 @@ function formatGenericEvent(event: GitLabWebhookEvent) {
 function gitLabProject(payload: JsonRecord): GitLabOrfChatProject | null {
   const project = record(payload.project) ?? record(payload.repository);
   const projectId = text(project?.id) ?? text(payload.project_id);
-  const path = text(project?.path_with_namespace) ?? text(project?.full_path) ?? text(project?.name) ?? text(payload.project_path);
+  const path = text(project?.path_with_namespace) ?? text(project?.full_path) ?? text(payload.project_path) ?? text(project?.path) ?? text(project?.name);
   if (!projectId || !path) return null;
   return {
     id: projectId,
@@ -333,4 +336,63 @@ function code(value: string) {
 
 function plain(value: string) {
   return value.replace(/\\/g, "\\\\").replace(/([\[\]])/g, "\\$1");
+}
+
+function issueKeys(branch: string, ...fields: string[]) {
+  return [...new Set([...fields.flatMap(feedbackIssueIdsFromText), ...feedbackIssueIdsFromBranch(branch)])];
+}
+
+function eventTime(value: unknown) {
+  const time = text(value);
+  return time && Number.isFinite(Date.parse(time)) ? time : null;
+}
+
+export function gitLabIssueEvents(event: GitLabWebhookEvent, instanceKey: string): FeedbackExternalEvent[] {
+  const { project, payload, eventType } = event;
+  const path = project.path.split("/").map(encodeURIComponent).join("/");
+  function link(value: unknown, suffix: string) {
+    const candidate = text(value);
+    if (candidate && URL.canParse(candidate)) {
+      const url = new URL(candidate);
+      if (/^https?:$/.test(url.protocol) && url.origin === instanceKey && !url.username && !url.password) return url.href;
+    }
+    return `${instanceKey}/${path}/-/${suffix}`;
+  }
+  if (eventType === "merge_request") {
+    const mr = record(payload.object_attributes);
+    const iid = text(mr?.iid);
+    if (!mr || !iid || !/^[1-9]\d*$/.test(iid)) return [];
+    const action = text(mr.action);
+    const state = text(mr.state) ?? (action === "merge" ? "merged" : action === "close" ? "closed"
+      : action === "open" || action === "reopen" ? "opened" : undefined);
+    if (state !== "opened" && state !== "closed" && state !== "merged") return [];
+    const title = text(mr.title) ?? "";
+    const branchName = text(mr.source_branch) ?? "";
+    const author = record(mr.author) ?? record(payload.author);
+    const actor = record(payload.user);
+    const authorName = text(author?.name) ?? text(author?.username) ??
+      (text(mr.author_id) && text(mr.author_id) !== text(actor?.id) ? "" : text(actor?.name) ?? event.actorName);
+    return [{
+      linkKind: "merge_request", externalKey: iid, displayRef: "!" + iid, state,
+      isDraft: mr.draft === true || mr.work_in_progress === true ||
+        (mr.draft == null && mr.work_in_progress == null && /^(?:draft:|wip:|\[draft\])/i.test(title)),
+      title, branchName, authorName, url: link(mr.url, "merge_requests/" + iid),
+      externalUpdatedAt: eventTime(mr.updated_at), issueKeys: issueKeys(branchName, title, text(mr.description) ?? ""),
+    }];
+  }
+  if (eventType !== "push" && eventType !== "tag_push") return [];
+  const branchName = eventType === "push" ? refName(text(payload.ref) ?? "") : "";
+  return records(payload.commits).flatMap((commit): FeedbackExternalEvent[] => {
+    const sha = text(commit.id)?.toLowerCase();
+    if (!sha || !/^[0-9a-f]{7,64}$/.test(sha) || zeroShaPattern.test(sha)) return [];
+    const message = text(commit.message) ?? "";
+    const title = text(commit.title) ?? message.split(/\r?\n/)[0];
+    const keys = issueKeys(branchName, title, message);
+    if (!keys.length) return [];
+    return [{
+      linkKind: "commit", externalKey: sha, displayRef: shortSha(sha), state: "committed", isDraft: false,
+      title, branchName, authorName: text(record(commit.author)?.name) ?? "", url: link(commit.url, "commit/" + sha),
+      externalUpdatedAt: eventTime(commit.timestamp), issueKeys: keys,
+    }];
+  });
 }

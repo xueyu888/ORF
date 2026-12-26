@@ -571,8 +571,12 @@ body:has(.iw-selection) { --orf-toast-offset: calc(var(--orf-touch-target-size) 
 @container issues (max-width: 620px) {
   .iw-toolbar h1 { max-width: 64px; }
   .iw-toolbar .iw-tools { gap: 1px; }
-  .iw-views > a { grid-template-columns: 20px 1fr 54px 16px; }
-  .iw-views > a span:last-of-type { display: none; }
+  .iw-views > a {
+    grid-template-columns: 20px minmax(0, 1fr) auto 16px;
+    row-gap: 4px;
+    padding: 12px 16px;
+  }
+  .iw-views > a span:last-of-type { grid-area: 2/2/3/-1; font-size: var(--orf-text-xs); }
   .iw-selection { padding-inline: 6px; gap: 2px; }
   .iw-selection kbd, .iw-selection button:not(:last-child) svg, .iw-selection strong span { display: none; }
 }
@@ -606,8 +610,9 @@ body:has(.iw-selection) { --orf-toast-offset: calc(var(--orf-touch-target-size) 
     border-radius: var(--orf-radius-pill);
   }
   .iw-toolbar { padding: 0 8px; gap: 2px; }
+  .iw-toolbar h1 { max-width: none; }
   .iw-toolbar:has(.iw-legacy) .iw-count { display: none; }
-  .iw-toolbar .iw-legacy { min-height: var(--orf-touch-target-size); }
+  .iw-toolbar > .iw-control { min-height: var(--orf-touch-target-size); }
   .iw-toolbar .iw-tools { gap: 0; }
   .iw-toolbar .iw-tabs { display: none; }
   .iw-tools .iw-control, .iw-selection .iw-control, .iw-form .iw-control, .iw-group > header > button {

@@ -1,14 +1,16 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { projectStatusValues, projectUpdateHealthValues } from "@orf/contracts/types/orf";
 import { isDateOnlyString } from "@orf/contracts/utils/date";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import {
+  changeProjectMilestone,
   createProject,
   deleteProject,
   findProject,
   listProjects,
   listProjectUpdates,
+  milestonesWithIssueStats,
   patchProject,
   projectsWithIssueStats,
   publishProjectUpdate,
@@ -29,6 +31,25 @@ const projectUpdateSchema = z.object({
   health: z.enum(projectUpdateHealthValues).default("on_track"),
   bodyMarkdown: z.string().trim().min(1),
 }).strict();
+
+const milestoneParams = projectParamsSchema.extend({ milestoneId: z.string().trim().min(1) });
+const milestoneBody = createProjectBodySchema.extend({
+  description: z.string().trim().optional(),
+  targetDate: z.iso.date().nullable().optional(),
+  sortOrder: z.number().int().nonnegative().max(2147483646).optional(),
+}).strict();
+const milestonePatch = milestoneBody.partial().extend({ archived: z.boolean().optional() })
+  .refine(value => Object.keys(value).length > 0, "请指定要修改的里程碑字段");
+
+function milestoneResponse(reply: FastifyReply, result: Awaited<ReturnType<typeof changeProjectMilestone>>) {
+  if (result.status === "notFound") return reply.code(404).send({ error: "项目或里程碑不存在" });
+  if (result.status === "forbidden") return reply.code(403).send({ error: "仅项目负责人或管理员可维护里程碑" });
+  if (result.status === "duplicate") return reply.code(409).send({ error: "该项目已存在同名里程碑" });
+  if (result.status === "archiveRequired") {
+    return reply.code(409).send({ status: result.status, error: "已有问题关联此里程碑，请改用归档" });
+  }
+  return { milestone: result.milestone };
+}
 
 export function registerProjectRoutes(app: FastifyInstance, referenceChecks: readonly ProjectReferenceCheck[]) {
   app.get("/api/projects", async (request, reply) => {
@@ -73,6 +94,38 @@ export function registerProjectRoutes(app: FastifyInstance, referenceChecks: rea
     return { project: result.project };
   });
 
+  const milestonesPath = "/api/projects/:projectId/milestones";
+  app.get(milestonesPath, async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { projectId } = projectParamsSchema.parse(request.params);
+    const milestones = await milestonesWithIssueStats(context.scope, projectId);
+    if (!milestones) return reply.code(404).send({ error: "项目不存在" });
+    return { milestones };
+  });
+
+  app.post(milestonesPath, async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { projectId } = projectParamsSchema.parse(request.params);
+    return milestoneResponse(reply, await changeProjectMilestone(projectId, { type: "create", data: milestoneBody.parse(request.body) }, context));
+  });
+
+  app.patch(milestonesPath + "/:milestoneId", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { projectId, milestoneId } = milestoneParams.parse(request.params);
+    return milestoneResponse(reply, await changeProjectMilestone(projectId,
+      { type: "patch", id: milestoneId, data: milestonePatch.parse(request.body) }, context));
+  });
+
+  app.delete(milestonesPath + "/:milestoneId", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+    const { projectId, milestoneId } = milestoneParams.parse(request.params);
+    return milestoneResponse(reply, await changeProjectMilestone(projectId, { type: "delete", id: milestoneId }, context));
+  });
+
   app.get("/api/projects/:projectId/updates", async (request, reply) => {
     const context = await requireUserScopeContext(request, reply);
     if (!context) return reply;
@@ -103,7 +156,7 @@ export function registerProjectRoutes(app: FastifyInstance, referenceChecks: rea
       return reply.code(409).send({ error: "该项目存在历史归档或关联问题，请改用归档", project: outcome.project });
     }
     if (outcome.status === "inUse") {
-      return reply.code(409).send({ error: "项目已有引用或进展，请归档保留历史", project: outcome.project });
+      return reply.code(409).send({ error: "项目已有引用、里程碑或进展，请归档保留历史", project: outcome.project });
     }
     return { project: outcome.project };
   });

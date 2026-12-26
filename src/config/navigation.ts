@@ -37,6 +37,7 @@ export type QuickActionId =
   | "openAttention"
   | "showShortcuts"
   | "createIssue"
+  | "createIssueFromTemplate"
   | "logout";
 
 export type QuickActionItem = {
@@ -175,6 +176,13 @@ export const quickActions: readonly QuickActionItem[] = [
     icon: Plus,
     keywords: ["新建问题", "创建问题", "issue", "create"],
     label: "新建问题",
+  },
+  {
+    action: "createIssueFromTemplate",
+    description: "选择团队模板，填入问题草稿",
+    icon: Plus,
+    keywords: ["模板", "问题", "template"],
+    label: "从模板新建问题",
   },
   {
     action: "logout",

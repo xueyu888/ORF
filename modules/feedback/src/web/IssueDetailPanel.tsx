@@ -1,8 +1,8 @@
 import {
   ArrowLeft, ArrowUpRight, Ban, Bell, BellOff, Calendar, Check, ChevronRight, CircleUserRound, Copy,
-  Layers, Link2, Play, SlidersHorizontal, Tag, Undo2, X,
+  Layers, Milestone, Link2, Play, SlidersHorizontal, Tag, Undo2, X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   feedbackImpactLabel, feedbackLifecycleLabel, feedbackResolutionLabel,
@@ -17,6 +17,7 @@ import { IssueDiscussion } from "./IssueDiscussion";
 import { IssueChildren } from "./IssueChildren";
 import { copyIssue } from "./IssueQuickMenu";
 import { IssuePriorityGlyph, IssueStageGlyph, IssueSkeleton, LabelDot } from "./IssueGlyphs";
+import { IssueExternalLinks } from "./IssueExternalLinks";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
 import { canEditIssueField, IssuePropertyMenu, type IssueField } from "./IssueProperties";
 import { feedbackIssueAssignee, feedbackIssueAuthor, feedbackIssueParticipants } from "./model/issueMetadata";
@@ -96,6 +97,13 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
   const host = useFeedbackWebHost();
   const { Sheet, UserAvatar, ProjectMark } = host.components;
   const { currentUser, notify } = host.useSession();
+  const titleSave = useRef<Promise<number | null> | null>(null);
+  useEffect(() => {
+    const pending = titleSave.current;
+    void pending?.then(version => {
+      if (pending === titleSave.current && (version == null || version <= issue.version)) titleSave.current = null;
+    });
+  }, [issue.version]);
   const location = useLocation();
   const [edit, setEdit] = useState<EditTarget>();
   const [showInspector, setShowInspector] = useState(false);
@@ -159,6 +167,7 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
       <CircleUserRound size={16} />, assignee.name)}
     {row("dueDate", "截止日期", <Calendar size={15} />, value.dueDate ?? "未设置")}
     {row("project", "项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
+    {project && row("milestone", "里程碑", <Milestone size={15} />, project.milestones?.find(m => m.id === value.milestoneId)?.name ?? "无里程碑")}
     {row("labels", "标签", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
     <IssueNotifications issue={issue} />
     <div className="issue-property-meta">
@@ -205,11 +214,12 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
             {issue.stage === "triage" && !bannerActions.length && <strong>{stageGlyph}等待管理员分诊</strong>}
             {bannerActions.map((action, index) => stageButton(action, index === 0 && !["withdraw", "reject_verification"].includes(action.id)))}
           </div>}
-          <IssueTitle issue={issue} />
+          <IssueTitle issue={issue} titleSave={titleSave} />
           <button className="issue-inline-state issue-control" onClick={() => setShowInspector(true)}>{stageGlyph}{stageLabel}
             <IssuePriorityGlyph priority={value.priority} />{assignee.name}<ChevronRight size={13} /></button>
-          <IssueDescription issue={issue} users={data.users} />
+          <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
           <IssueChildren issue={issue} />
+          <IssueExternalLinks links={issue.externalLinks} />
           <IssueLinks issue={issue} relations={relations} />
           <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
         </section>
@@ -218,7 +228,7 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     </div>
     {showInspector && <Sheet open side="bottom" title="问题属性" ariaLabel="问题属性" closeLabel="关闭问题属性"
       initialFocus="panel" headerActions={stageGlyph} onClose={() => setShowInspector(false)}>{properties}</Sheet>}
-    {edit && <IssuePropertyMenu key={edit.field} {...edit} issues={[issue]} onOptimistic={([item]) => setOptimistic(item)} onClose={(saved) => {
+    {edit && <IssuePropertyMenu projects={data.projects} key={edit.field} {...edit} issues={[issue]} onOptimistic={([item]) => setOptimistic(item)} onClose={(saved) => {
       setEdit(undefined);
       if (saved) setShowInspector(false);
     }} />}
@@ -233,7 +243,7 @@ function actionIcon(id: IssueAction["id"]) {
   return Check;
 }
 
-function IssueTitle({ issue }: { issue: FeedbackWebIssue }) {
+function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: RefObject<Promise<number | null> | null> }) {
   const { notify } = useFeedbackWebHost().useSession();
   const [draft, setDraft] = useState<{ value: string; version: number }>();
   const [saving, setSaving] = useState(false);
@@ -245,7 +255,9 @@ function IssueTitle({ issue }: { issue: FeedbackWebIssue }) {
     }
     setSaving(true);
     try {
-      await updateFeedbackMetadata(issue.id, { title: draft.value.trim(), expectedVersion: draft.version });
+      const request = updateFeedbackMetadata(issue.id, { title: draft.value.trim(), expectedVersion: draft.version });
+      titleSave.current = request.then(receipt => receipt.version, () => null);
+      await request;
       setDraft(undefined);
       window.dispatchEvent(new Event("orf:issues-changed"));
     } catch (error) {

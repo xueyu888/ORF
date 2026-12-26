@@ -125,6 +125,7 @@ function recordActivityCursor(
   lastActivityActorByFeedback: Map<string, string | null>,
   lastOtherActivitySequenceByFeedback: Map<string, number>,
 ) {
+  if (item.payload?.field === "externalLink") return;
   const currentLastSequence = lastActivitySequenceByFeedback.get(item.feedbackId) ?? 0;
   if (item.sequence >= currentLastSequence) {
     lastActivitySequenceByFeedback.set(item.feedbackId, item.sequence);
@@ -184,6 +185,8 @@ function buildFeedbackReadModelIssue(input: {
     selfCloseEligible: item.selfCloseEligible,
     capabilities,
     projectId: item.projectId,
+    milestoneId: item.milestoneId,
+    sortOrder: item.sortOrder?.toString() ?? null,
     title: item.title,
     description: item.description,
     reportAttachments: input.reportAttachments,

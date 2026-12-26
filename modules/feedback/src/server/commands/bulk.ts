@@ -31,7 +31,9 @@ function editItem(
   if (action.type === "setAssignee") {
     return updateFeedbackAssigneeCommand(ports, id, { expectedVersion, assigneeUserId: action.assigneeUserId }, actor);
   }
-  const patch = "label" in action ? { labelChange: action } : action;
+  const patch = action.type === "setProject"
+    ? { projectId: action.projectId, clearMilestoneOnProjectChange: action.clearMismatchedMilestone }
+    : "label" in action ? { labelChange: action } : action;
   return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor);
 }
 

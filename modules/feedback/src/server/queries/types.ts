@@ -71,7 +71,7 @@ export type FeedbackReadModelRelation = {
 export type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReportAttachmentDto>;
 
 export type FeedbackReadModelIssue = Pick<FeedbackWebIssue,
-  "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
+  "milestoneId" | "sortOrder" | "externalLinks" | "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
 > & {
   readonly id: string;
   readonly issueNumber: number;
@@ -134,7 +134,7 @@ export type FeedbackDashboardSummaryRow = Pick<
 export type FeedbackCauseRow = typeof feedbackCauseCategories.$inferSelect;
 export type FeedbackListOptionRow = Pick<FeedbackRow, "assigneeUserId" | "createdBy" | "id">;
 export type FeedbackActivityRow = typeof feedbackActivityEvents.$inferSelect;
-export type FeedbackActivitySummaryRow = Pick<FeedbackActivityRow, "actorUserId" | "feedbackId" | "sequence">;
+export type FeedbackActivitySummaryRow = Pick<FeedbackActivityRow, "payload" | "actorUserId" | "feedbackId" | "sequence">;
 export type FeedbackRelationRow = typeof feedbackRelations.$inferSelect;
 export type FeedbackReportAttachmentRow = typeof feedbackReportAttachments.$inferSelect;
 export type FeedbackUserViewRow = {

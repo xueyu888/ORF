@@ -4,6 +4,8 @@ import type {
   FeedbackCommandResult,
   FeedbackEditResult,
   FeedbackBulkInput,
+  FeedbackOrderInput,
+  FeedbackInboxFilter,
   FeedbackParentInput,
   FeedbackFollowUpInput,
   FeedbackIssueReadModelData,
@@ -20,7 +22,9 @@ import type {
 } from "./applicationPorts";
 import { bulkEditIssues } from "./commands/bulk";
 import { updateIssueParent } from "./commands/subIssues";
-import { listInbox, readInbox } from "./queries/inbox";
+import { createIssueTemplates } from "./commands/templates";
+import { updateIssueOrder } from "./commands/order";
+import { listInbox, readInbox, inboxCounts, snoozeInbox } from "./queries/inbox";
 import { createIssueViews } from "./queries/savedViews";
 import { queryIssueInsights } from "./queries/applicationQueries";
 import { getFeedbackRowsByIdOrKey } from "./queries/rowLoaders";
@@ -119,16 +123,32 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     return queryFeedbackIssueList(this.ports, scope);
   }
 
-  getInbox(scope: FeedbackScope, userId: string, filter: "all" | "unread") {
+  getInbox(scope: FeedbackScope, userId: string, filter: FeedbackInboxFilter) {
     return listInbox(this.ports, scope.storageScopeId, userId, filter);
+  }
+
+  getInboxCounts(scope: FeedbackScope, userId: string) {
+    return inboxCounts(this.ports, scope.storageScopeId, userId);
+  }
+
+  snoozeInbox(scope: FeedbackScope, userId: string, issueId: string, until: string | null) {
+    return snoozeInbox(this.ports, scope.storageScopeId, userId, issueId, until);
+  }
+
+  updateOrder(feedbackId: string, input: FeedbackOrderInput, actor: FeedbackApplicationActor) {
+    return updateIssueOrder(this.ports, feedbackId, input, actor);
   }
 
   markInboxRead(scope: FeedbackScope, userId: string, issueId?: string) {
     return readInbox(this.ports, scope.storageScopeId, userId, issueId);
   }
 
+  get issueTemplates() {
+    return createIssueTemplates(this.ports);
+  }
+
   get issueViews() {
-    return createIssueViews(this.ports.database);
+    return createIssueViews(this.ports);
   }
 
   getIssueInsights(scope: FeedbackReadModelScope, days: 14 | 30) {

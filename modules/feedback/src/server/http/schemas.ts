@@ -35,6 +35,7 @@ export const createFeedbackMultipartFieldsSchema = createFeedbackBodySchema.exte
   postBackToChannel: z.enum(["true", "false"]).transform((value) => value === "true").optional(),
   priority: z.preprocess(normalizeOptionalId, feedbackPrioritySchema.nullable()),
   assigneeUserId: z.string().optional(),
+  milestoneId: z.string().optional(),
   projectId: z.string().optional(),
 });
 

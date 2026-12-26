@@ -93,6 +93,11 @@ const projectManifest: TableColumnManifest = {
 
 const projectUpdateAndLogManifests: readonly TableColumnManifest[] = [
   {
+    table: "project_milestones",
+    notNull: ["id", "team_id", "project_id", "name", "description", "sort_order", "created_at", "updated_at"],
+    nullable: ["target_date", "archived_at", "created_by", "updated_by"],
+  },
+  {
     table: "project_updates",
     notNull: ["id", "team_id", "project_id", "health", "body_markdown", "created_at", "updated_at"],
     nullable: ["author_user_id"],
@@ -154,6 +159,11 @@ const driveManagementManifests: readonly TableColumnManifest[] = [
 ];
 
 const gitLabOrfChatManifests: readonly TableColumnManifest[] = [
+  {
+    table: "gitlab_issue_sync_rules",
+    notNull: ["id", "team_id", "gitlab_instance_key", "scope", "gitlab_group_path", "metadata_mode", "enabled", "created_at", "updated_at"],
+    nullable: ["gitlab_project_id", "gitlab_project_path", "created_by_user_id"],
+  },
   {
     table: "gitlab_orf_channel_subscriptions",
     present: ["id", "team_id", "chat_channel_id", "gitlab_group_path", "gitlab_project_id", "gitlab_project_path", "gitlab_project_url", "event_types", "enabled", "created_by_user_id", "created_at", "updated_at"],
@@ -523,7 +533,7 @@ export async function assertRuntimeDatabaseSchema(options?: AssertRuntimeDatabas
       ...validateDriveManagementSchema({
         columns: columnsFor("drive_nodes", "drive_files", "drive_file_versions", "drive_node_events", "drive_node_context_links", "chat_channel_drive_links"),
       }),
-      ...validateGitLabOrfChatIntegrationSchema({ columns: columnsFor("gitlab_orf_channel_subscriptions", "gitlab_orf_event_deliveries") }),
+      ...validateGitLabOrfChatIntegrationSchema({ columns: columnsFor(...gitLabOrfChatManifests.map(m => m.table)) }),
       ...validateGitHubOrfChatIntegrationSchema({ columns: columnsFor("github_orf_chat_deliveries") }),
       ...validateWorkLogReminderStateSchema({ columns: columnsFor("work_log_reminder_states") }),
       ...validateWorkLogClassificationDecisionSchema({ columns: columnsFor("work_log_classification_decisions") }),

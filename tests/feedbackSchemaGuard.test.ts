@@ -19,6 +19,8 @@ test("feedback schema requires nullable project ownership and rejects old metric
       rootColumn("team_id"),
       rootColumn("project_id", "YES"),
       rootColumn("parent_id", "YES"),
+      rootColumn("sort_order", "YES"),
+      rootColumn("milestone_id", "YES"),
       rootColumn("title"),
       rootColumn("description"),
       rootColumn("stage"),
@@ -47,7 +49,7 @@ test("feedback schema requires nullable project ownership and rejects old metric
   }), ["feedback.parent_id must use the text type."]);
   const withoutImpact = baseline.columns.filter(({ columnName }) => columnName !== "impact");
   assert.deepEqual(validateTeamFeedbackSchema({ columns: withoutImpact, constraints: [] }), ["feedback.impact is missing."]);
-  for (const field of ["parent_id", "issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
+  for (const field of ["sort_order", "milestone_id", "parent_id", "issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
     const columns = baseline.columns.filter(({ columnName }) => columnName !== field);
     assert.deepEqual(validateTeamFeedbackSchema({ columns, constraints: [] }), [`feedback.${field} is missing.`]);
   }
@@ -87,7 +89,16 @@ test("feedback schema guard covers metadata activity and subscription tables", (
     columns: [
       ...["team_id", "next_number", "legacy_max_number"].map((key) => column("feedback_issue_number_counters", key)),
       ...["id", "team_id", "owner_user_id", "scope", "name", "query_text", "filters_json", "sort_key", "created_at", "updated_at"]
-        .map((key) => column("feedback_saved_views", key)),
+        .flatMap(key => ["feedback_saved_views", "feedback_extended_views"].map(table => column(table, key))),
+      ...["team_id", "user_id", "last_seen_sequence", "updated_at"].map(key => column("feedback_user_views", key)),
+      ...["snoozed_at", "snoozed_until"].map(key => column("feedback_user_views", key, "YES")),
+      ...["id", "team_id", "name", "description_template", "default_title_prefix", "default_labels", "sort_order", "created_at", "updated_at"]
+        .map(key => column("feedback_templates", key)),
+      ...["default_project_id", "default_priority", "created_by"].map(key => column("feedback_templates", key, "YES")),
+      ...["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "authorized_rule_ids", "repo_path", "link_kind",
+        "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"]
+        .map(key => column("feedback_external_links", key)),
+      column("feedback_external_links", "external_updated_at", "YES"),
       column("feedback_activity_events", "id"),
       column("feedback_activity_events", "team_id"),
       column("feedback_activity_events", "feedback_id"),
@@ -133,6 +144,10 @@ test("feedback schema guard covers metadata activity and subscription tables", (
     ],
   });
   assert.match(errors.join("\n"), /feedback_issue_number_counters\.next_number/);
+  for (const field of ["feedback_extended_views.sort_key", "feedback_user_views.snoozed_at", "feedback_user_views.snoozed_until",
+    "feedback_templates.default_labels", "feedback_external_links.authorized_rule_ids"]) {
+    assert.ok(errors.includes(field + " is missing."), field);
+  }
   assert.match(errors.join("\n"), /feedback_saved_views\.owner_user_id/);
   assert.match(errors.join("\n"), /feedback_activity_events\.feedback_id/);
   assert.match(errors.join("\n"), /feedback_subscriptions\.mode/);

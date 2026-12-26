@@ -1,17 +1,12 @@
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
-  feedbackImpactLabel,
   issueDueWindow,
-  feedbackImpactValues,
-  feedbackPriorityLabel,
-  feedbackResolutionLabel,
-  feedbackStageLabel,
+  resolveIssueTerms,
   parseFeedbackIssueListQuery,
   priorityRank,
   type FeedbackIssueListFilters,
   type FeedbackIssueListState,
-  type FeedbackIssuePriorityFilter,
   type FeedbackIssueSortKey,
 } from "../../contracts";
 import {
@@ -25,6 +20,9 @@ import {
 import type { FeedbackListViewer, FeedbackQueryDirectory, FeedbackRow } from "./types";
 
 export function feedbackListOrderBy(sort: FeedbackIssueSortKey) {
+  if (sort === "manual") {
+    return [sql`${feedback.sortOrder} asc nulls last`, desc(feedback.issueNumber), desc(feedback.id)];
+  }
   if (sort === "priority") {
     return [asc(feedbackPriorityRankExpression()), desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id)];
   }
@@ -35,6 +33,13 @@ export function feedbackListOrderBy(sort: FeedbackIssueSortKey) {
 }
 
 export function feedbackListCursorCondition(cursorRow: FeedbackRow, sort: FeedbackIssueSortKey): SQL<unknown> {
+  if (sort === "manual") {
+    const later = sql`(${feedback.issueNumber}, ${feedback.id}) < (${cursorRow.issueNumber}, ${cursorRow.id})`;
+    if (cursorRow.sortOrder === null) return and(isNull(feedback.sortOrder), later)!;
+    const rank = cursorRow.sortOrder.toString();
+    return or(isNull(feedback.sortOrder), sql`${feedback.sortOrder} > ${rank}::bigint`,
+      and(sql`${feedback.sortOrder} = ${rank}::bigint`, later))!;
+  }
   if (sort === "priority") {
     return or(
       sql`${feedbackPriorityRankExpression()} > ${priorityRank(cursorRow.priority)}`,
@@ -80,7 +85,6 @@ export function feedbackListConditions(
   const conditions: SQL[] = [eq(feedback.teamId, teamId)];
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
   for (const number of parsedQuery.issueNumbers) conditions.push(eq(feedback.issueNumber, number));
-  if (parsedQuery.unassigned) conditions.push(isNull(feedback.assigneeUserId));
   const { today, through } = issueDueWindow(new Date());
   for (const term of parsedQuery.dueTerms) {
     if (term === "none") conditions.push(isNull(feedback.dueDate));
@@ -88,43 +92,21 @@ export function feedbackListConditions(
     else if (term === "overdue") conditions.push(sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} < ${today}`);
     else conditions.push(sql`false`);
   }
-  if (filters.projectId !== "All") parsedQuery.projectTerms.push(filters.projectId);
-  if (filters.assigneeUserId !== "All") parsedQuery.assigneeTerms.push(filters.assigneeUserId);
-  if (filters.authorUserId !== "All") parsedQuery.authorTerms.push(filters.authorUserId);
-  pushCondition(conditions, feedbackListLabelCondition(filters.cause));
-  if (filters.impact !== "All") conditions.push(eq(feedback.impact, filters.impact));
-  pushCondition(conditions, feedbackListPriorityFilterCondition(filters.priority));
-  if (filters.resolution !== "All") conditions.push(eq(feedback.resolution, filters.resolution));
-  if (filters.stage !== "All") conditions.push(eq(feedback.stage, filters.stage));
   conditions.push(...feedbackListTextConditions(parsedQuery.text));
-
-  // Resolve against this team's directory first. Unknown names match nothing,
-  // and a shared name selects all of its IDs without guessing between members.
-  for (const term of parsedQuery.assigneeTerms) {
-    conditions.push(inArray(feedback.assigneeUserId, directoryIds(directory.users, term, viewer)));
-  }
-  for (const term of parsedQuery.authorTerms) {
-    conditions.push(inArray(feedback.createdBy, directoryIds(directory.users, term, viewer)));
-  }
-  for (const term of parsedQuery.projectTerms) {
-    conditions.push(["unassigned", "none", "null", "未归属", "无项目"].includes(normalizeFeedbackListSearchText(term))
-      ? isNull(feedback.projectId)
-      : inArray(feedback.projectId, directoryIds(directory.projects, term)));
-  }
-  for (const term of parsedQuery.labelTerms) {
-    pushCondition(conditions, feedbackListLabelCondition(term));
-  }
-  for (const term of parsedQuery.impactTerms) {
-    conditions.push(feedbackImpactTermCondition(term) ?? sql`false`);
-  }
-  for (const term of parsedQuery.priorityTerms) {
-    conditions.push(feedbackPriorityTermCondition(term) ?? sql`false`);
-  }
-  for (const term of parsedQuery.resolutionTerms) {
-    conditions.push(feedbackResolutionTermCondition(term) ?? sql`false`);
-  }
-  for (const term of parsedQuery.stageTerms) {
-    conditions.push(feedbackStageTermCondition(term) ?? sql`false`);
+  const resolved = resolveIssueTerms(filters, parsedQuery, directory, viewer?.id);
+  if (resolved.warning) conditions.push(sql`false`);
+  for (const term of resolved.terms) {
+    if (term.field === "causeCategories") {
+      const exists = feedbackCauseTermCondition(term.value);
+      conditions.push(term.negated ? sql`not ${exists}` : exists);
+      continue;
+    }
+    const column = feedback[term.field];
+    const values = term.matches.filter(value => value !== null);
+    const match = or(term.matches.includes(null) ? isNull(column) : undefined,
+      values.length ? inArray(sql`${column}`, values) : undefined) ?? sql`false`;
+    // NULL belongs to the complement of every non-null predicate.
+    conditions.push(term.negated ? sql`(${match}) is not true` : match);
   }
   pushCondition(conditions, feedbackListStateTermsCondition(parsedQuery.stateTerms, viewer));
   return {
@@ -178,27 +160,6 @@ function feedbackListTextConditions(text: string): SQL<unknown>[] {
     ) ?? sql`false`);
 }
 
-function directoryIds(entries: readonly { id: string; name: string }[], term: string, viewer?: FeedbackListViewer | null) {
-  const normalized = normalizeFeedbackListSearchText(term);
-  if (viewer !== undefined && normalized === "me") return viewer ? [viewer.id] : [];
-  const byId = entries.find((entry) => normalizeFeedbackListSearchText(entry.id) === normalized);
-  if (byId) return [byId.id];
-  return entries.filter((entry) => normalizeFeedbackListSearchText(entry.name) === normalized).map((entry) => entry.id);
-}
-
-function feedbackListPriorityFilterCondition(priority: FeedbackIssuePriorityFilter): SQL<unknown> | null {
-  if (priority === "All") return null;
-  if (priority === "untriaged") return isNull(feedback.priority);
-  return eq(feedback.priority, priority);
-}
-
-function feedbackListLabelCondition(term: string): SQL<unknown> | null {
-  if (term === "All") return null;
-  const normalizedTerm = normalizeFeedbackListSearchText(term);
-  if (!normalizedTerm) return null;
-  return feedbackCauseTermCondition(normalizedTerm);
-}
-
 function feedbackCauseTermCondition(normalizedTerm: string): SQL<unknown> {
   return sql`exists (
     select 1
@@ -207,54 +168,6 @@ function feedbackCauseTermCondition(normalizedTerm: string): SQL<unknown> {
       and ${feedbackCauseCategories.feedbackId} = ${feedback.id}
       and ${feedbackCauseCategories.category} ilike ${feedbackListLikePattern(normalizedTerm)} escape '\\'
   )`;
-}
-
-function feedbackImpactTermCondition(term: string): SQL<unknown> | null {
-  const normalizedTerm = normalizeFeedbackListSearchText(term);
-  if (!normalizedTerm) return null;
-  const matchingImpacts = feedbackImpactValues.filter((impact) =>
-    normalizeFeedbackListSearchText(impact).includes(normalizedTerm) ||
-    normalizeFeedbackListSearchText(feedbackImpactLabel[impact]).includes(normalizedTerm),
-  );
-  return matchingImpacts.length > 0 ? inArray(feedback.impact, matchingImpacts) : null;
-}
-
-function feedbackPriorityTermCondition(term: string): SQL<unknown> | null {
-  const normalizedTerm = normalizeFeedbackListSearchText(term);
-  if (!normalizedTerm) return null;
-  const matchingPriorities = feedbackListKeysMatchingTerm(feedbackPriorityLabel, normalizedTerm);
-  const conditions: SQL<unknown>[] = [];
-  if (["untriaged", "none", "null", "未分诊", "无优先级"].some((value) => normalizeFeedbackListSearchText(value).includes(normalizedTerm))) {
-    conditions.push(isNull(feedback.priority));
-  }
-  if (matchingPriorities.length > 0) conditions.push(inArray(feedback.priority, matchingPriorities));
-  return or(...conditions) ?? null;
-}
-
-function feedbackResolutionTermCondition(term: string): SQL<unknown> | null {
-  const normalizedTerm = normalizeFeedbackListSearchText(term);
-  if (!normalizedTerm) return null;
-  const matchingResolutions = feedbackListKeysMatchingTerm(feedbackResolutionLabel, normalizedTerm);
-  const conditions: SQL<unknown>[] = [];
-  if (["none", "null", "无结论"].some((value) => normalizeFeedbackListSearchText(value).includes(normalizedTerm))) {
-    conditions.push(isNull(feedback.resolution));
-  }
-  if (matchingResolutions.length > 0) conditions.push(inArray(feedback.resolution, matchingResolutions));
-  return or(...conditions) ?? null;
-}
-
-function feedbackStageTermCondition(term: string): SQL<unknown> | null {
-  const normalizedTerm = normalizeFeedbackListSearchText(term);
-  if (!normalizedTerm) return null;
-  const matchingStages = feedbackListKeysMatchingTerm(feedbackStageLabel, normalizedTerm);
-  return matchingStages.length > 0 ? inArray(feedback.stage, matchingStages) : null;
-}
-
-function feedbackListKeysMatchingTerm<T extends string>(labels: Record<T, string>, normalizedTerm: string): T[] {
-  return (Object.keys(labels) as T[]).filter((key) =>
-    normalizeFeedbackListSearchText(key).includes(normalizedTerm) ||
-    normalizeFeedbackListSearchText(labels[key]).includes(normalizedTerm),
-  );
 }
 
 function feedbackListStateTermsCondition(
@@ -277,6 +190,8 @@ function feedbackUnreadCondition(viewerUserId: string): SQL<unknown> {
     where ${feedbackActivityEvents.teamId} = ${feedback.teamId}
       and ${feedbackActivityEvents.feedbackId} = ${feedback.id}
       and ${feedbackActivityEvents.actorUserId} is distinct from ${viewerUserId}
+      and (${feedbackActivityEvents.activityType} <> 'feedback.metadata.changed'
+        or ${feedbackActivityEvents.payload}->>'field' is distinct from 'externalLink')
       and ${feedbackActivityEvents.sequence} > coalesce(${feedbackUserViews.lastSeenSequence}, 0)
   )`;
 }

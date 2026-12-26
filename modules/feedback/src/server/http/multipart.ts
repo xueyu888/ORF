@@ -48,6 +48,7 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
       input: {
         ...body,
         assigneeUserId: normalizeOptionalId(body.assigneeUserId),
+        milestoneId: body.milestoneId === undefined ? undefined : normalizeOptionalId(body.milestoneId),
         projectId: body.projectId === undefined ? undefined : normalizeOptionalId(body.projectId),
         attachments: [],
       },
@@ -60,6 +61,7 @@ export async function readCreateFeedbackBody(request: FastifyRequest, uploadMaxB
     return {
       ...body,
       assigneeUserId: normalizeOptionalId(body.assigneeUserId),
+      milestoneId: body.milestoneId === undefined ? undefined : normalizeOptionalId(body.milestoneId),
       projectId: body.projectId === undefined ? undefined : normalizeOptionalId(body.projectId),
     };
   });

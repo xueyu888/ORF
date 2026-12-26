@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { check, date, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { check, date, foreignKey, integer, unique, index, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import type { ProjectDetails, ProjectUpdate, UserStatus } from "@orf/contracts/types/orf";
 import { teamRoleEnum } from "./enums";
 
@@ -77,10 +77,31 @@ export const projects = pgTable(
     updatedBy: uuid("updated_by"),
   },
   (table) => ({
+    teamIdUnique: unique("projects_team_id_unique").on(table.teamId, table.id),
     teamNameUnique: uniqueIndex("projects_team_name_unique").on(table.teamId, table.name),
     status: check("projects_status_check", sql`${table.status} IN ('planned', 'active', 'paused', 'completed', 'canceled')`),
   }),
 );
+
+export const projectMilestones = pgTable("project_milestones", {
+  id: text("id").primaryKey(),
+  teamId: text("team_id").notNull(),
+  projectId: text("project_id").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  targetDate: text("target_date"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  archivedAt: text("archived_at"),
+  createdBy: text("created_by"),
+  updatedBy: text("updated_by"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, t => [
+  foreignKey({ name: "milestone_project_fk", columns: [t.teamId, t.projectId],
+    foreignColumns: [projects.teamId, projects.id] }).onDelete("restrict"),
+  unique("milestone_team_project_id_unique").on(t.teamId, t.projectId, t.id),
+  uniqueIndex("milestone_active_name_unique").on(t.teamId, t.projectId, sql`lower(${t.name})`).where(sql`${t.archivedAt} is null`),
+]);
 
 export const projectUpdates = pgTable(
   "project_updates",

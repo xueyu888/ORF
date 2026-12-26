@@ -30,7 +30,8 @@ docs/
 | S3/MinIO 对象存储适配、Range 分段与 Object Key | [对象存储.md](./architecture/对象存储.md) |
 | 前端导航/页面显隐配置（`frontendVisibility.config.json`） | [前端显隐配置.md](./architecture/前端显隐配置.md) |
 | 封存表、历史通知和旧网址、受限积分查询与离线导出 | [旧目标与结算归档](./domains/旧目标与结算归档.md) |
-| 问题分诊、处理与独立验收，队列、跟进、CSV 导入导出与模块边界 | [反馈中心-规范.md](./domains/反馈中心/反馈中心-规范.md) · [modules/feedback/README.md](../modules/feedback/README.md) |
+| 问题分诊、处理与独立验收，队列、跟进、CSV 导入导出与模块边界 | [项目里程碑-规范.md](./domains/项目管理/项目里程碑-规范.md) | 项目里程碑管理、归属、批量移动与解决率 |
+| [反馈中心-规范.md](./domains/反馈中心/反馈中心-规范.md) · [modules/feedback/README.md](../modules/feedback/README.md) |
 | 原生聊天、系统通知事件、已读游标、聊天投票、移动推送 | [消息系统-架构与事件.md](./domains/聊天与消息/消息系统-架构与事件.md) · [原生聊天已读规则.md](./domains/聊天与消息/原生聊天已读规则.md) · [聊天投票规则.md](./domains/聊天与消息/聊天投票规则.md) · [推送通知-后端.md](./domains/聊天与消息/推送通知-后端.md) |
 | GitHub / GitLab / TestD 聊天与通知集成 | [GitHub聊天同步-后端.md](./domains/聊天与消息/GitHub聊天同步-后端.md) · [GitLab聊天集成-后端.md](./domains/聊天与消息/GitLab聊天集成-后端.md) · [TestD结果通知集成.md](./domains/聊天与消息/TestD结果通知集成.md) |
 | 工作日志填写、分类、受限可见性隔离、报表与提醒 | [工作日志-后端.md](./domains/工作日志/工作日志-后端.md) · [工作日志-前端.md](./domains/工作日志/工作日志-前端.md) |

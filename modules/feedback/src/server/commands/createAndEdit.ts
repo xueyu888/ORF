@@ -12,7 +12,7 @@ import {
   feedbackReportAttachments,
 } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
-import type { FeedbackUserDirectoryPort } from "../applicationPorts";
+import type { FeedbackProjectDirectoryPort, FeedbackUserDirectoryPort } from "../applicationPorts";
 import { getFeedbackTriageRecipients } from "../outbox/recipients";
 import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import {
@@ -45,11 +45,15 @@ export function createFeedbackDraft(request?: Parameters<typeof makeFeedbackId>[
   };
 }
 
+type MilestoneCheck = FeedbackProjectDirectoryPort["hasActiveMilestone"];
+const invalidMilestone = { status: "invalid", message: "里程碑不存在、已归档或不属于所选项目。" } as const;
+
 export async function createFeedbackIssue(
   database: FeedbackWriteDatabase,
   input: CreateFeedbackIssueWriteInput,
   actor: FeedbackWriteActor,
   listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
+  hasActiveMilestone?: MilestoneCheck,
 ): Promise<CreateFeedbackIssueWriteResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
@@ -91,11 +95,16 @@ export async function createFeedbackIssue(
       if (message) return { status: "invalid", message };
     }
     const projectId = input.projectId === undefined ? parent?.projectId ?? null : input.projectId?.trim() || null;
+    const milestoneId = input.milestoneId ?? null;
+    if (milestoneId && (!projectId || !await hasActiveMilestone?.({ storageScopeId: teamId }, projectId, milestoneId, tx))) {
+      return invalidMilestone;
+    }
     const [created] = await tx.insert(feedback).values({
       id,
       teamId,
       parentId,
       projectId,
+      milestoneId,
       title,
       description,
       ...state,
@@ -146,7 +155,7 @@ export async function createFeedbackIssue(
       feedbackId: id,
       actorUserId: actor.id,
       activityType: "feedback.created",
-      payload: { title, createIntent, stage: state.stage, assigneeUserId: state.assigneeUserId, parentId, projectId, priority: input.priority ?? null },
+      payload: { title, createIntent, stage: state.stage, assigneeUserId: state.assigneeUserId, parentId, projectId, milestoneId, priority: input.priority ?? null },
       createdAt,
     });
     await insertFeedbackNotificationDispatch(tx, {
@@ -162,7 +171,7 @@ export async function updateFeedbackIssueMetadata(
   database: FeedbackWriteDatabase,
   input: UpdateFeedbackMetadataWriteInput,
   actor: FeedbackWriteActor,
-  host: FeedbackWriteHost = {},
+  host: FeedbackWriteHost & { hasActiveMilestone?: MilestoneCheck } = {},
 ): Promise<FeedbackEditResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
@@ -220,7 +229,23 @@ export async function updateFeedbackIssueMetadata(
       payload.previousPriority = target.priority;
       payload.nextPriority = input.priority;
     }
-    if (nextProjectId !== undefined && nextProjectId !== (target.projectId ?? null)) {
+    const changingProject = nextProjectId !== undefined && nextProjectId !== (target.projectId ?? null);
+    if (changingProject && target.milestoneId && !input.milestoneId && !input.clearMilestoneOnProjectChange) {
+      return { status: "invalid", code: "MILESTONE_CLEAR_CONFIRMATION_REQUIRED", message: "切换项目将同时清空原项目里程碑，请先确认。" };
+    }
+    const projectId = nextProjectId === undefined ? target.projectId : nextProjectId;
+    const milestoneId = input.milestoneId === undefined && !changingProject ? target.milestoneId : input.milestoneId ?? null;
+    if (milestoneId && (changingProject || milestoneId !== target.milestoneId) &&
+      (!projectId || !await host.hasActiveMilestone?.({ storageScopeId: teamId }, projectId, milestoneId, tx))) {
+      return invalidMilestone;
+    }
+    if (milestoneId !== target.milestoneId) {
+      patch.milestoneId = milestoneId;
+      changedFields.push("milestoneId");
+      payload.previousMilestoneId = target.milestoneId;
+      payload.nextMilestoneId = milestoneId;
+    }
+    if (changingProject) {
       patch.projectId = nextProjectId;
       changedFields.push("projectId");
       payload.previousProjectId = target.projectId ?? null;

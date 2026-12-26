@@ -6,6 +6,8 @@ import {
   boolean,
   check,
   date,
+  foreignKey,
+  unique,
   index,
   integer,
   jsonb,
@@ -38,6 +40,9 @@ import {
 // The host owns these tables; feedback only declares the external keys required by its foreign-key contract.
 const feedbackHostTeamKeys = pgTable("teams", { id: text("id").notNull() });
 const feedbackHostProjectKeys = pgTable("projects", { id: text("id").notNull() });
+const milestoneKeys = pgTable("project_milestones", {
+  teamId: text("team_id").notNull(), projectId: text("project_id").notNull(), id: text("id").notNull(),
+});
 const feedbackHostUserKeys = pgTable("users", { id: uuid("id").notNull() });
 const feedbackHostNotificationEventKeys = pgTable("notification_events", { id: text("id").notNull() });
 
@@ -55,6 +60,8 @@ export const feedback = pgTable(
     teamId: text("team_id")
       .notNull()
       .references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+    sortOrder: bigint("sort_order", { mode: "bigint" }),
+    milestoneId: text("milestone_id"),
     parentId: text("parent_id").references((): AnyPgColumn => feedback.id, { onDelete: "set null" }),
     projectId: text("project_id").references(() => feedbackHostProjectKeys.id, { onDelete: "restrict" }),
     title: text("title").notNull(),
@@ -81,6 +88,11 @@ export const feedback = pgTable(
     closedByUserId: uuid("closed_by_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
   },
   (table) => ({
+    milestoneProject: check("feedback_milestone_project_check", sql`${table.milestoneId} is null or ${table.projectId} is not null`),
+    milestone: foreignKey({ name: "feedback_milestone_fk", columns: [table.teamId, table.projectId, table.milestoneId],
+      foreignColumns: [milestoneKeys.teamId, milestoneKeys.projectId, milestoneKeys.id] }),
+    byMilestone: index("feedback_milestone_idx").on(table.teamId, table.milestoneId).where(sql`${table.milestoneId} is not null`),
+    manual: index("feedback_manual_idx").on(table.teamId, table.sortOrder, table.issueNumber.desc(), table.id.desc()),
     teamParent: index("feedback_team_parent_idx").on(table.teamId, table.parentId),
     parentNotSelf: check("feedback_parent_not_self_check", sql`${table.parentId} is null or ${table.parentId} <> ${table.id}`),
     teamNumber: uniqueIndex("feedback_team_number_unique").on(table.teamId, table.issueNumber),
@@ -230,11 +242,14 @@ export const feedbackUserViews = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => feedbackHostUserKeys.id, { onDelete: "cascade" }),
+    snoozedAt: timestamp("snoozed_at", { withTimezone: true, mode: "string" }),
+    snoozedUntil: timestamp("snoozed_until", { withTimezone: true, mode: "string" }),
     lastSeenSequence: bigint("last_seen_sequence", { mode: "number" }).notNull().default(0),
     updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull(),
   },
   (table) => ({
     pk: primaryKey({ columns: [table.teamId, table.feedbackId, table.userId] }),
+    snoozed: index("feedback_snoozed_idx").on(table.teamId, table.userId, table.snoozedUntil).where(sql`${table.snoozedUntil} is not null`),
     userUpdated: index("feedback_user_views_user_updated_idx").on(table.teamId, table.userId, table.updatedAt),
   }),
 );
@@ -418,7 +433,7 @@ export const feedbackIssueNumberCounters = pgTable("feedback_issue_number_counte
   legacyMaxNumber: integer("legacy_max_number").notNull().default(0),
 });
 
-export const feedbackSavedViews = pgTable("feedback_saved_views", {
+const savedViews = <Name extends "feedback_saved_views" | "feedback_extended_views">(name: Name) => pgTable(name, {
   id: text("id").primaryKey(),
   teamId: text("team_id").notNull().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
   ownerUserId: uuid("owner_user_id").notNull().references(() => feedbackHostUserKeys.id, { onDelete: "cascade" }),
@@ -430,5 +445,52 @@ export const feedbackSavedViews = pgTable("feedback_saved_views", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).notNull(),
 }, (table) => ({
-  owner: index("feedback_saved_views_owner_idx").on(table.teamId, table.ownerUserId),
+  owner: index(`${name}_owner_idx`).on(table.teamId, table.ownerUserId),
 }));
+
+export const feedbackSavedViews = savedViews("feedback_saved_views");
+export const feedbackExtendedViews = savedViews("feedback_extended_views");
+
+export const feedbackTemplates = pgTable("feedback_templates", {
+  id: text("id").primaryKey(),
+  teamId: text("team_id").notNull().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  descriptionTemplate: text("description_template").notNull().default(""),
+  defaultTitlePrefix: text("default_title_prefix").notNull().default(""),
+  defaultPriority: feedbackPriorityEnum("default_priority"),
+  defaultLabels: jsonb("default_labels").$type<string[]>().notNull().default([]),
+  defaultProjectId: text("default_project_id").references(() => feedbackHostProjectKeys.id, { onDelete: "set null" }),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdBy: text("created_by"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, t => [index("feedback_templates_team_idx").on(t.teamId, t.sortOrder)]);
+
+export const feedbackExternalLinks = pgTable("feedback_external_links", {
+  id: text("id").primaryKey(),
+  teamId: text("team_id").notNull().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+  feedbackId: text("feedback_id").notNull().references(() => feedback.id, { onDelete: "cascade" }),
+  provider: text("provider").$type<"gitlab">().notNull(),
+  instanceKey: text("instance_key").notNull(),
+  repoExternalId: text("repo_external_id").notNull(),
+  authorizedRuleIds: text("authorized_rule_ids").array().notNull(),
+  repoPath: text("repo_path").notNull().default(""),
+  linkKind: text("link_kind").$type<"merge_request" | "commit">().notNull(),
+  externalKey: text("external_key").notNull(),
+  displayRef: text("display_ref").notNull(),
+  title: text("title").notNull().default(""),
+  url: text("url").notNull().default(""),
+  state: text("state").$type<"opened" | "merged" | "closed" | "committed">().notNull(),
+  isDraft: boolean("is_draft").notNull().default(false),
+  branchName: text("branch_name").notNull().default(""),
+  authorName: text("author_name").notNull().default(""),
+  externalUpdatedAt: timestamp("external_updated_at", { withTimezone: true, mode: "string" }),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+}, t => [
+  check("feedback_external_links_provider_check", sql`${t.provider} = 'gitlab'`),
+  check("feedback_external_links_link_kind_check", sql`${t.linkKind} in ('merge_request','commit')`),
+  check("feedback_external_links_state_check", sql`${t.state} in ('opened','merged','closed','committed')`),
+  unique("feedback_external_identity").on(t.teamId, t.feedbackId, t.provider, t.instanceKey, t.repoExternalId, t.linkKind, t.externalKey),
+  index("feedback_external_repository_idx").on(t.teamId, t.instanceKey, t.repoExternalId),
+]);

@@ -48,6 +48,7 @@ async function prepareQuery(ports: FeedbackServerApplicationPorts, scope: Feedba
     ports.userDirectory.listScopedUsers(scope.scope),
   ]);
   return prepareIssueQuery(ports.database, {
+    externalAuthorization: ports.externalAuthorization,
     filters: scope.filters ?? defaultFeedbackIssueListFilters,
     teamId: scope.scope.storageScopeId.trim(),
     viewer: feedbackReadModelViewer(users, scope),
@@ -114,6 +115,7 @@ export async function queryAllFeedbackIssueData(
     ports.userDirectory.listScopedUsers(scope),
   ]);
   const feedback = await getFeedbackReadModelIssues(ports.database, {
+    externalAuthorization: ports.externalAuthorization,
     teamId: scope.storageScopeId.trim(),
     viewer: null,
   });
@@ -136,6 +138,7 @@ export async function queryFeedbackIssueDetail(
     ports.userDirectory.listScopedUsers(scope.scope),
   ]);
   const feedback = await getFeedbackReadModelIssue(ports.database, {
+    externalAuthorization: ports.externalAuthorization,
     feedbackId,
     canReadSource: (userId, source) => ports.chat.readSource(scope.scope, userId, source),
     teamId: scope.scope.storageScopeId.trim(),
@@ -146,6 +149,7 @@ export async function queryFeedbackIssueDetail(
   const comments = await ports.discussion.getThreads(scope.scope, [feedback.id]);
   return {
     comments: [...comments],
+    teamId: scope.scope.storageScopeId,
     feedback: [feedback],
     projects: [...projects],
     users: [...users],

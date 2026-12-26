@@ -10,6 +10,15 @@ export {
   deriveFeedbackCapabilities,
   validateFeedbackLifecycle,
 } from "../domain/index";
+export { createFeedbackReferenceProvider } from "../server/queries/references";
+export { loadExternalLinks } from "../server/queries/externalLinks";
+export { createDescriptionDraft, descriptionDraftKey } from "../web/model/descriptionDraft";
+export { issueViewSummary } from "../web/model/issueViewSummary";
+export { inboxSelection } from "../web/model/inboxSelection";
+export { milestonesToClear, metadataPatch } from "../web/model/issueEdits";
+export { assignRanks, insertionIndex } from "../server/commands/order";
+export { rangeSelection } from "../web/model/rangeSelect";
+export { manualOrderInput } from "../web/model/manualOrder";
 export { invalidIssueParent } from "../domain/subIssues";
 export { updateIssueParent } from "../server/commands/subIssues";
 export { createFeedbackCommand } from "../server/commands/applicationCoreCommands";

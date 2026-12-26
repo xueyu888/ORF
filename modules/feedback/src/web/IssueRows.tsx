@@ -1,4 +1,6 @@
-import { CalendarDays, Check, ChevronDown, ChevronRight, CircleDashed, Layers, Ellipsis, CornerDownRight, Plus, Tag, UserRound, X } from "lucide-react";
+import type { ManualOrder } from "./model/manualOrder";
+import { IssueMergeRequestBadge } from "./IssueExternalLinks";
+import { GripVertical, CalendarDays, Check, ChevronDown, ChevronRight, CircleDashed, Layers, Ellipsis, CornerDownRight, Plus, Tag, UserRound, X } from "lucide-react";
 import { memo, useState, type DragEvent } from "react";
 import type { FeedbackIssueListItem, FeedbackStage, FeedbackWebIssue } from "../contracts";
 import { feedbackLifecycleLabel, feedbackStageLabel } from "../contracts/labels";
@@ -31,12 +33,13 @@ type RowProps = {
   board: boolean;
   now: number;
   due: { today: string; through: string };
-  toggle: (id: string) => void;
+  order: ManualOrder | undefined;
+  toggle: (id: string, shift?: boolean) => void;
   open: (issue: FeedbackWebIssue, fullPage?: boolean, hash?: string) => void;
   edit: (selection: EditSelection) => void;
 };
 
-const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active, board, now, due, toggle, open, edit }: RowProps) {
+const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active, board, now, due, order, toggle, open, edit }: RowProps) {
   const { UserAvatar, ProjectMark } = useFeedbackWebHost().components;
   const { feedback: issue, assigneeName, assigneeAvatarUrl, labels, projectName, lastActivityAt } = item;
   const { id, stage, priority, dueDate, resolution, issueKey } = issue;
@@ -61,11 +64,13 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
         event.dataTransfer.setData("application/x-orf-issue", id);
         event.dataTransfer.effectAllowed = "move";
       }}
+      {...order?.row(id)}
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, a, label, input")) open(issue);
       }}>
+      {order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>}
       <button className="iw-check" type="button" role="checkbox" aria-label={`选择 ${issueKey}`}
-        aria-checked={selected} onClick={() => toggle(id)}>
+        aria-checked={selected} onClick={event => toggle(id, event.shiftKey)}>
         <span>{selected && <Check size={12} strokeWidth={2.5} />}</span>
       </button>
       {!hidden.has("priority") && <button {...trigger("priority", `优先级 · ${priority?.toUpperCase() ?? "无"} (P)`)}>
@@ -82,6 +87,7 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
           event.preventDefault();
           open(issue);
         }}><span>{issue.title}</span></a>
+      <IssueMergeRequestBadge links={issue.externalLinks} />
       {Boolean(issue.subIssueStats?.total) && <a className="iw-progress" title="查看子问题"
         href={feedbackIssueHref(issueKey) + "#sub-issues"} onClick={event => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

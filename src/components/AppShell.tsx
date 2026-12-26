@@ -586,7 +586,7 @@ function AppShellFrame() {
           <IssueComposer key={currentUserId} />
           {help && <ShortcutHelp close={() => setHelp(false)} />}
           <CommandMenu
-            onCreateIssue={createIssue}
+            onCreateIssue={openTemplates => openIssueComposer({ projectId, openTemplates })}
             onShowShortcuts={() => setHelp(true)}
             open={commandOpen}
             onClose={() => setCommandOpen(false)}

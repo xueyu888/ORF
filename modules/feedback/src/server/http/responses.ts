@@ -31,7 +31,7 @@ export function sendFeedbackCommandOutcome(reply: FastifyReply, outcome: Feedbac
     return reply.code(409).send({ error: "Feedback project not found" });
   }
   if (outcome.status === "invalid") {
-    return reply.code(400).send({ error: outcome.message ?? "Feedback command is invalid" });
+    return reply.code(400).send({ code: outcome.code, error: outcome.message ?? "Feedback command is invalid" });
   }
   const { status, ...receipt } = outcome;
   return { ok: true, ...receipt };

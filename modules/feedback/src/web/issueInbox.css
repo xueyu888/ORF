@@ -1,0 +1,22 @@
+.issue-inbox .issue-inbox-copy .issue-reminder {
+  width: fit-content;
+  color: var(--orf-accent-text);
+}
+.issue-inbox .issue-inbox-copy .issue-reminder[data-due="true"] {
+  background: var(--orf-accent-soft);
+  padding: 3px 6px;
+  border-radius: var(--orf-radius-sm);
+  font-weight: var(--orf-weight-medium);
+}
+.issue-snooze-custom { display: grid; gap: 5px; padding: 6px; }
+.issue-inbox .issue-inbox-left header { padding-inline: 10px; gap: 4px; }
+.issue-inbox .issue-inbox-left header button { padding-inline: 5px; }
+@media (max-width: 960px), (hover: none) {
+  .issue-inbox .issue-inbox-copy > span:first-child { padding-right: calc(3 * var(--orf-touch-target-size)); }
+  .issue-inbox .issue-inbox-copy time { margin-right: 0; }
+  .issue-inbox .issue-inbox-left header > strong { display: none; }
+  .issue-inbox .issue-inbox-left header > div { margin-right: auto; }
+}
+@media (max-width: 360px) {
+  .issue-inbox .issue-inbox-copy time { display: none; }
+}

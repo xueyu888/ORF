@@ -84,6 +84,7 @@ export async function getFeedbackActivitySummaryRows(
   if (feedbackIssueIds.length === 0) return [];
   return database
     .select({
+      payload: feedbackActivityEvents.payload,
       actorUserId: feedbackActivityEvents.actorUserId,
       feedbackId: feedbackActivityEvents.feedbackId,
       sequence: feedbackActivityEvents.sequence,

@@ -1,5 +1,10 @@
 import { ArrowUpRight, Cloud, Link2, LockKeyhole, MessagesSquare, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import {
+  clearDescriptionDraft, createDescriptionDraft, descriptionDraftKey, readDescriptionDraft, writeDescriptionDraft,
+  type DescriptionDraft, type DescriptionFile,
+} from "./model/descriptionDraft";
 import { Link } from "react-router-dom";
 import {
   feedbackRelationTypeLabel, feedbackRelationTypeValues, type FeedbackRelationType, type FeedbackWebIssue, type FeedbackWebUser,
@@ -13,57 +18,200 @@ import { useFeedbackWebHost, type FeedbackImagePreview } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
 import { IssueChoices, IssuePicker } from "./IssueProperties";
 
-export function IssueDescription({ issue, users }: { issue: FeedbackWebIssue; users: FeedbackWebUser[] }) {
-  const { CommentBodyText, ImagePreviewDialog } = useFeedbackWebHost().components;
+const interactive = 'a, img, button, input, textarea, select, summary, video, audio, [role="button"], [role="link"], .orf-comment-attachment, [data-attachment-placement]';
+const portal = '[role="listbox"], [role="dialog"], [role="menu"], .orf-rich-text-mention-menu, .orf-image-preview-backdrop';
+
+type DescriptionProps = {
+  issue: FeedbackWebIssue;
+  users: FeedbackWebUser[];
+  teamId?: string;
+  titleSave: RefObject<Promise<number | null> | null>;
+};
+type EditorInput = { draft: DescriptionDraft; attachments: DescriptionFile[]; restored: boolean };
+type DescriptionView = { phase: "reading"; savedVersion?: number } | { phase: "editing"; input: EditorInput };
+
+export function IssueDescription({ teamId, titleSave, issue, users }: DescriptionProps) {
+  const host = useFeedbackWebHost();
+  const { currentUser } = host.useSession();
+  const { CommentBodyText, ImagePreviewDialog } = host.components;
   const [image, setImage] = useState<FeedbackImagePreview>();
-  const [editing, setEditing] = useState(false);
-  return <div className="issue-description">
-    {editing ? <ReportEditor issue={issue} users={users} close={() => setEditing(false)} /> : <>
-      {issue.capabilities.canEditReport && <button type="button" className="issue-control issue-edit" aria-label="编辑描述"
-        title="编辑描述" onClick={() => setEditing(true)}><Pencil size={14} /></button>}
-      <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
-        mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
-    </>}
+  const [view, setView] = useState<DescriptionView>({ phase: "reading" });
+  const key = teamId && currentUser && descriptionDraftKey(teamId, currentUser.id, issue.id);
+  const editable = key && issue.capabilities.canEditReport;
+  const refreshing = view.phase === "reading" && (view.savedVersion ?? 0) > issue.version;
+
+  async function edit() {
+    if (!editable || refreshing) return;
+    const restored = readDescriptionDraft(key);
+    if (restored) {
+      setView({ phase: "editing", input: { ...restored, restored: true } });
+      return;
+    }
+    const version = Math.max(issue.version, (await titleSave.current) ?? issue.version);
+    const draft = createDescriptionDraft(host.commentDraft, issue.description, version);
+    setView({ phase: "editing", input: { draft, attachments: [], restored: false } });
+  }
+
+  if (view.phase === "editing" && key && currentUser) {
+    return <div className="issue-description">
+      <ReportEditor key={key} issue={issue} users={users} userId={currentUser.id} storageKey={key} input={view.input}
+        close={(savedVersion) => setView({ phase: "reading", savedVersion })} />
+    </div>;
+  }
+  return <div className="issue-description" data-editable={Boolean(editable && !refreshing)} onClick={(event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.detail > 1 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      !(event.target instanceof Element) || !event.currentTarget.contains(event.target) || event.target.closest(interactive) ||
+      window.getSelection()?.toString()) return;
+    void edit();
+  }}>
+    {editable && <button type="button" className="issue-control issue-edit" aria-label="编辑描述" disabled={refreshing}
+      title="编辑描述" onClick={() => void edit()}><Pencil size={14} /></button>}
+    <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
+      mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
     {image && <ImagePreviewDialog preview={image} onClose={() => setImage(undefined)} />}
   </div>;
 }
 
-function ReportEditor({ issue, users, close }: { issue: FeedbackWebIssue; users: FeedbackWebUser[]; close: () => void }) {
+type EditorState = { phase: "editing"; pause?: "conflict" | "error" | "restored" | "rebased" } | { phase: "saving" };
+
+function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<DescriptionProps, "issue" | "users"> & {
+  storageKey: string; input: EditorInput; userId: string; close: (savedVersion?: number) => void;
+}) {
   const host = useFeedbackWebHost();
-  const { currentUser, notify } = host.useSession();
+  const { notify } = host.useSession();
   const { CommentDraftFields } = host.components;
-  const { body, draft, setDraft, attachments, upload } = useIssueDraft(issue.description);
-  const [version, setVersion] = useState(issue.version);
-  const [saving, setSaving] = useState(false);
-  async function save() {
-    if (saving || !body.trim() || version !== issue.version) return;
-    setSaving(true);
+  const editor = useIssueDraft(input.draft.body);
+  const editorRef = useRef<HTMLFieldSetElement>(null);
+  const uploading = useRef(0);
+  const submitting = useRef(false);
+  const [base, setBase] = useState(input.draft);
+  const [state, setState] = useState<EditorState>({ phase: "editing", pause: input.restored ? "restored" : undefined });
+  const [cacheError, setCacheError] = useState(false);
+  const stored = useRef<DescriptionDraft | null>(input.restored ? input.draft : null);
+  const { body } = editor;
+  const fileById = new Map([...input.attachments, ...editor.attachments].map(file => [file.id, file]));
+  const pendingIds = new Set(host.commentDraft.validPendingAttachmentIds(editor.draft));
+  const attachments = [...pendingIds].flatMap(id => fileById.get(id) ?? []);
+  const missing = pendingIds.size - attachments.length;
+  const changed = body !== base.initial || pendingIds.size > 0;
+  const saving = state.phase === "saving";
+  const pause = saving ? undefined : state.pause;
+  const conflict = !saving && (pause === "conflict" || issue.version > base.version);
+  const allowed = issue.capabilities.canEditReport && !conflict && !missing && Boolean(body.trim());
+
+  useLayoutEffect(() => {
+    editorRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (changed) {
+      const draft = { ...base, body };
+      if (stored.current?.body === body && stored.current.version === base.version) return;
+      const success = writeDescriptionDraft(storageKey, draft, attachments);
+      if (success) stored.current = draft;
+      setCacheError(!success);
+    } else if (stored.current) {
+      setCacheError(!clearDescriptionDraft(storageKey, stored.current));
+      stored.current = null;
+    }
+  });
+
+  function finish(savedVersion?: number) {
+    if (stored.current && !clearDescriptionDraft(storageKey, stored.current)) notify("本机草稿清除失败");
+    close(savedVersion);
+  }
+
+  function interacting() {
+    return uploading.current > 0 || editorRef.current?.querySelector('[aria-busy="true"], .orf-rich-text-mention-menu') ||
+      document.querySelector(".orf-image-preview-backdrop");
+  }
+
+  async function save(automatic = false) {
+    if (submitting.current || saving || interacting() || (automatic && pause)) return;
+    if (!changed) return finish();
+    if (!allowed) return;
+    submitting.current = true;
+    setState({ phase: "saving" });
     try {
-      await updateFeedbackReport(issue.id, { description: body, expectedVersion: version, attachments });
-      close();
+      const receipt = await updateFeedbackReport(issue.id, { description: body, expectedVersion: base.version, attachments });
+      finish(receipt.version);
       window.dispatchEvent(new Event("orf:issues-changed"));
     } catch (error) {
+      const stale = error instanceof FeedbackWebApiError && error.status === 409;
+      setState({ phase: "editing", pause: stale ? "conflict" : "error" });
       notify(feedbackMutationFailureMessage(error, "描述保存失败，已保留输入"));
-      if (error instanceof FeedbackWebApiError && error.status === 409) window.dispatchEvent(new Event("orf:issues-changed"));
-      setSaving(false);
+      if (stale) window.dispatchEvent(new Event("orf:issues-changed"));
+    } finally {
+      submitting.current = false;
     }
   }
-  return <fieldset className="issue-editor" disabled={saving} onKeyDown={(e) => {
-    if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      void save();
-    }
-  }}>
-    {version !== issue.version && <div className="issue-conflict">
-      问题已有变更，已保留你的输入。<details><summary>对照最新描述</summary>{issue.description}</details>
-      <button type="button" className="issue-control" onClick={() => setVersion(issue.version)}>基于最新版本继续编辑</button>
+
+  function leave(target: EventTarget | null) {
+    if (!(target instanceof Element) || editorRef.current?.contains(target) || target.closest(portal)) return;
+    void save(true);
+  }
+  const outside = useEffectEvent((event: PointerEvent) => {
+    if (event.button === 0) leave(event.target);
+  });
+  useLayoutEffect(() => {
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, []);
+
+  function changeDraft(next: typeof editor.draft) {
+    if ((pause === "restored" || pause === "rebased") && host.commentDraft.serialize(next) !== body) setState({ phase: "editing" });
+    editor.setDraft(next);
+  }
+
+  return <fieldset className="issue-editor" ref={editorRef} disabled={saving}
+    onBlur={(event) => leave(event.relatedTarget)} onKeyDownCapture={(event) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229 || event.defaultPrevented || interacting()) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!submitting.current) finish();
+      } else if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        void save();
+      }
+    }}>
+    {conflict && <div className="issue-conflict" role="alert">
+      问题已有变更，已保留你的输入。
+      {issue.version > base.version ? <>
+        <details open><summary>对照最新描述</summary>{issue.description}</details>
+        <button type="button" className="issue-control" onClick={() => {
+          setBase(createDescriptionDraft(host.commentDraft, issue.description, issue.version, body));
+          setState({ phase: "editing", pause: "rebased" });
+        }}>基于最新版本继续编辑</button>
+      </> : <button type="button" className="issue-control"
+        onClick={() => window.dispatchEvent(new Event("orf:issues-changed"))}>加载最新描述</button>}
     </div>}
-    <CommentDraftFields currentUserId={currentUser?.id ?? ""} draft={draft} mentionableUsers={users}
-      onDraftChange={setDraft} autoGrow placeholder="输入 Markdown 或粘贴图片…" idleHint=""
-      showSubmitButton={false} submitOnEnter={false} onUploadAttachment={upload} />
-    <footer><button type="button" className="issue-control" onClick={close}>取消</button>
-      <button type="button" className="issue-control issue-primary" disabled={!body.trim() || version !== issue.version}
-        onClick={save}>保存描述</button></footer>
+    <CommentDraftFields currentUserId={userId} draft={editor.draft} mentionableUsers={users}
+      onDraftChange={changeDraft} autoGrow placeholder="输入 Markdown 或粘贴图片…" idleHint=""
+      showSubmitButton={false} submitOnEnter={false} onUploadAttachment={async file => {
+        uploading.current++;
+        try { return await editor.upload(file); }
+        finally { uploading.current--; }
+      }} />
+    {missing > 0 && <div className="issue-conflict" role="alert">{missing} 个附件需要重新选择
+      <button type="button" className="issue-control" onClick={() => {
+        const clean = replaceOrfAttachmentMarkdownTokens(body, (ref, token) =>
+          ref.kind === "pending" && !fileById.has(ref.pendingAttachmentId) ? "" : token);
+        changeDraft(host.commentDraft.fromStoredBody(clean, new Map()));
+      }}>移除失效附件</button>
+    </div>}
+    <footer>
+      <small role="status">{cacheError ? "本机存储不可用，请勿刷新" : !issue.capabilities.canEditReport ? "当前已无编辑权限" :
+        !body.trim() ? "描述不能为空" : conflict ? "请先对照最新描述" :
+        pause === "rebased" ? "已切换到最新版本，修改后自动保存或点击保存" :
+        pause === "restored" ? "已恢复草稿，修改后自动保存" :
+        pause === "error" ? "保存失败，请点击保存重试" :
+        attachments.length ? "刷新后需重新选择附件" : "失焦自动保存"}</small>
+      <button type="button" className="issue-control" onClick={() => finish()}>取消</button>
+      <button type="button" className="issue-control issue-primary" disabled={!allowed}
+        onClick={() => void save()}>{saving ? "保存中…" : "保存描述"}</button>
+    </footer>
   </fieldset>;
 }
 

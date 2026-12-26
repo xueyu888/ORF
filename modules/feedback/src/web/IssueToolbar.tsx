@@ -5,7 +5,7 @@ import {
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { FilterStrip, IssueFilters } from "./IssueFilters";
-import { activeFilters, changeFilter, type Dimension } from "./model/filters";
+import { activeFilters, changeFilter, type FilterChip } from "./model/filters";
 import { columnNames, type Column, type useIssueColumns } from "./model/columns";
 import { feedbackIssueListEffectiveSort, type FeedbackIssueListProjection } from "../contracts/issueList";
 import type { FeedbackIssueReadModelData, IssueSavedView } from "../contracts";
@@ -15,7 +15,7 @@ import { openIssueComposer } from "./compose";
 import { FeedbackImportDialog } from "./components/transfer";
 import { SaveIssueView } from "./IssueViews";
 
-const sortOptions = { priority: "优先级", "updated-desc": "最近更新", "created-desc": "最近创建" };
+const sortOptions = { manual: "手动", priority: "优先级", "updated-desc": "最近更新", "created-desc": "最近创建" };
 function Options({ title, options, value, pick }: {
   title: string; options: Record<string, string>; value: string; pick: (value: string) => void;
 }) {
@@ -46,7 +46,7 @@ export function IssueToolbar(props: ToolbarProps) {
   const [popup, setPopup] = useState<"筛选" | "显示设置" | "保存当前视图" | null>(null);
   const anchor = useRef<HTMLElement | null>(null);
   const chips = activeFilters(state);
-  const [dimension, setDimension] = useState<Dimension>();
+  const [dimension, setDimension] = useState<FilterChip>();
   const { columns } = props;
   const close = () => setPopup(null);
   const toggle = (kind: NonNullable<typeof popup>, button: HTMLElement) => {
@@ -57,7 +57,7 @@ export function IssueToolbar(props: ToolbarProps) {
   const sort = feedbackIssueListEffectiveSort(filters);
   const viewChange = (name: string) => update({ view: name, saved: null });
   let panel: ReactNode;
-  if (popup === "筛选") panel = <IssueFilters key={dimension} initial={dimension} chips={chips} {...props} close={() => {
+  if (popup === "筛选") panel = <IssueFilters key={dimension?.id} initial={dimension} chips={chips} {...props} close={() => {
     if (!mobile) anchor.current?.focus({ preventScroll: true });
     close();
   }} />;

@@ -126,7 +126,7 @@ export function CommandMenu({
   onCreateIssue,
 }: {
   onShowShortcuts: () => void;
-  onCreateIssue: () => void;
+  onCreateIssue: (openTemplates: boolean) => void;
   open: boolean;
   onClose: () => void;
   onToggleAppearanceMode?: () => void;
@@ -364,8 +364,9 @@ export function CommandMenu({
           setAttentionDrawerOpen(true);
           return;
         case "createIssue":
+        case "createIssueFromTemplate":
           onClose();
-          onCreateIssue();
+          onCreateIssue(item.action === "createIssueFromTemplate");
           return;
         case "showShortcuts":
           onClose();

@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { defaultFeedbackIssueListFilters, feedbackIssueListStates, feedbackIssueSortKeys, type FeedbackIssueListFilterInput } from "./issueList";
+import {
+  defaultFeedbackIssueListFilters, feedbackIssueListFiltersFromInput, feedbackIssueListStates,
+  feedbackIssueSortKeys, parseFeedbackIssueListQuery, type FeedbackIssueListFilterInput,
+} from "./issueList";
 import { feedbackImpactValues, feedbackPriorityValues, feedbackResolutionValues, feedbackStageValues } from "./values";
 
 const term = z.string().trim().min(1);
@@ -53,6 +56,12 @@ export function issueFiltersFromView(view: IssueViewInput): FeedbackIssueListFil
     q: view.queryText,
     sort: view.sortKey,
   };
+}
+
+export function requiresExtendedIssueView(view: Pick<IssueViewInput, "queryText" | "filtersJson" | "sortKey">) {
+  const filters = feedbackIssueListFiltersFromInput({ ...view.filtersJson, q: view.queryText, sort: view.sortKey });
+  const parsed = parseFeedbackIssueListQuery(filters.query);
+  return filters.sort === "manual" || parsed.requiresExtendedView;
 }
 
 export type IssueTrendPoint = {

@@ -9,6 +9,9 @@ import { requireFeedbackReferenceProvider } from "../../references/feedbackRefer
 import { runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { makeId } from "../../recordId";
 import { canPatchProject, projectActorForTeam } from "./policy";
+import { hasProjectMilestones, listProjectMilestones, writeMilestone, type MilestoneCommand } from "./milestones";
+
+export { hasActiveMilestone } from "./milestones";
 
 type ProjectContext = { scope: RuntimeScope; user: { id: string } };
 export type ProjectReferenceCheck = (
@@ -53,10 +56,53 @@ export async function projectsWithIssueStats(scope: RuntimeScope, items: readonl
   return items.map((project) => ({ ...project, issueStats: stats[project.id] }));
 }
 
-function publishProjectChange(context: ProjectContext, id: string) {
+export async function listProjectsWithMilestones(scope: RuntimeScope) {
+  const projects = await listProjects(scope);
+  const milestones = await listProjectMilestones(scope, projects.map(p => p.id));
+  const byProject = new Map<string, typeof milestones>();
+  for (const item of milestones) {
+    const group = byProject.get(item.projectId) ?? [];
+    group.push(item);
+    byProject.set(item.projectId, group);
+  }
+  return projects.map(project => ({ ...project, milestones: byProject.get(project.id) ?? [] }));
+}
+
+export async function milestonesWithIssueStats(scope: RuntimeScope, projectId: string) {
+  if (!await findProject(scope, projectId)) return null;
+  const milestones = await listProjectMilestones(scope, [projectId]);
+  const stats = await requireFeedbackReferenceProvider().getMilestoneStats(
+    { storageScopeId: runtimeScopeStorageId(scope) }, milestones.map(item => item.id),
+  );
+  return milestones.map(item => ({ ...item, issueStats: stats[item.id] }));
+}
+
+export async function changeProjectMilestone(projectId: string, command: MilestoneCommand, context: ProjectContext) {
+  const { scope, user } = context;
+  const outcome = await db.transaction(async tx => {
+    const actor = await lockProjectMember(tx, scope, user.id);
+    if (!actor) return { status: "forbidden" as const };
+    const project = await lockProject(tx, scope, projectId);
+    if (!project) return { status: "notFound" as const };
+    if (!canPatchProject(project, actor, {})) return { status: "forbidden" as const };
+    const milestone = await writeMilestone(tx, runtimeScopeStorageId(scope), projectId, actor.id, command);
+    return milestone ? { status: "ok" as const, milestone } : { status: "notFound" as const };
+  }).catch((error: unknown) => {
+    const cause = error instanceof Error ? error.cause ?? error : error;
+    if (cause instanceof Error && "code" in cause) {
+      if (cause.code === "23505") return { status: "duplicate" as const };
+      if (command.type === "delete" && cause.code === "23503") return { status: "archiveRequired" as const };
+    }
+    throw error;
+  });
+  if (outcome.status === "ok") publishProjectChange(context, projectId, ["projects", "feedback"]);
+  return outcome;
+}
+
+function publishProjectChange(context: ProjectContext, id: string, models: ("projects" | "feedback")[] = ["projects"]) {
   publishOrfDataInvalidation({
     actorUserId: context.user.id,
-    models: ["projects"],
+    models,
     reason: "project.changed",
     target: { id, type: "project" },
     teamId: runtimeScopeStorageId(context.scope),
@@ -179,6 +225,9 @@ export async function deleteProject(projectId: string, context: ProjectContext, 
     if (actor?.role !== "admin") return { status: "forbidden" as const };
     const project = await lockProject(tx, scope, projectId);
     if (!project) return { status: "notFound" as const };
+    if (await hasProjectMilestones(tx, reference.storageScopeId, projectId)) {
+      return { status: "inUse" as const, project };
+    }
     const [update] = await tx.select({ id: projectUpdates.id }).from(projectUpdates).where(updateFilter(scope, projectId)).limit(1);
     if (await hasArchivedProjectReference(tx, projectId) || await requireFeedbackReferenceProvider().hasProjectReference(tx, reference)) {
       return { status: "archiveRequired" as const, project };

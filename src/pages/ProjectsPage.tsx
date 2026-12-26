@@ -1,4 +1,4 @@
-import { Activity, Archive, ArchiveRestore, CalendarDays, ChevronRight, File, FolderKanban, Layers, Pencil, Plus } from "lucide-react";
+import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, CalendarDays, ChevronRight, File, FolderKanban, Layers, Milestone, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
@@ -8,15 +8,16 @@ import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
 import { ProjectHealthDot, ProjectMark, ProjectStatusGlyph, projectHealthLabel, projectStatusLabel } from "../features/projects/ProjectGlyphs";
 import { useAuthSession, useDirectory, useUiFeedbackActions } from "../state/contexts";
-import { apiJson } from "../state/api/httpClient";
+import { ApiError, apiJson } from "../state/api/httpClient";
 import type { ProjectWithStats } from "../state/useProjects";
-import { projectStatusValues, projectUpdateHealthValues, type ProjectPatch, type ProjectUpdate } from "../types/orf";
+import { projectStatusValues, projectUpdateHealthValues, type ProjectMilestone, type ProjectPatch, type ProjectUpdate } from "../types/orf";
 import "../styles/pages/projects.css";
 
 const { ProjectIssues, IssueStageGlyph } = feedbackWebContribution;
 const filters = { active: "活跃", all: "全部", archived: "已归档" };
 const tabs = [
   { id: "issues", label: "问题", icon: Layers },
+  { id: "milestones", label: "里程碑", icon: Milestone },
   { id: "resources", label: "资源", icon: File },
   { id: "activity", label: "动态", icon: Activity },
 ];
@@ -35,7 +36,7 @@ function Status({ project }: { project: ProjectWithStats }) {
     {project.archivedAt ? "已归档" : projectStatusLabel[project.status]}</span>;
 }
 
-function Distribution({ issueStats: stats }: ProjectWithStats) {
+function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats">) {
   const parts = [
     [stats.resolved, "已解决", "success-text"], [stats.pendingVerification, "待验证", "info-text"],
     [stats.inProgress, "处理中", "warning-text"], [stats.todo, "待办", "border-strong"],
@@ -209,7 +210,8 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         setParams(next);
       }}><Icon size={15} />{label}</button>)}
     </nav>
-    {tab === "resources" ? <div className="pj-scroll pj-content">
+    {tab === "milestones" ? <ProjectMilestones endpoint={endpoint + "/milestones"} canMaintain={canMaintain} /> :
+      tab === "resources" ? <div className="pj-scroll pj-content">
       <RelatedResourcesPanel contextId={project.id} contextType="project" title="项目资源" canEdit notify={notify} />
     </div> : tab === "activity" ? <div className="pj-scroll pj-content">
       {error && <p role="alert">{error}</p>}
@@ -244,6 +246,112 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
             <label>目标日期<input type="date" name="date" defaultValue={project.targetDate ?? ""} /></label>
           </>}
         <button className="pj-action" type="submit" disabled={saving}>{modal === "progress" ? "发布进展" : modal === "archive" ? archiveAction : "保存"}</button>
+      </form>
+    </Dialog>
+  </section>;
+}
+
+type MilestoneWithStats = ProjectMilestone & Pick<ProjectWithStats, "issueStats">;
+type MilestoneDialog = { mode: "create" } | { mode: "edit" | "delete" | "archiveRequired"; item: ProjectMilestone };
+
+function ProjectMilestones({ endpoint, canMaintain }: { endpoint: string; canMaintain: boolean }) {
+  const { projects } = useDirectory();
+  const { notify } = useUiFeedbackActions();
+  const [items, setItems] = useState<MilestoneWithStats[]>();
+  const [dialog, setDialog] = useState<MilestoneDialog>();
+  const [saving, setSaving] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState("");
+  const current = dialog && dialog.mode !== "create" ? dialog.item : undefined;
+  const refresh = () => setRevision(value => value + 1);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setError("");
+    void apiJson<{ milestones: MilestoneWithStats[] }>(endpoint, { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setItems(result.milestones); })
+      .catch(() => { if (!controller.signal.aborted) setError("无法读取里程碑，点击重试"); });
+    return () => controller.abort();
+  }, [endpoint, projects, revision]);
+
+  type Patch = Partial<Pick<ProjectMilestone, "name" | "description" | "targetDate" | "sortOrder">> & { archived?: boolean };
+  async function save(item: ProjectMilestone | undefined, patch: Patch | null) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await apiJson(item ? endpoint + "/" + encodeURIComponent(item.id) : endpoint, {
+        method: !patch ? "DELETE" : item ? "PATCH" : "POST", body: patch ? JSON.stringify(patch) : undefined,
+      });
+      setDialog(undefined);
+      refresh();
+      notify(!patch ? "已删除里程碑" : item ? "里程碑已更新" : "已创建里程碑");
+    } catch (error) {
+      if (!patch && item && error instanceof ApiError && error.status === 409) {
+        setDialog({ mode: "archiveRequired", item });
+      } else {
+        notify(error instanceof Error ? error.message : "保存失败，请重试");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (dialog?.mode === "delete") return void save(current, null);
+    if (dialog?.mode === "archiveRequired") return void save(current, { archived: true });
+    const form = new FormData(event.currentTarget);
+    const value = (key: string) => String(form.get(key) ?? "").trim();
+    if (!value("name")) return notify("请填写里程碑名称");
+    void save(current, { name: value("name"), description: value("description"), targetDate: value("targetDate") || null });
+  }
+
+  const title = dialog?.mode === "delete" ? "删除里程碑" : dialog?.mode === "archiveRequired" ? "里程碑已有问题关联" :
+    current ? "编辑里程碑" : "新建里程碑";
+  return <section className="pj-scroll pj-content pj-milestones">
+    <header><h3>项目里程碑</h3>
+      {canMaintain && <button className="pj-action" onClick={() => setDialog({ mode: "create" })}>
+        <Plus size={15} />新建里程碑
+      </button>}
+    </header>
+    {error ? <button onClick={refresh}>{error}</button> :
+      !items?.length && <p>{items ? "还没有里程碑" : "正在读取里程碑…"}</p>}
+    {items?.map((item, index) => <article key={item.id}>
+      <Link to={`?tab=issues&q=${encodeURIComponent("milestone:" + item.id)}`} title="查看关联问题">
+        <strong>{item.name} <ChevronRight size={14} /></strong>
+        {item.description && <p>{item.description}</p>}
+        <span className="pj-date"><CalendarDays size={14} />{item.targetDate || "未设目标日期"}
+          {item.archivedAt && <small>已归档</small>}
+        </span>
+      </Link>
+      <Distribution issueStats={item.issueStats} />
+      {canMaintain && <div role="group" aria-label={item.name + "操作"}>
+        <button disabled={saving || !index} aria-label="上移" title="上移"
+          onClick={() => void save(item, { sortOrder: items[index - 1].sortOrder })}><ArrowUp size={15} /></button>
+        <button disabled={saving || index === items.length - 1} aria-label="下移" title="下移"
+          onClick={() => void save(item, { sortOrder: items[index + 1].sortOrder })}><ArrowDown size={15} /></button>
+        <button disabled={saving} aria-label="编辑里程碑" title="编辑里程碑"
+          onClick={() => setDialog({ mode: "edit", item })}><Pencil size={15} /></button>
+        <button disabled={saving} aria-label={item.archivedAt ? "恢复里程碑" : "归档里程碑"} title={item.archivedAt ? "恢复里程碑" : "归档里程碑"}
+          onClick={() => void save(item, { archived: !item.archivedAt })}>
+          {item.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}
+        </button>
+        <button disabled={saving} aria-label="删除里程碑" title="删除里程碑"
+          onClick={() => setDialog({ mode: "delete", item })}><Trash2 size={15} /></button>
+      </div>}
+    </article>)}
+    <Dialog open={!!dialog && canMaintain} title={title} onClose={() => !saving && setDialog(undefined)} size="sm">
+      <form className="pj-form" onSubmit={submit}>
+        {dialog?.mode === "archiveRequired" ? <p>「{current?.name}」已关联问题，无法删除。{current?.archivedAt ?
+          "该里程碑已归档。" : "可改为归档，保留原来的问题及进度。"}</p>
+          : dialog?.mode === "delete" ? <p>确定删除「{current?.name}」吗？删除后无法恢复。</p> : <>
+            <label>里程碑名称<input name="name" autoFocus required defaultValue={current?.name} /></label>
+            <label>说明<textarea name="description" rows={3} defaultValue={current?.description} /></label>
+            <label>目标日期<input type="date" name="targetDate" defaultValue={current?.targetDate ?? ""} /></label>
+          </>}
+        {!(dialog?.mode === "archiveRequired" && current?.archivedAt) && <button type="submit" className="pj-action" disabled={saving}>
+          {dialog?.mode === "archiveRequired" ? "改为归档" : dialog?.mode === "delete" ? "确认删除" : "保存"}
+        </button>}
       </form>
     </Dialog>
   </section>;

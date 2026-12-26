@@ -1,6 +1,6 @@
 # GitLab 聊天集成-后端
 
-> 状态：生效 | 权威范围：GitLab webhook 订阅管理、provider 隔离、事件去重投递与 hook 收敛契约 | 代码入口：`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/gitlab-orf-chat/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-25
+> 状态：生效 | 权威范围：GitLab webhook 订阅管理、问题同步授权、provider 隔离、事件去重投递与 hook 收敛契约 | 代码入口：`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/gitlab-orf-chat/`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-26
 
 ## 目标
 
@@ -116,3 +116,11 @@ flowchart LR
     M -->|"目标 provider 冲突"| X["忽略旧错误绑定"]
     D --> CH["chat_messages（普通聊天消息结果）"]
 ```
+
+## 问题同步授权
+
+通过校验的 Webhook 分别进入频道订阅与问题同步流程。频道订阅不授予问题同步权。管理员在 `/api/settings/gitlab/issue-sync-rules` 管理团队的组或项目规则，按 GitLab 实例 origin 隔离。同一实例、仓库和团队仅投递一次。默认 `minimal`，只有所有命中且启用的规则都为 `full` 时，才允许团队成员查看完整信息。
+
+MR 标题、描述和可见提交消息按问题编号词边界解析，分支允许分隔符。只处理事件实际携带的提交。仓库 ID、实例、对象种类和外部编号共同区分代码对象。旧事件不覆盖较新状态，草稿标志独立于合并状态。首次关联、首次合并分别复用一条 `feedback.metadata.changed` 活动，永不自动关闭问题。
+
+最小模式下，关联表和接口的标题、分支、作者、仓库路径、URL 均为空，仅显示引用和状态。活动永不复制这些字段。新增、修改、停用或删除规则时，在同一团队写锁下重新计算授权，经问题模块公开端口清空降级或撤权仓库的五个历史字段。重新授权不能恢复已清除内容，须等待后续事件。列表徽标、详情关联和历史活动均按当前授权读取，撤权即隐藏。

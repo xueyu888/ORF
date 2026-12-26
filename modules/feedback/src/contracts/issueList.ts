@@ -34,7 +34,7 @@ export type FeedbackIssueProjectionViewer = {
   legacyMaxNumber: number;
 };
 
-export const feedbackIssueSortKeys = ["updated-desc", "created-desc", "priority"] as const;
+export const feedbackIssueSortKeys = ["updated-desc", "created-desc", "priority", "manual"] as const;
 export type FeedbackIssueSortKey = (typeof feedbackIssueSortKeys)[number];
 export type FeedbackIssuePriorityFilter = "All" | "untriaged" | FeedbackPriority;
 
@@ -105,6 +105,7 @@ export type FeedbackIssueListItem = {
   lastActivityAt: string;
   preview: string;
   projectName: string | null;
+  milestoneName?: string;
 };
 
 export type FeedbackIssueListCounts = Record<FeedbackIssueListState, number>;
@@ -153,19 +154,24 @@ export type FeedbackIssueListCommentSummary = {
   updatedAt: string | null;
 };
 
+const filterFields = {
+  assignee: "assigneeUserId", author: "createdBy", project: "projectId", milestone: "milestoneId",
+  label: "causeCategories", impact: "impact", priority: "priority", resolution: "resolution", stage: "stage",
+} as const;
+type FilterKey = keyof typeof filterFields;
+type IssueTerm = { key: FilterKey; value: string; negated: boolean };
+type NamedEntry = { id: string; name: string };
+type IssueDirectory = {
+  users: readonly NamedEntry[];
+  projects: readonly (NamedEntry & { milestones?: readonly NamedEntry[] })[];
+};
+
 export type ParsedFeedbackIssueListQuery = {
-  assigneeTerms: string[];
-  authorTerms: string[];
-  impactTerms: string[];
+  terms: IssueTerm[];
   issueNumbers: number[];
-  unassigned: boolean;
   dueTerms: string[];
-  labelTerms: string[];
-  priorityTerms: string[];
-  projectTerms: string[];
-  resolutionTerms: string[];
   sort: FeedbackIssueSortKey | null;
-  stageTerms: string[];
+  requiresExtendedView: boolean;
   stateTerms: FeedbackIssueListState[];
   text: string;
 };
@@ -175,7 +181,10 @@ export type FeedbackIssueListCursor = {
   sort: FeedbackIssueSortKey;
 };
 
-const queryQualifierPattern = /(?:^|\s)(is|status|assignee|owner|author|label|impact|priority|project|resolution|sort|stage|due):("[^"]+"|\S+)/gi;
+const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|due):("(?:\\.|[^"\\])+"|\S+)/gi;
+export function canNegateIssueFilter(key: string) {
+  return ["assignee", "owner", "label", "priority", "project", "milestone", "stage"].includes(key);
+}
 const impactValues = new Set<FeedbackImpact>(["low", "medium", "high", "critical"]);
 export const feedbackIssueListDefaultPageLimit = 40;
 const maxFeedbackIssueListPageLimit = 120;
@@ -271,13 +280,14 @@ export function buildFeedbackIssueListProjection(input: {
     };
   }
 
-  const filteredItems = filterFeedbackIssueListItems(items, input.filters, input.viewer);
+  const directory = { users: input.users, projects: input.projects ?? itemDirectory(items).projects };
+  const filteredItems = filterFeedbackIssueListItems(items, input.filters, input.viewer, directory);
   const effectiveSort = feedbackIssueListEffectiveSort(input.filters);
   const page = paginateFeedbackIssueListItems(filteredItems, input.pagination ?? null, effectiveSort);
   return {
     assigneeOptions: feedbackIssueAssigneeOptions(items),
     authorOptions: feedbackIssueAuthorOptions(items),
-    counts: feedbackIssueListCountsForFilters(items, input.filters, input.viewer),
+    counts: feedbackIssueListCountsForFilters(items, input.filters, input.viewer, directory),
     filters: input.filters,
     items: page.items,
     labelOptions: feedbackIssueLabelOptions(items),
@@ -324,6 +334,8 @@ export function buildFeedbackIssueListItems(input: {
       labels: feedbackIssueLabels(feedback),
       lastActivityAt: latestText([feedback.updatedAt, threadActivityAt]) || feedback.updatedAt,
       preview: feedbackIssueBodyPreview(feedback.description),
+      milestoneName: feedback.milestoneId && feedback.projectId
+        ? projectById.get(feedback.projectId)?.milestones?.find(entry => entry.id === feedback.milestoneId)?.name : undefined,
       projectName: feedback.projectId ? projectById.get(feedback.projectId)?.name ?? null : null,
     };
   });
@@ -331,10 +343,11 @@ export function buildFeedbackIssueListItems(input: {
 
 export function filterFeedbackIssueListItems(
   items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters, viewer?: FeedbackIssueProjectionViewer,
+  directory?: IssueDirectory,
 ) {
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
   const sort = parsedQuery.sort ?? filters.sort;
-  return filterFeedbackIssueListMatches(items, filters, parsedQuery, filters.listState, viewer)
+  return filterFeedbackIssueListMatches(items, filters, parsedQuery, filters.listState, viewer, directory)
     .sort((left, right) => compareFeedbackIssueListItems(left, right, sort));
 }
 
@@ -385,9 +398,10 @@ export function feedbackIssueListCounts(items: readonly FeedbackIssueListItem[],
 
 export function feedbackIssueListCountsForFilters(
   items: readonly FeedbackIssueListItem[], filters: FeedbackIssueListFilters, viewer?: FeedbackIssueProjectionViewer,
+  directory?: IssueDirectory,
 ) {
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
-  return feedbackIssueListCounts(filterFeedbackIssueListMatches(items, filters, parsedQuery, "all", viewer), viewer);
+  return feedbackIssueListCounts(filterFeedbackIssueListMatches(items, filters, parsedQuery, "all", viewer, directory), viewer);
 }
 
 export function feedbackIssueAssigneeOptions(items: readonly FeedbackIssueListItem[]) {
@@ -420,8 +434,11 @@ function filterFeedbackIssueListMatches(
   parsedQuery: ParsedFeedbackIssueListQuery,
   listState: FeedbackIssueListState,
   viewer?: FeedbackIssueProjectionViewer,
+  directory?: IssueDirectory,
 ) {
   const { today, through } = issueDueWindow(new Date());
+  const resolved = resolveIssueTerms(filters, parsedQuery, directory ?? itemDirectory(items), viewer?.userId);
+  if (resolved.warning) return [];
   return items
     .filter((item) => itemMatchesListState(item, listState, viewer))
     .filter((item) => parsedQuery.dueTerms.every((term) => {
@@ -432,105 +449,46 @@ function filterFeedbackIssueListMatches(
       return term === "overdue" && dueDate < today;
     }))
     .filter((item) => parsedQuery.issueNumbers.every((number) => item.feedback.issueNumber === number))
-    .filter((item) => !parsedQuery.unassigned || !item.feedback.assigneeUserId)
-    .filter((item) => filters.cause === "All" || labelMatches(item, filters.cause))
-    .filter((item) => filters.impact === "All" || item.feedback.impact === filters.impact)
-    .filter((item) => filters.priority === "All" || priorityMatches(item.feedback.priority, filters.priority))
-    .filter((item) => projectFilterMatches(item, filters.projectId))
-    .filter((item) => filters.resolution === "All" || item.feedback.resolution === filters.resolution)
-    .filter((item) => filters.stage === "All" || item.feedback.stage === filters.stage)
-    .filter((item) => filters.assigneeUserId === "All" || item.feedback.assigneeUserId === filters.assigneeUserId)
-    .filter((item) => filters.authorUserId === "All" || item.feedback.createdBy === filters.authorUserId)
     .filter((item) => parsedQuery.stateTerms.length === 0 || parsedQuery.stateTerms.some((state) => itemMatchesListState(item, state, viewer)))
-    .filter((item) => parsedQuery.assigneeTerms.every((term) => personMatches(item.feedback.assigneeUserId, item.assigneeName, term, viewer)))
-    .filter((item) => parsedQuery.authorTerms.every((term) => personMatches(item.feedback.createdBy, item.authorName, term, viewer)))
-    .filter((item) => parsedQuery.labelTerms.every((term) => labelMatches(item, term)))
-    .filter((item) => parsedQuery.impactTerms.every((term) => impactMatches(item.feedback.impact, term)))
-    .filter((item) => parsedQuery.priorityTerms.every((term) => priorityMatchesTerm(item.feedback.priority, term)))
-    .filter((item) => parsedQuery.projectTerms.every((term) => projectMatches(item, term)))
-    .filter((item) => parsedQuery.resolutionTerms.every((term) => resolutionMatches(item.feedback.resolution, term)))
-    .filter((item) => parsedQuery.stageTerms.every((term) => stageMatches(item.feedback.stage, term)))
+    .filter(item => resolved.terms.every(term => {
+      const matches = term.field === "causeCategories"
+        ? item.labels.some(label => normalizeSearchText(label.name).includes(term.value))
+        : term.matches.includes(item.feedback[term.field] ?? null);
+      return matches !== term.negated;
+    }))
     .filter((item) => textMatches(item, parsedQuery.text));
 }
 
 export function issueQueryQualifiers(query: string) {
   return Array.from(query.matchAll(queryQualifierPattern), (match) => ({
-    qualifier: match[1].toLowerCase(), value: unquoteQueryValue(match[2]),
+    qualifier: match[2].toLowerCase(), negated: Boolean(match[1]), value: unquoteQueryValue(match[3]),
     start: match.index, end: match.index + match[0].length, raw: match[0].trim(),
-  }));
+  })).filter(term => !term.negated || canNegateIssueFilter(term.qualifier));
 }
 
 export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueListQuery {
   const parsed: ParsedFeedbackIssueListQuery = {
-    assigneeTerms: [],
-    authorTerms: [],
-    impactTerms: [],
-    issueNumbers: [],
-    unassigned: false,
-    dueTerms: [],
-    labelTerms: [],
-    priorityTerms: [],
-    projectTerms: [],
-    resolutionTerms: [],
-    sort: null,
-    stageTerms: [],
-    stateTerms: [],
-    text: "",
+    terms: [], issueNumbers: [], dueTerms: [], sort: null, requiresExtendedView: false, stateTerms: [], text: "",
   };
   const textParts: string[] = [];
   let lastIndex = 0;
-
-  for (const { qualifier, value, start, end } of issueQueryQualifiers(query)) {
+  for (const { qualifier, negated, value, start, end } of issueQueryQualifiers(query)) {
     textParts.push(query.slice(lastIndex, start));
     lastIndex = end;
-    if (!value) continue;
-
-    if (qualifier === "due") {
+    const key = qualifier === "owner" ? "assignee" : qualifier;
+    if (key === "sort") {
+      parsed.sort = feedbackIssueSortForQueryValue(value) ?? parsed.sort;
+      if (parsed.sort === "manual") parsed.requiresExtendedView = true;
+    } else if (key === "due") {
       parsed.dueTerms.push(value.toLowerCase());
-      continue;
-    }
-    if (qualifier === "is" && value.toLowerCase() === "unassigned") {
-      parsed.unassigned = true;
-      continue;
-    }
-    if (qualifier === "is" || qualifier === "status") {
+    } else if (key === "is" && value.toLowerCase() === "unassigned") {
+      parsed.terms.push({ key: "assignee", value: "none", negated: false });
+    } else if (key === "is" || key === "status") {
       const state = feedbackIssueListStateForQueryValue(value);
       if (state) parsed.stateTerms.push(state);
-      continue;
-    }
-    if (qualifier === "assignee" || qualifier === "owner") {
-      parsed.assigneeTerms.push(value);
-      continue;
-    }
-    if (qualifier === "author") {
-      parsed.authorTerms.push(value);
-      continue;
-    }
-    if (qualifier === "label") {
-      parsed.labelTerms.push(value);
-      continue;
-    }
-    if (qualifier === "impact") {
-      parsed.impactTerms.push(value);
-      continue;
-    }
-    if (qualifier === "priority") {
-      parsed.priorityTerms.push(value);
-      continue;
-    }
-    if (qualifier === "project") {
-      parsed.projectTerms.push(value);
-      continue;
-    }
-    if (qualifier === "resolution") {
-      parsed.resolutionTerms.push(value);
-      continue;
-    }
-    if (qualifier === "sort") {
-      parsed.sort = feedbackIssueSortForQueryValue(value) ?? parsed.sort;
-    }
-    if (qualifier === "stage") {
-      parsed.stageTerms.push(value);
+    } else if (Object.hasOwn(filterFields, key)) {
+      if (negated || key === "milestone" || (key === "assignee" && isUnassigned(value))) parsed.requiresExtendedView = true;
+      parsed.terms.push({ key: key as FilterKey, value, negated });
     }
   }
 
@@ -612,6 +570,13 @@ export function feedbackIssueAuthor(feedback: Pick<FeedbackWebIssue, "createdBy"
 }
 
 function compareFeedbackIssueListItems(left: FeedbackIssueListItem, right: FeedbackIssueListItem, sort: FeedbackIssueSortKey) {
+  if (sort === "manual") {
+    const a = left.feedback.sortOrder;
+    const b = right.feedback.sortOrder;
+    const order = a == null ? (b == null ? 0 : 1) : b == null ? -1 : BigInt(a) - BigInt(b);
+    return order < 0 ? -1 : order > 0 ? 1 : compareNumber(right.feedback.issueNumber, left.feedback.issueNumber)
+      || compareTextDescending(left.feedback.id, right.feedback.id);
+  }
   if (sort === "priority") {
     return compareNumber(priorityRank(left.feedback.priority), priorityRank(right.feedback.priority))
       || compareTextDescending(left.lastActivityAt, right.lastActivityAt)
@@ -637,67 +602,81 @@ function textMatches(item: FeedbackIssueListItem, text: string) {
   return normalizedText.split(" ").every((token) => searchable.includes(token));
 }
 
-function projectFilterMatches(item: FeedbackIssueListItem, projectId: string) {
-  if (projectId === "All") return true;
-  const currentProjectId = item.feedback.projectId?.trim() || null;
-  if (projectId === "unassigned") return currentProjectId === null;
-  return currentProjectId === projectId;
-}
-
-function projectMatches(item: FeedbackIssueListItem, term: string) {
-  const normalizedTerm = normalizeSearchText(term);
-  const projectId = item.feedback.projectId?.trim() || "";
-  if (!projectId) {
-    return ["unassigned", "none", "null", "未归属", "无项目"].includes(normalizedTerm);
+function itemDirectory(items: readonly FeedbackIssueListItem[]): IssueDirectory {
+  const users: NamedEntry[] = [];
+  const projects: { id: string; name: string; milestones: NamedEntry[] }[] = [];
+  for (const { feedback, authorName, assigneeName, projectName, milestoneName } of items) {
+    users.push({ id: feedback.createdBy, name: authorName });
+    if (feedback.assigneeUserId) users.push({ id: feedback.assigneeUserId, name: assigneeName });
+    if (feedback.projectId) projects.push({
+      id: feedback.projectId, name: projectName ?? "",
+      milestones: feedback.milestoneId ? [{ id: feedback.milestoneId, name: milestoneName ?? "" }] : [],
+    });
   }
-  return normalizeSearchText(projectId) === normalizedTerm || normalizeSearchText(item.projectName ?? "") === normalizedTerm;
+  return { users, projects };
 }
 
-function labelMatches(item: FeedbackIssueListItem, term: string) {
-  const normalizedTerm = normalizeSearchText(term);
-  return item.labels.some((label) => normalizeSearchText(label.name).includes(normalizedTerm));
+function isUnassigned(value: string) {
+  return ["none", "null", "unassigned", "未指派"].includes(normalizeSearchText(value));
 }
 
-function personMatches(userId: string | null | undefined, name: string, term: string, viewer?: FeedbackIssueProjectionViewer) {
-  if (!userId) return false;
-  const normalizedTerm = normalizeSearchText(term);
-  if (normalizedTerm === "me") return userId === viewer?.userId;
-  return normalizeSearchText(userId) === normalizedTerm || normalizeSearchText(name) === normalizedTerm;
+function matchingIds(entries: readonly NamedEntry[], value: string) {
+  const id = entries.find(entry => normalizeSearchText(entry.id) === value);
+  return id ? [id.id] : entries.filter(entry => normalizeSearchText(entry.name) === value).map(entry => entry.id);
 }
 
-function impactMatches(impact: FeedbackImpact | null, term: string) {
-  if (impact === null) return false;
-  const normalizedTerm = normalizeSearchText(term);
-  return normalizeSearchText(impact).includes(normalizedTerm) || normalizeSearchText(feedbackImpactLabel[impact]).includes(normalizedTerm);
+function matchingLabels(labels: Record<string, string>, value: string, nullAliases: string[] = []): (string | null)[] {
+  const matches: (string | null)[] = Object.keys(labels).filter(key =>
+    key.includes(value) || normalizeSearchText(labels[key]).includes(value));
+  if (nullAliases.some(alias => alias.includes(value))) matches.push(null);
+  return matches;
 }
 
-function priorityMatches(priority: FeedbackPriority | null, filter: FeedbackIssuePriorityFilter) {
-  if (filter === "All") return true;
-  if (filter === "untriaged") return priority === null;
-  return priority === filter;
-}
-
-function priorityMatchesTerm(priority: FeedbackPriority | null, term: string) {
-  const normalizedTerm = normalizeSearchText(term);
-  if (!normalizedTerm) return true;
-  if (priority === null) {
-    return ["untriaged", "none", "null", "未分诊", "无优先级"].some((value) => normalizeSearchText(value).includes(normalizedTerm));
+function termValues(key: FilterKey, value: string, directory: IssueDirectory, viewerId?: string): (string | null)[] {
+  switch (key) {
+    case "assignee":
+    case "author":
+      if (key === "assignee" && isUnassigned(value)) return [null];
+      return value === "me" ? (viewerId ? [viewerId] : []) : matchingIds(directory.users, value);
+    case "project": return ["unassigned", "none", "null", "未归属", "无项目"].includes(value)
+      ? [null] : matchingIds(directory.projects, value);
+    case "milestone": return ["none", "null", "无里程碑"].includes(value)
+      ? [null] : matchingIds(directory.projects.flatMap(project => project.milestones ?? []), value);
+    case "label": return [value];
+    case "stage": return matchingLabels(feedbackStageLabel, value);
+    case "priority": return matchingLabels(feedbackPriorityLabel, value, ["untriaged", "none", "null", "未分诊", "无优先级"]);
+    case "impact": return matchingLabels(feedbackImpactLabel, value);
+    case "resolution": return matchingLabels(feedbackResolutionLabel, value, ["none", "null", "无结论"]);
   }
-  return normalizeSearchText(priority).includes(normalizedTerm) || normalizeSearchText(feedbackPriorityLabel[priority]).includes(normalizedTerm);
 }
 
-function resolutionMatches(resolution: FeedbackResolution | null, term: string) {
-  const normalizedTerm = normalizeSearchText(term);
-  if (!normalizedTerm) return true;
-  if (resolution === null) {
-    return ["none", "null", "无结论"].some((value) => normalizeSearchText(value).includes(normalizedTerm));
+export function resolveIssueTerms(
+  filters: FeedbackIssueListFilters, parsed: ParsedFeedbackIssueListQuery, directory: IssueDirectory, viewerId?: string,
+) {
+  const sources = [...parsed.terms];
+  function add(key: FilterKey, value: string) {
+    if (value !== "All") sources.push({ key, value, negated: false });
   }
-  return normalizeSearchText(resolution).includes(normalizedTerm) || normalizeSearchText(feedbackResolutionLabel[resolution]).includes(normalizedTerm);
-}
+  add("assignee", filters.assigneeUserId);
+  add("author", filters.authorUserId);
+  add("project", filters.projectId);
+  add("label", filters.cause);
+  add("priority", filters.priority);
+  add("stage", filters.stage);
+  add("impact", filters.impact);
+  add("resolution", filters.resolution);
 
-function stageMatches(stage: FeedbackStage, term: string) {
-  const normalizedTerm = normalizeSearchText(term);
-  return normalizeSearchText(stage).includes(normalizedTerm) || normalizeSearchText(feedbackStageLabel[stage]).includes(normalizedTerm);
+  const terms = (Object.keys(filterFields) as FilterKey[]).flatMap(key =>
+    sources.filter(term => term.key === key).map(({ value, negated }) => {
+      const normalized = normalizeSearchText(value);
+      return { field: filterFields[key], value: normalized, negated,
+        matches: normalized ? termValues(key, normalized, directory, viewerId) : [] };
+    }));
+  const unknown = terms.find(term => !term.matches.length);
+  const conflict = terms.some(term => !term.negated && terms.some(other =>
+    other.negated && term.field === other.field && term.matches.every(value => other.matches.includes(value))));
+  const warning = unknown ? "未匹配到条件值 · " + unknown.value : conflict ? "筛选条件冲突" : null;
+  return { terms, warning };
 }
 
 function causeLabelTone(value: string): FeedbackIssueLabel["tone"] {
@@ -811,12 +790,12 @@ function feedbackIssueSortForQueryValue(value: string): FeedbackIssueSortKey | n
   const normalized = value.trim().toLowerCase();
   if (normalized === "updated-desc" || normalized === "updated") return "updated-desc";
   if (normalized === "created-desc") return "created-desc";
-  if (normalized === "priority") return "priority";
+  if (normalized === "priority" || normalized === "manual") return normalized;
   return null;
 }
 
 function unquoteQueryValue(value: string) {
-  return value.trim().replace(/^"|"$/g, "");
+  return value.trim().replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1");
 }
 
 function uniqueOptions(options: Array<{ label: string; value: string }>) {

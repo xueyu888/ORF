@@ -1,3 +1,6 @@
+@import "./issueInbox.css";
+@import "./issueDescription.css";
+
 .issue-control, .issue-inbox-left header, .issue-inbox-left header > div,
 .issue-inbox-left header button, .issue-inbox-actions, .issue-inbox-actions button, .issue-inbox-copy > span,
 .issue-detail-head, .issue-decision, .issue-decision strong, .issue-main-action, .issue-notifications,
@@ -266,6 +269,18 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 .issue-editor footer { justify-content: flex-end; margin-top: 8px; }
 .issue-conflict { padding: 10px; background: var(--orf-warning-bg); color: var(--orf-warning-text); font-size: var(--orf-text-sm); }
 .issue-conflict details { white-space: pre-line; }
+.issue-conflict .issue-control {
+  display: inline-flex;
+  margin-block-start: 6px;
+  border: 1px solid var(--orf-border-strong);
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-primary);
+}
+.issue-conflict .issue-control:hover:enabled { background: var(--orf-surface-control-solid-hover); }
+.issue-conflict .issue-control:focus-visible {
+  outline: var(--orf-focus-outline);
+  outline-offset: 2px;
+}
 
 .issue-links { padding-block: 10px; border-block: 1px solid var(--orf-border-subtle); font-size: var(--orf-text-sm); }
 .issue-links h3, .issue-links summary {

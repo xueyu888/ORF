@@ -3,7 +3,7 @@ import { Check, Search } from "lucide-react";
 import {
   isPersonalHandoff, type FeedbackBulkResult, type FeedbackEditReceipt, feedbackPrioritySchema,
   feedbackCommandResolutionValues, feedbackPriorityValues, feedbackResolutionLabel, teamFeedbackCauseOptions,
-  type FeedbackCommandResolution, type FeedbackFollowUpTransition, type FeedbackWebIssue,
+  type FeedbackCommandResolution, type FeedbackFollowUpTransition, type FeedbackWebIssue, type FeedbackWebProject,
 } from "../contracts";
 import {
   addFeedbackRelation, feedbackMutationFailureMessage, getFeedbackIssueDetailReadModel, submitFeedbackFollowUp,
@@ -11,13 +11,13 @@ import {
 } from "./api";
 import { useFeedbackWebHost } from "./runtime";
 import { useFeedbackAssigneeOptions, useFeedbackReferenceOptions } from "./hooks";
-import { bulkSummary, metadataPatch, undoInput, undoMetadata, type IssueEdit } from "./model/issueEdits";
+import { bulkSummary, metadataPatch, milestonesToClear, undoInput, undoMetadata, type IssueEdit } from "./model/issueEdits";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import { claimOnly, issueActions, type IssueAction } from "./model/issueActions";
 import { emptyFeedbackFollowUpDraft, feedbackFollowUpTransition, requiresFeedbackTakeover } from "./model/followUp";
 
 const fieldLabels = {
-  stage: "状态", priority: "优先级", assignee: "负责人", dueDate: "截止日期", project: "项目", labels: "标签",
+  stage: "状态", priority: "优先级", assignee: "负责人", dueDate: "截止日期", project: "项目", milestone: "里程碑", labels: "标签",
 };
 export type IssueField = keyof typeof fieldLabels;
 export const priorityNames = { p0: "紧急", p1: "高", p2: "中", p3: "低" };
@@ -35,8 +35,9 @@ export function useIssueMobile() {
   return mobile;
 }
 
-export function IssuePicker({ title, anchor, point, onClose, children }: {
+export function IssuePicker({ title, anchor, point, align, onClose, children }: {
   point?: { x: number; y: number };
+  align?: "start" | "end";
   title: string; anchor: HTMLElement; onClose: () => void; children: ReactNode;
 }) {
   const { Popover, Sheet } = useFeedbackWebHost().components;
@@ -50,7 +51,7 @@ export function IssuePicker({ title, anchor, point, onClose, children }: {
       {content}
     </Sheet>
   ) : (
-    <Popover open role="menu" className="issue-picker-popover" align={point ? "start" : "end"} point={point} maxHeight={500} minWidth={200} anchorRef={{ current: anchor }} onClose={onClose}>
+    <Popover open role="menu" className="issue-picker-popover" align={align ?? (point ? "start" : "end")} point={point} maxHeight={500} minWidth={200} anchorRef={{ current: anchor }} onClose={onClose}>
       {content}
     </Popover>
   );
@@ -100,16 +101,18 @@ type MenuProps = {
   onBulkSaved?: (failed: string[]) => void;
   action?: IssueAction;
   labels?: readonly string[];
+  projects?: readonly FeedbackWebProject[];
 };
 
 export function canEditIssueField(issue: FeedbackWebIssue, field: IssueField) {
+  if (field === "milestone") return !!issue.projectId && issue.capabilities.canEditReport;
   if (field === "assignee") return issue.capabilities.canChangeAssignee;
   if (field === "stage") return issueActions(issue).length > 0;
   if (field === "priority") return issue.capabilities.canSetPriority;
   return issue.capabilities.canEditReport;
 }
 
-export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClose, onOptimistic, bulk, point, onBulkSaved }: MenuProps) {
+export function IssuePropertyMenu({ issues, field, anchor, action, labels, projects: directory, onClose, onOptimistic, bulk, point, onBulkSaved }: MenuProps) {
   const host = useFeedbackWebHost();
   const { currentUser, notify, projects } = host.useSession();
   const [issue] = issues;
@@ -119,7 +122,9 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClo
   const multiple = Boolean(bulk);
   const editableCount = issues.filter(item => canEditIssueField(item, field)).length;
   const [handoff, setHandoff] = useState<{ id: string; count: number }>();
+  const [move, setMove] = useState<{ projectId: string | null; count: number }>();
   if (!issue) return null;
+  const milestones = (directory ?? projects).find(project => project.id === issue.projectId)?.milestones ?? [];
 
   async function apply(
     operation: (item: FeedbackWebIssue) => Promise<void | FeedbackEditReceipt | FeedbackBulkResult>,
@@ -160,6 +165,10 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClo
   }
 
   function change(edit: IssueEdit) {
+    if (edit.type === "setProject" && !edit.clearMismatchedMilestone) {
+      const count = milestonesToClear(issues, edit.projectId);
+      if (count) return setMove({ projectId: edit.projectId, count });
+    }
     if (multiple) {
       const items = issues.map(({ id, version }) => ({ id, expectedVersion: version }));
       return void apply(() => bulkEditIssues({ items, action: edit }));
@@ -173,7 +182,9 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClo
     const patch = metadataPatch(issue, edit);
     if (patch.causeCategories?.length === 0) return setError("每个问题至少保留一个标签");
     void apply(item => updateFeedbackMetadata(item.id, { expectedVersion, ...patch }),
-      item => ({ ...item, ...patch }), undefined, edit);
+      item => edit.type === "setProject"
+        ? { ...item, projectId: edit.projectId, milestoneId: edit.clearMismatchedMilestone ? null : item.milestoneId }
+        : { ...item, ...patch }, undefined, edit);
   }
 
   function assign(id: string) {
@@ -206,10 +217,25 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, onClo
           label: priority ? `${priority.toUpperCase()} · ${priorityNames[priority]}` : "无优先级",
           icon: <IssuePriorityGlyph priority={priority} />,
         }))} onPick={(value) => change({ type: "setPriority", priority: value ? feedbackPrioritySchema.parse(value) : null })} />}
-        {field === "project" && <IssueChoices searchable options={[
+        {field === "project" && (move ? <>
+          <small>切换项目将同时清空原项目里程碑{multiple ? `，涉及 ${move.count} 个问题。同项目的问题保留原里程碑。` : "。"}</small>
+          <button type="button" className="issue-primary"
+            onClick={() => change({ type: "setProject", projectId: move.projectId, clearMismatchedMilestone: true })}>确认切换</button>
+          <button type="button" onClick={() => setMove(undefined)}>取消</button>
+        </> : <IssueChoices searchable options={[
           { value: "", label: "无项目", selected: !multiple && !issue.projectId },
           ...projects.map(({ id, name }) => ({ value: id, label: name, icon: <ProjectMark id={id} size={12} />, selected: !multiple && issue.projectId === id })),
-        ]} onPick={(value) => change({ type: "setProject", projectId: value || null })} />}
+        ]} onPick={(value) => change({ type: "setProject", projectId: value || null })} />)}
+        {field === "milestone" && !multiple && <IssueChoices searchable options={[
+          { value: "", label: "无里程碑", selected: !issue.milestoneId },
+          ...milestones.filter(item => !item.archivedAt).map(({ id, name }) => ({
+            value: id, label: name, selected: issue.milestoneId === id,
+          })),
+        ]} onPick={value => {
+          const milestoneId = value || null;
+          void apply(item => updateFeedbackMetadata(item.id, { expectedVersion: item.version, milestoneId }),
+            item => ({ ...item, milestoneId }));
+        }} />}
         {field === "assignee" && (handoff ? <>
           <small>将指派 {issues.length} 个问题，其中 {handoff.count} 个个人问题将进入待分诊</small>
           <button type="button" className="issue-primary" onClick={() => change({ type: "setAssignee", assigneeUserId: handoff.id })}>确认指派</button>

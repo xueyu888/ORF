@@ -61,6 +61,7 @@ export type FeedbackChatSourceRef = Readonly<z.infer<typeof feedbackChatSourceRe
 const labelSchema = z.string().trim().min(1);
 
 export const createFeedbackBodySchema = z.object({
+  milestoneId: feedbackIdSchema.nullable().optional(),
   parentId: feedbackIdSchema.nullable().optional(),
   requestId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   title: z.string().trim().min(1),
@@ -79,11 +80,12 @@ export const createFeedbackBodySchema = z.object({
 export type FeedbackCreateInput = Readonly<z.infer<typeof createFeedbackBodySchema>>;
 
 export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
-  .pick({ title: true, causeCategories: true, dueDate: true, priority: true })
+  .pick({ milestoneId: true, title: true, causeCategories: true, dueDate: true, priority: true })
   .partial()
   .extend({
     expectedVersion: feedbackVersionSchema,
     projectId: feedbackProjectIdSchema.nullable().optional(),
+    clearMilestoneOnProjectChange: z.boolean().optional(),
   }).strict();
 
 export type FeedbackUpdateMetadataInput = Readonly<z.infer<typeof updateFeedbackMetadataBodySchema>>;
@@ -94,6 +96,28 @@ export const feedbackParentInputSchema = z.object({
 }).strict();
 export type FeedbackParentInput = Readonly<z.infer<typeof feedbackParentInputSchema>>;
 
+export const feedbackTemplateInputSchema = z.strictObject({
+  name: z.string().trim().min(1),
+  descriptionTemplate: z.string(),
+  defaultTitlePrefix: z.string(),
+  defaultPriority: feedbackPrioritySchema.nullable(),
+  defaultLabels: z.array(labelSchema),
+  defaultProjectId: feedbackProjectIdSchema.nullable(),
+  sortOrder: z.int32(),
+});
+export type FeedbackTemplateInput = z.infer<typeof feedbackTemplateInputSchema>;
+export type FeedbackTemplate = FeedbackTemplateInput & { id: string };
+
+export const feedbackOrderInputSchema = z.strictObject({
+  expectedVersion: feedbackVersionSchema,
+  beforeIssueId: feedbackIdSchema.nullable().optional(),
+  afterIssueId: feedbackIdSchema.nullable().optional(),
+  filtered: z.boolean().optional(),
+  anchorMode: z.enum(["after_before", "before_after"]).optional(),
+  expectedAnchorSortOrder: z.string().regex(/^-?\d+$/).nullable().optional(),
+});
+export type FeedbackOrderInput = z.infer<typeof feedbackOrderInputSchema>;
+
 export const bulkLimit = 50;
 export const feedbackBulkInputSchema = z.object({
   items: z.array(z.object({ id: feedbackIdSchema, expectedVersion: feedbackVersionSchema }).strict())
@@ -101,7 +125,7 @@ export const feedbackBulkInputSchema = z.object({
   action: z.discriminatedUnion("type", [
     z.object({ type: z.literal("setPriority"), priority: feedbackPrioritySchema.nullable() }).strict(),
     z.object({ type: z.literal("setAssignee"), assigneeUserId: feedbackUserIdSchema.nullable() }).strict(),
-    z.object({ type: z.literal("setProject"), projectId: feedbackProjectIdSchema.nullable() }).strict(),
+    z.object({ type: z.literal("setProject"), clearMismatchedMilestone: z.boolean().optional(), projectId: feedbackProjectIdSchema.nullable() }).strict(),
     z.object({ type: z.literal("addLabel"), label: labelSchema }).strict(),
     z.object({ type: z.literal("removeLabel"), label: labelSchema }).strict(),
     z.object({ type: z.literal("setDueDate"), dueDate: z.iso.date().nullable() }).strict(),

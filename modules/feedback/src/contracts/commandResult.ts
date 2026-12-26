@@ -11,7 +11,7 @@ export type FeedbackEditReceipt = {
 
 type FeedbackCommandFailure =
   | { status: "notFound" }
-  | { status: "invalid"; message?: string }
+  | { status: "invalid"; code?: "MILESTONE_CLEAR_CONFIRMATION_REQUIRED"; message?: string }
   | { status: "invalidAssignee" }
   | { status: "invalidProject" }
   | { status: "conflict" }

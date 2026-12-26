@@ -1,3 +1,5 @@
+import type { FeedbackExternalAuthorization } from "../applicationPorts";
+import { loadExternalLinks } from "./externalLinks";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
@@ -53,10 +55,11 @@ import type {
 
 export async function getFeedbackReadModelIssues(
   database: FeedbackReadModelDatabase,
-  input: { readonly teamId: string; readonly viewer?: FeedbackReadModelViewer | null },
+  input: { readonly externalAuthorization?: FeedbackExternalAuthorization; readonly teamId: string; readonly viewer?: FeedbackReadModelViewer | null },
 ): Promise<FeedbackReadModelIssue[]> {
   const feedbackRows = await getFeedbackRows(database, input.teamId);
   return getFeedbackReadModelIssuesFromRows(database, {
+    externalAuthorization: input.externalAuthorization,
     feedbackRows,
     teamId: input.teamId,
     viewer: input.viewer ?? null,
@@ -66,6 +69,7 @@ export async function getFeedbackReadModelIssues(
 export async function prepareIssueQuery(
   database: FeedbackReadModelDatabase,
   input: {
+    readonly externalAuthorization?: FeedbackExternalAuthorization;
     readonly filters: FeedbackIssueListFilters;
     readonly directory: FeedbackQueryDirectory;
     readonly teamId: string;
@@ -93,6 +97,7 @@ export async function getFeedbackReadModelListPage(
     getFeedbackListOptionFacts(database, conditions.base),
   ]);
   const issues = await getFeedbackReadModelListPageIssues(database, {
+    externalAuthorization: input.externalAuthorization,
     feedbackRows: page.feedbackRows,
     teamId,
     viewer: input.viewer,
@@ -112,6 +117,7 @@ export async function getFeedbackReadModelListPage(
 export async function getFeedbackReadModelIssue(
   database: FeedbackReadModelDatabase,
   input: {
+    readonly externalAuthorization?: FeedbackExternalAuthorization;
     readonly feedbackId: string;
     readonly teamId: string;
     readonly viewer?: FeedbackReadModelViewer | null;
@@ -122,6 +128,7 @@ export async function getFeedbackReadModelIssue(
   if (!feedbackId) return null;
   const feedbackRows = await getFeedbackRowsByIdOrKey(database, input.teamId, feedbackId);
   const [issue] = await getFeedbackReadModelIssuesFromRows(database, {
+    externalAuthorization: input.externalAuthorization,
     feedbackRows,
     teamId: input.teamId,
     viewer: input.viewer ?? null,
@@ -166,6 +173,7 @@ export async function getFeedbackDashboardSummary(
 async function getFeedbackReadModelIssuesFromRows(
   database: FeedbackReadModelDatabase,
   input: {
+    readonly externalAuthorization?: FeedbackExternalAuthorization;
     readonly feedbackRows: readonly FeedbackRow[];
     readonly teamId: string;
     readonly viewer: FeedbackReadModelViewer | null;
@@ -173,28 +181,30 @@ async function getFeedbackReadModelIssuesFromRows(
 ): Promise<FeedbackReadModelIssue[]> {
   const feedbackRows = input.feedbackRows;
   const feedbackIds = feedbackRows.map((item) => item.id);
-  const [causeRows, activityRows, relationRows, reportAttachmentRows, userViewRows] = await Promise.all([
+  const [causeRows, activityRows, relationRows, reportAttachmentRows, userViewRows, external] = await Promise.all([
     getFeedbackCauseRows(database, feedbackIds),
     getFeedbackActivityRows(database, feedbackIds),
     getFeedbackRelationRows(database, feedbackIds),
     getFeedbackReportAttachmentRows(database, feedbackIds),
     getFeedbackUserViewRows(database, input.teamId, feedbackIds, input.viewer?.id),
+    loadExternalLinks(database, input.teamId, feedbackIds, input.externalAuthorization),
   ]);
 
   return mapFeedbackIssueRows({
-    activityRows,
+    activityRows: activityRows.filter(external.visibleActivity),
     causeRows,
     feedbackRows,
     relationRows,
     reportAttachmentRows,
     userViewRows,
     viewer: input.viewer,
-  });
+  }).map(issue => ({ ...issue, externalLinks: external.byFeedbackId.get(issue.id) ?? [] }));
 }
 
 async function getFeedbackReadModelListPageIssues(
   database: FeedbackReadModelDatabase,
   input: {
+    readonly externalAuthorization?: FeedbackExternalAuthorization;
     readonly feedbackRows: readonly FeedbackRow[];
     readonly teamId: string;
     readonly viewer: FeedbackReadModelViewer | null;
@@ -202,16 +212,17 @@ async function getFeedbackReadModelListPageIssues(
 ): Promise<FeedbackReadModelIssue[]> {
   const feedbackRows = input.feedbackRows;
   const feedbackIds = feedbackRows.map((item) => item.id);
-  const [families, causeRows, activityRows, relationRows, userViewRows] = await Promise.all([
+  const [families, causeRows, activityRows, relationRows, userViewRows, external] = await Promise.all([
     issueFamilies(database, input.teamId, feedbackRows),
     getFeedbackCauseRows(database, feedbackIds),
     getFeedbackActivitySummaryRows(database, feedbackIds),
     getFeedbackRelationRows(database, feedbackIds),
     getFeedbackUserViewRows(database, input.teamId, feedbackIds, input.viewer?.id),
+    loadExternalLinks(database, input.teamId, feedbackIds, input.externalAuthorization),
   ]);
 
   return mapFeedbackIssueListRows({
-    activityRows,
+    activityRows: activityRows.filter(external.visibleActivity),
     causeRows,
     feedbackRows,
     relationRows,
@@ -219,6 +230,7 @@ async function getFeedbackReadModelListPageIssues(
     viewer: input.viewer,
   }).map((issue) => ({
     ...issue,
+    externalLinks: external.byFeedbackId.get(issue.id) ?? [],
     parentKey: issue.parentId ? families.get(issue.parentId)?.key ?? null : null,
     subIssueStats: families.get(issue.id)?.stats,
   }));

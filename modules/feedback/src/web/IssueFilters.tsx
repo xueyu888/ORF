@@ -1,20 +1,22 @@
-import { CalendarDays, ChevronLeft, CircleDashed, Flag, Layers, Search, Tag, UserRound, X } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeftRight, CalendarDays, ChevronLeft, Milestone, CircleDashed, Flag, Layers, Search, Tag, UserRound, X } from "lucide-react";
+import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   feedbackImpactLabel, feedbackIssueHref, feedbackNumberFromKey, feedbackPriorityValues, feedbackResolutionLabel,
-  feedbackStageLabel, feedbackStageValues, type FeedbackIssueReadModelData,
+  canNegateIssueFilter, feedbackStageLabel, feedbackStageValues, parseFeedbackIssueListQuery,
+  resolveIssueTerms, type FeedbackIssueReadModelData,
 } from "../contracts";
 import { IssueChoices, priorityNames, type Choice } from "./IssueProperties";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { type activeFilters, changeFilter, clearFilters, filterNames, type Dimension } from "./model/filters";
+import { type activeFilters, editFilter, clearFilters, filterNames, type Dimension, type FilterChip } from "./model/filters";
 import type { QueryChanges, WorkbenchLocation } from "./model/workbench";
-import { useFeedbackWebHost } from "./runtime";
+import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 
 type Props = {
   chips: ReturnType<typeof activeFilters>;
   state: WorkbenchLocation;
   data: FeedbackIssueReadModelData;
+  session: FeedbackWebSession;
   update: (changes: QueryChanges) => void;
 };
 
@@ -36,11 +38,15 @@ function useOptions({ data }: Props) {
       case "project": return [{ value: "unassigned", label: "无项目" }, ...data.projects.map(({ id, name }) => ({
         value: id, label: name, icon: <ProjectMark id={id} size={12} />,
       }))];
+      case "milestone": return [{ value: "none", label: "无里程碑" },
+        ...data.projects.flatMap(project => (project.milestones ?? []).map(item => ({
+          value: item.id, label: item.name, hint: project.name, icon: <Milestone size={14} />,
+        })))];
       case "due": return [{ value: "overdue", label: "已逾期" }, { value: "soon", label: "7 天内到期" }, { value: "none", label: "无截止日" }];
       case "label": return (data.list?.labelOptions ?? []).map(item => ({ ...item, icon: <LabelDot name={item.label} /> }));
       case "author":
       case "assignee": return [
-        ...key === "assignee" ? [{ value: "assignee:me", label: "我负责" }, { value: "is:unassigned", label: "未指派" }] : [],
+        ...key === "assignee" ? [{ value: "me", label: "我负责" }, { value: "none", label: "未指派" }] : [],
         ...data.users.map(({ id, name, avatarUrl }) => ({
           value: id, label: name, icon: <UserAvatar className="issue-avatar" frame={false} name={name} avatarUrl={avatarUrl} />,
         })),
@@ -51,23 +57,46 @@ function useOptions({ data }: Props) {
 }
 
 export function FilterStrip(props: Props & {
-  edit: (key: Dimension, button: HTMLElement) => void;
+  edit: (key: FilterChip, button: HTMLElement) => void;
   save: (button: HTMLElement) => void;
 }) {
   const { state, update } = props;
   const options = useOptions(props);
-  const { chips } = props;
+  const { chips, data, session } = props;
+  const switched = useRef<FilterChip | null>(null);
   if (!chips.length) return null;
+  const warning = data.list && resolveIssueTerms(
+    state.filters, parseFeedbackIssueListQuery(state.filters.query), data, session.currentUser?.id,
+  ).warning;
   return <div className="iw-chips" aria-label="当前筛选">
-    {chips.map(({ key, values }) => {
-      const choices = options(key);
-      const selected = values.map(value => choices.find(item => item.value === value) ?? { value, label: value });
-      const label = selected.map(item => item.label).join(" · ");
-      return <div key={key} className="iw-chip">
-        <button type="button" title={label} onClick={e => props.edit(key, e.currentTarget)}>
-          {filterNames[key]}{selected[0]?.icon}<b>{label}</b>
-        </button>
-        <button type="button" aria-label={"移除" + filterNames[key]} onClick={() => update(changeFilter(state, key, null))}><X size={12} /></button>
+    {warning && <span role="status" className="iw-filter-warning" title={warning}>{warning}</span>}
+    {chips.map(item => {
+      const { key, value, negated } = item;
+      const option = options(key).find(choice => choice.value === value);
+      const label = option?.label ?? value;
+      const name = filterNames[key];
+      const edit = (button: HTMLElement) => props.edit(item, button);
+      return <div key={item.id} className="iw-chip">
+        <button type="button" onClick={e => edit(e.currentTarget)}>{name}</button>
+        {canNegateIssueFilter(key) && <button type="button" className="iw-operator" aria-pressed={negated}
+          aria-label={`${name} ${label} 的筛选方式，当前为「${negated ? "不是" : "是"}」`}
+          title={`切换为「${negated ? "是" : "不是"}」`}
+          ref={button => {
+            const previous = switched.current;
+            if (button && previous?.key === key && previous.value === value && previous.negated !== negated) {
+              switched.current = null;
+              button.focus();
+            }
+          }}
+          onClick={event => {
+            if (event.detail === 0) switched.current = item;
+            update(editFilter(state, key, value, !negated, item));
+          }}>
+          {negated ? "不是" : "是"}<ArrowLeftRight size={12} />
+        </button>}
+        <button type="button" title={label} onClick={e => edit(e.currentTarget)}>{option?.icon}<b>{label}</b></button>
+        <button type="button" aria-label={`移除${name} ${negated ? "不是" : ""}${label}`}
+          onClick={() => update(editFilter(state, key, null, negated, item))}><X size={12} /></button>
       </div>;
     })}
     <button type="button" className="iw-control" onClick={() => update(clearFilters(state))}>清空</button>
@@ -75,25 +104,26 @@ export function FilterStrip(props: Props & {
   </div>;
 }
 
-const icons = { stage: CircleDashed, priority: Flag, project: Layers, author: UserRound, assignee: UserRound,
+const icons = { stage: CircleDashed, priority: Flag, project: Layers, milestone: Milestone, author: UserRound, assignee: UserRound,
   resolution: CircleDashed, label: Tag, due: CalendarDays, impact: Flag, q: Search };
 
-export function IssueFilters(props: Props & { initial?: Dimension; close: () => void }) {
+export function IssueFilters(props: Props & { initial?: FilterChip; close: () => void }) {
   const { state, update, close } = props;
   const navigate = useNavigate();
   const location = useLocation();
-  const [key, setKey] = useState(props.initial);
+  const [key, setKey] = useState(props.initial?.key);
+  const [negated, setNegated] = useState(props.initial?.negated ?? false);
   const [query, setQuery] = useState(state.filters.query);
   const options = useOptions(props);
   const pick = (key: Dimension, value: string) => {
-    update(changeFilter(state, key, value));
+    update(editFilter(state, key, value, negated, props.initial?.key === key ? props.initial : undefined));
     close();
   };
   const exact = feedbackNumberFromKey(query);
   const openExact = () => navigate(feedbackIssueHref(query.trim()), { state: { issueReturn: location.pathname + location.search } });
-  const current = props.chips.find(chip => chip.key === key);
+
   return <div className="issue-picker">
-    {key && <button type="button" onClick={() => setKey(undefined)}><ChevronLeft size={14} />{filterNames[key]}</button>}
+    {key && <button type="button" onClick={() => { setKey(undefined); setNegated(false); }}><ChevronLeft size={14} />{filterNames[key]}</button>}
     {!key ? <IssueChoices searchable options={(Object.keys(filterNames) as Dimension[])
       .filter(name => !state.projectId || name !== "project").map(value => {
         const Icon = icons[value];
@@ -109,8 +139,14 @@ export function IssueFilters(props: Props & { initial?: Dimension; close: () => 
             else pick("q", query);
           }} />
         <button type="button" onClick={() => exact ? openExact() : pick("q", query)}>{exact ? "打开 " + query : "搜索问题"} ↵</button>
-      </> : <IssueChoices key={key} searchable options={options(key).map(option => ({
-        ...option, selected: current?.values.includes(option.value),
-      }))} onPick={value => pick(key, value)} />}
+      </> : <>
+        {canNegateIssueFilter(key) && <div className="iw-operator-options" role="group" aria-label="筛选方式">
+          <button type="button" className="iw-control" aria-pressed={!negated} onClick={() => setNegated(false)}>是</button>
+          <button type="button" className="iw-control" aria-pressed={negated} onClick={() => setNegated(true)}>不是</button>
+        </div>}
+        <IssueChoices key={key} searchable options={options(key).map(option => ({
+          ...option, selected: props.chips.some(item => item.key === key && item.negated === negated && item.value === option.value),
+        }))} onPick={value => pick(key, value)} />
+      </>}
   </div>;
 }

@@ -192,6 +192,18 @@ export interface OrfProject {
 export const projectStatusValues = ["planned", "active", "paused", "completed", "canceled"] as const;
 export const projectUpdateHealthValues = ["on_track", "at_risk", "off_track"] as const;
 
+export interface ProjectMilestone {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string;
+  targetDate: string | null;
+  sortOrder: number;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectDetails extends OrfProject {
   summary: string;
   status: typeof projectStatusValues[number];

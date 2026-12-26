@@ -1,4 +1,4 @@
-import { CalendarDays, CheckSquare, CircleDashed, Copy, ExternalLink, Flag, Layers, Link2, Plus, Tag, UserRound } from "lucide-react";
+import { CalendarDays, CheckSquare, CircleDashed, Copy, ExternalLink, Flag, Layers, Milestone, Link2, Plus, Tag, UserRound } from "lucide-react";
 import { feedbackIssueHref, type FeedbackWebIssue } from "../contracts";
 import { canAddChild, newChild } from "./IssueChildren";
 import { IssueChoices, IssuePicker, canEditIssueField, type IssueField } from "./IssueProperties";
@@ -16,7 +16,7 @@ export async function copyIssue(issue: FeedbackWebIssue, link: boolean, notify: 
 
 export type QuickTarget = { anchor: HTMLElement; issue: FeedbackWebIssue; point?: { x: number; y: number } };
 const fields = {
-  stage: CircleDashed, assignee: UserRound, priority: Flag, labels: Tag, project: Layers, dueDate: CalendarDays,
+  stage: CircleDashed, assignee: UserRound, priority: Flag, labels: Tag, project: Layers, milestone: Milestone, dueDate: CalendarDays,
 };
 export function IssueQuickMenu({ target, close, edit, select, selected }: {
   target: QuickTarget; close: () => void; edit: (field: IssueField) => void; select: () => void; selected: boolean;
@@ -26,7 +26,7 @@ export function IssueQuickMenu({ target, close, edit, select, selected }: {
   const options = (Object.keys(fields) as IssueField[]).filter(field => canEditIssueField(issue, field)).map(field => {
     const Icon = fields[field];
     const shortcut = fieldShortcuts.find(item => item.field === field);
-    return { value: field, label: shortcut?.label ?? (field === "project" ? "设置项目" : "设置截止日期"),
+    return { value: field, label: shortcut?.label ?? (field === "project" ? "设置项目" : field === "milestone" ? "设置里程碑" : "设置截止日期"),
       hint: shortcut?.key.toUpperCase(), icon: <Icon size={15} /> };
   });
   return <IssuePicker title={issue.issueKey} anchor={anchor} point={point} onClose={close}>

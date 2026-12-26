@@ -1,4 +1,4 @@
-import { CalendarDays, Check, CircleUserRound, Layers3, MessageSquareText, Paperclip, Tag, Trash2, X } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, CircleUserRound, FileText, Layers3, MessageSquareText, Paperclip, Tag, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   canCreateTeamFeedback,
@@ -7,7 +7,10 @@ import {
   feedbackPriorityValues,
   teamFeedbackCauseOptions,
   type FeedbackCreateIntent,
+  type FeedbackTemplate,
 } from "../contracts";
+import { matchOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import { IssueTemplateManager } from "./IssueTemplateManager";
 import { FeedbackWebApiError } from "./api";
 import { createComposedIssue, getChatDraft, onIssueComposerOpen, type IssueChatDraft, type IssueComposerInput } from "./compose";
 import { useFeedbackAssigneeOptions } from "./hooks";
@@ -59,7 +62,9 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   storageKey: string;
 }) {
   const { currentUser, notify, projects, projectsLoaded } = session;
-  const { Dialog, CommentDraftFields, UserAvatar, ProjectMark } = useFeedbackWebHost().components;
+  const { components: { Dialog, CommentDraftFields, UserAvatar, ProjectMark }, commentDraft } = useFeedbackWebHost();
+  const templateButton = useRef<HTMLButtonElement>(null);
+  const [templates, setTemplates] = useState<HTMLElement>();
   const user = currentUser!;
   const assignees = useFeedbackAssigneeOptions([], user);
   const titleInput = useRef<HTMLInputElement>(null);
@@ -91,6 +96,31 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   const project = projects.find((item) => item.id === projectId);
   const hasContent = Boolean(title || editor.body || droppedFiles);
   const { chatMessageId } = input;
+
+  useEffect(() => {
+    if (input.openTemplates && open && templateButton.current) setTemplates(templateButton.current);
+  }, [input, open]);
+
+  function applyTemplate(template: FeedbackTemplate, mode: "replace" | "append") {
+    let body: string;
+    if (mode === "append") {
+      body = [editor.body, template.descriptionTemplate].filter(Boolean).join("\n\n");
+    } else {
+      // Keep the editor's existing upload handles alive and carry over the corresponding Markdown tokens.
+      const uploads = matchOrfAttachmentMarkdownTokens(editor.body)
+        .filter(({ reference }) => reference.kind === "pending")
+        .map(({ token }) => token);
+      body = [template.descriptionTemplate, ...uploads].filter(Boolean).join("\n\n");
+      setTitle(template.defaultTitlePrefix);
+      if (template.defaultPriority) setPriority(template.defaultPriority);
+      if (template.defaultProjectId) setProjectId(template.defaultProjectId);
+      if (template.defaultLabels.length) setCauses(template.defaultLabels);
+    }
+    editor.setDraft(commentDraft.fromStoredBody(body, new Map()));
+    setTemplates(undefined);
+    setError("");
+    titleInput.current?.focus();
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -132,6 +162,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   function dismiss() {
     if (request.current) return;
     setPicker(undefined);
+    setTemplates(undefined);
     setSource(undefined);
     setCopyText(false);
     setCopyFiles(false);
@@ -141,7 +172,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   }
 
   async function submit() {
-    if (request.current || (chatMessageId && !source)) return;
+    if (templates || request.current || (chatMessageId && !source)) return;
     if (!title.trim()) {
       titleInput.current?.focus();
       return setError("请输入问题标题");
@@ -215,7 +246,12 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
         </button>
       </div>}>
       <fieldset disabled={saving} onKeyDownCapture={(event) => {
-        if (picker || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+        if (picker || templates || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
+        if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (templateButton.current) setTemplates(templateButton.current);
+        }
         if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
           event.preventDefault();
           event.stopPropagation();
@@ -230,6 +266,10 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
             </button>
           ))}
         </div>
+        <button type="button" ref={templateButton} className="issue-compose-template" aria-label="模板" aria-expanded={Boolean(templates)}
+          title="选择问题模板" onClick={() => setTemplates(templates ? undefined : templateButton.current ?? undefined)}>
+          <FileText size={14} />模板<ChevronDown size={13} />
+        </button>
         {chatMessageId && <aside className="issue-compose-source">
           <strong><MessageSquareText size={14} />目标问题将对团队可见</strong>
           {source ? <>
@@ -275,7 +315,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
               ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectMark id={item.id} size={12} />, selected: item.id === projectId }))]
               : picker.title === "负责人" ? [{ label: "未指派", value: "", selected: !assigneeUserId },
                 ...assignees.map((item) => ({ value: item.id, label: item.name, selected: item.id === assigneeUserId }))]
-              : picker.title === "标签" ? labels.map((label) => ({ value: label, label, icon: <LabelDot name={label} />, selected: causes.includes(label) }))
+              : picker.title === "标签" ? [...new Set([...labels, ...causes])].map((label) => ({ value: label, label, icon: <LabelDot name={label} />, selected: causes.includes(label) }))
               : [null, ...feedbackPriorityValues].map((value) => ({
                 value: value ?? "", label: value ? feedbackPriorityLabel[value] : "无优先级",
                 icon: <IssuePriorityGlyph priority={value} />, selected: value === priority,
@@ -288,6 +328,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
           <button type="button" onClick={clear}><Trash2 size={13} />清空草稿</button>
         </div>}
       </fieldset>
+      {templates && <IssueTemplateManager anchor={templates} hasContent={hasContent} onApply={applyTemplate}
+        onClose={() => setTemplates(undefined)} />}
     </Dialog>
   );
 }

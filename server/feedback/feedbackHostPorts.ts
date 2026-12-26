@@ -1,5 +1,6 @@
 import { resolveChatIssueSource, sendChatMessage } from "../modules/chat";
-import { findProject, listProjects } from "../modules/projects";
+import { authorizeGitLabIssueRepository } from "../integrations/gitlab-orf-chat/issueRules";
+import { findProject, listProjectsWithMilestones, hasActiveMilestone } from "../modules/projects";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -95,6 +96,7 @@ export function createOrfFeedbackPorts(input: {
         return { scope, user };
       },
     },
+    externalAuthorization: authorizeGitLabIssueRepository,
     receipts: {
       list: (teamId, userId, targetId) => listTargetReceipts({
         teamId, userId, targetType: "feedback", targetId, activityMetadataKey: "feedbackActivityId",
@@ -177,7 +179,8 @@ export function createOrfFeedbackPorts(input: {
     },
     projectDirectory: {
       getById: (scope, projectId) => findProject(runtimeScope(scope.storageScopeId), projectId),
-      list: (scope) => listProjects(runtimeScope(scope.storageScopeId)),
+      hasActiveMilestone,
+      list: (scope) => listProjectsWithMilestones(runtimeScope(scope.storageScopeId)),
     },
     realtime: {
       publishFeedbackChanged(event) {

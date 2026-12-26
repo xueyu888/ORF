@@ -104,6 +104,8 @@ function loadFeedbackWebStyle() {
   void import("../web/feedback.css");
   void import("../web/issueComposer.css");
   void import("../web/issueWorkbench.css");
+  void import("../web/issueFilters.css");
+  void import("../web/issueExternalLinks.css");
 }
 
 export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWebContribution {

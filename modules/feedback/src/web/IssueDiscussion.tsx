@@ -363,6 +363,10 @@ function feedbackActivityLabel(entry: FeedbackWebActivityItem, userById: Readonl
   if (entry.activityType === "feedback.created") return "创建了问题";
   if (entry.activityType === "feedback.report.changed") return "更新了原始报告";
   if (entry.activityType === "feedback.metadata.changed") {
+    if (entry.payload.field === "externalLink") {
+      return `${entry.payload.event === "merged" ? "合并了" : "关联了"} GitLab ${entry.payload.displayRef}`;
+    }
+    if ("nextMilestoneId" in entry.payload && !("nextProjectId" in entry.payload)) return "调整了里程碑";
     if ("nextPriority" in entry.payload) return entry.payload.nextPriority ? `将优先级设为 ${String(entry.payload.nextPriority).toUpperCase()}` : "清除了优先级";
     if ("nextTitle" in entry.payload) return "修改了标题";
     if ("nextDueDate" in entry.payload) return entry.payload.nextDueDate ? `将截止日期设为 ${entry.payload.nextDueDate}` : "清除了截止日期";

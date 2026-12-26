@@ -2,7 +2,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import Fastify from "fastify";
 import { ZodError } from "zod";
-import { registerFeedbackServerModule } from "@orf/feedback-module/server";
+import { registerFeedbackServerModule, createExternalLinkCommands } from "@orf/feedback-module/server";
 import { registerAuthRoutes, requireAuthenticatedApi } from "./auth/routes";
 import { databaseUnavailablePayload, isDatabaseUnavailableError } from "./db/errors";
 import { assertRuntimeDatabaseSchema, databaseSchemaMismatchPayload, isDatabaseSchemaMismatchError } from "./db/schemaGuard";
@@ -109,9 +109,11 @@ export async function buildServer(options: {
     service: "orf-api",
   }));
 
+  const feedbackHost = createOrfFeedbackServerHost(app, { startBackgroundJobs });
+  const issueSync = createExternalLinkCommands(feedbackHost.ports);
   const optionalIntegrationsEnabled = options.registerOptionalIntegrations ?? true;
   if (optionalIntegrationsEnabled) {
-    registerOptionalIntegrations(app);
+    registerOptionalIntegrations(app, issueSync);
   }
   registerWorkLogCommentTargetAdapter();
   registerAuthRoutes(app);
@@ -127,9 +129,9 @@ export async function buildServer(options: {
   registerChatRoutes(app);
   registerDriveRoutes(app);
   if (optionalIntegrationsEnabled) {
-    registerGitLabOrfChatRoutes(app);
+    registerGitLabOrfChatRoutes(app, issueSync);
   }
-  const feedbackModule = registerFeedbackServerModule(createOrfFeedbackServerHost(app, { startBackgroundJobs }));
+  const feedbackModule = registerFeedbackServerModule(feedbackHost);
   registerProjectRoutes(app, [hasChatProjectReference, hasDriveProjectReference]);
   registerWorkLogRoutes(app);
   registerUserAvatarRoutes(app);

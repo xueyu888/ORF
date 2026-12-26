@@ -1,5 +1,7 @@
 import type { FastifyInstance } from "fastify";
-import { createFeedbackSchemaGuard, importTeamIssue, type registerFeedbackServerModule } from "@orf/feedback-module/server";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { registerReceiptListener } from "../modules/notifications";
+import { onIssueReceipt, createFeedbackSchemaGuard, importTeamIssue, type registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
@@ -61,6 +63,8 @@ export function createOrfFeedbackServerHost(
   const registeredHttpRoutes = new Set<string>();
   const registeredRuntimeTasks = new Set<string>();
   const ports = feedbackPorts(app.log, startBackgroundJobs);
+  registerReceiptListener("feedback", (client, { targetId, ...receipt }) =>
+    onIssueReceipt(drizzle(client), { ...receipt, issueId: targetId }));
   return {
     protocolVersion: 1,
     http: {

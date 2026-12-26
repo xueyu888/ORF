@@ -2,22 +2,23 @@ import { ArrowRight, Bookmark, CircleAlert, LockKeyhole, Plus, UsersRound } from
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import type { IssueSavedView, IssueViewInput } from "../contracts/issueViews";
-import type { FeedbackWebUser } from "./types";
+import type { FeedbackWebProject, FeedbackWebUser } from "./types";
 import { apiJson, apiRequest } from "./api";
-import { issueViewUrl, viewNames, type WorkbenchLocation } from "./model/workbench";
-import { feedbackIssueListStateForQueryValue } from "../contracts/issueList";
+import { issueViewUrl, type WorkbenchLocation } from "./model/workbench";
+import { issueViewSummary } from "./model/issueViewSummary";
 
 const path = "/api/issues/views";
+type ViewDirectory = { views: IssueSavedView[]; projects?: FeedbackWebProject[] };
 
 export function useSavedViews(enabled: boolean, userId?: string) {
-  const [data, setData] = useState<{ views?: IssueSavedView[]; error?: string }>({});
+  const [data, setData] = useState<Partial<ViewDirectory> & { error?: string }>({});
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
     const reload = () => setRevision((current) => current + 1);
     window.addEventListener("orf:issue-views-changed", reload);
-    apiJson<{ views: IssueSavedView[] }>(path, { signal: controller.signal })
+    apiJson<ViewDirectory>(path, { signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setData(result); })
       .catch(() => { if (!controller.signal.aborted) setData({ error: "无法加载已保存视图" }); });
     return () => {
@@ -48,14 +49,13 @@ export function SavedViews({ data, savedId }: {
       {error && <div className="iw-error"><CircleAlert size={15} />{error}</div>}
       <div className="iw-views">
         {data.views?.map((view) => {
-          const filter = view.filtersJson;
-          const slice = feedbackIssueListStateForQueryValue(filter.view ?? filter.state ?? "all");
+          const summary = issueViewSummary(view, data.projects);
           return (
             <Link to={issueViewUrl(view)} key={view.id}>
               {view.scope === "personal" ? <LockKeyhole size={16} /> : <UsersRound size={16} />}
               <strong>{view.name}</strong>
               <span>{view.scope === "personal" ? "仅自己" : "全团队"}</span>
-              <span>{slice && viewNames[slice]} {view.queryText}</span>
+              <span title={summary}>{summary}</span>
               <ArrowRight size={15} />
             </Link>
           );

@@ -3,10 +3,16 @@ import { FeedbackWebApiError, feedbackMutationFailureMessage, updateFeedbackMeta
 
 export type IssueEdit = FeedbackBulkInput["action"];
 
+export function milestonesToClear(issues: readonly FeedbackWebIssue[], projectId: string | null) {
+  return issues.filter(issue => issue.milestoneId && issue.projectId !== projectId).length;
+}
+
 export function metadataPatch(issue: FeedbackWebIssue, action: Exclude<IssueEdit, { type: "setAssignee" }>) {
   switch (action.type) {
     case "setPriority": return { priority: action.priority };
-    case "setProject": return { projectId: action.projectId };
+    case "setProject": return action.clearMismatchedMilestone
+      ? { projectId: action.projectId, clearMilestoneOnProjectChange: true as const }
+      : { projectId: action.projectId };
     case "setDueDate": return { dueDate: action.dueDate };
     case "addLabel": return { causeCategories: [...new Set([...issue.causeCategories, action.label])] };
     case "removeLabel": return { causeCategories: issue.causeCategories.filter(name => name !== action.label) };

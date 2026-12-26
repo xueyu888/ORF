@@ -1,3 +1,5 @@
+import { wakeInbox } from "../server/queries/inbox";
+import { createExternalLinkCommands as externalLinkCommands } from "../server/commands/externalLinks";
 import { createFeedbackCommand } from "../server/commands/applicationCoreCommands";
 import { createFeedbackDraft } from "../server/commands/createAndEdit";
 import type { FastifyInstance } from "fastify";
@@ -83,6 +85,14 @@ export interface FeedbackPublicQueries {
 export type FeedbackModuleHealth = ServerModuleHealth<"feedback">;
 export type FeedbackModuleHandle = ServerModuleHandle<"feedback", FeedbackPublicQueries>;
 export type FeedbackSchemaGuard = ModuleSchemaGuard<unknown>;
+
+export function onIssueReceipt(database: Pick<NodePgDatabase<any>, "update">, input: Parameters<typeof wakeInbox>[1]) {
+  return wakeInbox(database, input);
+}
+
+export function createExternalLinkCommands(ports: FeedbackRequiredPorts) {
+  return externalLinkCommands(ports);
+}
 
 export function createFeedbackSchemaGuard(): FeedbackSchemaGuard {
   return createFeedbackModuleSchemaGuard();

@@ -7,6 +7,8 @@ import { matchRoutes } from "react-router-dom";
 import {
   buildFeedbackIssueCurrentViewCsv,
   createFeedbackWebContribution, createFeedbackMultipartFieldsSchema,
+  assignRanks, insertionIndex, rangeSelection, manualOrderInput, milestonesToClear, metadataPatch,
+  inboxSelection, issueViewSummary,
   issueShortcut, activeFilters, changeFilter, clearFilters, workbenchLocation, withChanges, undoInput, undoMetadata,
   deriveFeedbackCapabilities,
   feedbackActorFixture,
@@ -35,7 +37,7 @@ import {
   feedbackIssueKey,
   issueLocalDate,
   issueDueWindow,
-  createIssueViewSchema,
+  requiresExtendedIssueView, createIssueViewSchema,
   updateIssueViewSchema,
   issueFiltersFromView,
   filterFeedbackIssueListItems,
@@ -92,6 +94,7 @@ function issueQueryApp(t: TestContext) {
   const postBacks: string[] = [];
   const source = { kind: "chat_message", channelId: "private-room", messageId: "msg-1" };
   const viewer = { canReadSource: false, user: { ...users[0], authLinked: true } };
+  const reminder: { at: string | null; until: string | null } = { at: null, until: null };
   const marked: string[][] = [];
   const now = Date.now();
   const hoursAgo = (hours: number) => now - hours * 3_600_000;
@@ -102,12 +105,12 @@ function issueQueryApp(t: TestContext) {
       return { rows: [["primary", "fb-1", "c1", 12], ["old", "fb-1", "c0", 7]] };
     }
     if (text.includes('left join "feedback_subscriptions"') && text.includes('= any(')) {
-      return { rows: [["fb-1", "project-1", "标题", "open", null, 123, 8, "muted"]] };
+      return { rows: [["fb-1", "project-1", "标题", "open", null, 123, 8, "muted", reminder.at, reminder.until]] };
     }
     if (text.startsWith('insert into "feedback" ')) return { rows: [[124]] };
-    if (text.includes('"feedback_saved_views"')) {
+    if (text.includes('"feedback_saved_views"') || text.includes('"feedback_extended_views"')) {
       if (params.includes("team-view")) {
-        const includesTeam = text.startsWith("select") || params.slice(-2)[0] === "team";
+        const includesTeam = params.slice(-2)[0] === "team";
         if (!includesTeam) return { rows: [] };
         if (text.startsWith("delete")) return { rows: [["team-view"]] };
         return { rows: [["team-view", "team-1", "user-creator", "team", "近期", "due:soon", {}, "priority", "2026-07-01", "2026-07-02"]] };
@@ -153,7 +156,7 @@ function issueQueryApp(t: TestContext) {
     return { rows: [issueRow("fb-1", 0)] };
   });
   function issueRow(id: string, version: number, priority: string | null = null, team = "team-1") {
-    return [id, team, null, null, "标题", "正文", "open", null, 123, "2026-07-09", false, true, source,
+    return [id, team, null, null, null, null, "标题", "正文", "open", null, 123, "2026-07-09", false, true, source,
       null, priority, null, "user-creator", null, version, "2026-07-07", "2026-07-07", null, null, null];
   }
   type Ports = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
@@ -238,7 +241,7 @@ function issueQueryApp(t: TestContext) {
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
   };
-  return { get, app, queries, statements, source, viewer, now, postBacks, marked };
+  return { reminder, get, app, queries, statements, source, viewer, now, postBacks, marked };
 }
 
 test("批量接口只挂在 issues，先整批校验，再逐项提交并隔离不可见项", async (t) => {
@@ -435,9 +438,9 @@ test("个人视图只有同团队的创建者可以读写", async (t) => {
   viewer.user.id = "user-owner";
   assert.deepEqual((await get(url)).views, []);
   assert.equal((await modify()).statusCode, 404);
-  assert.deepEqual(statements.at(-1)?.params.slice(-4), ["team-1", "personal", "user-owner", id]);
+  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params.slice(-4), ["team-1", "personal", "user-owner", id]);
   assert.equal((await remove()).statusCode, 404);
-  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-owner", id]);
+  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params, ["team-1", "personal", "user-owner", id]);
 
   viewer.user.id = "user-creator";
   assert.equal((await modify()).statusCode, 200);
@@ -1176,7 +1179,7 @@ test("团队视图全员可读，成员不能新建、改写、降为私有、�
   assert.equal((await create()).statusCode, 403);
   assert.equal((await edit()).statusCode, 404);
   assert.equal((await remove()).statusCode, 404);
-  assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-owner", "team-view"]);
+  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params, ["team-1", "personal", "user-owner", "team-view"]);
   assert.equal((await app.inject({ method: "PATCH", url, payload: { scope: "personal" } })).statusCode, 404);
   assert.equal((await app.inject({ method: "PATCH", url: base + "/view-1", payload: { scope: "team" } })).statusCode, 404);
   viewer.user.role = "admin";
@@ -1185,7 +1188,7 @@ test("团队视图全员可读，成员不能新建、改写、降为私有、�
   assert.equal((await create()).statusCode, 200);
   assert.deepEqual(statements.at(-1)?.params.slice(1, 5), ["team-1", "user-owner", "team", "近期"]);
   assert.equal((await edit()).statusCode, 200);
-  assert.deepEqual(statements.at(-1)?.params.slice(-5), ["team-1", "personal", "user-owner", "team", "team-view"]);
+  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params.slice(-5), ["team-1", "personal", "user-owner", "team", "team-view"]);
   assert.equal((await remove()).statusCode, 200);
   assert.equal(createIssueViewSchema.safeParse({ name: "公开", scope: "public" }).success, false);
 });
@@ -1312,4 +1315,134 @@ test("G 导航只消费窗口内的已定义目标，命令面板保留服务端
     ],
   });
   assert.deepEqual(result.flatItems.map(item => item.label), ["欢迎"]);
+});
+
+test("负向条件用同一组成员和标签生成 SQL 与内存过滤，保留空值", async t => {
+  const { get, statements } = issueQueryApp(t);
+  const items = buildFeedbackIssueListItems({ users, projects, feedback: [
+    feedback({ id: "1", title: "空", assigneeUserId: null, priority: null, causeCategories: ["甲"] }),
+    feedback({ id: "2", title: "甲乙", assigneeUserId: "user-creator", causeCategories: ["甲", "乙"], priority: "p1" }),
+    feedback({ id: "3", title: "丙", causeCategories: ["丙"], projectId: "project-client", priority: "p2" }),
+  ] });
+  const viewer = { userId: "user-creator", subscribedIssueIds: new Set<string>(), legacyMaxNumber: 0 };
+  const cases: [string, string[], RegExp][] = [
+    ["-priority:p1 -assignee:me", ["1", "3"], /"priority".*is not true/i],
+    ["-assignee:none", ["2", "3"], /"assignee_user_id" is null\) is not true/i],
+    ["-project:none", ["3"], /"project_id" is null\) is not true/i],
+    ["label:甲 -label:乙", ["1"], /not exists/i],
+    ["-label:乙 -label:丙", ["1"], /not exists[\s\S]*not exists/i],
+    ["-milestone:none", [], /"milestone_id" is null\) is not true/i],
+    ["-project:不存在", [], /false/],
+    ["stage:open -stage:open", [], /false/],
+  ];
+  for (const [query, expected, pattern] of cases) {
+    const actual = filterFeedbackIssueListItems(items, filters({ query }), viewer, { users, projects });
+    assert.deepEqual(actual.map(x => x.feedback.id).sort(), expected, query);
+    statements.length = 0;
+    await get("/api/issues?" + new URLSearchParams({ view: "all", q: query }));
+    const statement = statements.find(s => s.text.includes('from "feedback" where') && s.text.includes("order by case"));
+    assert.match(statement!.text, pattern, query);
+  }
+});
+
+test("扩展视图依据完整查询解析分流，手动排序在查询串和字段中均受保护", async t => {
+  const { app, statements } = issueQueryApp(t);
+  for (const queryText of ["-stage:closed", "milestone:none", "-label:甲", "sort:manual", "sort:manual sort:priority", ""]) {
+    const view = createIssueViewSchema.parse({ name: "视图", queryText, sortKey: queryText ? "priority" : "manual" });
+    assert.equal(requiresExtendedIssueView(view), true);
+    const response = await app.inject({ method: "POST", url: "/api/issues/views", payload: view });
+    assert.equal(response.statusCode, 200);
+    assert.match(statements.at(-1)!.text, /^insert into "feedback_extended_views"/);
+  }
+  assert.equal(requiresExtendedIssueView(createIssueViewSchema.parse({ name: "旧版", queryText: "stage:open" })), false);
+});
+
+test("手动排序保留 bigint 精度，校验同间隙和筛选锚点，重排保留原顺序", () => {
+  const left = 9007199254740993n;
+  const rows = [{ id: "a", sortOrder: left }, { id: "b", sortOrder: left + 6n }];
+  assert.equal(assignRanks([...rows], 1, "c")[0].sortOrder, left + 3n);
+  const gap = { beforeIssueId: "a", afterIssueId: "b", expectedVersion: 2 };
+  assert.equal(insertionIndex(rows, gap), 1);
+  const hidden = [rows[0], { id: "c", sortOrder: left + 1n }, rows[1]];
+  assert.equal(insertionIndex(hidden, gap), null);
+  const filtered = { ...gap, filtered: true, anchorMode: "after_before" as const, expectedAnchorSortOrder: left.toString() };
+  assert.equal(insertionIndex(hidden, filtered), 1);
+  assert.equal(insertionIndex(hidden, { ...filtered, expectedAnchorSortOrder: null }), null);
+  const ranks = assignRanks([...hidden], 1, "x");
+  assert.deepEqual(ranks.map(r => r.id), ["a", "x", "c"]);
+  assert.ok(ranks.at(-1)!.sortOrder < rows[1].sortOrder);
+  assert.ok(ranks.every((r, i) => !i || r.sortOrder === ranks[i - 1].sortOrder + 1024n));
+});
+
+test("Shift 闭区间选择超限整次拒绝，筛选拖排使用可见锚点", () => {
+  const rows = buildFeedbackIssueListItems({ users, feedback: Array.from({ length: 51 }, (_, n) =>
+    feedback({ id: String(n), title: String(n), sortOrder: String(n) })) });
+  const selected = new Set(["0"]);
+  assert.equal(rangeSelection(rows, selected, "50", "0"), null);
+  assert.deepEqual([...selected], ["0"]);
+  const fifty = rangeSelection(rows, selected, "49", "0")!;
+  assert.equal(fifty.size, 50);
+  assert.equal(rangeSelection(rows, fifty, "0", "49")!.size, 0);
+  assert.deepEqual(manualOrderInput(rows, 0, 2, true), {
+    beforeIssueId: "2", afterIssueId: "3", expectedVersion: 0, filtered: true,
+    anchorMode: "after_before", expectedAnchorSortOrder: "2",
+  });
+});
+
+test("稍后提醒独立于回执，强提醒只唤醒较早设置的提醒，读取不修改游标", async t => {
+  const { reminder, get, now, statements } = issueQueryApp(t);
+  reminder.at = new Date(now + 1).toISOString();
+  reminder.until = new Date(now + 60_000).toISOString();
+  const counts = await get("/api/inbox/counts");
+  assert.deepEqual(counts, { unreadCount: 0, activeCount: 0, snoozeDueCount: 0, snoozedCount: 1, nextWakeAt: reminder.until });
+  assert.equal((await get("/api/inbox?filter=snoozed")).items[0].snoozeDue, false);
+  reminder.at = new Date(now - 1).toISOString();
+  assert.equal((await get("/api/inbox")).activeCount, 1);
+  reminder.at = new Date(now).toISOString();
+  reminder.until = new Date(now).toISOString();
+  const due = await get("/api/inbox");
+  assert.deepEqual([due.unreadCount, due.snoozeDueCount, due.activeCount], [1, 1, 1]);
+  assert.ok(statements.every(s => !/^(update|insert|delete)/i.test(s.text)));
+});
+
+test("混合项目批量移动只提示跨项目且挂有里程碑的问题，不向同项目写入空里程碑", () => {
+  const issues = ["a", "b", "c"].map((id, i) => feedback({
+    id, title: id, projectId: i === 0 ? "target" : "previous", milestoneId: i === 2 ? null : "m-" + id,
+  }));
+  assert.equal(milestonesToClear(issues, "target"), 1);
+  assert.equal(milestonesToClear(issues, null), 2);
+  for (const issue of issues) {
+    assert.deepEqual(metadataPatch(issue, { type: "setProject", projectId: "target", clearMismatchedMilestone: true }),
+      { projectId: "target", clearMilestoneOnProjectChange: true });
+  }
+});
+
+test("收件箱首条按 ID 选中，置顶与重排不打断编辑，离开列表后才选相邻项", () => {
+  const [a, b, c, due] = ["a", "b", "c", "due"].map(id => ({ id }));
+  const previous = [a, b, c];
+  const selected = inboxSelection(undefined, [], previous);
+  assert.equal(selected, a.id);
+  assert.equal(inboxSelection(selected, previous, [due, c, a, b]), a.id);
+  assert.equal(inboxSelection(b.id, previous, [due, a, c]), c.id);
+  assert.equal(inboxSelection(c.id, previous, [due, a, b]), b.id);
+  assert.equal(inboxSelection(a.id, previous, []), undefined);
+  assert.equal(inboxSelection(null, previous, [due, ...previous]), null);
+});
+
+test("保存视图摘要复用查询解析，保留原查询、里程碑 ID 与手动排序存储方式", () => {
+  const project = projects[0];
+  const milestone = { id: "milestone-234", name: "发布候选版", projectId: project.id, archivedAt: null };
+  const directory = [{ ...project, milestones: [milestone] }];
+  const view = createIssueViewSchema.parse({ name: "版本跟进", queryText: "milestone:" + milestone.id });
+  const original = structuredClone(view);
+  assert.equal(issueViewSummary(view, directory), "全部 · 里程碑为发布候选版");
+  assert.equal(issueViewSummary(view, []), "全部 · 里程碑为未知里程碑");
+  assert.equal(issueViewSummary({ ...view, queryText: "-stage:closed" }), "全部 · 阶段不是已关闭");
+  for (const queryText of ["", "sort:manual"]) {
+    assert.equal(issueViewSummary({ ...view, queryText, sortKey: "manual" }), "全部 · 手动排序");
+  }
+  assert.equal(issueViewSummary({ ...view, queryText: "sort:manual" }), "全部 · 手动排序");
+  const mixed = { ...view, filtersJson: { project: project.id }, queryText: "-milestone:none -label:体验" };
+  assert.equal(issueViewSummary(mixed, directory), "全部 · 项目为客户端项目 · 有里程碑 · 不含标签体验");
+  assert.deepEqual(view, original);
 });

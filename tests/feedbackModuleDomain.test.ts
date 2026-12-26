@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import pg from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { gitLabIssueEvents, parseGitLabWebhookEvent } from "../server/integrations/gitlab-orf-chat/model";
 
 import {
+  feedbackIssueIdsFromText, feedbackIssueIdsFromBranch, feedbackTemplateInputSchema,
   feedbackBulkInputSchema,
   feedbackParentInputSchema,
   canPreviewFeedbackReportAttachment,
@@ -24,6 +28,7 @@ import {
   type FeedbackIssueReadModelData,
 } from "@orf/feedback-module/contracts";
 import {
+  createDescriptionDraft, descriptionDraftKey, loadExternalLinks,
   invalidIssueParent,
   updateIssueParent,
   applyFeedbackTransition,
@@ -1264,4 +1269,64 @@ describe("批量问题编辑", () => {
       assert.equal(feedbackBulkInputSchema.safeParse({ items, action: invalid }).success, false);
     }
   });
+});
+
+it("描述草稿按团队、用户、问题隔离，套用模板不能提交创建意图", () => {
+  const key = descriptionDraftKey("team", "user", "issue");
+  assert.equal(new Set([key, descriptionDraftKey("other", "user", "issue"),
+    descriptionDraftKey("team", "other", "issue"), descriptionDraftKey("team", "user", "other")]).size, 4);
+  const template = { name: "功能需求", descriptionTemplate: "", defaultTitlePrefix: "", defaultPriority: null,
+    defaultLabels: [], defaultProjectId: null, sortOrder: 0 };
+  assert.ok(feedbackTemplateInputSchema.safeParse(template).success);
+  assert.equal(feedbackTemplateInputSchema.safeParse({ ...template, createIntent: "team" }).success, false);
+});
+
+it("GitLab 正文严格匹配问题编号，分支允许分隔符，截断推送只处理可见提交", () => {
+  assert.deepEqual(feedbackIssueIdsFromText("AORF-2 ORF-2x ORF-2.3 ORF-0 #2 feature/ORF-2-fix ORF-3，orf-3"), ["ORF-3"]);
+  assert.deepEqual(feedbackIssueIdsFromBranch("feature/ORF-123-fix_ORF-56.foo"), ["ORF-123", "ORF-56"]);
+  const event = parseGitLabWebhookEvent({ payload: {
+    project: { id: 1, path_with_namespace: "group/app" }, object_kind: "push", ref: "refs/heads/feat/ORF-1-fix",
+    total_commits_count: 30, commits: [{ id: "a".repeat(40), message: "调整 ORF-7" }],
+  } });
+  assert.ok(event);
+  const events = gitLabIssueEvents(event, "https://git.example");
+  assert.equal(events.length, 1);
+  assert.deepEqual(new Set(events[0].issueKeys), new Set(["ORF-1", "ORF-7"]));
+});
+
+it("GitLab 同实例重叠授权取最严格模式，降级清空五字段，撤销同步隐藏历史活动", async t => {
+  const { effectiveAccess } = await import("../server/integrations/gitlab-orf-chat/issueRules");
+  const instanceKey = "https://git.example";
+  const repo = { instanceKey, repoExternalId: "7", repoPath: "group/app", authorizedRuleIds: ["g"] };
+  const group = { id: "g", teamId: "t", gitlabInstanceKey: instanceKey, enabled: true,
+    scope: "group", gitlabGroupPath: "group", gitlabProjectId: null, gitlabProjectPath: null,
+    metadataMode: "full", createdByUserId: null, createdAt: "", updatedAt: "" } as const;
+  const project = { ...group, id: "p", scope: "project", gitlabProjectId: "7", metadataMode: "minimal" } as const;
+  assert.equal(effectiveAccess([group, project], { ...repo, instanceKey: "https://other.example" }), null);
+  assert.equal(effectiveAccess([group, { ...project, enabled: false }], repo)?.metadataMode, "full");
+  const grant = effectiveAccess([project, group], repo);
+  assert.deepEqual(grant, { authorizedRuleIds: ["g", "p"], metadataMode: "minimal" });
+  const client = new pg.Client();
+  t.mock.method(client, "query", async () => ({ rows: [[
+    "id", "t", "f", "gitlab", instanceKey, "7", ["g"], "group/app", "merge_request", "42", "!42",
+    "title", "url", "opened", false, "branch", "author", null, "", "",
+  ]] }));
+  const database = drizzle(client);
+  const minimal = await loadExternalLinks(database, "t", ["f"], async () => grant);
+  const link = minimal.byFeedbackId.get("f")![0];
+  assert.deepEqual([link.title, link.branchName, link.authorName, link.repoPath, link.url], ["", "", "", "", ""]);
+  const activity = { feedbackId: "f", payload: { field: "externalLink", provider: "gitlab", instanceKey, repoExternalId: "7" } };
+  assert.equal(minimal.visibleActivity(activity), true);
+  const revoked = await loadExternalLinks(database, "t", ["f"], async () => null);
+  assert.equal(revoked.byFeedbackId.size, 0);
+  assert.equal(revoked.visibleActivity(activity), false);
+});
+
+it("首次编辑和冲突后继续编辑使用相同的正文归一化，更新基线时保留本地输入", () => {
+  const codec = { fromStoredBody: (body: string) => body.trim(), serialize: (value: unknown) => String(value) };
+  const original = createDescriptionDraft(codec, " 首版 ", 1);
+  const rebased = createDescriptionDraft(codec, " 新版 ", 2, original.body);
+  assert.deepEqual(original, { initial: "首版", version: 1, body: "首版" });
+  assert.deepEqual(rebased, { initial: "新版", version: 2, body: "首版" });
+  assert.equal(createDescriptionDraft(codec, " 新版 ", 2, "").body, "");
 });

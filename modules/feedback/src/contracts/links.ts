@@ -179,3 +179,11 @@ export function* feedbackReferencesInText(text: string) {
 export function feedbackIssueIdsFromText(text: string) {
   return [...new Set(Array.from(feedbackReferencesInText(text), (reference) => reference.id))];
 }
+
+export function feedbackIssueIdsFromBranch(branch: string) {
+  return [...new Set(branch.split(/[/_.-]+(?=ORF-)|(?<=\d)[/_.-]+/i)
+    .flatMap(part => {
+      const number = feedbackNumberFromKey(part);
+      return number ? [feedbackIssueKey(number)] : [];
+    }))];
+}

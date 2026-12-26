@@ -1,3 +1,4 @@
+import { GitLabIssueSyncSection } from "../features/settings/GitLabIssueSyncSection";
 import "../styles/pages/settings.css";
 import "../styles/pages/system-management.css";
 import { clsx } from "clsx";
@@ -333,7 +334,7 @@ function GitLabOrfChatSettingSection() {
       .catch((error) => {
         if (cancelled) return;
         setQueryStatus("error");
-        setQueryErrorMessage(error instanceof Error ? error.message : "GitLab 聊天绑定加载失败");
+        setQueryErrorMessage(error instanceof Error ? error.message : "GitLab 集成加载失败");
       });
     return () => {
       cancelled = true;
@@ -347,9 +348,9 @@ function GitLabOrfChatSettingSection() {
       const data = await requestReconcileGitLabOrfChatSettings();
       applySettings(data);
       setReconcileStatus("success");
-      notify("GitLab hook 已收敛");
+      notify("GitLab Webhook 已同步");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "GitLab hook 收敛失败";
+      const message = error instanceof Error ? error.message : "GitLab Webhook 同步失败";
       setReconcileStatus("error");
       notify(message);
     }
@@ -424,18 +425,18 @@ function GitLabOrfChatSettingSection() {
     <section className="orf-settings-background-section">
       <div className="orf-settings-section-header">
         <div>
-          <h2>GitLab 聊天订阅</h2>
-          <p>把 GitLab group 或 project 的消息推送到指定频道。</p>
+          <h2>GitLab 集成</h2>
+          <p>分别管理问题代码关联和频道消息推送。</p>
         </div>
         <Button type="button" size="sm" variant="secondary" disabled={!isReconcileConfigured || isReconcileRunning} onClick={() => void handleReconcile()}>
           {isReconcileRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-          收敛
+          同步 Webhook
         </Button>
       </div>
 
       <div className="orf-settings-gitlab-body">
         {queryStatus === "loading" && <div className="orf-settings-background-state">加载中...</div>}
-        {queryStatus === "error" && <div className="orf-settings-inline-error">{queryErrorMessage ?? "GitLab 聊天绑定加载失败"}</div>}
+        {queryStatus === "error" && <div className="orf-settings-inline-error">{queryErrorMessage ?? "GitLab 集成加载失败"}</div>}
         {settings && (
           <>
             <div className="orf-settings-gitlab-summary" aria-label="GitLab 集成配置状态">
@@ -448,8 +449,10 @@ function GitLabOrfChatSettingSection() {
               <span className="orf-settings-gitlab-group">Hook: {settings.config.hookMode}</span>
             </div>
 
+            <GitLabIssueSyncSection projects={settings.projects} />
             {settings.gitlabProjectListError && <div className="orf-settings-inline-error">{settings.gitlabProjectListError}</div>}
 
+            <h3 className="orf-gitlab-channels-heading"><MessageSquare size={16} />频道消息推送订阅</h3>
             <div className="orf-settings-gitlab-create">
               <div className="orf-settings-gitlab-fields">
                 <SelectMenu

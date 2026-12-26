@@ -196,7 +196,9 @@ export function createFeedbackReferenceProvider(database: FeedbackReferenceDatab
     getReferences: (scope: FeedbackScope, ids: readonly string[]) =>
       getFeedbackReferences(database, { teamId: scope.storageScopeId, feedbackIds: ids }),
     getProjectStats: (scope: FeedbackScope, ids: readonly string[]) =>
-      projectStats(database, scope.storageScopeId, ids),
+      projectStats(database, scope.storageScopeId, ids, feedback.projectId),
+    getMilestoneStats: (scope: FeedbackScope, ids: readonly string[]) =>
+      projectStats(database, scope.storageScopeId, ids, feedback.milestoneId),
     getParticipatedIssues: (scope: FeedbackScope, userId: string, date: string) =>
       participatedIssues(database, scope.storageScopeId, userId, date),
     findTeamId: findFeedbackTeamId,
@@ -219,7 +221,10 @@ async function participatedIssues(database: FeedbackReferenceDatabase, teamId: s
   ))).orderBy(desc(feedback.updatedAt), feedback.id);
 }
 
-async function projectStats(database: FeedbackReferenceDatabase, teamId: string, ids: readonly string[]) {
+async function projectStats(
+  database: FeedbackReferenceDatabase, teamId: string, ids: readonly string[],
+  groupBy: typeof feedback.projectId | typeof feedback.milestoneId,
+) {
   const stats: Record<string, FeedbackProjectStats> = Object.create(null);
   if (!ids.length) return stats;
   for (const id of ids) {
@@ -231,13 +236,13 @@ async function projectStats(database: FeedbackReferenceDatabase, teamId: string,
     .where(and(eq(feedbackRelations.teamId, teamId), eq(feedback.teamId, teamId), eq(feedbackRelations.type, "blocks"),
       sql`${feedback.stage} <> 'closed'`));
   const rows = await database.select({
-    projectId: feedback.projectId, stage: feedback.stage, resolution: feedback.resolution,
+    groupId: groupBy, stage: feedback.stage, resolution: feedback.resolution,
     adopted: feedback.teamAdopted, blocked: inArray(feedback.id, blockers).mapWith(Boolean),
-  }).from(feedback).where(and(eq(feedback.teamId, teamId), inArray(feedback.projectId, [...ids])));
+  }).from(feedback).where(and(eq(feedback.teamId, teamId), inArray(groupBy, [...ids])));
   const adoptedResolved = new Map<string, number>();
   for (const row of rows) {
-    if (!row.projectId) continue;
-    const counts = stats[row.projectId];
+    if (!row.groupId) continue;
+    const counts = stats[row.groupId];
     if (row.stage === "triage") {
       counts.triage++;
       continue;
@@ -248,7 +253,7 @@ async function projectStats(database: FeedbackReferenceDatabase, teamId: string,
       if (row.resolution === "unspecified") counts.unspecified++;
       if (row.resolution === "resolved") {
         counts.resolved++;
-        if (row.adopted) adoptedResolved.set(row.projectId, (adoptedResolved.get(row.projectId) ?? 0) + 1);
+        if (row.adopted) adoptedResolved.set(row.groupId, (adoptedResolved.get(row.groupId) ?? 0) + 1);
       }
     } else {
       if (row.stage === "in_progress") counts.inProgress++;

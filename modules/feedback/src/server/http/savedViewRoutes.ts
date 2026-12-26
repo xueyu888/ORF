@@ -20,7 +20,7 @@ export function registerIssueViewRoutes(app: FastifyInstance, feedback: Feedback
   app.get(path, async (request, reply) => {
     const context = await requireMember(request, reply);
     if (!context) return reply;
-    return { views: await views.list(context) };
+    return views.list(context);
   });
   app.get(`${path}/:id`, async (request, reply) => {
     const context = await requireMember(request, reply);

@@ -154,6 +154,7 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   formData.set("description", input.description);
   formData.set("priority", input.priority ?? "");
   formData.set("assigneeUserId", input.assigneeUserId ?? "");
+  if (input.milestoneId !== undefined) formData.set("milestoneId", input.milestoneId ?? "");
   if (input.projectId !== undefined) formData.set("projectId", input.projectId ?? "");
   for (const attachment of input.attachments ?? []) {
     formData.set(`attachment:${attachment.id}`, attachment.file);
@@ -190,18 +191,17 @@ export function updateFeedbackMetadata(feedbackId: string, input: UpdateFeedback
   });
 }
 
-export async function updateFeedbackReport(feedbackId: string, input: UpdateFeedbackReportInput): Promise<void> {
+export async function updateFeedbackReport(feedbackId: string, input: UpdateFeedbackReportInput): Promise<FeedbackEditReceipt> {
   const url = `/api/feedback/${encodeURIComponent(feedbackId)}/report`;
   const { attachments, ...report } = input;
   if (!attachments?.length) {
-    await apiRequest(url, { method: "PATCH", body: JSON.stringify(report) });
-    return;
+    return apiJson<FeedbackEditReceipt>(url, { method: "PATCH", body: JSON.stringify(report) });
   }
   const body = new FormData();
   body.set("expectedVersion", String(input.expectedVersion));
   body.set("description", input.description);
   for (const { file, id } of attachments) body.set(`attachment:${id}`, file);
-  await apiRequest(url, { method: "PATCH", body });
+  return apiJson<FeedbackEditReceipt>(url, { method: "PATCH", body });
 }
 
 export async function addFeedbackRelation(feedbackId: string, input: AddFeedbackRelationInput): Promise<void> {

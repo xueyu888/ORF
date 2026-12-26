@@ -140,10 +140,12 @@ export async function createFeedbackCommand(
       priority: input.priority ?? null,
       requestId: input.requestId,
       parentId: input.parentId,
+      milestoneId: input.milestoneId,
       projectId: input.projectId === undefined ? undefined : projectId,
       reportAttachments: reportAttachmentsForWrite(report.report.attachments),
       title: input.title,
-    }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
+    }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers,
+      input.milestoneId ? ports.projectDirectory.hasActiveMilestone : undefined);
     if (created.status !== "ok") {
       await deletePreparedReportAttachments(ports, report.report.attachments);
       return created;
@@ -195,8 +197,11 @@ export async function updateFeedbackMetadataCommand(
     dueDate: input.dueDate,
     priority: input.priority,
     projectId: nextProjectId,
+    milestoneId: input.milestoneId,
+    clearMilestoneOnProjectChange: input.clearMilestoneOnProjectChange,
     title: input.title,
   }, feedbackWriteActor(actor), {
+    hasActiveMilestone: input.milestoneId ? ports.projectDirectory.hasActiveMilestone : undefined,
     syncFeedbackTargetTitle: (database, titleInput) => ports.discussion.syncTargetTitle({
       feedbackId: titleInput.feedbackId,
       scope: { storageScopeId: titleInput.teamId },

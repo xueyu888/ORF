@@ -58,8 +58,11 @@ const feedbackRootManifest: FeedbackTableManifest = {
   table: "feedback",
   notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at",
     "issue_number", "team_adopted", "self_close_eligible"],
-  nullable: ["parent_id", "project_id", "impact", "due_date", "source_ref"],
-  columnTypes: { parent_id: { expected: "text", message: "feedback.parent_id must use the text type." } },
+  nullable: ["milestone_id", "sort_order", "parent_id", "project_id", "impact", "due_date", "source_ref"],
+  columnTypes: {
+    sort_order: { expected: "bigint", message: "feedback.sort_order must use the bigint type." },
+    milestone_id: { expected: "text", message: "feedback.milestone_id must use the text type." },
+    parent_id: { expected: "text", message: "feedback.parent_id must use the text type." } },
   present: ["resolution", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
   forbidden: [{
     columns: ["linked_objective_id", "linked_result_id", "source", "phenomenon", "suggested_adjustment", "status", "owner", "owner_user_id"],
@@ -68,9 +71,25 @@ const feedbackRootManifest: FeedbackTableManifest = {
 };
 
 const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
-  {
-    table: "feedback_saved_views",
+  ...["feedback_saved_views", "feedback_extended_views"].map(table => ({
+    table,
     notNull: ["id", "team_id", "owner_user_id", "scope", "name", "query_text", "filters_json", "sort_key", "created_at", "updated_at"],
+  })),
+  {
+    table: "feedback_user_views",
+    notNull: ["team_id", "user_id", "feedback_id", "last_seen_sequence", "updated_at"],
+    nullable: ["snoozed_until", "snoozed_at"],
+  },
+  {
+    table: "feedback_templates",
+    notNull: ["id", "team_id", "name", "description_template", "default_title_prefix", "default_labels", "sort_order", "created_at", "updated_at"],
+    nullable: ["default_project_id", "default_priority", "created_by"],
+  },
+  {
+    table: "feedback_external_links",
+    notNull: ["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "authorized_rule_ids", "repo_path",
+      "link_kind", "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"],
+    nullable: ["external_updated_at"],
   },
   {
     table: "feedback_issue_number_counters",
@@ -99,7 +118,6 @@ const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
 const feedbackPresenceTables = [
   "feedback_cause_categories",
   "feedback_relations",
-  "feedback_user_views",
   "feedback_participants",
   "feedback_event_dispatches",
   "feedback_event_dispatch_recipients",
