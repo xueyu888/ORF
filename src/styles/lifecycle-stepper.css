@@ -66,7 +66,7 @@
   align-items: center;
   gap: 5px;
   border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-status-tag);
+  border-radius: var(--orf-radius-pill);
   background: var(--orf-surface-control);
   color: var(--orf-text-secondary);
   font-size: 11px;
@@ -275,7 +275,7 @@
 .orf-lifecycle-stepper[data-density="compact"] .orf-lifecycle-step-node {
   width: 20px;
   height: 20px;
-  font-size: 10px;
+  font-size: var(--orf-text-2xs);
 }
 
 .orf-lifecycle-step[data-state="completed"] .orf-lifecycle-step-node {
@@ -351,7 +351,7 @@
 .orf-lifecycle-step-sublabel {
   overflow: hidden;
   color: var(--orf-text-muted);
-  font-size: 10px;
+  font-size: var(--orf-text-2xs);
   font-weight: 600;
   line-height: 1.2;
   text-overflow: ellipsis;
