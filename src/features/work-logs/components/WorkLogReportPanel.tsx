@@ -10,6 +10,7 @@ import {
   UsersRound,
 } from "lucide-react";
 import { useMemo } from "react";
+import { EmptyState } from "../../../components/primitives";
 import { Card, IconButton } from "../../../components/ui";
 import type { WorkLogReport, WorkLogReportScope } from "../../../types/orf";
 import {
@@ -98,12 +99,13 @@ export function WorkLogReportPanel({
             />
           </div>
           <div
-            className="work-logs-report-scope"
+            className="orf-segmented-control"
             role="group"
             aria-label="报表范围"
           >
             <button
               type="button"
+              className="orf-segmented-option"
               aria-pressed={scope === "mine"}
               onClick={() => onScopeChange("mine")}
             >
@@ -112,6 +114,7 @@ export function WorkLogReportPanel({
             </button>
             <button
               type="button"
+              className="orf-segmented-option"
               aria-pressed={scope === "team"}
               onClick={() => onScopeChange("team")}
             >
@@ -134,6 +137,7 @@ export function WorkLogReportPanel({
           <WorkLogReportSummary report={report} />
           {scope === "mine" ? (
             <WorkLogPersonalCalendar
+              key={reportMonth}
               cellsByKey={cellsByKey}
               month={reportMonth}
               user={currentUserReport}
@@ -143,10 +147,7 @@ export function WorkLogReportPanel({
           )}
         </>
       ) : (
-        <div className="work-logs-empty">
-          <BarChart3 className="h-6 w-6" />
-          <span>暂无报表数据</span>
-        </div>
+        <EmptyState compact icon={<BarChart3 className="h-6 w-6" />} title="暂无报表数据" />
       )}
     </Card>
   );

@@ -22,18 +22,6 @@ export type WorkLogClassificationObservation = {
   suggestion: WorkLogClassificationSuggestion;
 };
 
-export type WorkLogReportCellPopoverState = {
-  key: string;
-  cell: WorkLogReportDayCell;
-  userName: string;
-  rect: {
-    height: number;
-    left: number;
-    top: number;
-    width: number;
-  };
-};
-
 export type WorkLogActivityGroup = {
   date: string;
   entries: WorkLogActivityItem[];

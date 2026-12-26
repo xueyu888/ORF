@@ -110,6 +110,7 @@ export function useWorkLogDailyEditor({
   const [editorSession, setEditorSessionState] =
     useState<WorkLogEditorSession | null>(null);
   const editorSessionRef = useRef<WorkLogEditorSession | null>(editorSession);
+  const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [deletingEntryId, setDeletingEntryId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -489,6 +490,7 @@ export function useWorkLogDailyEditor({
     const submittedSession = editorSessionRef.current;
     const capturedSession = getAuthSessionSnapshot();
     if (
+      savingRef.current ||
       saveDisabled ||
       !submittedSession ||
       !capturedSession.userId ||
@@ -509,6 +511,7 @@ export function useWorkLogDailyEditor({
     )
       ? originalEditingWorkDateCandidate
       : submittedSession.workDate;
+    savingRef.current = true;
     setSaving(true);
     setError("");
     try {
@@ -624,6 +627,7 @@ export function useWorkLogDailyEditor({
         saveError instanceof Error ? saveError.message : "工作日志保存失败",
       );
     } finally {
+      savingRef.current = false;
       if (mountedRef.current && isAuthSessionCurrent(capturedSession)) {
         setSaving(false);
       }

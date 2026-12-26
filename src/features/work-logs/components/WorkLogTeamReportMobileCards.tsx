@@ -1,14 +1,6 @@
-import {
-  CalendarDays,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ExternalLink,
-  FileText,
-} from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
-import { Sheet } from "../../../components/primitives";
+import { EmptyState, Sheet } from "../../../components/primitives";
 import { Button } from "../../../components/ui";
 import { UserAvatar } from "../../../components/UserAvatar";
 import type { WorkLogReport, WorkLogReportDayCell } from "../../../types/orf";
@@ -23,9 +15,8 @@ import {
   type WorkLogTeamReportMatrixModel,
   type WorkLogTeamReportUserRow,
 } from "../workLogReportModel";
-import { WorkLogMarkdown } from "./WorkLogEntryPrimitives";
+import { WorkLogReportEntries } from "./WorkLogEntryPrimitives";
 import {
-  formatActivityTime,
   formatOptionalPercent,
   shortWeekdayLabel,
   todayValue,
@@ -188,9 +179,7 @@ export function WorkLogTeamReportMobileCards({
 
   if (model.rows.length === 0) {
     return (
-      <div className="work-logs-team-mobile-empty">
-        当前统计周期内暂无团队成员数据
-      </div>
+      <EmptyState compact title="当前统计周期内暂无团队成员数据" />
     );
   }
 
@@ -210,13 +199,9 @@ export function WorkLogTeamReportMobileCards({
           </span>
         </div>
         {model.rows.length > 1 && (
-          <button
-            type="button"
-            className="work-logs-team-mobile-toggle-all"
-            onClick={toggleAllUsers}
-          >
+          <Button size="sm" variant="secondary" onClick={toggleAllUsers}>
             {allExpanded ? "全部收起" : "全部展开"}
-          </button>
+          </Button>
         )}
       </div>
 
@@ -277,11 +262,7 @@ function WorkLogTeamMobileMemberCard({
   const hasEntries = row.activeCells.length > 0;
 
   return (
-    <article
-      className="work-logs-team-mobile-card"
-      data-expanded={expanded ? "true" : "false"}
-      data-has-entries={hasEntries ? "true" : "false"}
-    >
+    <article className="work-logs-team-mobile-card">
       <div className="work-logs-team-mobile-card-head">
         <button
           type="button"
@@ -307,7 +288,6 @@ function WorkLogTeamMobileMemberCard({
             </span>
             <span className="work-logs-team-mobile-user-meta">
               {row.user.totalEntries} 条日志
-              {durationLabel ? ` · ${durationLabel}` : ""}
               {row.user.coveredClassificationCount > 0
                 ? ` · ${row.user.coveredClassificationCount} 个归类`
                 : ""}
@@ -321,59 +301,16 @@ function WorkLogTeamMobileMemberCard({
         </button>
 
         {hasEntries && (
-          <button
-            type="button"
-            className="work-logs-team-mobile-detail-btn"
+          <Button
+            size="sm"
+            variant="secondary"
             aria-label={`查看 ${row.user.name} 的工作日志明细`}
             onClick={onOpenLatest}
           >
-            <FileText size={16} aria-hidden="true" />
-            <span>明细</span>
-          </button>
+            全部明细
+          </Button>
         )}
       </div>
-
-      {hasEntries ? (
-        <div
-          className="work-logs-team-mobile-chip-strip"
-          role="group"
-          aria-label={`${row.user.name} 有日志的日期`}
-        >
-          {row.activeCells.map((cell) => {
-            const cellDuration = formatWorkLogDurationMinutes(
-              cell.totalDurationMinutes,
-            );
-            const cellProgress = formatWorkLogProgressEstimate(
-              cell.latestRemainingEstimatePercent,
-              { compact: true },
-            );
-            const extraTag = cellDuration || cellProgress;
-            return (
-              <button
-                key={cell.date}
-                type="button"
-                className="work-logs-team-mobile-day-chip"
-                data-density={workLogReportDensity(cell.entryCount)}
-                data-today={cell.date === today ? "true" : "false"}
-                aria-label={`${row.user.name} ${cell.date} 的 ${cell.entryCount} 条工作日志`}
-                onClick={() => onOpenDay(cell.date)}
-              >
-                <span className="work-logs-team-mobile-day-chip-date">
-                  <strong>{Number(cell.date.slice(8, 10))}日</strong>
-                  <small>周{shortWeekdayLabel(cell.date)}</small>
-                </span>
-                <span className="work-logs-team-mobile-day-chip-count">
-                  {cell.entryCount}条{extraTag ? ` · ${extraTag}` : ""}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="work-logs-team-mobile-no-logs">
-          本月暂无工作日志记录
-        </div>
-      )}
 
       {expanded && (
         <div className="work-logs-team-mobile-card-body">
@@ -413,7 +350,7 @@ function WorkLogTeamMobileMemberCard({
                     data-today={isToday ? "true" : "false"}
                   >
                     <span>{dayNumber}</span>
-                    <small>-</small>
+                    <small>周{shortWeekdayLabel(date)}</small>
                   </div>
                 );
               }
@@ -421,7 +358,7 @@ function WorkLogTeamMobileMemberCard({
                 <button
                   key={date}
                   type="button"
-                  className="work-logs-team-mobile-month-cell work-logs-team-mobile-month-cell-active"
+                  className="work-logs-team-mobile-month-cell"
                   data-density={workLogReportDensity(count)}
                   data-future={isFuture ? "true" : "false"}
                   data-today={isToday ? "true" : "false"}
@@ -429,24 +366,12 @@ function WorkLogTeamMobileMemberCard({
                   onClick={() => onOpenDay(date)}
                 >
                   <span>{dayNumber}</span>
+                  <small>周{shortWeekdayLabel(date)}</small>
                   <strong>{count}条</strong>
                 </button>
               );
             })}
           </div>
-
-          {hasEntries && (
-            <button
-              type="button"
-              className="work-logs-team-mobile-open-sheet-btn"
-              onClick={onOpenLatest}
-            >
-              <CalendarDays size={16} aria-hidden="true" />
-              <span>
-                查看 {row.user.name} 的全部 {row.user.totalEntries} 条日志明细
-              </span>
-            </button>
-          )}
         </div>
       )}
     </article>
@@ -498,43 +423,33 @@ function WorkLogTeamReportDaySheet({
       title={row && cell ? `${row.user.name} · ${cell.date}` : undefined}
       subtitle={subtitleParts.length > 0 ? subtitleParts.join(" · ") : undefined}
       className="work-logs-mobile-report-sheet"
-      bodyClassName="work-logs-mobile-report-sheet-body"
       footer={
         cell ? (
-          <div className="work-logs-mobile-sheet-footer">
+          <>
             {activeCells.length > 1 && (
-              <div className="work-logs-mobile-sheet-nav">
-                <button
-                  type="button"
-                  className="work-logs-mobile-sheet-nav-btn"
+              <>
+                <Button
+                  variant="secondary"
                   disabled={!prevCell}
                   aria-label="上一有记录日期"
                   onClick={() => prevCell && onSelectDate(prevCell.date)}
                 >
                   <ChevronLeft size={16} aria-hidden="true" />
-                  <span>上一天</span>
-                </button>
-                <button
-                  type="button"
-                  className="work-logs-mobile-sheet-nav-btn"
+                  上一天
+                </Button>
+                <Button
+                  variant="secondary"
                   disabled={!nextCell}
                   aria-label="下一有记录日期"
                   onClick={() => nextCell && onSelectDate(nextCell.date)}
                 >
-                  <span>下一天</span>
+                  下一天
                   <ChevronRight size={16} aria-hidden="true" />
-                </button>
-              </div>
+                </Button>
+              </>
             )}
-            <Button
-              type="button"
-              variant="secondary"
-              className="work-logs-mobile-sheet-action-btn"
-              onClick={onClose}
-            >
-              关闭
-            </Button>
-          </div>
+            <Button variant="secondary" onClick={onClose}>关闭</Button>
+          </>
         ) : null
       }
     >
@@ -571,7 +486,6 @@ function WorkLogTeamReportDaySheet({
               {cell.classifications.map((classification) => (
                 <span
                   key={`${classification.kind}:${classification.objectiveId ?? classification.categoryId ?? classification.title}`}
-                  className="work-logs-mobile-sheet-classification-tag"
                 >
                   {classification.title} · {classification.entryCount}条
                 </span>
@@ -579,62 +493,7 @@ function WorkLogTeamReportDaySheet({
             </div>
           )}
 
-          <div className="work-logs-mobile-sheet-entries">
-            {cell.entries.map((entry) => {
-              const duration =
-                entry.durationMinutes !== null &&
-                entry.durationMinutes !== undefined
-                  ? formatWorkLogDurationMinutes(entry.durationMinutes)
-                  : "";
-              const progress = formatWorkLogProgressEstimate(
-                entry.remainingEstimatePercent,
-              );
-              return (
-                <article
-                  key={entry.id}
-                  className="work-logs-mobile-sheet-entry"
-                >
-                  <div className="work-logs-mobile-sheet-entry-meta">
-                    {entry.objectiveId ? (
-                      <Link
-                        className="work-logs-mobile-sheet-entry-title-link"
-                        to={`/tasks#objective:${encodeURIComponent(entry.objectiveId)}`}
-                        onClick={onClose}
-                      >
-                        {entry.classificationTitle}
-                      </Link>
-                    ) : (
-                      <span className="work-logs-mobile-sheet-entry-title">
-                        {entry.classificationTitle}
-                      </span>
-                    )}
-                    <time>{formatActivityTime(entry.updatedAt)}</time>
-                    {duration && (
-                      <em className="work-logs-duration-pill">{duration}</em>
-                    )}
-                    {progress && (
-                      <em className="work-logs-mobile-sheet-progress-pill">
-                        {progress}
-                      </em>
-                    )}
-                  </div>
-
-                  <WorkLogMarkdown body={entry.bodyMarkdown} />
-
-                  <div className="work-logs-mobile-sheet-entry-actions">
-                    <Link
-                      className="work-logs-mobile-sheet-entry-link"
-                      to={`/work-logs?view=today&date=${cell.date}&entry=${encodeURIComponent(entry.id)}`}
-                      onClick={onClose}
-                    >
-                      <ExternalLink size={14} aria-hidden="true" />
-                      <span>在团队动态中查看</span>
-                    </Link>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+          <WorkLogReportEntries cell={cell} onClose={onClose} />
         </div>
       )}
     </Sheet>

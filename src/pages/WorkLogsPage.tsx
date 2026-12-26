@@ -1,5 +1,4 @@
 import "../styles/pages/work-logs.css";
-import { clsx } from "clsx";
 import {
   BarChart3,
   CalendarDays,
@@ -11,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DatePicker } from "../components/DatePicker";
 import { PageScaffold } from "../components/PageScaffold";
+import { Tabs } from "../components/primitives";
 import { Button, IconButton } from "../components/ui";
 import { hasPermission } from "../config/permissions";
 import { CommentPanel, type CommentReplyInput } from "../features/challenge/comments/CommentPanel";
@@ -55,12 +55,12 @@ const emptyCategories: WorkLogCategoryOption[] = [];
 
 const workLogViewOptions = [
   {
-    icon: NotebookPen,
+    icon: <NotebookPen className="h-4 w-4" />,
     label: "日志",
     value: "today" as const,
   },
   {
-    icon: BarChart3,
+    icon: <BarChart3 className="h-4 w-4" />,
     label: "统计",
     value: "report" as const,
   },
@@ -236,8 +236,15 @@ export function WorkLogsPage() {
   return (
     <PageScaffold title="工作日志" hideHeader>
       <div className="work-logs-toolbar">
-        <WorkLogViewTabs onChange={changeView} value={viewMode} />
-        <WorkLogDateControl date={viewDate} onChange={changeDate} />
+        <Tabs
+          ariaLabel="工作日志视图"
+          items={workLogViewOptions}
+          onChange={changeView}
+          value={viewMode}
+        />
+        {viewMode === "today" && (
+          <WorkLogDateControl date={viewDate} onChange={changeDate} />
+        )}
       </div>
 
       {viewMode === "today" && (
@@ -370,45 +377,6 @@ function WorkLogDateControl({
       <Button variant="secondary" onClick={() => onChange(todayValue())}>
         今天
       </Button>
-    </div>
-  );
-}
-
-function WorkLogViewTabs({
-  onChange,
-  value,
-}: {
-  onChange: (value: WorkLogViewMode) => void;
-  value: WorkLogViewMode;
-}) {
-  return (
-    <div
-      className="work-logs-view-tabs"
-      role="tablist"
-      aria-label="工作日志视图"
-    >
-      {workLogViewOptions.map((option) => {
-        const Icon = option.icon;
-        const selected = value === option.value;
-        return (
-          <button
-            key={option.value}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            className={clsx(
-              "work-logs-view-tab",
-              selected && "work-logs-view-tab-active",
-            )}
-            onClick={() => onChange(option.value)}
-          >
-            <span className="work-logs-view-tab-icon">
-              <Icon className="h-4 w-4" />
-            </span>
-            <span>{option.label}</span>
-          </button>
-        );
-      })}
     </div>
   );
 }

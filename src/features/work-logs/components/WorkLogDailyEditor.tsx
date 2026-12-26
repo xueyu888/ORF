@@ -9,8 +9,9 @@ import {
   Tags,
   Target,
 } from "lucide-react";
-import type { MutableRefObject } from "react";
+import type { MutableRefObject, ReactNode } from "react";
 import { DatePicker } from "../../../components/DatePicker";
+import { EmptyState } from "../../../components/primitives";
 import { SelectMenu } from "../../../components/SelectMenu";
 import { Button, Card } from "../../../components/ui";
 import type {
@@ -25,9 +26,8 @@ import { OrfRichTextEditor } from "../../rich-text/OrfRichTextEditor";
 import {
   classificationSelectValueFromDraft,
   suggestionMatchesWorkLogDraft,
-  workLogBodyMarkdownHasUserContent,
-  workLogBodyMarkdownUserContent,
   workLogDraftPatchFromClassificationSelect,
+  workLogEditorDraftHasContent,
   workLogEditorDraftPreservesExistingClassification,
   workLogStatusUpdateTemplateMarkdown,
   workLogSuggestionLabel,
@@ -105,36 +105,28 @@ export function WorkLogDailyEditor({
     viewDate,
   });
 
+  const submit = () => void editor.saveEntry();
+
   return (
     <div className="work-logs-today-main">
       <Card className="work-logs-panel work-logs-editor-panel">
         <div className="work-logs-panel-heading">
           <div>
             <h2>我的日志</h2>
-            <p>{currentUser?.name ? `${currentUser.name} · ${viewDate}` : viewDate}</p>
+            <p>{currentUser?.name ? `${currentUser.name} · ${editor.editorWorkDate}` : editor.editorWorkDate}</p>
           </div>
-          <div className="work-logs-editor-heading-actions">
-            {editor.canManageWorkLogCategories && classificationSuggestionEnabled && (
-              <WorkLogClassificationSuggestionSlot
-                categories={categories}
-                disabled={editor.saving}
-                draft={editor.editorDraft}
-                loading={editor.classificationSuggestionLoading}
-                onApply={editor.applyClassificationSuggestion}
-                suggestion={editor.classificationSuggestion}
-              />
-            )}
-            {editor.editorDraft.editingEntryId && (
-              <Button
-                variant="secondary"
-                onClick={editor.startNewEntry}
-                disabled={!editor.canWrite || editor.saving}
-              >
-                <Plus className="h-4 w-4" />
-                新日志
-              </Button>
-            )}
-          </div>
+          {editor.editorDraft.editingEntryId ? (
+            <Button
+              variant="secondary"
+              onClick={editor.startNewEntry}
+              disabled={!editor.canWrite || editor.saving}
+            >
+              <Plus className="h-4 w-4" />
+              新日志
+            </Button>
+          ) : workLogEditorDraftHasContent(editor.editorDraft) && (
+            <span className="work-logs-draft-status">草稿 · 尚未提交</span>
+          )}
         </div>
 
         {editor.combinedError && <div className="work-logs-error">{editor.combinedError}</div>}
@@ -143,10 +135,7 @@ export function WorkLogDailyEditor({
         )}
 
         {!editor.canWrite ? (
-          <div className="work-logs-empty">
-            <NotebookPen className="h-6 w-6" />
-            <span>当前账号不能填写个人工作日志</span>
-          </div>
+          <EmptyState compact icon={<NotebookPen className="h-6 w-6" />} title="当前账号不能填写个人工作日志" />
         ) : !editor.editorSession ? (
           <div className="work-logs-loading">
             <Loader2 className="h-5 w-5 animate-spin" />
@@ -154,22 +143,34 @@ export function WorkLogDailyEditor({
           </div>
         ) : (
           <>
-            <div className="work-logs-draft-list">
-              <WorkLogEditorCard
-                category={editor.selectedCategory}
-                classificationOptions={editor.classificationOptions}
-                currentUserId={currentUser?.id ?? ""}
-                disabled={editor.saving}
-                draft={editor.editorDraft}
-                editingEntry={editor.editingEntry}
-                key={editor.editorSession.revision}
-                onChange={editor.updateEditorDraft}
-                onWorkDateChange={editor.changeEditorWorkDate}
-                workDate={editor.editorWorkDate}
-              />
-            </div>
+            <WorkLogEditorCard
+              category={editor.selectedCategory}
+              classificationOptions={editor.classificationOptions}
+              currentUserId={currentUser?.id ?? ""}
+              disabled={editor.saving}
+              draft={editor.editorDraft}
+              editingEntry={editor.editingEntry}
+              key={editor.editorSession.revision}
+              onChange={editor.updateEditorDraft}
+              onSubmitRequest={submit}
+              onWorkDateChange={editor.changeEditorWorkDate}
+              workDate={editor.editorWorkDate}
+              suggestion={editor.canManageWorkLogCategories && classificationSuggestionEnabled && (
+                <WorkLogClassificationSuggestionSlot
+                  categories={categories}
+                  disabled={editor.saving}
+                  draft={editor.editorDraft}
+                  loading={editor.classificationSuggestionLoading}
+                  onApply={editor.applyClassificationSuggestion}
+                  suggestion={editor.classificationSuggestion}
+                />
+              )}
+            />
 
             <div className="work-logs-editor-actions">
+              <span className="work-logs-editor-save-hint">
+                {!editor.draftValidation && editor.saveDisabledReason}
+              </span>
               <Button
                 variant="ghost"
                 onClick={editor.resetEditorDraft}
@@ -183,21 +184,12 @@ export function WorkLogDailyEditor({
                     : "完成编辑"
                   : "清空"}
               </Button>
-              <Button
-                onClick={() => void editor.saveEntry()}
-                disabled={editor.saveDisabled}
-              >
-                {editor.saving ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Save className="h-4 w-4" />
-                )}
+              <kbd>{typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} + Enter</kbd>
+              <Button onClick={submit} disabled={editor.saveDisabled} loading={editor.saving}>
+                {!editor.saving && <Save className="h-4 w-4" />}
                 {editor.editorDraft.editingEntryId ? "更新日志" : "提交日志"}
               </Button>
             </div>
-            {editor.saveDisabledReason && !editor.draftValidation && (
-              <div className="work-logs-editor-save-hint">{editor.saveDisabledReason}</div>
-            )}
           </>
         )}
       </Card>
@@ -230,7 +222,9 @@ function WorkLogEditorCard({
   draft,
   editingEntry,
   onChange,
+  onSubmitRequest,
   onWorkDateChange,
+  suggestion,
   workDate,
 }: {
   category?: WorkLogCategoryOption;
@@ -240,10 +234,13 @@ function WorkLogEditorCard({
   draft: WorkLogEditorDraft;
   editingEntry: WorkLogEntry | null;
   onChange: (patch: WorkLogEditorDraftPatch) => void;
+  onSubmitRequest: () => void;
   onWorkDateChange: (date: string) => void;
+  suggestion: ReactNode;
   workDate: string;
 }) {
   const classificationValue = classificationSelectValueFromDraft(draft);
+  const canApplyTemplate = draft.bodyMarkdown !== workLogStatusUpdateTemplateMarkdown;
   return (
     <section className="work-logs-draft-entry">
       {draft.editingEntryId && (
@@ -288,6 +285,7 @@ function WorkLogEditorCard({
           value={classificationValue}
           variant="filter"
         />
+        {suggestion}
         {editingEntry && (
           <span className="work-logs-editing-badge">编辑中</span>
         )}
@@ -315,54 +313,33 @@ function WorkLogEditorCard({
           历史分类：{draft.categoryNameSnapshot}
         </div>
       )}
-      <WorkLogBodyMarkdownEditor
+      <OrfRichTextEditor
+        autoGrow
+        className="work-logs-editor"
         currentUserId={currentUserId}
         disabled={disabled}
+        idleHint="Markdown"
+        mentionableUsers={[]}
         onChange={(bodyMarkdown) => onChange({ bodyMarkdown })}
+        onSubmitRequest={onSubmitRequest}
+        placeholder="写下这一天完成了什么"
+        footer={
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={disabled || !canApplyTemplate}
+            onClick={() => onChange({ bodyMarkdown: workLogStatusUpdateTemplateMarkdown })}
+            title={canApplyTemplate ? "把正文替换为预设模板" : "模板已应用"}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            应用模板
+          </Button>
+        }
+        submitOnEnter={false}
         value={draft.bodyMarkdown}
       />
     </section>
-  );
-}
-
-function WorkLogBodyMarkdownEditor({
-  currentUserId,
-  disabled,
-  onChange,
-  value,
-}: {
-  currentUserId: string;
-  disabled: boolean;
-  onChange: (bodyMarkdown: string) => void;
-  value: string;
-}) {
-  const canApplyTemplate = value !== workLogStatusUpdateTemplateMarkdown;
-
-  return (
-    <OrfRichTextEditor
-      autoGrow
-      className="work-logs-editor"
-      currentUserId={currentUserId}
-      disabled={disabled}
-      idleHint="Markdown"
-      mentionableUsers={[]}
-      onChange={onChange}
-      placeholder="用 Markdown 记录当前目标、状态说明、风险阻塞和下一步"
-      footer={
-        <button
-          type="button"
-          className="work-logs-editor-template-action"
-          disabled={disabled || !canApplyTemplate}
-          onClick={() => onChange(workLogStatusUpdateTemplateMarkdown)}
-          title={canApplyTemplate ? "把正文替换为预设模板" : "模板已应用"}
-        >
-          <FileText className="h-3.5 w-3.5" />
-          应用模板
-        </button>
-      }
-      submitOnEnter={false}
-      value={value}
-    />
   );
 }
 
@@ -381,61 +358,36 @@ function WorkLogClassificationSuggestionSlot({
   onApply: (suggestion: WorkLogClassificationSuggestion) => void;
   suggestion: WorkLogClassificationSuggestion | null;
 }) {
-  const hasContent =
-    workLogBodyMarkdownUserContent(draft.bodyMarkdown).length >= 8 &&
-    workLogBodyMarkdownHasUserContent(draft.bodyMarkdown);
   const label =
     suggestion && !suggestionMatchesWorkLogDraft(suggestion, draft)
       ? workLogSuggestionLabel(suggestion, { categories, objectives: [] })
       : "";
-  if (loading) {
-    return (
-      <div className="work-logs-ai-suggestion-slot" data-state="loading" aria-live="polite">
-        <span className="work-logs-ai-suggestion-icon" aria-hidden="true">
-          <Loader2 className="h-4 w-4 animate-spin" />
-        </span>
-        <div>
-          <span>智能分析中</span>
-          <small>正在匹配分类</small>
-        </div>
-      </div>
-    );
-  }
-  if (!label || !suggestion) {
-    return (
-      <div
-        className="work-logs-ai-suggestion-slot"
-        data-state={hasContent ? "ready" : "idle"}
-        aria-live="polite"
-      >
-        <span className="work-logs-ai-suggestion-icon" aria-hidden="true">
-          <Sparkles className="h-4 w-4" />
-        </span>
-        <div>
-          <span>智能分析</span>
-          <small>{hasContent ? "等待新的匹配结果" : "输入后自动建议"}</small>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div
-      className="work-logs-ai-suggestion-slot"
-      data-state="suggested"
-      aria-live="polite"
-      title={suggestion.reason ?? undefined}
-    >
-      <span className="work-logs-ai-suggestion-icon" aria-hidden="true">
-        <Sparkles className="h-4 w-4" />
-      </span>
-      <div>
-        <span>AI 建议</span>
-        <strong>{label}</strong>
-      </div>
-      <button disabled={disabled} type="button" onClick={() => onApply(suggestion)}>
-        采用
-      </button>
+    <div className="work-logs-ai-suggestion-slot" aria-live="polite">
+      {loading ? (
+        <>
+          <Loader2 className="h-4 w-4 animate-spin" />
+          智能分析中
+        </>
+      ) : label && suggestion ? (
+        <Button
+          disabled={disabled}
+          size="sm"
+          type="button"
+          variant="secondary"
+          title={suggestion.reason || label}
+          onClick={() => onApply(suggestion)}
+        >
+          <Sparkles className="h-4 w-4" />
+          <span>{label}</span>
+          采用
+        </Button>
+      ) : (
+        <>
+          <Sparkles className="h-4 w-4" />
+          自动建议归类
+        </>
+      )}
     </div>
   );
 }

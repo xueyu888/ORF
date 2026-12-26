@@ -1,12 +1,7 @@
-import {
-  type CSSProperties,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
-import { registerOverlayEscape } from "../../../components/primitives/overlayUtils";
+import { X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { Popover } from "../../../components/primitives";
+import { IconButton } from "../../../components/ui";
 import { UserAvatar } from "../../../components/UserAvatar";
 import type { WorkLogReport, WorkLogReportDayCell } from "../../../types/orf";
 import {
@@ -17,95 +12,18 @@ import {
   buildWorkLogTeamReportMatrixModel,
   type WorkLogTeamReportMatrixModel,
 } from "../workLogReportModel";
-import { WorkLogMarkdown } from "./WorkLogEntryPrimitives";
+import { WorkLogReportEntries } from "./WorkLogEntryPrimitives";
 import {
   WorkLogTeamReportMobileCards,
   useWorkLogTeamMobileViewport,
 } from "./WorkLogTeamReportMobileCards";
 import {
-  formatActivityTime,
   shortWeekdayLabel,
   todayValue,
   workLogReportCellKey,
   workLogReportCellTitle,
   workLogReportDensity,
-  type WorkLogReportCellPopoverState,
 } from "./shared";
-
-function useWorkLogReportCellPopover() {
-  const [openCell, setOpenCell] =
-    useState<WorkLogReportCellPopoverState | null>(null);
-
-  const openReportCell = useCallback(
-    (cell: WorkLogReportDayCell, userName: string, anchor: HTMLElement) => {
-      if (cell.entryCount <= 0) return;
-      const rect = anchor.getBoundingClientRect();
-      setOpenCell({
-        key: workLogReportCellKey(cell.userId, cell.date),
-        cell,
-        userName,
-        rect: {
-          height: rect.height,
-          left: rect.left,
-          top: rect.top,
-          width: rect.width,
-        },
-      });
-    },
-    [],
-  );
-
-  const closeReportCell = useCallback(() => {
-    setOpenCell(null);
-  }, []);
-
-  const isPopoverOpen = openCell !== null;
-
-  useEffect(() => {
-    if (!isPopoverOpen) return undefined;
-    return registerOverlayEscape(() => setOpenCell(null));
-  }, [isPopoverOpen]);
-
-  useEffect(() => {
-    if (!openCell) return undefined;
-
-    const closeOnPointerDown = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (
-        target?.closest("[data-work-log-report-popover-root='true']") ||
-        target?.closest(`[data-work-log-cell-key='${openCell.key}']`)
-      ) {
-        return;
-      }
-      setOpenCell(null);
-    };
-    const closeOnViewportChange = (event: Event) => {
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        target.closest("[data-work-log-report-popover-root='true']")
-      ) {
-        return;
-      }
-      setOpenCell(null);
-    };
-
-    document.addEventListener("pointerdown", closeOnPointerDown);
-    window.addEventListener("resize", closeOnViewportChange);
-    window.addEventListener("scroll", closeOnViewportChange, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnPointerDown);
-      window.removeEventListener("resize", closeOnViewportChange);
-      window.removeEventListener("scroll", closeOnViewportChange, true);
-    };
-  }, [openCell]);
-
-  return {
-    closeReportCell,
-    openCell,
-    openReportCell,
-  };
-}
 
 export type WorkLogTeamReportMatrixProps = {
   cellsByKey: Map<string, WorkLogReportDayCell>;
@@ -117,43 +35,18 @@ export function WorkLogTeamReportMatrix({
   report,
 }: WorkLogTeamReportMatrixProps) {
   const isMobileViewport = useWorkLogTeamMobileViewport();
-  const { closeReportCell, openCell, openReportCell } =
-    useWorkLogReportCellPopover();
   const today = todayValue();
   const model = useMemo(
     () => buildWorkLogTeamReportMatrixModel(report, cellsByKey, today),
     [cellsByKey, report, today],
   );
 
-  useEffect(() => {
-    if (isMobileViewport && openCell) {
-      closeReportCell();
-    }
-  }, [closeReportCell, isMobileViewport, openCell]);
-
   return (
     <div className="work-logs-team-report">
       {isMobileViewport ? (
-        <WorkLogTeamReportMobileCards
-          model={model}
-          report={report}
-          today={today}
-        />
+        <WorkLogTeamReportMobileCards model={model} report={report} today={today} />
       ) : (
-        <>
-          <WorkLogTeamMatrixDesktopGrid
-            model={model}
-            onOpenCell={openReportCell}
-            report={report}
-            today={today}
-          />
-          {openCell && (
-            <WorkLogReportCellPopover
-              onClose={closeReportCell}
-              state={openCell}
-            />
-          )}
-        </>
+        <WorkLogTeamMatrixDesktopGrid model={model} report={report} today={today} />
       )}
     </div>
   );
@@ -161,19 +54,14 @@ export function WorkLogTeamReportMatrix({
 
 function WorkLogTeamMatrixDesktopGrid({
   model,
-  onOpenCell,
   report,
   today,
 }: {
   model: WorkLogTeamReportMatrixModel;
-  onOpenCell: (
-    cell: WorkLogReportDayCell,
-    userName: string,
-    anchor: HTMLElement,
-  ) => void;
   report: WorkLogReport;
   today: string;
 }) {
+  const [openCellKey, setOpenCellKey] = useState<string | null>(null);
   const gridStyle = {
     gridTemplateColumns: `minmax(168px, 210px) repeat(${model.days.length}, minmax(54px, 1fr))`,
   };
@@ -221,7 +109,8 @@ function WorkLogTeamMatrixDesktopGrid({
               cell={cell}
               isFutureBoundary={date === futureBoundaryDate}
               key={`${user.id}:${date}`}
-              onOpen={onOpenCell}
+              open={openCellKey === workLogReportCellKey(user.id, date)}
+              onOpenChange={setOpenCellKey}
               userName={user.name}
             />
           ))}
@@ -261,18 +150,17 @@ function WorkLogTeamMatrixDesktopGrid({
 function WorkLogTeamMatrixCell({
   cell,
   isFutureBoundary,
-  onOpen,
+  onOpenChange,
+  open,
   userName,
 }: {
   cell?: WorkLogReportDayCell;
   isFutureBoundary: boolean;
-  onOpen: (
-    cell: WorkLogReportDayCell,
-    userName: string,
-    anchor: HTMLElement,
-  ) => void;
+  onOpenChange: (key: string | null) => void;
+  open: boolean;
   userName: string;
 }) {
+  const anchorRef = useRef<HTMLButtonElement>(null);
   const count = cell?.entryCount ?? 0;
   if (!cell || count <= 0) {
     return (
@@ -288,109 +176,55 @@ function WorkLogTeamMatrixCell({
   }
 
   const cellKey = workLogReportCellKey(cell.userId, cell.date);
+  const close = () => onOpenChange(null);
+  const progress = formatWorkLogProgressEstimate(cell.latestRemainingEstimatePercent, { compact: true });
+  const detail = formatWorkLogDurationMinutes(cell.totalDurationMinutes) || progress;
   return (
-    <button
-      type="button"
-      aria-label={`${userName} ${cell.date} 的 ${count} 条工作日志`}
-      className="work-logs-team-cell"
-      data-work-log-cell-key={cellKey}
-      data-density={workLogReportDensity(count)}
-      data-future-boundary={isFutureBoundary ? "true" : undefined}
-      title={workLogReportCellTitle(cell)}
-      onClick={(event) => onOpen(cell, userName, event.currentTarget)}
-      onFocus={(event) => onOpen(cell, userName, event.currentTarget)}
-      onMouseEnter={(event) => onOpen(cell, userName, event.currentTarget)}
-    >
-      <strong>{count}</strong>
-      {cell.totalDurationMinutes > 0 ? (
-        <small>{formatWorkLogDurationMinutes(cell.totalDurationMinutes)}</small>
-      ) : (
-        formatWorkLogProgressEstimate(cell.latestRemainingEstimatePercent) && (
-          <small>{formatWorkLogProgressEstimate(cell.latestRemainingEstimatePercent, { compact: true })}</small>
-        )
-      )}
-    </button>
-  );
-}
-
-export function WorkLogReportCellPopover({
-  onClose,
-  state,
-}: {
-  onClose: () => void;
-  state: WorkLogReportCellPopoverState;
-}) {
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <div
-      className="work-logs-report-popover"
-      data-work-log-report-popover-root="true"
-      role="dialog"
-      aria-label={`${state.userName} ${state.cell.date} 工作日志明细`}
-      style={workLogReportPopoverStyle(state.rect)}
-    >
-      <header className="work-logs-report-popover-header">
-        <div>
-          <strong>{state.userName}</strong>
-          <span>
-            {state.cell.date} · {state.cell.entryCount} 条日志
-          </span>
-        </div>
-        <button type="button" onClick={onClose} aria-label="关闭日志明细">
-          ×
-        </button>
-      </header>
-      <div className="work-logs-report-popover-list">
-        {state.cell.entries.map((entry) => (
-          <article className="work-logs-report-popover-entry" key={entry.id}>
-            <div className="work-logs-report-popover-entry-meta">
-              <span>{entry.classificationTitle}</span>
-              <time>{formatActivityTime(entry.updatedAt)}</time>
-              {entry.durationMinutes !== null &&
-                entry.durationMinutes !== undefined && (
-                  <em className="work-logs-duration-pill">
-                    {formatWorkLogDurationMinutes(entry.durationMinutes)}
-                  </em>
-                )}
-              {formatWorkLogProgressEstimate(entry.remainingEstimatePercent) && (
-                <em>{formatWorkLogProgressEstimate(entry.remainingEstimatePercent)}</em>
-              )}
+    <>
+      <button
+        type="button"
+        ref={anchorRef}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={`${userName} ${cell.date} 的 ${count} 条工作日志`}
+        className="work-logs-team-cell"
+        data-work-log-cell-key={cellKey}
+        data-density={workLogReportDensity(count)}
+        data-future-boundary={isFutureBoundary ? "true" : undefined}
+        title={`${count} 条日志 · ${cell.classificationCount} 个归类`}
+        onClick={() => onOpenChange(open ? null : cellKey)}
+      >
+        <strong>{count}</strong>
+        {detail && <small>{detail}</small>}
+      </button>
+      {open && (
+        <Popover
+          open
+          anchorRef={anchorRef}
+          ariaLabel={`${userName} ${cell.date} 工作日志明细`}
+          className="work-logs-report-popover"
+          onClose={close}
+          maxHeight={420}
+          minWidth={380}
+        >
+          <header className="work-logs-report-popover-header">
+            <div>
+              <strong>{userName}</strong>
+              <span>{cell.date} · {count} 条日志</span>
             </div>
-            <WorkLogMarkdown body={entry.bodyMarkdown} />
-          </article>
-        ))}
-      </div>
-    </div>,
-    document.body,
+            <IconButton
+              data-autofocus="true"
+              icon={X}
+              label="关闭日志明细"
+              onClick={() => {
+                close();
+                anchorRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          </header>
+          <WorkLogReportEntries cell={cell} onClose={close} />
+        </Popover>
+      )}
+    </>
   );
-}
-
-function workLogReportPopoverStyle(
-  rect: WorkLogReportCellPopoverState["rect"],
-): CSSProperties {
-  const viewportWidth =
-    typeof window === "undefined" ? 1024 : window.innerWidth;
-  const viewportHeight =
-    typeof window === "undefined" ? 768 : window.innerHeight;
-  const padding = 12;
-  const gap = 8;
-  const width = Math.min(380, viewportWidth - padding * 2);
-  const left = Math.min(
-    Math.max(padding, rect.left + rect.width / 2 - width / 2),
-    Math.max(padding, viewportWidth - width - padding),
-  );
-  const preferredTop = rect.top + rect.height + gap;
-  const maxHeight = Math.min(420, viewportHeight - padding * 2);
-  const top =
-    preferredTop + 240 <= viewportHeight - padding
-      ? preferredTop
-      : Math.max(padding, rect.top - maxHeight - gap);
-
-  return {
-    left,
-    maxHeight,
-    top,
-    width,
-  };
 }

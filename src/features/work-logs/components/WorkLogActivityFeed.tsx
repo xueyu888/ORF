@@ -9,6 +9,8 @@ import {
   Target,
 } from "lucide-react";
 import { useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
+import { EmptyState } from "../../../components/primitives";
 import { Button, Card, IconButton } from "../../../components/ui";
 import { UserAvatar } from "../../../components/UserAvatar";
 import type { CommentThread, WorkLogActivityItem } from "../../../types/orf";
@@ -134,10 +136,7 @@ export function WorkLogActivityFeed({
           )}
         </>
       ) : (
-        <div className="work-logs-empty">
-          <Activity className="h-6 w-6" />
-          <span>暂无团队日志</span>
-        </div>
+        <EmptyState compact icon={<Activity className="h-6 w-6" />} title="暂无团队日志" />
       )}
     </Card>
   );
@@ -192,11 +191,11 @@ function WorkLogActivityCard({
             <NotebookPen className="h-3.5 w-3.5" />
           )}
           {classification.objectiveId ? (
-            <a
-              href={`/tasks#objective:${encodeURIComponent(classification.objectiveId)}`}
+            <Link
+              to={`/tasks#objective:${encodeURIComponent(classification.objectiveId)}`}
             >
               {classification.title}
-            </a>
+            </Link>
           ) : (
             <span>{classification.title}</span>
           )}

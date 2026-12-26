@@ -1,6 +1,10 @@
-import { MessageCircle } from "lucide-react";
+import { ExternalLink, MessageCircle } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Button } from "../../../components/ui";
+import type { WorkLogReportDayCell } from "../../../types/orf";
 import { OrfRichTextMarkdownViewer } from "../../rich-text/OrfRichTextMarkdownViewer";
+import { formatWorkLogDurationMinutes, formatWorkLogProgressEstimate } from "../workLogEditorModel";
+import { formatActivityTime } from "./shared";
 
 export function WorkLogCommentButton({
   count,
@@ -33,6 +37,51 @@ export function WorkLogMarkdown({ body }: { body: string }) {
         body={body}
         compact
       />
+    </div>
+  );
+}
+
+export function WorkLogReportEntries({
+  cell,
+  onClose,
+}: {
+  cell: WorkLogReportDayCell;
+  onClose?: () => void;
+}) {
+  return (
+    <div className="work-logs-report-entries">
+      {cell.entries.map((entry) => {
+        const duration = formatWorkLogDurationMinutes(entry.durationMinutes);
+        const progress = formatWorkLogProgressEstimate(entry.remainingEstimatePercent);
+        return (
+          <article className="work-logs-report-entry" key={entry.id}>
+            <div className="work-logs-report-entry-meta">
+              {entry.objectiveId ? (
+                <Link
+                  to={`/tasks#objective:${encodeURIComponent(entry.objectiveId)}`}
+                  onClick={onClose}
+                >
+                  {entry.classificationTitle}
+                </Link>
+              ) : (
+                <strong>{entry.classificationTitle}</strong>
+              )}
+              <time>{formatActivityTime(entry.updatedAt)}</time>
+              {duration && <span className="work-logs-duration-pill">{duration}</span>}
+              {progress && <span className="work-logs-progress-pill">{progress}</span>}
+            </div>
+            <WorkLogMarkdown body={entry.bodyMarkdown} />
+            <Link
+              className="work-logs-report-entry-link"
+              to={`/work-logs?view=today&date=${cell.date}&entry=${encodeURIComponent(entry.id)}`}
+              onClick={onClose}
+            >
+              在团队动态中查看
+              <ExternalLink size={14} aria-hidden="true" />
+            </Link>
+          </article>
+        );
+      })}
     </div>
   );
 }

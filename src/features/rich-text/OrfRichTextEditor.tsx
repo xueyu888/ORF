@@ -639,6 +639,8 @@ export function OrfRichTextEditor({
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (disabledRef.current) return;
+    const isComposing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
+    if (isComposing && event.key === "Enter") return;
     const currentMentionUsers = filteredMentionUsers;
     if (mentionRange && currentMentionUsers.length > 0) {
       if (event.key === "ArrowDown") {
@@ -666,8 +668,7 @@ export function OrfRichTextEditor({
     }
 
     const currentSubmit = onSubmitRequestRef.current;
-    const isComposing = event.nativeEvent.isComposing;
-    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !isComposing) {
+    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const continuedList = continueOrfMarkdownListOnEnter(markdownRef.current, textRangeForTextarea(textareaRef.current));
       if (continuedList) {
         event.preventDefault();
@@ -678,8 +679,8 @@ export function OrfRichTextEditor({
 
     if (
       currentSubmit &&
-      ((submitOnEnterRef.current && event.key === "Enter" && !event.shiftKey && !event.altKey && !isComposing) ||
-        ((event.ctrlKey || event.metaKey) && event.key === "Enter"))
+      event.key === "Enter" &&
+      ((submitOnEnterRef.current && !event.shiftKey && !event.altKey) || event.ctrlKey || event.metaKey)
     ) {
       event.preventDefault();
       currentSubmit();
