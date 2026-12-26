@@ -2,15 +2,16 @@ import { createElement, type ComponentType } from "react";
 import type {
   OrfWebModuleCommandSearch,
   OrfWebModuleContribution,
-  OrfWebModuleRoute,
-  OrfWebModuleRouteDefinition,
 } from "@orf/module-protocol";
+import { isActiveFeedbackHuman } from "../contracts/membership";
+import { matchPath } from "react-router-dom";
 import {
   feedbackCreateBasePath,
   feedbackDetailPathTemplate,
   feedbackIssuePath,
   feedbackLabelsPath,
   feedbackRootPath,
+  issuesRootPath,
 } from "../contracts/links";
 import { FeedbackWebHostProvider, type FeedbackWebHost } from "../web/runtime";
 import { getFeedbackReferences } from "../web/api";
@@ -20,42 +21,30 @@ import { FeedbackIssuePage } from "../web/pages/FeedbackIssuePage";
 import { FeedbackLabelsPage } from "../web/pages/FeedbackLabelsPage";
 import type { FeedbackWebUser } from "../web/types";
 
-interface FeedbackWebNavigationContribution {
-  readonly label: "反馈";
-  readonly path: "/feedback";
-}
+type FeedbackWebCommandUser = Pick<FeedbackWebUser, "role" | "status" | "authLinked">;
 
-type FeedbackWebCommandItem = {
-  readonly label: string;
-  readonly path: string;
-  readonly searchText: string;
-  readonly type: "Feedback";
-};
-
-type FeedbackWebCommandUser = Pick<FeedbackWebUser, "role" | "status">;
-type FeedbackWebCommandContribution = OrfWebModuleCommandSearch<FeedbackWebCommandUser>;
-type FeedbackWebRouteContribution = OrfWebModuleRouteDefinition;
-
-interface FeedbackWebContributionDefinition extends Omit<OrfWebModuleContribution<FeedbackWebCommandUser>, "routes"> {
+interface FeedbackWebContribution extends OrfWebModuleContribution<FeedbackWebCommandUser> {
   readonly id: "feedback";
-  readonly navigation: FeedbackWebNavigationContribution;
-  readonly commands: readonly FeedbackWebCommandContribution[];
-  readonly routes: {
-    readonly inbox: FeedbackWebRouteContribution;
-    readonly create: FeedbackWebRouteContribution;
-    readonly labels: FeedbackWebRouteContribution;
-    readonly detail: FeedbackWebRouteContribution;
-  };
-  readonly actions: {
-    readonly createPath: "/feedback/new";
-  };
+  readonly navigation: { readonly label: "反馈"; readonly path: typeof feedbackRootPath };
+  readonly commands: readonly OrfWebModuleCommandSearch<FeedbackWebCommandUser>[];
+  readonly actions: { readonly createPath: typeof feedbackCreateBasePath };
 }
 
-interface FeedbackWebContribution extends Omit<FeedbackWebContributionDefinition, "routes"> {
-  readonly routes: readonly OrfWebModuleRoute[];
-}
+const feedbackPages = [
+  { id: "inbox", path: feedbackRootPath, title: "反馈", Page: FeedbackInboxPage },
+  { id: "create", path: feedbackCreateBasePath, title: "新建反馈", Page: FeedbackCreatePage },
+  { id: "labels", path: feedbackLabelsPath, title: "标签", Page: FeedbackLabelsPage },
+  { id: "detail", path: feedbackDetailPathTemplate, title: "详情", Page: FeedbackIssuePage },
+].flatMap((page) => [
+  { ...page, id: `feedback.${page.id}` },
+  {
+    ...page,
+    id: `issues.${page.id}`,
+    path: page.path.replace(feedbackRootPath, issuesRootPath).replace(":feedbackId", ":idOrKey"),
+  },
+]);
 
-const feedbackWebContribution: FeedbackWebContributionDefinition = {
+const feedbackWebContribution: Omit<FeedbackWebContribution, "routes"> = {
   id: "feedback",
   navigation: {
     label: "反馈",
@@ -65,7 +54,7 @@ const feedbackWebContribution: FeedbackWebContributionDefinition = {
     {
       minQueryLength: 2,
       canSearch({ currentUser }) {
-        return currentUser?.status === "active" || currentUser?.role === "admin";
+        return isActiveFeedbackHuman(currentUser);
       },
       async search(query, options) {
         const feedback = await getFeedbackReferences({
@@ -82,49 +71,13 @@ const feedbackWebContribution: FeedbackWebContributionDefinition = {
       },
     },
   ],
-  routes: {
-    inbox: {
-      id: "feedback.inbox",
-      path: feedbackRootPath,
-      routePath: "feedback",
-      title: "反馈",
-    },
-    create: {
-      id: "feedback.create",
-      path: feedbackCreateBasePath,
-      routePath: "feedback/new",
-      title: "新建反馈",
-    },
-    labels: {
-      id: "feedback.labels",
-      path: feedbackLabelsPath,
-      routePath: "feedback/labels",
-      title: "标签",
-    },
-    detail: {
-      id: "feedback.detail",
-      path: feedbackDetailPathTemplate,
-      routePath: "feedback/:feedbackId",
-      title: "详情",
-    },
-  },
   actions: {
     createPath: feedbackCreateBasePath,
   },
   breadcrumb(pathname: string) {
-    if (/^\/feedback\/new\/?$/.test(pathname)) {
-      return "反馈 / 新建反馈";
-    }
-    if (/^\/feedback\/labels\/?$/.test(pathname)) {
-      return "反馈 / 标签";
-    }
-    if (/^\/feedback\/[^/]+\/?$/.test(pathname)) {
-      return "反馈 / 详情";
-    }
-    if (/^\/feedback\/?$/.test(pathname)) {
-      return "反馈";
-    }
-    return null;
+    const page = feedbackPages.find(({ path }) => matchPath(path, pathname));
+    if (!page) return null;
+    return page.title === "反馈" ? page.title : `反馈 / ${page.title}`;
   },
   async preload() {
     return undefined;
@@ -150,12 +103,11 @@ export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWe
 
   return {
     ...feedbackWebContribution,
-    routes: [
-      { ...feedbackWebContribution.routes.inbox, Page: withHost(FeedbackInboxPage) },
-      { ...feedbackWebContribution.routes.create, Page: withHost(FeedbackCreatePage) },
-      { ...feedbackWebContribution.routes.labels, Page: withHost(FeedbackLabelsPage) },
-      { ...feedbackWebContribution.routes.detail, Page: withHost(FeedbackIssuePage) },
-    ],
+    routes: feedbackPages.map((page) => ({
+      ...page,
+      routePath: page.path.slice(1),
+      Page: withHost(page.Page),
+    })),
   };
 }
 export type {

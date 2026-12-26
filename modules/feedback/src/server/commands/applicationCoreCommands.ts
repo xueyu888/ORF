@@ -6,6 +6,7 @@ import type {
   FeedbackRelationType,
 } from "../../contracts";
 import type {
+  FeedbackAuthenticatedUser,
   FeedbackPreparedReportAttachment,
   FeedbackScope,
   FeedbackServerApplicationPorts,
@@ -41,17 +42,14 @@ export type FeedbackApplicationCreateInput = {
   readonly title: string;
 };
 
-export type FeedbackApplicationActor = {
-  readonly id: string;
-  readonly name: string;
-  readonly role: "admin" | "member";
-  readonly status: "active" | "disabled" | "pending" | "rejected";
+export type FeedbackApplicationActor = FeedbackAuthenticatedUser & {
   readonly scope: FeedbackScope;
 };
 
 export type FeedbackApplicationCreateOutcome =
   | { readonly status: "ok"; readonly feedbackId: string }
   | { readonly status: "notFound" }
+  | { readonly status: "forbidden" }
   | { readonly status: "invalid" }
   | { readonly status: "invalidAssignee" }
   | { readonly status: "invalidProject" }
@@ -144,7 +142,7 @@ export async function createFeedbackCommand(
       projectId,
       reportAttachments: reportAttachmentsForWrite(report.report.attachments),
       title: input.title,
-    }, feedbackWriteActor(actor));
+    }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
     if (created.status !== "ok") {
       await deletePreparedReportAttachments(ports, report.report.attachments);
       return created;
@@ -251,7 +249,7 @@ export async function updateFeedbackAssigneeCommand(
     expectedVersion: input.expectedVersion,
     feedbackId,
     notificationDispatch,
-  }, feedbackWriteActor(actor));
+  }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
 
   if (result.status !== "ok") return result;
   if (result.changed) {
@@ -285,6 +283,7 @@ export function storageScopeIdFor(scope: FeedbackScope) {
 
 export function feedbackWriteActor(actor: FeedbackApplicationActor, teamId = storageScopeIdFor(actor.scope)) {
   return {
+    authLinked: actor.authLinked,
     id: actor.id,
     role: actor.role,
     status: actor.status === "active" ? "active" as const : "inactive" as const,

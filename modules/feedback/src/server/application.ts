@@ -1,4 +1,5 @@
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
+import { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 import type {
   FeedbackCommandResult,
   FeedbackFollowUpInput,
@@ -17,7 +18,9 @@ import type {
 import { recordFeedbackCommentCreatedActivity } from "./commands/activity";
 import {
   createFeedbackCommand,
+  feedbackWriteActor,
   publishFeedbackChangedAfterCommit,
+  storageScopeIdFor,
   updateFeedbackAssigneeCommand,
   updateFeedbackMetadataCommand,
   updateFeedbackReportCommand,
@@ -221,22 +224,24 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
       this.ports.userDirectory.listScopedUsers(actor.scope),
       this.ports.projectDirectory.list(actor.scope),
     ]);
-    return preflightFeedbackImport(this.ports.database, {
-      actor: feedbackImportActor(actor),
+    const assignees = feedbackAssigneeOptionsFromUsers(users);
+    const preflight = await preflightFeedbackImport(this.ports.database, {
+      actor: feedbackWriteActor(actor),
       body: input.body,
       fileName: input.fileName,
-      knownAssigneeUserIds: new Set(users.filter((user) => user.status === "active").map((user) => user.id)),
+      knownAssigneeUserIds: new Set(assignees.map((user) => user.id)),
       knownProjectIds: new Set(projects.map((project) => project.id)),
       mimeType: input.mimeType,
       referenceMappings: input.referenceMappings,
     });
+    return { ...preflight, referenceOptions: { assignees, projects } };
   }
 
   async commitImport(batchId: string, actor: FeedbackApplicationActor) {
     const result = await commitFeedbackImportBatch(this.ports.database, {
-      actor: feedbackImportActor(actor),
+      actor: feedbackWriteActor(actor),
       batchId,
-    });
+    }, this.ports.userDirectory.listActiveMembers);
     if (result.status === "ok" && result.createdFeedbackIds.length > 0) {
       await publishFeedbackChangedAfterCommit(this.ports, { actorUserId: actor.id, scope: actor.scope });
     }
@@ -257,6 +262,10 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
         feedbackId: input.feedbackId,
         teamId: input.teamId,
       }));
+  }
+
+  async isActiveMember(storageScopeId: string, userId: string) {
+    return Boolean(await this.ports.userDirectory.getActiveMemberById({ storageScopeId }, userId));
   }
 
   resolveCommentTarget(feedbackId: string) {
@@ -287,17 +296,4 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
   }) {
     return notifyFeedbackCommentCreated(this.ports, input);
   }
-}
-
-function storageScopeIdFor(scope: FeedbackScope) {
-  return scope.storageScopeId.trim();
-}
-
-function feedbackImportActor(actor: FeedbackApplicationActor) {
-  return {
-    id: actor.id,
-    role: actor.role,
-    status: actor.status === "active" ? "active" as const : "inactive" as const,
-    teamId: storageScopeIdFor(actor.scope),
-  };
 }

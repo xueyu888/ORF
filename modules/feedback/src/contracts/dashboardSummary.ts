@@ -9,7 +9,7 @@ export type FeedbackDashboardSummarySource = {
   readonly causeCategories: readonly string[];
   readonly description: string;
   readonly id: string;
-  readonly impact: FeedbackImpact;
+  readonly impact: FeedbackImpact | null;
   readonly resolution: FeedbackResolution | null;
   readonly stage: FeedbackStage;
   readonly title: string;
@@ -21,7 +21,7 @@ export type FeedbackDashboardSummaryItem = {
   readonly causeCategories: readonly string[];
   readonly descriptionPreview: string;
   readonly id: string;
-  readonly impact: FeedbackImpact;
+  readonly impact: FeedbackImpact | null;
   readonly resolution: FeedbackResolution | null;
   readonly stage: Exclude<FeedbackStage, "closed">;
   readonly title: string;
@@ -67,7 +67,7 @@ export function buildFeedbackDashboardSummary(input: {
     causeChart: [...causeCounts.entries()]
       .map(([cause, count]) => ({ cause, count }))
       .sort((left, right) => right.count - left.count || left.cause.localeCompare(right.cause)),
-    highImpactCount: pending.filter((feedback) => feedbackDashboardHighImpactLevels.has(feedback.impact)).length,
+    highImpactCount: pending.filter((feedback) => feedback.impact !== null && feedbackDashboardHighImpactLevels.has(feedback.impact)).length,
     pendingCount: pending.length,
     pendingItems: pending.slice(0, itemLimit).map(feedbackDashboardSummaryItem),
   };

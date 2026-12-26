@@ -10,6 +10,8 @@ import {
   feedbackImportOrigins,
 } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
+import type { FeedbackUserDirectoryPort } from "../applicationPorts";
+import { checkFeedbackAssignmentMembers } from "../membership";
 import { parseCsv, resolveCsvImportFieldMapping, rowIndexForRecord } from "./csvParser";
 import type {
   ExistingFeedbackImportRecord,
@@ -182,6 +184,7 @@ export async function commitFeedbackImportBatch(
     actor: FeedbackImportActor;
     batchId: string;
   },
+  listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
 ): Promise<FeedbackImportCommitResult> {
   const [batch] = await database
     .select()
@@ -199,7 +202,12 @@ export async function commitFeedbackImportBatch(
   const createdFeedbackIds: string[] = [];
   let skippedRecords = 0;
 
-  await database.transaction(async (tx) => {
+  return database.transaction(async (tx): Promise<FeedbackImportCommitResult> => {
+    const membership = await checkFeedbackAssignmentMembers(
+      tx, input.actor, summary.records.map((record) => record.assigneeUserId), listActiveMembers,
+    );
+    if (membership.status !== "ok") return membership;
+
     for (const record of summary.records) {
       const [existingOrigin] = await tx
         .select({ feedbackId: feedbackImportOrigins.feedbackId })
@@ -254,21 +262,21 @@ export async function commitFeedbackImportBatch(
         },
       })
       .where(eq(feedbackImportBatches.id, input.batchId));
-  });
 
-  return {
-    status: "ok",
-    batchId: input.batchId,
-    createdFeedbackIds,
-    report: buildFeedbackImportResultReport({
+    return {
+      status: "ok",
       batchId: input.batchId,
       createdFeedbackIds,
-      fileName: batch.fileName ?? null,
+      report: buildFeedbackImportResultReport({
+        batchId: input.batchId,
+        createdFeedbackIds,
+        fileName: batch.fileName ?? null,
+        skippedRecords: summary.skippedRecords + skippedRecords,
+        totalRecords: summary.totalRecords,
+      }),
       skippedRecords: summary.skippedRecords + skippedRecords,
-      totalRecords: summary.totalRecords,
-    }),
-    skippedRecords: summary.skippedRecords + skippedRecords,
-  };
+    };
+  });
 }
 
 async function createImportedFeedbackIssue(

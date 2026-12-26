@@ -51,7 +51,7 @@ export function validateImportRecord(
   if (!impactValues.has(record.impact)) errors.push({ field: "impact", message: "影响等级不合法", row });
   if (record.priority && !priorityValues.has(record.priority)) errors.push({ field: "priority", message: "优先级不合法", row });
   if (record.assigneeUserId && !input.knownAssigneeUserIds.has(record.assigneeUserId)) {
-    errors.push({ field: "assignee_user_id", message: "处理人不存在或不是 active 成员", row });
+    errors.push({ field: "assignee_user_id", message: "负责人必须是本团队已启用且绑定登录身份的成员", row });
   }
   if (record.projectId && !input.knownProjectIds.has(record.projectId)) {
     errors.push({ field: "project_id", message: "项目不存在", row });

@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { ReferenceProvider } from "@orf/module-protocol";
-import type { FeedbackReferenceSummary } from "../../contracts";
+import type { FeedbackReferenceSummary, FeedbackStage } from "../../contracts";
 import { feedback } from "../../infrastructure/database/schema";
 
 export type { FeedbackReferenceSummary } from "../../contracts";
@@ -10,11 +10,13 @@ export type FeedbackReferenceDatabase = Pick<NodePgDatabase<any>, "select">;
 
 export type FeedbackCommentTargetReference = {
   readonly feedbackId: string;
+  readonly readOnly: boolean;
   readonly storageScopeId: string;
   readonly title: string;
 };
 
 export type FeedbackCommentNotificationFacts = {
+  readonly stage: FeedbackStage;
   readonly assigneeUserId: string | null;
   readonly createdBy: string;
   readonly projectId: string | null;
@@ -143,11 +145,11 @@ export async function resolveFeedbackCommentTarget(
   feedbackId: string,
 ): Promise<FeedbackCommentTargetReference | null> {
   const [target] = await database
-    .select({ feedbackId: feedback.id, teamId: feedback.teamId, title: feedback.title })
+    .select({ feedbackId: feedback.id, teamId: feedback.teamId, title: feedback.title, stage: feedback.stage })
     .from(feedback)
     .where(eq(feedback.id, feedbackId))
     .limit(1);
-  return target ? { feedbackId: target.feedbackId, storageScopeId: target.teamId, title: target.title } : null;
+  return target ? { feedbackId: target.feedbackId, readOnly: target.stage === "triage", storageScopeId: target.teamId, title: target.title } : null;
 }
 
 export async function lockFeedbackCommentTarget(
@@ -155,12 +157,12 @@ export async function lockFeedbackCommentTarget(
   feedbackId: string,
 ) {
   const [target] = await database
-    .select({ id: feedback.id })
+    .select({ stage: feedback.stage })
     .from(feedback)
     .where(eq(feedback.id, feedbackId))
     .limit(1)
     .for("update");
-  return Boolean(target);
+  return Boolean(target && target.stage !== "triage");
 }
 
 export async function getFeedbackCommentNotificationFacts(
@@ -169,6 +171,7 @@ export async function getFeedbackCommentNotificationFacts(
 ): Promise<FeedbackCommentNotificationFacts | null> {
   const [target] = await database
     .select({
+      stage: feedback.stage,
       assigneeUserId: feedback.assigneeUserId,
       createdBy: feedback.createdBy,
       projectId: feedback.projectId,

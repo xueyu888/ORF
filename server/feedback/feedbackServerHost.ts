@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { createFeedbackSchemaGuard, type registerFeedbackServerModule } from "@orf/feedback-module/server";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { db } from "../db/client";
 import { teamMembers, users } from "../db/schema";
 import { registerModuleSchemaGuard } from "../db/schemaGuard";
@@ -24,7 +24,7 @@ async function listActiveFeedbackDigestRecipients() {
     })
     .from(teamMembers)
     .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(eq(users.status, "active"))
+    .where(and(eq(users.status, "active"), isNotNull(users.oryIdentityId)))
     .orderBy(asc(teamMembers.teamId), asc(users.name), asc(users.id));
 }
 

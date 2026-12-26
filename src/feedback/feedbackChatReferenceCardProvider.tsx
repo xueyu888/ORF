@@ -107,7 +107,7 @@ function FeedbackReferenceBadge({
     <>
       <span className="orf-chat-feedback-reference-status">{feedbackLifecycleLabel(data.feedback)}</span>
       {data.feedback.priority && <span>{feedbackPriorityLabel[data.feedback.priority]}</span>}
-      <span>{feedbackImpactLabel[data.feedback.impact]}影响</span>
+      {data.feedback.impact && <span>{feedbackImpactLabel[data.feedback.impact]}影响</span>}
       {attachmentCount > 0 && (
         <span>
           <Paperclip className="h-3 w-3" />

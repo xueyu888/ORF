@@ -8,7 +8,7 @@ export type FeedbackDailyDigestClock = {
 
 export type FeedbackDailyDigestItem = {
   id: string;
-  impact: FeedbackImpact;
+  impact: FeedbackImpact | null;
   title: string;
   updatedAt: string;
 };
@@ -54,14 +54,16 @@ export function shouldRunFeedbackDailyDigest(input: {
   };
 }
 
-function impactRank(impact: FeedbackImpact) {
+function impactRank(impact: FeedbackImpact | null) {
+  if (impact === null) return 4;
   if (impact === "critical") return 0;
   if (impact === "high") return 1;
   if (impact === "medium") return 2;
   return 3;
 }
 
-function impactLabel(impact: FeedbackImpact) {
+function impactLabel(impact: FeedbackImpact | null) {
+  if (impact === null) return "未设置";
   if (impact === "critical") return "Critical";
   if (impact === "high") return "High";
   if (impact === "medium") return "Medium";

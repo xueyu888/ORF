@@ -1,4 +1,5 @@
 export const feedbackRootPath = "/feedback" as const;
+export const issuesRootPath = "/issues" as const;
 export const feedbackCreateBasePath = "/feedback/new" as const;
 export const feedbackLabelsPath = "/feedback/labels" as const;
 export const feedbackDetailPathTemplate = "/feedback/:feedbackId" as const;
@@ -47,7 +48,7 @@ export function feedbackCommentPath(input: {
 }
 
 export function isFeedbackPath(pathname: string) {
-  return pathname === feedbackRootPath || pathname.startsWith(`${feedbackRootPath}/`);
+  return [feedbackRootPath, issuesRootPath].some((root) => pathname === root || pathname.startsWith(`${root}/`));
 }
 
 export type FeedbackIssueLinkTarget = {
@@ -73,12 +74,17 @@ export function feedbackIssueMarkdownLabel(feedback: FeedbackIssueLinkTarget) {
   return `反馈：${title}`;
 }
 
+function feedbackLinkMarkdown(href: string, feedback?: FeedbackIssueLinkTarget) {
+  const label = feedback ? normalizeMarkdownLinkText(feedbackIssueMarkdownLabel(feedback)) : "反馈链接";
+  return `[${label}](${href})`;
+}
+
 export function feedbackIssueMarkdownLink(feedback: FeedbackIssueLinkTarget) {
-  return `[${normalizeMarkdownLinkText(feedbackIssueMarkdownLabel(feedback))}](${feedbackIssueHref(feedback.id)})`;
+  return feedbackLinkMarkdown(feedbackIssueHref(feedback.id), feedback);
 }
 
 export function feedbackIssueFallbackMarkdownLink(feedbackId: string) {
-  return `[反馈链接](${feedbackIssueHref(feedbackId)})`;
+  return feedbackLinkMarkdown(feedbackIssueHref(feedbackId));
 }
 
 function safeDecodeUriComponent(value: string) {
@@ -89,26 +95,26 @@ function safeDecodeUriComponent(value: string) {
   }
 }
 
-export function feedbackIssueIdFromHref(value: string) {
+export function parseFeedbackIssueLink(value: string) {
   const trimmed = value.trim();
-  if (!trimmed) return null;
-
-  const pathname = (() => {
-    if (/^https?:\/\//i.test(trimmed)) {
-      try {
-        return new URL(trimmed).pathname;
-      } catch {
-        return "";
-      }
-    }
-    return trimmed.split(/[?#]/, 1)[0] ?? "";
-  })();
-
-  const match = pathname.match(/^\/feedback\/([^/?#]+)/);
-  return match ? safeDecodeUriComponent(match[1] ?? "") : null;
+  if (!isFeedbackPath(trimmed) && !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const { pathname, search, hash } = new URL(trimmed, "https://orf.invalid");
+    const match = pathname.match(/^\/(?:feedback|issues)\/([^/]+)\/?$/);
+    if (!match) return null;
+    const id = safeDecodeUriComponent(match[1]);
+    if (/^(new|labels)$/i.test(id)) return null;
+    return { id, href: `${pathname}${search}${hash}` };
+  } catch {
+    return null;
+  }
 }
 
-const feedbackLinkPattern = /https?:\/\/[^\s<>()]+|\/feedback\/[^\s<>()]+/g;
+export function feedbackIssueIdFromHref(value: string) {
+  return parseFeedbackIssueLink(value)?.id ?? null;
+}
+
+const feedbackLinkPattern = /https?:\/\/[^\s<>()]+|\/(?:feedback|issues)\/[^\s<>()]+/g;
 const trailingLinkPunctuationPattern = /[.,;:!?，。；：！？）\]\}]+$/;
 
 function splitTrailingLinkPunctuation(value: string) {
@@ -129,12 +135,11 @@ export function formatPastedFeedbackLinks(
     if (text.slice(Math.max(0, offset - 2), offset) === "](") return rawValue;
 
     const { href, trailingText } = splitTrailingLinkPunctuation(rawValue);
-    const feedbackId = feedbackIssueIdFromHref(href);
-    if (!feedbackId) return rawValue;
-    const feedback = feedbackById.get(feedbackId);
+    const link = parseFeedbackIssueLink(href);
+    if (!link) return rawValue;
 
     changed = true;
-    return `${feedback ? feedbackIssueMarkdownLink(feedback) : feedbackIssueFallbackMarkdownLink(feedbackId)}${trailingText}`;
+    return `${feedbackLinkMarkdown(link.href, feedbackById.get(link.id))}${trailingText}`;
   });
 
   return changed ? nextText : text;

@@ -3,6 +3,8 @@ import type {
   FeedbackStage,
   FeedbackTransitionInput,
 } from "../../contracts";
+import { activeFeedbackActors } from "../membership";
+import { feedbackVerificationRecipients } from "../../domain/verification";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { getFeedbackCommentNotificationFacts } from "../queries/references";
 import {
@@ -14,7 +16,9 @@ import {
 import { insertFeedbackNotificationDispatch } from "./dispatchStore";
 import type {
   FeedbackNotificationDispatchDraft,
+  FeedbackNotificationPort,
   FeedbackNotificationRecipientDirectory,
+  FeedbackNotificationDispatchRecipient,
 } from "./protocol";
 import {
   getFeedbackAssignmentNotificationDispatchRecipients,
@@ -113,10 +117,9 @@ export async function prepareFeedbackLifecycleNotificationDispatchFactory(
     readonly title: string;
   },
 ) {
-  const recipients = await getFeedbackLifecycleNotificationDispatchRecipients(ports.database, feedbackRecipientDirectory(ports), {
+  const recipients = input.command.type === "submit_verification" ? [] : await getFeedbackLifecycleNotificationDispatchRecipients(ports.database, feedbackRecipientDirectory(ports), {
     actionRequiredUserIds: uniqueUserIds([feedbackLifecycleActionRequiredUserId(input.command, {
       assigneeUserId: input.assigneeUserId,
-      createdBy: input.createdBy,
     })]),
     assigneeUserId: input.assigneeUserId,
     createdBy: input.createdBy,
@@ -124,12 +127,12 @@ export async function prepareFeedbackLifecycleNotificationDispatchFactory(
     teamId: input.teamId,
   });
 
-  return (context: { readonly resolution?: FeedbackResolution | null; readonly stage: FeedbackStage }) => buildFeedbackLifecycleChangedNotificationDispatch({
+  return (context: { readonly resolution?: FeedbackResolution | null; readonly stage: FeedbackStage; readonly verificationUserIds?: readonly string[] }) => buildFeedbackLifecycleChangedNotificationDispatch({
     actorName: input.actorName,
     actorUserId: input.actorUserId,
     feedbackId: input.feedbackId,
     project: input.project,
-    recipients,
+    recipients: context.verificationUserIds ? verificationRecipients(context.verificationUserIds) : recipients,
     resolution: context.resolution,
     stage: context.stage,
     teamId: input.teamId,
@@ -149,6 +152,7 @@ export async function prepareFeedbackFollowUpNotificationRecipients(
     readonly transition?: FeedbackTransitionInput;
   },
 ) {
+  if (input.transition?.type === "submit_verification") return [];
   const directory = feedbackRecipientDirectory(ports);
   const recipientGroups = await Promise.all([
     getFeedbackOrdinaryNotificationDispatchRecipients(ports.database, directory, {
@@ -171,7 +175,6 @@ export async function prepareFeedbackFollowUpNotificationRecipients(
       ? getFeedbackLifecycleNotificationDispatchRecipients(ports.database, directory, {
           actionRequiredUserIds: uniqueUserIds([feedbackLifecycleActionRequiredUserId(input.transition, {
             assigneeUserId: input.nextAssigneeUserId,
-            createdBy: input.createdBy,
           })]),
           assigneeUserId: input.nextAssigneeUserId,
           createdBy: input.createdBy,
@@ -242,15 +245,44 @@ export async function notifyFeedbackCommentCreated(
   });
 }
 
+// The committing transaction already checked these members and selected the independent verifiers.
+export function verificationRecipients(userIds: readonly string[]): FeedbackNotificationDispatchRecipient[] {
+  return userIds.map((userId) => ({
+    userId, attentionLevel: "action_required", deliveryClass: "direct", reasons: ["action_required"],
+  }));
+}
+
 function feedbackLifecycleActionRequiredUserId(
   command: FeedbackTransitionInput,
-  input: { readonly assigneeUserId?: string | null; readonly createdBy?: string | null },
+  input: { readonly assigneeUserId?: string | null },
 ) {
-  if (command.type === "submit_verification") return input.createdBy ?? null;
   if (command.type === "reject_verification" || command.type === "reopen") return input.assigneeUserId ?? null;
   return null;
 }
 
 function uniqueUserIds(userIds: ReadonlyArray<string | null | undefined>) {
   return Array.from(new Set(userIds.map((userId) => userId?.trim()).filter((userId): userId is string => Boolean(userId))));
+}
+
+// An outbox retry can outlive the review or the reporter's membership.
+export function feedbackNotificationPublisher(
+  ports: Pick<FeedbackServerApplicationPorts, "database" | "userDirectory">,
+  publish: FeedbackNotificationPort,
+): FeedbackNotificationPort {
+  return async (plan, context) => {
+    const { payload, teamId } = plan;
+    if ((payload.type !== "lifecycle_changed" || payload.stage !== "pending_verification") &&
+        (payload.type !== "follow_up" || payload.lifecycle?.stage !== "pending_verification")) {
+      return publish(plan, context);
+    }
+
+    const issue = await getFeedbackCommentNotificationFacts(ports.database, payload.feedback.id);
+    if (!issue || issue.teamId !== teamId || issue.stage !== "pending_verification") return {};
+    const users = await ports.userDirectory.listScopedUsers({ storageScopeId: teamId });
+    const recipientUserIds = feedbackVerificationRecipients(
+      { ...issue, createdByUserId: issue.createdBy }, activeFeedbackActors(teamId, users),
+    );
+    if (!recipientUserIds.length) return {};
+    return publish({ ...plan, recipientUserIds }, { ...context, recipients: verificationRecipients(recipientUserIds) });
+  };
 }

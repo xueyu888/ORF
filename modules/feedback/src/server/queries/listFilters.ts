@@ -12,6 +12,7 @@ import {
   type FeedbackIssuePriorityFilter,
   type FeedbackIssueSortKey,
   type FeedbackPriority,
+  type FeedbackStage,
 } from "../../contracts";
 import {
   feedback,
@@ -19,7 +20,7 @@ import {
   feedbackCauseCategories,
   feedbackUserViews,
 } from "../../infrastructure/database/schema";
-import type { FeedbackRow } from "./types";
+import type { FeedbackListViewer, FeedbackRow } from "./types";
 
 export function feedbackListOrderBy(sort: FeedbackIssueSortKey) {
   if (sort === "priority") {
@@ -80,14 +81,14 @@ export function feedbackListConditions(
   input: {
     readonly filters: FeedbackIssueListFilters | null;
     readonly teamId: string;
-    readonly viewerUserId: string | null;
+    readonly viewer: FeedbackListViewer | null;
   },
   options: { readonly listState: FeedbackIssueListState | null },
 ): SQL<unknown>[] {
   const conditions: SQL<unknown>[] = [eq(feedback.teamId, input.teamId)];
   const filters = input.filters;
   if (!filters) {
-    pushCondition(conditions, options.listState ? feedbackListStateCondition(options.listState, input.viewerUserId) : null);
+    pushCondition(conditions, options.listState ? feedbackListStateCondition(options.listState, input.viewer) : null);
     return conditions;
   }
 
@@ -97,7 +98,7 @@ export function feedbackListConditions(
   if (filters.impact !== "All") conditions.push(eq(feedback.impact, filters.impact));
   pushCondition(conditions, feedbackListPriorityFilterCondition(filters.priority));
   if (filters.resolution !== "All") conditions.push(eq(feedback.resolution, filters.resolution));
-  if (filters.stage !== "All") conditions.push(eq(feedback.stage, filters.stage));
+  if (filters.stage !== "All") conditions.push(feedbackStageCondition([filters.stage]));
   if (filters.assigneeUserId !== "All") conditions.push(eq(feedback.assigneeUserId, filters.assigneeUserId));
   if (filters.authorUserId !== "All") conditions.push(eq(feedback.createdBy, filters.authorUserId));
 
@@ -128,12 +129,13 @@ export function feedbackListConditions(
   for (const term of parsedQuery.stageTerms) {
     conditions.push(feedbackStageTermCondition(term) ?? sql`false`);
   }
-  pushCondition(conditions, feedbackListStateTermsCondition(parsedQuery.stateTerms, input.viewerUserId));
-  pushCondition(conditions, options.listState ? feedbackListStateCondition(options.listState, input.viewerUserId) : null);
+  pushCondition(conditions, feedbackListStateTermsCondition(parsedQuery.stateTerms, input.viewer));
+  pushCondition(conditions, options.listState ? feedbackListStateCondition(options.listState, input.viewer) : null);
   return conditions;
 }
 
-export function feedbackListStateCondition(state: FeedbackIssueListState, viewerUserId: string | null): SQL<unknown> {
+export function feedbackListStateCondition(state: FeedbackIssueListState, viewer: FeedbackListViewer | null): SQL<unknown> {
+  const viewerUserId = viewer?.id;
   if (state === "all") return sql`true`;
   if (state === "assigned") {
     return viewerUserId
@@ -144,9 +146,8 @@ export function feedbackListStateCondition(state: FeedbackIssueListState, viewer
   if (state === "open") return sql`${feedback.stage} <> 'closed'`;
   if (state === "triage") return and(sql`${feedback.stage} <> 'closed'`, isNull(feedback.priority)) ?? sql`false`;
   if (state === "unread") return viewerUserId ? feedbackUnreadCondition(viewerUserId) : sql`false`;
-  return viewerUserId
-    ? and(eq(feedback.stage, "pending_verification"), eq(feedback.createdBy, viewerUserId)) ?? sql`false`
-    : sql`false`;
+  if (!viewer) return sql`false`;
+  return and(eq(feedback.stage, "pending_verification"), inArray(feedback.id, [...viewer.verificationIds])) ?? sql`false`;
 }
 
 function feedbackListTextConditions(text: string): SQL<unknown>[] {
@@ -249,7 +250,12 @@ function feedbackStageTermCondition(term: string): SQL<unknown> | null {
   const normalizedTerm = normalizeFeedbackListSearchText(term);
   if (!normalizedTerm) return null;
   const matchingStages = feedbackListKeysMatchingTerm(feedbackStageLabel, normalizedTerm);
-  return matchingStages.length > 0 ? inArray(feedback.stage, matchingStages) : null;
+  return matchingStages.length > 0 ? feedbackStageCondition(matchingStages) : null;
+}
+
+// On 0103, casting a query parameter to the missing enum value "triage" would abort the query.
+function feedbackStageCondition(stages: FeedbackStage[]) {
+  return stages.includes("triage") ? inArray(sql`${feedback.stage}::text`, stages) : inArray(feedback.stage, stages);
 }
 
 function feedbackListKeysMatchingTerm<T extends string>(labels: Record<T, string>, normalizedTerm: string): T[] {
@@ -261,10 +267,10 @@ function feedbackListKeysMatchingTerm<T extends string>(labels: Record<T, string
 
 function feedbackListStateTermsCondition(
   states: readonly FeedbackIssueListState[],
-  viewerUserId: string | null,
+  viewer: FeedbackListViewer | null,
 ): SQL<unknown> | null {
   if (states.length === 0 || states.includes("all")) return null;
-  const stateConditions = states.map((state) => feedbackListStateCondition(state, viewerUserId));
+  const stateConditions = states.map((state) => feedbackListStateCondition(state, viewer));
   return or(...stateConditions) ?? sql`false`;
 }
 

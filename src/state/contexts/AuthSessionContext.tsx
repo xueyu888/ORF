@@ -81,6 +81,7 @@ function sameSessionUserProfile(left: OrfUser | null, right: OrfUser) {
     && left.email === right.email
     && left.role === right.role
     && left.status === right.status
+    && left.authLinked === right.authLinked
     && (left.avatarUrl ?? null) === (right.avatarUrl ?? null);
 }
 

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import Fastify from "fastify";
+import pg from "pg";
+import { matchRoutes } from "react-router-dom";
 import {
   buildFeedbackIssueCurrentViewCsv,
+  createFeedbackWebContribution,
+  deriveFeedbackCapabilities,
+  feedbackActorFixture,
+  feedbackEntityFixture,
   feedbackIssueCsvExportFileName,
   feedbackIssueListFilterParamsFromPreferenceRecord,
   feedbackIssueListFilterPreferenceRecordFromSearchParams,
@@ -11,15 +19,21 @@ import {
   feedbackIssueTimelineEntries,
   mergeFeedbackIssueListReadModelPages,
   parseStoredFeedbackIssueListFilterParams,
+  registerFeedbackServerModule,
 } from "@orf/feedback-module/testing";
 import {
   buildFeedbackDashboardSummary,
   buildFeedbackIssueListProjection,
   buildFeedbackIssueListItems,
+  feedbackCreatePath,
+  feedbackIssueIdsFromText,
   feedbackIssueListCountsForFilters,
   feedbackIssueListDefaultPageLimit,
   feedbackIssueListPaginationFromInput,
   filterFeedbackIssueListItems,
+  formatPastedFeedbackLinks,
+  isFeedbackPath,
+  parseFeedbackIssueLink,
   type FeedbackIssueReadModelData,
   type FeedbackIssueListFilters,
   type FeedbackWebActivityItem,
@@ -28,14 +42,97 @@ import {
 import type { OrfProject, OrfUser } from "../src/types/orf";
 
 const users: OrfUser[] = [
-  { email: "creator@example.com", id: "user-creator", name: "创建者", role: "member", status: "active" },
-  { email: "owner@example.com", id: "user-owner", name: "处理人", role: "member", status: "active" },
+  { authLinked: true, email: "creator@example.com", id: "user-creator", name: "创建者", role: "member", status: "active" },
+  { authLinked: true, email: "owner@example.com", id: "user-owner", name: "处理人", role: "member", status: "active" },
 ];
 
 const projects: OrfProject[] = [
   { createdAt: "2026-07-07", id: "project-client", name: "客户端项目", updatedAt: "2026-07-07" },
   { createdAt: "2026-07-07", id: "project-backend", name: "后端项目", updatedAt: "2026-07-07" },
 ];
+
+test("原反馈与 issues 深链共用页面，保留评论、项目和查询参数", () => {
+  const web = createFeedbackWebContribution({} as Parameters<typeof createFeedbackWebContribution>[0]);
+  const routes = web.routes.map(({ id, routePath }) => ({ id, path: routePath }));
+  const match = (href: string) => matchRoutes(routes, href)?.[0];
+  assert.equal(web.navigation.path, "/feedback");
+  assert.equal(match("/issues")?.route.id, "issues.inbox");
+  assert.equal(match("/issues/ORF-123?comment=c1")?.params.idOrKey, "ORF-123");
+  assert.equal(match("/issues/fb-1")?.params.idOrKey, "fb-1");
+  assert.equal(match("/feedback/fb-1?comment=c1")?.params.feedbackId, "fb-1");
+  assert.equal(web.breadcrumb("/issues/ORF-123"), web.breadcrumb("/feedback/fb-1"));
+  assert.equal(isFeedbackPath("/issues/ORF-123"), true);
+  assert.equal(isFeedbackPath("/issues-extra"), false);
+
+  const create = feedbackCreatePath({ projectId: "项目 1" });
+  assert.equal(match(create)?.route.id, "feedback.create");
+  assert.equal(match("/issues/new?project=abc")?.route.id, "issues.create");
+  assert.equal(new URL(create, "https://orf.invalid").searchParams.get("project"), "项目 1");
+  const href = "/issues/ORF-123?comment=a%2Bb#detail";
+  assert.deepEqual(parseFeedbackIssueLink(`https://orf.invalid${href}`), { id: "ORF-123", href });
+  assert.deepEqual(feedbackIssueIdsFromText(`${create} /issues/labels ${href}`), ["ORF-123"]);
+  assert.equal(formatPastedFeedbackLinks(`${href} ${create}`, []), `[反馈链接](${href}) ${create}`);
+  assert.equal(formatPastedFeedbackLinks("/feedback/fb-1?comment=c1", [{ id: "fb-1", title: "标题" }]),
+    "[反馈：标题](/feedback/fb-1?comment=c1)");
+});
+
+test("issues 查询沿用反馈鉴权和团队范围，按短编号命中后通过原始主键读取评论", async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  const queries: Array<{ text: string; params: unknown[] }> = [];
+  const client = new pg.Client();
+  t.mock.method(client, "query", async ({ text }: { text: string }, params: unknown[]) => {
+    if (!text.includes('from "feedback" where') || !(params.includes("ORF-123") || params.includes("fb-1"))) {
+      return { rows: [] };
+    }
+    queries.push({ text, params });
+    return { rows: [["fb-1", "team-1", null, "标题", "正文", "open", null, "high", null, null, "user-creator", null, 0, "2026-07-07", "2026-07-07", null, null]] };
+  });
+  type Ports = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
+  const ports: { [K in keyof Ports]?: Partial<Ports[K]> } = {
+    database: drizzle(client),
+    backgroundJobs: { enabled: false },
+    actor: { requireUserScopeContext: async () => ({ scope: { storageScopeId: "team-1" }, user: { ...users[0], authLinked: true } }) },
+    projectDirectory: { list: async () => [] },
+    userDirectory: { listScopedUsers: async () => [...users, { ...users[0], id: "bot", authLinked: false }] },
+    discussion: {
+      getCommentSummaries: async () => [],
+      getThreads: async (_scope, [id]) => [{
+        id: "thread-1", targetType: "feedback", targetId: id, targetTitle: "标题", status: "open",
+        createdAt: "2026-07-07", updatedAt: "2026-07-07",
+        messages: [{ id: "c1", body: "回复", author: "创建者", createdAt: "2026-07-07" }],
+      }],
+    },
+  };
+  const providers = { registerProvider() {} };
+  const handle = registerFeedbackServerModule({
+    protocolVersion: 1,
+    http: { registerRoutes: ({ register }) => register(app) },
+    references: providers,
+    notificationKinds: providers,
+    driveContexts: providers,
+    commentTargets: { registerTarget() {} },
+    lifecycle: { registerTask() { throw new Error("离线查询不应启动后台任务"); } },
+    ports: ports as Ports,
+  });
+  t.after(() => handle.stop());
+  const get = async (url: string) => {
+    const response = await app.inject({ method: "GET", url });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  assert.deepEqual(await get("/api/issues?project=p1"), await get("/api/feedback?project=p1"));
+  const candidates = await get("/api/issues/assignees");
+  assert.deepEqual(candidates, await get("/api/feedback/assignees"));
+  assert.deepEqual(candidates.users.map(({ id }: { id: string }) => id).sort(), ["user-creator", "user-owner"]);
+  assert.deepEqual(await get("/api/issues/ORF-123"), await get("/api/feedback/fb-1"));
+  assert.deepEqual(queries[0].params.slice(0, 3), ["team-1", "ORF-123", "123"]);
+  assert.match(queries[0].text, /to_jsonb\("feedback"\) ->> 'issue_number'/);
+  assert.doesNotMatch(queries[1].text, /issue_number/);
+  const { reference } = await get("/api/issues/ORF-123/reference?comment=c1");
+  assert.equal(reference.thread.targetId, "fb-1");
+  assert.equal(reference.comment.id, "c1");
+});
 
 test("feedback list filters by explicit project id and unassigned project bucket", () => {
   const items = buildFeedbackIssueListItems({
@@ -452,6 +549,7 @@ test("feedback relation summaries come from relation facts instead of report or 
 });
 
 test("feedback list filter preference stores project first and skips default filters", () => {
+  assert.equal(feedbackIssueListFilterQueryFromSearchParams(new URLSearchParams("view=verification")), "state=verification");
   const query = feedbackIssueListFilterQueryFromSearchParams(
     new URLSearchParams({
       impact: "high",
@@ -637,10 +735,10 @@ function filters(input: Partial<FeedbackIssueListFilters>): FeedbackIssueListFil
 function feedback(input: Partial<FeedbackWebIssue> & Pick<FeedbackWebIssue, "id" | "title">): FeedbackWebIssue {
   return {
     activity: [],
+    capabilities: deriveFeedbackCapabilities({ actor: feedbackActorFixture(), feedback: feedbackEntityFixture() }),
     causeCategories: ["技术问题"],
     createdAt: "2026-07-07",
     createdBy: "user-creator",
-    id: input.id,
     impact: "high",
     lastActivityByUserId: "user-creator",
     lastActivitySequence: 0,
@@ -650,7 +748,6 @@ function feedback(input: Partial<FeedbackWebIssue> & Pick<FeedbackWebIssue, "id"
     relations: [],
     requiresAction: false,
     assigneeUserId: "user-owner",
-    title: input.title,
     description: "正文",
     projectId: input.projectId ?? null,
     stage: "open",

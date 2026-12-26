@@ -1,3 +1,5 @@
+import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { checkFeedbackAssignmentMembers } from "../membership";
 import { and, eq } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
 import { deriveFeedbackCapabilities } from "../../domain";
@@ -8,10 +10,9 @@ import {
   feedbackReportAttachments,
 } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackId } from "../ids";
+import type { FeedbackUserDirectoryPort } from "../applicationPorts";
 import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import {
-  actorSnapshot,
-  entitySnapshot,
   invalidReportAttachment,
   normalizeCauseCategories,
   normalizeTeamId,
@@ -42,6 +43,7 @@ export async function createFeedbackIssue(
   database: FeedbackWriteDatabase,
   input: CreateFeedbackIssueWriteInput,
   actor: FeedbackWriteActor,
+  listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
 ): Promise<CreateFeedbackIssueWriteResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
@@ -59,7 +61,9 @@ export async function createFeedbackIssue(
     return { status: "invalid" };
   }
 
-  await database.transaction(async (tx) => {
+  return database.transaction(async (tx): Promise<CreateFeedbackIssueWriteResult> => {
+    const membership = await checkFeedbackAssignmentMembers(tx, actor, [assigneeUserId], listActiveMembers);
+    if (membership.status !== "ok") return membership;
     await tx.insert(feedback).values({
       id,
       teamId,
@@ -130,9 +134,8 @@ export async function createFeedbackIssue(
       activityEventId,
       dispatch: input.notificationDispatch,
     });
+    return { status: "ok", feedbackId: id };
   });
-
-  return { status: "ok", feedbackId: id };
 }
 
 export async function updateFeedbackIssueMetadata(
@@ -157,7 +160,7 @@ export async function updateFeedbackIssueMetadata(
     if (target.version !== input.expectedVersion) return { status: "conflict" };
 
     const capabilities = deriveFeedbackCapabilities({
-      actor: actorSnapshot(actor, teamId),
+      actor,
       feedback: entitySnapshot(target),
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
@@ -266,7 +269,7 @@ export async function updateFeedbackIssueReport(
     if (!target || target.teamId !== teamId) return { status: "notFound" };
     if (target.version !== input.expectedVersion) return { status: "conflict" };
     const capabilities = deriveFeedbackCapabilities({
-      actor: actorSnapshot(actor, teamId),
+      actor,
       feedback: entitySnapshot(target),
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
@@ -296,6 +299,7 @@ export async function updateFeedbackIssueAssignee(
   database: FeedbackWriteDatabase,
   input: UpdateFeedbackAssigneeWriteInput,
   actor: FeedbackWriteActor,
+  listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
 ): Promise<UpdateFeedbackAssigneeWriteResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
@@ -306,8 +310,10 @@ export async function updateFeedbackIssueAssignee(
     if (!target || target.teamId !== teamId) return { status: "notFound" };
     if (target.version !== input.expectedVersion) return { status: "conflict" };
 
+    const membership = await checkFeedbackAssignmentMembers(tx, actor, [nextAssigneeUserId], listActiveMembers);
+    if (membership.status !== "ok") return membership;
     const capabilities = deriveFeedbackCapabilities({
-      actor: actorSnapshot(actor, teamId),
+      actor: membership.actor,
       feedback: entitySnapshot(target),
     });
     if (!capabilities.canChangeAssignee) return { status: "forbidden" };

@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
+  FeedbackActorSnapshot,
   FeedbackCommandResult,
   FeedbackIssueListCommentSummary,
   FeedbackIssueListFilters,
@@ -35,13 +36,8 @@ export type FeedbackScope = {
   readonly storageScopeId: string;
 };
 
-export type FeedbackAuthenticatedUser = {
-  readonly avatarUrl?: string | null;
-  readonly email?: string;
-  readonly id: string;
-  readonly name: string;
-  readonly role: "admin" | "member";
-  readonly status: "active" | "disabled" | "pending" | "rejected";
+export type FeedbackAuthenticatedUser = Readonly<Pick<FeedbackWebUser, "id" | "name" | "role" | "status">> & {
+  readonly authLinked: boolean;
 };
 
 export type FeedbackRequestContext = {
@@ -54,6 +50,7 @@ export type FeedbackActorPort = {
 };
 
 export type FeedbackUserDirectoryPort = {
+  listActiveMembers(scope: FeedbackScope, database: FeedbackWriteClient, userIds?: readonly string[]): Promise<readonly FeedbackActorSnapshot[]>;
   getActiveAdminUserIds(scope: FeedbackScope): Promise<readonly string[]>;
   getActiveMemberById(scope: FeedbackScope, userId: string): Promise<{ readonly id: string; readonly name: string } | null>;
   getActiveMemberUserIdsByIds(scope: FeedbackScope, userIds: readonly string[]): Promise<readonly string[]>;

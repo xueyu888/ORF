@@ -8,10 +8,12 @@ import {
 } from "@orf/feedback-module/testing";
 import {
   validateCommentTargetSchema,
+  validateObjectiveProjectDisplaySchema,
 } from "../server/db/schemaGuard";
+import { runMigration } from "../server/db/migrationRunner";
 
 test("feedback schema requires nullable project ownership and rejects old metric bindings", () => {
-  assert.deepEqual(validateTeamFeedbackSchema({
+  const baseline = {
     columns: [
       rootColumn("id"),
       rootColumn("team_id"),
@@ -32,6 +34,20 @@ test("feedback schema requires nullable project ownership and rejects old metric
       rootColumn("closed_by_user_id", "YES"),
     ],
     constraints: [],
+  };
+  assert.deepEqual(validateTeamFeedbackSchema(baseline), []);
+  const withoutImpact = baseline.columns.filter(({ columnName }) => columnName !== "impact");
+  assert.deepEqual(validateTeamFeedbackSchema({ columns: withoutImpact, constraints: [] }), ["feedback.impact is missing."]);
+  assert.deepEqual(validateTeamFeedbackSchema({
+    columns: [
+      ...withoutImpact,
+      rootColumn("impact", "YES"),
+      rootColumn("issue_number"),
+      rootColumn("due_date", "YES"),
+      rootColumn("self_close_eligible"),
+      rootColumn("source_ref", "YES"),
+    ],
+    constraints: [],
   }), []);
 
   const errors = validateTeamFeedbackSchema({
@@ -45,6 +61,18 @@ test("feedback schema requires nullable project ownership and rejects old metric
   assert.match(errors.join("\n"), /feedback\.project_id must be nullable/);
   assert.match(errors.join("\n"), /linked_objective_id must be dropped/);
   assert.match(errors.join("\n"), /phenomenon must be dropped/);
+});
+
+test("host guard accepts projects with or without issue-era columns", () => {
+  const base = ["id", "team_id", "name", "created_at", "updated_at"];
+  const additions = ["summary", "status", "lead_user_id", "target_date", "archived_at"];
+  for (const names of [base, [...base, ...additions]]) {
+    assert.deepEqual(validateObjectiveProjectDisplaySchema({
+      columns: [rootColumn("project_id", "YES")],
+      constraints: [],
+      projectTableColumns: names.map((name) => rootColumn(name)),
+    }), []);
+  }
 });
 
 test("feedback schema guard covers metadata activity and subscription tables", () => {
@@ -100,24 +128,33 @@ test("feedback schema guard covers metadata activity and subscription tables", (
 });
 
 test("feedback lifecycle enum guard rejects old status enum and validates module enums", () => {
-  assert.deepEqual(validateFeedbackLifecycleEnums({
+  const baseline = {
     feedback_activity_type: { labels: ["feedback.created", "feedback.metadata.changed", "feedback.assignee.changed", "feedback.lifecycle.changed", "feedback.relation.added", "feedback.relation.removed", "feedback.comment.created", "feedback.comment.edited", "feedback.report.changed", "feedback.imported"] },
     feedback_impact: { labels: ["low", "medium", "high", "critical"] },
     feedback_priority: { labels: ["p0", "p1", "p2", "p3"] },
     feedback_relation_type: { labels: ["related", "duplicates", "blocks"] },
     feedback_resolution: { labels: ["resolved", "not_needed", "cannot_resolve", "duplicate", "unspecified"] },
     feedback_stage: { labels: ["open", "in_progress", "pending_verification", "closed"] },
-  }), []);
+  };
+  assert.deepEqual(validateFeedbackLifecycleEnums(baseline), []);
+  const validateStages = (labels: string[]) => validateFeedbackLifecycleEnums({ ...baseline, feedback_stage: { labels } });
+  const reordered = ["closed", "pending_verification", "open", "in_progress"];
+  assert.deepEqual(validateStages(reordered), []);
+  assert.deepEqual(validateStages(["closed", "triage", "open", "in_progress", "pending_verification"]), []);
+  assert.match(validateStages([...reordered, "unexpected"]).join("\n"), /feedback_stage enum/);
+  for (const missing of reordered) {
+    assert.match(validateStages([...reordered.filter((stage) => stage !== missing), "triage"]).join("\n"), /feedback_stage enum/);
+  }
+  assert.match(validateFeedbackLifecycleEnums({ ...baseline, feedback_status: { labels: [] } }).join("\n"), /feedback_status enum must be dropped/);
 
   const errors = validateFeedbackLifecycleEnums({
+    ...baseline,
     feedback_activity_type: { labels: [] },
     feedback_impact: { labels: ["Low", "High"] },
-    feedback_priority: { labels: ["p0", "p1", "p2", "p3"] },
-    feedback_relation_type: { labels: ["related", "duplicates", "blocks"] },
-    feedback_resolution: { labels: ["resolved", "not_needed", "cannot_resolve", "duplicate", "unspecified"] },
     feedback_stage: { labels: ["open", "closed"] },
     feedback_status: { labels: ["Open", "Closed"] },
   });
+  assert.match(errors.join("\n"), /feedback_activity_type enum/);
   assert.match(errors.join("\n"), /feedback_impact enum/);
   assert.match(errors.join("\n"), /feedback_stage enum/);
   assert.match(errors.join("\n"), /feedback_status enum must be dropped/);
@@ -202,3 +239,69 @@ function column(
 function rootColumn(columnName: string, isNullable: "YES" | "NO" = "NO") {
   return { columnName, isNullable };
 }
+
+const journal = 'insert into "__drizzle_migrations" (hash, created_at) values ($1, $2)';
+const migration = { hash: "migration-hash", folderMillis: 123, bps: true };
+
+function recordingPool(...failOn: string[]) {
+  const events: string[] = [];
+  return {
+    events,
+    async connect() {
+      events.push("connect");
+      return {
+        async query(sql: string, params?: (string | number)[]) {
+          events.push(sql);
+          if (sql === journal) assert.deepEqual(params, [migration.hash, migration.folderMillis]);
+          if (failOn.includes(sql)) throw new Error(`failed ${sql}`);
+        },
+        release(discard?: boolean) {
+          events.push(discard ? "discard" : "release");
+        },
+      };
+    },
+  };
+}
+
+test("ordinary migration uses one client for all statements, journal and commit", async () => {
+  const pool = recordingPool();
+  const sql = ["SELECT 'ALTER TYPE feedback_stage ADD VALUE'", "SELECT 2"];
+  await runMigration(pool, { ...migration, sql: [sql[0], "  ", sql[1]] });
+  assert.deepEqual(pool.events, ["connect", "BEGIN", ...sql, journal, "COMMIT", "release"]);
+});
+
+test("statement and journal failures roll back on the same client and release it", async () => {
+  const sql = ["SELECT 1", "SELECT 2"];
+  for (const failure of [sql[1], journal, "COMMIT"]) {
+    const pool = recordingPool(failure);
+    await assert.rejects(runMigration(pool, { ...migration, sql }), { message: `failed ${failure}` });
+    const commands = ["BEGIN", ...sql, journal, "COMMIT"];
+    assert.deepEqual(pool.events, ["connect", ...commands.slice(0, commands.indexOf(failure) + 1), "ROLLBACK", "release"]);
+  }
+  const pool = recordingPool(sql[0], "ROLLBACK");
+  await assert.rejects(runMigration(pool, { ...migration, sql }), AggregateError);
+  assert.deepEqual(pool.events, ["connect", "BEGIN", sql[0], "ROLLBACK", "discard"]);
+});
+
+test("enum migration autocommits retry-safe additions before the next transactional file", async () => {
+  const pool = recordingPool();
+  const addition = `-- expand\nALTER TYPE "public"."feedback_stage"\nADD VALUE 'triage' BEFORE 'open';`;
+  const guarded = "alter type feedback_stage add value if not exists 'open';";
+  const usage = "SELECT 'triage'::feedback_stage";
+  await runMigration(pool, { ...migration, sql: [addition, guarded] });
+  await runMigration(pool, { ...migration, sql: [usage] });
+  assert.deepEqual(pool.events, [
+    "connect", addition.replace("ADD VALUE", "ADD VALUE IF NOT EXISTS"), guarded, journal, "release",
+    "connect", "BEGIN", usage, journal, "COMMIT", "release",
+  ]);
+});
+
+test("explicit nontransactional migration journals only complete runs and never rolls back", async () => {
+  const sql = ["-- orf-no-transaction\nSELECT 1", "SELECT 2"];
+  const pool = recordingPool();
+  await runMigration(pool, { ...migration, sql });
+  assert.deepEqual(pool.events, ["connect", ...sql, journal, "release"]);
+  const failing = recordingPool(sql[1]);
+  await assert.rejects(runMigration(failing, { ...migration, sql }), /failed SELECT 2/);
+  assert.deepEqual(failing.events, ["connect", ...sql, "release"]);
+});

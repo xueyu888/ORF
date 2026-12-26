@@ -63,6 +63,7 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     const result = await feedback.commitImport(params.batchId, actor);
     if (result.status === "notFound") return reply.code(404).send({ error: "Feedback import batch not found" });
     if (result.status === "invalid") return reply.code(409).send({ error: "Feedback import batch is not ready to commit" });
+    if (result.status !== "ok") return sendFeedbackCommandOutcome(reply, result);
     return { result };
   });
 
@@ -76,11 +77,10 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
       const outcome = await feedback.createFeedback(parsed.input, applicationActor(context));
       if (outcome.status === "notFound") return reply.code(404).send({ error: "Runtime scope not found" });
       if (outcome.status === "invalid") return reply.code(400).send({ error: "Feedback body is required" });
-      if (outcome.status === "invalidAssignee") return reply.code(409).send({ error: "Feedback assignee must be an active member" });
-      if (outcome.status === "invalidProject") return reply.code(409).send({ error: "Feedback project not found" });
       if (outcome.status === "tooLarge") {
         return reply.code(413).send({ error: "Feedback attachments exceed the configured total size limit" });
       }
+      if (outcome.status !== "ok") return sendFeedbackCommandOutcome(reply, outcome);
       return { feedbackId: outcome.feedbackId };
     } finally {
       await parsed.dispose();

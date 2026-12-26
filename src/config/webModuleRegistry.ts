@@ -8,7 +8,7 @@ import type { AnyChatReferenceCardRegistration } from "../features/chat/chatRefe
 import type { OrfUser } from "../types/orf";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 
-type RegisteredWebModuleUser = Pick<OrfUser, "role" | "status">;
+type RegisteredWebModuleUser = Pick<OrfUser, "role" | "status" | "authLinked">;
 type RegisteredWebModule = OrfWebModuleContribution<RegisteredWebModuleUser> & {
   readonly canCreate?: (user: RegisteredWebModuleUser | null) => boolean;
   readonly chatReferenceCards?: readonly AnyChatReferenceCardRegistration[];

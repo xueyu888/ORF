@@ -1,6 +1,6 @@
 import { useCallback, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { feedbackIssueHref, feedbackIssueIdFromHref, feedbackIssueMarkdownLabel } from "@orf/feedback-module/contracts";
+import { feedbackIssueMarkdownLabel, parseFeedbackIssueLink } from "@orf/feedback-module/contracts";
 import type { ChatUser } from "../../../types/orf";
 import {
   OrfRichTextMarkdownViewer,
@@ -31,11 +31,11 @@ function isInternalHref(href: string) {
 }
 
 function feedbackLinkForHref(href: string, feedbackById: Map<string, ChatFeedbackReference>) {
-  const feedbackId = feedbackIssueIdFromHref(href);
-  if (!feedbackId) return null;
-  const feedback = feedbackById.get(feedbackId);
+  const issue = parseFeedbackIssueLink(href);
+  if (!issue) return null;
+  const feedback = feedbackById.get(issue.id);
   return {
-    href: feedbackIssueHref(feedbackId),
+    href: issue.href,
     label: feedback ? feedbackIssueMarkdownLabel(feedback) : "反馈链接",
   };
 }

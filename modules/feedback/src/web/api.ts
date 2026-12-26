@@ -254,10 +254,11 @@ export async function preflightFeedbackImport(file: File, referenceMappings?: Fe
   if (referenceMappings) {
     formData.set("referenceMappings", JSON.stringify(referenceMappings));
   }
-  return apiJson<{ preflight: FeedbackImportPreflight; referenceOptions: FeedbackImportReferenceOptions }>("/api/feedback/imports/preflight", {
+  const { referenceOptions, ...preflight } = await apiJson<FeedbackImportPreflight & { referenceOptions: FeedbackImportReferenceOptions }>("/api/feedback/imports/preflight", {
     method: "POST",
     body: formData,
   });
+  return { preflight, referenceOptions };
 }
 
 export async function commitFeedbackImport(batchId: string) {

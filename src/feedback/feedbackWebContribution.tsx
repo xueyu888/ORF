@@ -37,7 +37,7 @@ import { validOrfRichTextDraftAttachments, type OrfRichTextDraft } from "../feat
 import { readModelInvalidationKey } from "../features/realtime/readModelInvalidations";
 import { useCommentActions } from "../features/comments/useCommentActions";
 import { useAuthSession, useDirectory, useRealtimeInvalidations, useUiFeedbackActions } from "../state/OrfProvider";
-import type { CommentAttachment, OrfUser } from "../types/orf";
+import type { CommentAttachment } from "../types/orf";
 import { feedbackChatReferenceCardRegistration } from "./feedbackChatReferenceCardProvider";
 
 const feedbackWebHost: FeedbackWebHost = {
@@ -96,7 +96,7 @@ const baseFeedbackWebContribution = createFeedbackWebContribution(feedbackWebHos
 
 export const feedbackWebContribution = {
   ...baseFeedbackWebContribution,
-  canCreate: (user: Pick<OrfUser, "role" | "status"> | null) => canCreateTeamFeedback(user),
+  canCreate: canCreateTeamFeedback,
   matchesPath: isFeedbackPath,
   navigationIcon: Inbox,
   pageBackgroundScene: "page_feedback_background" as const,
@@ -117,7 +117,7 @@ export const feedbackWebContribution = {
   }),
   chatReferenceCards: [feedbackChatReferenceCardRegistration],
 } satisfies ReturnType<typeof createFeedbackWebContribution> & {
-  readonly canCreate: (user: Pick<OrfUser, "role" | "status"> | null) => boolean;
+  readonly canCreate: typeof canCreateTeamFeedback;
   readonly chatReferenceCards: readonly AnyChatReferenceCardRegistration[];
   readonly matchesPath: (pathname: string) => boolean;
   readonly navigationIcon: typeof Inbox;

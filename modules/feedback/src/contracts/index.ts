@@ -19,6 +19,7 @@ export * from "./capabilities";
 export * from "./categories";
 export * from "./commandResult";
 export * from "./labels";
+export * from "./membership";
 export * from "./dashboardSummary";
 export * from "./issueList";
 export * from "./notifications";
@@ -54,6 +55,7 @@ export const feedbackLifecycleSnapshotSchema = z.object({
 });
 
 export const feedbackActorSnapshotSchema = z.object({
+  authLinked: z.boolean(),
   id: feedbackUserIdSchema,
   teamId: feedbackTeamIdSchema,
   role: feedbackActorRoleSchema,
@@ -67,7 +69,7 @@ export const feedbackEntitySnapshotSchema = feedbackLifecycleSnapshotSchema.exte
   createdByUserId: feedbackUserIdSchema,
   assigneeUserId: feedbackUserIdSchema.nullable(),
   priority: feedbackPrioritySchema.nullable(),
-  impact: feedbackImpactSchema,
+  impact: feedbackImpactSchema.nullable(),
   visibleUserIds: z.array(feedbackUserIdSchema).readonly().optional(),
 });
 
@@ -163,6 +165,7 @@ export const feedbackRelationDraftSchema = z.object({
 
 export const feedbackCapabilitiesSchema = z.object({
   canView: z.boolean(),
+  verificationRole: z.enum(["reporter", "admin_takeover"]).nullable(),
   canStart: z.boolean(),
   canSubmitVerification: z.boolean(),
   canAcceptVerification: z.boolean(),

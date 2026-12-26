@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { ModuleSchemaGuard } from "@orf/module-protocol";
 import {
   feedbackActivityTypeValues,
+  feedbackBaseStageValues,
   feedbackImpactValues,
   feedbackPriorityValues,
   feedbackRelationTypeValues,
@@ -56,9 +57,9 @@ export class FeedbackSchemaMismatchError extends Error {
 
 const feedbackRootManifest: FeedbackTableManifest = {
   table: "feedback",
-  notNull: ["id", "team_id", "title", "description", "stage", "impact", "created_by", "version", "created_at", "updated_at"],
+  notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at"],
   nullable: ["project_id"],
-  present: ["resolution", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
+  present: ["resolution", "impact", "priority", "assignee_user_id", "updated_by", "closed_at", "closed_by_user_id"],
   forbidden: [{
     columns: ["linked_objective_id", "linked_result_id", "source", "phenomenon", "suggested_adjustment", "status", "owner", "owner_user_id"],
     messageSuffix: "must be dropped; feedback lifecycle facts belong to the feedback module schema.",
@@ -112,7 +113,6 @@ const feedbackExpectedEnums: Readonly<Record<string, readonly string[]>> = {
   feedback_priority: feedbackPriorityValues,
   feedback_relation_type: feedbackRelationTypeValues,
   feedback_resolution: feedbackResolutionValues,
-  feedback_stage: feedbackStageValues,
 };
 
 const feedbackTableNames = [
@@ -122,7 +122,7 @@ const feedbackTableNames = [
   feedbackDailyDigestManifest.table,
 ] as const;
 
-const feedbackEnumNames = [...Object.keys(feedbackExpectedEnums), "feedback_status"] as const;
+const feedbackEnumNames = [...Object.keys(feedbackExpectedEnums), "feedback_stage", "feedback_status"] as const;
 
 function validateTableManifest(
   columnsByName: ReadonlyMap<string, FeedbackRuntimeSchemaColumn>,
@@ -167,10 +167,10 @@ function groupColumnsByTable(columns: readonly FeedbackRuntimeTableColumn[]) {
   return map;
 }
 
-function groupEnumRows(rows: readonly { enumName: string; label: string }[]) {
+function groupEnumRows(rows: readonly { enumName: string; label: string | null }[]) {
   return rows.reduce<Record<string, FeedbackRuntimeEnumSnapshot>>((map, row) => {
     const current = map[row.enumName] ?? { labels: [] };
-    current.labels.push(row.label);
+    if (row.label !== null) current.labels.push(row.label);
     map[row.enumName] = current;
     return map;
   }, {});
@@ -198,7 +198,12 @@ export function validateFeedbackLifecycleEnums(snapshot: Record<string, Feedback
     const wanted = expectedLabels.join(",");
     if (actual !== wanted) errors.push(`${enumName} enum must be exactly ${wanted}; got ${actual}.`);
   }
-  if (snapshot.feedback_status?.labels.length) {
+  const stages = snapshot.feedback_stage?.labels ?? [];
+  const allowedStages: readonly string[] = feedbackStageValues;
+  if (feedbackBaseStageValues.some((stage) => !stages.includes(stage)) || stages.some((stage) => !allowedStages.includes(stage))) {
+    errors.push(`feedback_stage enum requires ${feedbackBaseStageValues.join(",")} and allows only ${allowedStages.join(",")}. Got ${stages.join(",")}.`);
+  }
+  if (snapshot.feedback_status) {
     errors.push("feedback_status enum must be dropped; feedback uses feedback_stage and feedback_resolution.");
   }
   return errors;
@@ -269,13 +274,13 @@ export async function ensureFeedbackDatabaseSchemaReady(database: unknown): Prom
      join pg_namespace nsp on nsp.oid = rel.relnamespace
      where nsp.nspname = current_schema() and rel.relname = 'feedback_daily_digest_runs' and con.contype in ('p', 'c')`,
   );
-  const enumRows = await runSchemaQuery<{ enumName: string; label: string }>(
+  const enumRows = await runSchemaQuery<{ enumName: string; label: string | null }>(
     database,
     `select t.typname as "enumName", e.enumlabel as "label"
-     from pg_enum e
-     join pg_type t on t.oid = e.enumtypid
+     from pg_type t
+     left join pg_enum e on t.oid = e.enumtypid
      join pg_namespace nsp on nsp.oid = t.typnamespace
-     where nsp.nspname = current_schema() and t.typname in (${sqlStringList(feedbackEnumNames)})
+     where nsp.nspname = current_schema() and t.typtype = 'e' and t.typname in (${sqlStringList(feedbackEnumNames)})
      order by t.typname, e.enumsortorder`,
   );
 

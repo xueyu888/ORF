@@ -7,6 +7,7 @@ import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { buildFeedbackFollowUpNotificationDispatch } from "../outbox/dispatchPlans";
 import {
   prepareFeedbackFollowUpNotificationRecipients,
+  verificationRecipients,
   prepareFeedbackLifecycleNotificationDispatchFactory,
 } from "../outbox/dispatchCoordinator";
 import { getFeedbackCommentNotificationFacts } from "../queries/references";
@@ -20,7 +21,7 @@ import {
   type FeedbackApplicationRemoveRelationInput,
   type FeedbackApplicationViewedInput,
 } from "./applicationCoreCommands";
-import { commitFeedbackFollowUp, transitionFeedbackIssue } from "./lifecycleAndFollowUp";
+import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { addFeedbackIssueRelation, removeFeedbackIssueRelation } from "./relations";
 
 export async function followUpFeedbackCommand(
@@ -109,12 +110,12 @@ export async function followUpFeedbackCommand(
         feedbackId,
         lifecycle: transition ? { resolution: context.resolution, stage: context.stage } : undefined,
         project,
-        recipients: filteredRecipients,
+        recipients: context.verificationUserIds ? verificationRecipients(context.verificationUserIds) : filteredRecipients,
         teamId,
         title: current.title,
       }),
       transition,
-    }, feedbackWriteActor(actor));
+    }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
   }));
 }
 
@@ -126,26 +127,26 @@ export async function transitionFeedbackCommand(
 ): Promise<FeedbackCommandResult> {
   const teamId = storageScopeIdFor(actor.scope);
   const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId);
-  const project = currentFacts?.projectId ? await ports.projectDirectory.getById(actor.scope, currentFacts.projectId) : null;
-  const notificationDispatch = currentFacts && currentFacts.teamId === teamId
-    ? await prepareFeedbackLifecycleNotificationDispatchFactory(ports, {
-        actorName: actor.name,
-        actorUserId: actor.id,
-        assigneeUserId: currentFacts.assigneeUserId ?? null,
-        command,
-        createdBy: currentFacts.createdBy ?? null,
-        feedbackId,
-        project,
-        teamId,
-        title: currentFacts.title,
-      })
-    : null;
-
-  const result = await transitionFeedbackIssue(ports.database, {
+  if (!currentFacts || currentFacts.teamId !== teamId) return { status: "notFound" };
+  const project = currentFacts.projectId ? await ports.projectDirectory.getById(actor.scope, currentFacts.projectId) : null;
+  const notificationDispatch = await prepareFeedbackLifecycleNotificationDispatchFactory(ports, {
+    actorName: actor.name,
+    actorUserId: actor.id,
+    assigneeUserId: currentFacts.assigneeUserId,
     command,
+    createdBy: currentFacts.createdBy,
+    feedbackId,
+    project,
+    teamId,
+    title: currentFacts.title,
+  });
+
+  const result = await ports.database.transaction((tx) => commitFeedbackFollowUp(tx, {
+    expectedVersion: command.expectedVersion,
+    transition: command,
     feedbackId,
     notificationDispatch,
-  }, feedbackWriteActor(actor));
+  }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers));
 
   if (result.status !== "ok") return result;
   if (result.changed) {

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   feedback,
   feedbackActivityEvents,
@@ -49,17 +49,21 @@ export async function getFeedbackListCursorRow(database: FeedbackReadModelDataba
   return row ?? null;
 }
 
-export async function getFeedbackRowsByIds(
+export async function getFeedbackRowsByIdOrKey(
   database: FeedbackReadModelDatabase,
   storageScopeId: string,
-  feedbackIssueIds: readonly string[],
+  idOrKey: string,
 ) {
-  if (feedbackIssueIds.length === 0) return [];
+  const byId = eq(feedback.id, idOrKey);
+  const issueNumber = /^ORF-([1-9]\d*)$/i.exec(idOrKey)?.[1];
+  // 0103 尚无 issue_number，读取整行的 JSON 键会得到 NULL。旧主键始终优先。
+  const byNumber = issueNumber ? sql`to_jsonb(${feedback}) ->> 'issue_number' = ${issueNumber}` : undefined;
   return database
     .select()
     .from(feedback)
-    .where(and(eq(feedback.teamId, storageScopeId), inArray(feedback.id, [...feedbackIssueIds])))
-    .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id));
+    .where(and(eq(feedback.teamId, storageScopeId), or(byId, byNumber)))
+    .orderBy(desc(byId))
+    .limit(1);
 }
 
 export async function getFeedbackCauseRows(database: FeedbackReadModelDatabase, feedbackIssueIds: string[]) {

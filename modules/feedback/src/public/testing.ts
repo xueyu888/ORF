@@ -1,4 +1,6 @@
 export * from "../testing/index";
+export { createFeedbackWebContribution } from "./web";
+export { registerFeedbackServerModule } from "./server";
 export {
   buildFeedbackIssueCurrentViewCsv,
   feedbackIssueCsvExportFileName,
@@ -16,8 +18,8 @@ export {
 export {
   feedbackIssueRelationSummaries,
 } from "../web/model/issueMetadata";
+export { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 export {
-  feedbackAssigneeOptionsFromUsers,
   ensureFeedbackAssigneeOption,
   mergeFeedbackAssigneeOptions,
 } from "../web/model/assigneeOptions";

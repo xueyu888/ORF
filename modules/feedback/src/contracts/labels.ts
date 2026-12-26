@@ -7,6 +7,7 @@ import type {
 } from "./index";
 
 export const feedbackStageLabel: Record<FeedbackStage, string> = {
+  triage: "待分诊",
   closed: "已关闭",
   in_progress: "处理中",
   open: "打开",

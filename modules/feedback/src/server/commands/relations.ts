@@ -1,9 +1,10 @@
+import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { and, eq, or } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
 import { canonicalizeFeedbackRelation, deriveFeedbackCapabilities } from "../../domain";
 import { feedback, feedbackActivityEvents, feedbackRelations } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackRelationId } from "../ids";
-import { actorSnapshot, entitySnapshot, normalizeTeamId } from "./shared";
+import { normalizeTeamId } from "./shared";
 import type {
   AddFeedbackRelationWriteInput,
   FeedbackWriteActor,
@@ -30,17 +31,18 @@ export async function addFeedbackIssueRelation(
     if (source.version !== input.expectedVersion) return { status: "conflict" };
 
     const capabilities = deriveFeedbackCapabilities({
-      actor: actorSnapshot(actor, teamId),
+      actor,
       feedback: entitySnapshot(source),
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
 
     const [target] = await tx
-      .select({ id: feedback.id, teamId: feedback.teamId })
+      .select({ id: feedback.id, teamId: feedback.teamId, stage: feedback.stage })
       .from(feedback)
       .where(eq(feedback.id, targetFeedbackId))
       .limit(1);
     if (!target || target.teamId !== teamId) return { status: "notFound" };
+    if (target.stage === "triage") return { status: "forbidden" };
 
     const canonical = canonicalizeFeedbackRelation({
       sourceFeedbackId: input.feedbackId,
@@ -121,7 +123,7 @@ export async function removeFeedbackIssueRelation(
     if (targetFeedback.version !== input.expectedVersion) return { status: "conflict" };
 
     const capabilities = deriveFeedbackCapabilities({
-      actor: actorSnapshot(actor, teamId),
+      actor,
       feedback: entitySnapshot(targetFeedback),
     });
     if (!capabilities.canEditReport) return { status: "forbidden" };
@@ -139,25 +141,20 @@ export async function removeFeedbackIssueRelation(
       .limit(1);
     if (!relation) return { status: "notFound" };
 
-    if (relation.type === "duplicates") {
-      const [duplicateSource] = await tx
-        .select({
-          id: feedback.id,
-          resolution: feedback.resolution,
-          stage: feedback.stage,
-          teamId: feedback.teamId,
-        })
-        .from(feedback)
-        .where(eq(feedback.id, relation.sourceFeedbackId))
-        .limit(1)
-        .for("update");
-      if (
-        duplicateSource?.teamId === teamId &&
-        duplicateSource.resolution === "duplicate" &&
-        (duplicateSource.stage === "pending_verification" || duplicateSource.stage === "closed")
-      ) {
-        return { status: "invalid" };
-      }
+    const otherId = relation.sourceFeedbackId === input.feedbackId ? relation.targetFeedbackId : relation.sourceFeedbackId;
+    const [other] = await tx
+      .select({ stage: feedback.stage, resolution: feedback.resolution })
+      .from(feedback)
+      .where(and(eq(feedback.id, otherId), eq(feedback.teamId, teamId)))
+      .limit(1)
+      .for("update");
+    if (!other) return { status: "notFound" };
+    if (other.stage === "triage") return { status: "forbidden" };
+
+    const source = relation.sourceFeedbackId === input.feedbackId ? targetFeedback : other;
+    if (relation.type === "duplicates" && source.resolution === "duplicate" &&
+        (source.stage === "pending_verification" || source.stage === "closed")) {
+      return { status: "invalid" };
     }
 
     const occurredAt = feedbackNowIso();

@@ -13,8 +13,8 @@ import {
   parseFeedbackReferenceQuery,
 } from "./schemas";
 
-export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: FeedbackServerApplication) {
-  app.get("/api/feedback", async (request, reply) => {
+export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: FeedbackServerApplication, mountPath: string) {
+  app.get(mountPath, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
@@ -27,7 +27,7 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
     });
   });
 
-  app.get("/api/feedback/assignees", async (request, reply) => {
+  app.get(`${mountPath}/assignees`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
@@ -35,7 +35,7 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
     return { users };
   });
 
-  app.get("/api/feedback/references", async (request, reply) => {
+  app.get(`${mountPath}/references`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
@@ -53,14 +53,14 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
     };
   });
 
-  app.get("/api/feedback/summary", async (request, reply) => {
+  app.get(`${mountPath}/summary`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
     return feedback.getDashboardSummary(context.scope);
   });
 
-  app.get("/api/feedback/report-attachments/:attachmentId/content", async (request, reply) => {
+  app.get(`${mountPath}/report-attachments/:attachmentId/content`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;
 
@@ -89,7 +89,7 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
     });
   });
 
-  app.get("/api/feedback/:feedbackId/reference", async (request, reply) => {
+  app.get(`${mountPath}/:feedbackId/reference`, async (request, reply) => {
     const params = feedbackParamsSchema.parse(request.params);
     const query = feedbackReferenceCardQuerySchema.parse(request.query);
     const context = await feedback.actor.requireUserScopeContext(request, reply);
@@ -101,13 +101,13 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
     const reference = feedbackReferenceCardDataFromReadModel(data, {
       activityId: query.activity,
       commentMessageId: query.comment,
-      feedbackId: params.feedbackId,
+      feedbackId: data.feedback[0].id,
     });
     if (!reference) return reply.code(404).send({ error: "Feedback reference not found" });
     return { reference };
   });
 
-  app.get("/api/feedback/:feedbackId", async (request, reply) => {
+  app.get(`${mountPath}/:feedbackId`, async (request, reply) => {
     const params = feedbackParamsSchema.parse(request.params);
     const context = await feedback.actor.requireUserScopeContext(request, reply);
     if (!context) return reply;

@@ -1,9 +1,11 @@
-export const feedbackStageValues = [
+export const feedbackBaseStageValues = [
   "open",
   "in_progress",
   "pending_verification",
   "closed",
 ] as const;
+
+export const feedbackStageValues = [...feedbackBaseStageValues, "triage"] as const;
 
 export const feedbackResolutionValues = [
   "resolved",

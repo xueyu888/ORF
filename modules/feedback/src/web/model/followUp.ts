@@ -49,6 +49,11 @@ export function feedbackFollowUpLifecycleOptions(feedback: FeedbackWebIssue): Fe
   return options;
 }
 
+export function requiresFeedbackTakeover(feedback: FeedbackWebIssue, currentUser: FeedbackWebUser | null) {
+  if (feedback.stage === "pending_verification") return feedback.capabilities.verificationRole === "admin_takeover";
+  return currentUser?.id !== feedback.createdBy && (feedback.capabilities.canWithdraw || feedback.capabilities.canReopen);
+}
+
 export function feedbackFollowUpTransition(input: {
   readonly body: string;
   readonly currentUser: FeedbackWebUser | null;
@@ -58,7 +63,7 @@ export function feedbackFollowUpTransition(input: {
   if (input.draft.lifecycle === "unchanged") return {};
 
   const body = input.body.trim();
-  const administrativeTakeoverRequired = input.currentUser?.role === "admin" && input.currentUser.id !== input.feedback.createdBy;
+  const administrativeTakeoverRequired = requiresFeedbackTakeover(input.feedback, input.currentUser);
   const administrativeTakeover = administrativeTakeoverRequired
     ? { reason: input.draft.adminReason.trim() }
     : undefined;

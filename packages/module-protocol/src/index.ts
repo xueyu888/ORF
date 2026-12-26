@@ -58,6 +58,7 @@ export type CommentTargetAttachment = {
 };
 
 export type CommentTargetSnapshot<TType extends string = string> = {
+  readonly readOnly?: boolean;
   readonly storageScopeId: string;
   readonly targetId: string;
   readonly targetType: TType;

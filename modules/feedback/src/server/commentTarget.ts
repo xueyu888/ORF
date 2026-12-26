@@ -17,6 +17,7 @@ export function createFeedbackCommentTargetAdapter(application: FeedbackServerAp
       const target = await application.resolveCommentTarget(targetId);
       return target
         ? {
+            readOnly: target.readOnly,
             storageScopeId: target.storageScopeId,
             targetId: target.feedbackId,
             targetType: "feedback",
@@ -25,7 +26,9 @@ export function createFeedbackCommentTargetAdapter(application: FeedbackServerAp
         : null;
     },
     async canComment(actor, target) {
-      return actorCanUseScopedFeedbackTarget(actor, target.storageScopeId) ? "allowed" : "notFound";
+      if (!actorCanUseScopedFeedbackTarget(actor, target.storageScopeId)) return "notFound";
+      if (target.readOnly) return "forbidden";
+      return await application.isActiveMember(target.storageScopeId, actor.id) ? "allowed" : "forbidden";
     },
     async canRead(actor, target) {
       return actorCanUseScopedFeedbackTarget(actor, target.storageScopeId) ? "allowed" : "notFound";

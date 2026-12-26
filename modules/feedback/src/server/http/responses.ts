@@ -1,20 +1,14 @@
 import type { FastifyReply } from "fastify";
-import type { FeedbackCommandResult } from "../../contracts";
+import { isActiveFeedbackHuman, type FeedbackCommandResult } from "../../contracts";
 import type { FeedbackRequestContext } from "../applicationPorts";
 
 export function applicationActor(context: FeedbackRequestContext) {
-  return {
-    id: context.user.id,
-    name: context.user.name,
-    role: context.user.role,
-    status: context.user.status,
-    scope: context.scope,
-  };
+  return { ...context.user, scope: context.scope };
 }
 
 export function requireActiveFeedbackTransferActor(reply: FastifyReply, context: FeedbackRequestContext) {
-  if (context.user.status !== "active") {
-    reply.code(403).send({ error: "Only active members can import or export feedback" });
+  if (!isActiveFeedbackHuman(context.user)) {
+    reply.code(403).send({ error: "仅本团队已启用且绑定登录身份的成员可导入或导出反馈" });
     return null;
   }
   return applicationActor(context);
@@ -31,13 +25,13 @@ export function sendFeedbackCommandOutcome(reply: FastifyReply, outcome: Feedbac
     return reply.code(409).send({ error: "Feedback version conflict" });
   }
   if (outcome.status === "invalidAssignee") {
-    return reply.code(409).send({ error: "Feedback assignee must be an active member" });
+    return reply.code(409).send({ error: "负责人必须是本团队已启用且绑定登录身份的成员" });
   }
   if (outcome.status === "invalidProject") {
     return reply.code(409).send({ error: "Feedback project not found" });
   }
   if (outcome.status === "invalid") {
-    return reply.code(400).send({ error: "Feedback command is invalid" });
+    return reply.code(400).send({ error: outcome.message ?? "Feedback command is invalid" });
   }
   return { ok: true, changed: outcome.changed };
 }

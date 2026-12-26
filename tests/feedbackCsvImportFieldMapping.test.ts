@@ -122,9 +122,45 @@ test("feedback CSV import preflight requires explicit project mapping before com
   assert.equal((second.inserted[0]?.summary as { records: Array<{ projectId: string | null }> }).records[0]?.projectId, null);
 });
 
+test("feedback CSV rejects an unmapped bot ID and explicit mappings to a bot", async () => {
+  const csv = [
+    "export_version,feedback_id,title,description,impact,cause_categories,assignee_user_id",
+    "orf.feedback.current_view.v1,legacy-bot,标题,正文,high,技术问题,bot",
+  ].join("\n");
+  const input = {
+    actor: importActor(),
+    body: Buffer.from(csv),
+    fileName: "feedback.csv",
+    knownAssigneeUserIds: new Set(["user-1"]),
+    knownProjectIds: new Set<string>(),
+  };
+  const direct = await preflightFeedbackImport(fakeImportDatabase().database, input);
+  assert.equal(direct.commitAvailable, false);
+  assert.equal(direct.referenceIssues?.[0]?.sourceValue, "bot");
+  const mapped = await preflightFeedbackImport(fakeImportDatabase().database, {
+    ...input,
+    referenceMappings: { assigneeUserIds: { bot: "bot-2" } },
+  });
+  assert.equal(mapped.commitAvailable, false);
+  assert.equal(mapped.errors[0]?.field, "assignee_user_id");
+});
+
+test("feedback CSV commit rechecks expired preflight membership before creating any records", async () => {
+  const { database, inserted, updated } = fakeImportCommitDatabase("now-unlinked");
+  const result = await commitFeedbackImportBatch(database, { actor: importActor(), batchId: "batch-1" }, async (scope, tx, ids) => {
+    assert.equal(tx, database);
+    assert.equal(scope.storageScopeId, "team-1");
+    assert.deepEqual(new Set(ids), new Set(["user-1", "now-unlinked"]));
+    return [importActor(), { ...importActor(), id: "now-unlinked", authLinked: false }];
+  });
+  assert.equal(result.status, "invalidAssignee");
+  assert.deepEqual(inserted, []);
+  assert.deepEqual(updated, []);
+});
+
 test("feedback CSV import commit uses import write path without participant side effects", async () => {
   const { database, inserted, updated } = fakeImportCommitDatabase();
-  const result = await commitFeedbackImportBatch(database, { actor: importActor(), batchId: "batch-1" });
+  const result = await commitFeedbackImportBatch(database, { actor: importActor(), batchId: "batch-1" }, async () => [importActor()]);
 
   assert.equal(result.status, "ok");
   assert.equal(result.createdFeedbackIds.length, 1);
@@ -133,7 +169,9 @@ test("feedback CSV import commit uses import write path without participant side
   assert.ok(insertedRows.some((row) => row.title === "导入标题" && row.stage === "open"));
   assert.ok(insertedRows.some((row) => row.category === "技术问题"));
   assert.ok(insertedRows.some((row) => row.externalId === "external-1" && row.importBatchId === "batch-1"));
-  assert.ok(insertedRows.some((row) => row.activityType === "feedback.created" && row.payload?.imported === true));
+  const activity = insertedRows.find((row) => row.activityType === "feedback.created");
+  assert.ok(activity?.payload && typeof activity.payload === "object" && "imported" in activity.payload);
+  assert.equal(activity.payload.imported, true);
   assert.equal(insertedRows.some((row) => Object.prototype.hasOwnProperty.call(row, "participatedAt")), false);
   assert.equal(updated[0]?.status, "committed");
 });
@@ -167,7 +205,7 @@ function fakeImportDatabase(input: {
   };
 }
 
-function fakeImportCommitDatabase() {
+function fakeImportCommitDatabase(assigneeUserId: string | null = null) {
   const inserted: Array<Record<string, unknown> | Array<Record<string, unknown>>> = [];
   const updated: Array<Record<string, unknown>> = [];
   const batch = {
@@ -180,7 +218,7 @@ function fakeImportCommitDatabase() {
       newRecords: 1,
       records: [
         {
-          assigneeUserId: null,
+          assigneeUserId,
           causeCategories: ["技术问题"],
           description: "导入正文",
           externalId: "external-1",
@@ -212,9 +250,7 @@ function fakeImportCommitDatabase() {
         }),
       }),
     }),
-    transaction: async (fn: (tx: unknown) => Promise<void>) => {
-      await fn(database);
-    },
+    transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(database),
     update: () => ({
       set: (value: Record<string, unknown>) => ({
         where: async () => {
@@ -229,6 +265,7 @@ function fakeImportCommitDatabase() {
 
 function importActor() {
   return {
+    authLinked: true,
     id: "user-1",
     role: "admin",
     status: "active",

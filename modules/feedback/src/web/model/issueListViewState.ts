@@ -15,6 +15,7 @@ const feedbackIssueListFilterParamKeys = [
   "project",
   "q",
   "state",
+  "view",
   "stage",
   "resolution",
   "assignee",
@@ -38,6 +39,7 @@ export function feedbackIssueListUrlStateFromSearchParams(searchParams: URLSearc
     sort: searchParams.get("sort"),
     stage: searchParams.get("stage"),
     state: searchParams.get("state"),
+    view: searchParams.get("view"),
   });
 }
 

@@ -2,44 +2,17 @@ import { and, eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { FeedbackCommandResult } from "../../contracts";
 import type { FeedbackDomainErrorCode } from "../../domain";
-import { feedback, feedbackParticipants, feedbackRelations } from "../../infrastructure/database/schema";
+import { feedbackParticipants, feedbackRelations } from "../../infrastructure/database/schema";
 import type {
   FeedbackCreateReportAttachmentInput,
   FeedbackWriteActor,
   FeedbackWriteClient,
 } from "./types";
 
-export type FeedbackRow = typeof feedback.$inferSelect;
 export type FeedbackParticipantDatabase = Pick<NodePgDatabase<any>, "insert">;
 
 export function normalizeTeamId(actor: FeedbackWriteActor) {
   return actor.teamId.trim();
-}
-
-export function actorSnapshot(actor: FeedbackWriteActor, teamId: string) {
-  return {
-    id: actor.id,
-    role: actor.role,
-    status: actor.status,
-    teamId,
-  };
-}
-
-export function entitySnapshot(row: FeedbackRow) {
-  return {
-    id: row.id,
-    assigneeUserId: row.assigneeUserId,
-    closedAt: row.closedAt,
-    closedByUserId: row.closedByUserId,
-    createdByUserId: row.createdBy,
-    impact: row.impact,
-    priority: row.priority,
-    projectId: row.projectId,
-    resolution: row.resolution,
-    stage: row.stage,
-    teamId: row.teamId,
-    version: row.version,
-  };
 }
 
 export function uniqueStrings(values: readonly string[]) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 import {
   getFeedbackAssignees,
   getFeedbackIssueDetailReadModel,
@@ -122,13 +123,8 @@ export function useFeedbackAssigneeOptions(users: readonly FeedbackWebUser[], cu
   }, []);
 
   return useMemo(() => {
-    const localOptions = users
-      .filter((user) => user.status === "active")
-      .map((user) => ({ avatarUrl: user.avatarUrl ?? null, id: user.id, name: user.name }));
-    const currentOption = currentUser?.status === "active"
-      ? [{ avatarUrl: currentUser.avatarUrl ?? null, id: currentUser.id, name: currentUser.name }]
-      : [];
-    return mergeFeedbackAssigneeOptions(serverOptions, localOptions, currentOption);
+    const localOptions = feedbackAssigneeOptionsFromUsers(currentUser ? [...users, currentUser] : users);
+    return mergeFeedbackAssigneeOptions(serverOptions, localOptions);
   }, [currentUser, serverOptions, users]);
 }
 

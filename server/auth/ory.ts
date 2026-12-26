@@ -8,6 +8,7 @@ import { avatarUrlForUser } from "../users/avatar/avatarRepository";
 import { registerUser } from "../users/registerUser";
 
 export type AuthenticatedOrfUser = {
+  authLinked: boolean;
   id: string;
   name: string;
   email: string;
@@ -287,6 +288,7 @@ async function upsertOrfUser(
     }
 
     return {
+      authLinked: Boolean(update.oryIdentityId ?? existing.oryIdentityId),
       id: existing.id,
       name: existing.name,
       email: existing.email ?? email,
@@ -307,7 +309,7 @@ async function upsertOrfUser(
     lastOnlineAt: createdLastOnlineAt,
   });
 
-  return { id, name: identityDisplayName, email, role: "member", status: "pending", lastOnlineAt: createdLastOnlineAt, avatarUrl: null };
+  return { authLinked: Boolean(identity.id), id, name: identityDisplayName, email, role: "member", status: "pending", lastOnlineAt: createdLastOnlineAt, avatarUrl: null };
 }
 
 export async function getAuthenticatedOrfUser(cookie: string | undefined): Promise<AuthenticatedOrfUser | null> {

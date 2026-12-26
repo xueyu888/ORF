@@ -1,16 +1,6 @@
-import type { FeedbackWebUser, FeedbackWebUserSummary } from "../types";
+import type { FeedbackWebUserSummary } from "../types";
 
 export type FeedbackAssigneeOption = Pick<FeedbackWebUserSummary, "avatarUrl" | "id" | "name">;
-
-export function feedbackAssigneeOptionsFromUsers(users: readonly FeedbackWebUser[]): FeedbackAssigneeOption[] {
-  return users
-    .filter((user) => user.status === "active")
-    .map((user) => ({
-      avatarUrl: user.avatarUrl ?? null,
-      id: user.id,
-      name: user.name,
-    }));
-}
 
 export function mergeFeedbackAssigneeOptions(
   ...sources: readonly (readonly FeedbackAssigneeOption[])[]

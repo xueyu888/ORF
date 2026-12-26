@@ -12,6 +12,7 @@ import {
   type FeedbackIssueSortKey,
 } from "../../contracts";
 import { feedback } from "../../infrastructure/database/schema";
+import { feedbackVerificationRecipients } from "../../domain/verification";
 import {
   feedbackListConditions,
   feedbackListCursorCondition,
@@ -27,7 +28,7 @@ import {
   getFeedbackRelationRows,
   getFeedbackReportAttachmentRows,
   getFeedbackRows,
-  getFeedbackRowsByIds,
+  getFeedbackRowsByIdOrKey,
   getFeedbackUserViewRows,
 } from "./rowLoaders";
 import {
@@ -37,6 +38,7 @@ import {
 } from "./rowMappers";
 import type {
   FeedbackListOptionRow,
+  FeedbackListViewer,
   FeedbackReadModelDatabase,
   FeedbackReadModelIssue,
   FeedbackReadModelListOptionFacts,
@@ -70,7 +72,7 @@ export async function getFeedbackReadModelListPage(
     filters: input.filters ?? null,
     pagination: input.pagination ?? null,
     teamId: input.teamId,
-    viewerUserId: input.viewer?.id.trim() || null,
+    viewer: input.viewer ? await feedbackListViewer(database, input.viewer) : null,
   });
   const issues = await getFeedbackReadModelListPageIssues(database, {
     feedbackRows: queryResult.feedbackRows,
@@ -90,7 +92,7 @@ export async function getFeedbackReadModelIssue(
 ): Promise<FeedbackReadModelIssue | null> {
   const feedbackId = input.feedbackId.trim();
   if (!feedbackId) return null;
-  const feedbackRows = await getFeedbackRowsByIds(database, input.teamId, [feedbackId]);
+  const feedbackRows = await getFeedbackRowsByIdOrKey(database, input.teamId, feedbackId);
   const [issue] = await getFeedbackReadModelIssuesFromRows(database, {
     feedbackRows,
     teamId: input.teamId,
@@ -178,13 +180,28 @@ async function getFeedbackReadModelListPageIssues(
   });
 }
 
+// Resolve the small pending set once before filtering, counting and paging the list.
+async function feedbackListViewer(database: FeedbackReadModelDatabase, viewer: FeedbackReadModelViewer): Promise<FeedbackListViewer> {
+  const pending = await database.select({
+    id: feedback.id,
+    teamId: feedback.teamId,
+    stage: feedback.stage,
+    assigneeUserId: feedback.assigneeUserId,
+    createdByUserId: feedback.createdBy,
+  }).from(feedback).where(and(eq(feedback.teamId, viewer.teamId), eq(feedback.stage, "pending_verification")));
+  const verificationIds = pending
+    .filter((issue) => feedbackVerificationRecipients(issue, viewer.members).includes(viewer.id))
+    .map((issue) => issue.id);
+  return { id: viewer.id, verificationIds };
+}
+
 async function getFeedbackListQueryRows(
   database: FeedbackReadModelDatabase,
   input: {
     readonly filters: FeedbackIssueListFilters | null;
     readonly pagination: FeedbackIssueListPagination | null;
     readonly teamId: string;
-    readonly viewerUserId: string | null;
+    readonly viewer: FeedbackListViewer | null;
   },
 ) {
   const sort = input.filters ? feedbackIssueListEffectiveSort(input.filters) : "updated-desc";
@@ -212,7 +229,7 @@ async function getFeedbackListPageRows(
     readonly pagination: FeedbackIssueListPagination | null;
     readonly sort: FeedbackIssueSortKey;
     readonly teamId: string;
-    readonly viewerUserId: string | null;
+    readonly viewer: FeedbackListViewer | null;
   },
 ) {
   const conditions = feedbackListConditions(input, { listState: input.filters?.listState ?? null });
@@ -250,18 +267,18 @@ async function getFeedbackListCounts(
   input: {
     readonly filters: FeedbackIssueListFilters | null;
     readonly teamId: string;
-    readonly viewerUserId: string | null;
+    readonly viewer: FeedbackListViewer | null;
   },
 ): Promise<FeedbackIssueListCounts> {
   const [row] = await database
     .select({
       all: sql<number>`count(*)::int`,
-      assigned: countFeedbackRowsWhere(feedbackListStateCondition("assigned", input.viewerUserId)),
-      closed: countFeedbackRowsWhere(feedbackListStateCondition("closed", input.viewerUserId)),
-      open: countFeedbackRowsWhere(feedbackListStateCondition("open", input.viewerUserId)),
-      triage: countFeedbackRowsWhere(feedbackListStateCondition("triage", input.viewerUserId)),
-      unread: countFeedbackRowsWhere(feedbackListStateCondition("unread", input.viewerUserId)),
-      verification: countFeedbackRowsWhere(feedbackListStateCondition("verification", input.viewerUserId)),
+      assigned: countFeedbackRowsWhere(feedbackListStateCondition("assigned", input.viewer)),
+      closed: countFeedbackRowsWhere(feedbackListStateCondition("closed", input.viewer)),
+      open: countFeedbackRowsWhere(feedbackListStateCondition("open", input.viewer)),
+      triage: countFeedbackRowsWhere(feedbackListStateCondition("triage", input.viewer)),
+      unread: countFeedbackRowsWhere(feedbackListStateCondition("unread", input.viewer)),
+      verification: countFeedbackRowsWhere(feedbackListStateCondition("verification", input.viewer)),
     })
     .from(feedback)
     .where(and(...feedbackListConditions(input, { listState: null })));
@@ -282,7 +299,7 @@ async function getFeedbackListOptionFacts(
   input: {
     readonly filters: FeedbackIssueListFilters | null;
     readonly teamId: string;
-    readonly viewerUserId: string | null;
+    readonly viewer: FeedbackListViewer | null;
   },
 ): Promise<FeedbackReadModelListOptionFacts> {
   const optionRows: FeedbackListOptionRow[] = await database

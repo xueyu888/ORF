@@ -1,15 +1,9 @@
-import type { FeedbackWebUser } from "./readModel";
+import type { FeedbackTransitionType } from "./index";
+export {
+  isActiveFeedbackHuman as canCreateTeamFeedback,
+  isActiveFeedbackHuman as canImportExportTeamFeedback,
+} from "./membership";
 
-type FeedbackUserStatusInput = Pick<FeedbackWebUser, "status">;
-
-export function canCreateTeamFeedback(currentUser: FeedbackUserStatusInput | null | undefined) {
-  return isActiveFeedbackMember(currentUser);
-}
-
-export function canImportExportTeamFeedback(currentUser: FeedbackUserStatusInput | null | undefined) {
-  return isActiveFeedbackMember(currentUser);
-}
-
-function isActiveFeedbackMember(currentUser: FeedbackUserStatusInput | null | undefined) {
-  return currentUser?.status === "active";
+export function feedbackTransitionAllowsReassignment(type: FeedbackTransitionType) {
+  return type === "start" || type === "reopen";
 }

@@ -1,7 +1,6 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
-  FeedbackActorRole,
-  FeedbackActorStatus,
+  FeedbackActorSnapshot,
   FeedbackCommandResult,
   FeedbackImpact,
   FeedbackPriority,
@@ -15,21 +14,6 @@ import type { FeedbackNotificationDispatchDraft } from "../outbox/protocol";
 export type FeedbackWriteClient = Pick<NodePgDatabase<any>, "delete" | "insert" | "select" | "update">;
 export type FeedbackWriteDatabase = Pick<NodePgDatabase<any>, "transaction">;
 
-export type FeedbackTransitionNotificationDispatchContext = {
-  readonly assigneeUserId?: string | null;
-  readonly createdBy?: string | null;
-  readonly feedbackId: string;
-  readonly projectId?: string | null;
-  readonly resolution?: FeedbackResolution | null;
-  readonly stage: FeedbackStage;
-  readonly teamId: string;
-  readonly title: string;
-};
-
-export type FeedbackTransitionNotificationDispatchFactory = (
-  context: FeedbackTransitionNotificationDispatchContext,
-) => FeedbackNotificationDispatchDraft | null;
-
 export type FeedbackTargetTitleSync = (
   database: FeedbackWriteClient,
   input: {
@@ -40,12 +24,7 @@ export type FeedbackTargetTitleSync = (
   },
 ) => Promise<void>;
 
-export type FeedbackWriteActor = {
-  readonly id: string;
-  readonly role: FeedbackActorRole;
-  readonly status: FeedbackActorStatus;
-  readonly teamId: string;
-};
+export type FeedbackWriteActor = Readonly<FeedbackActorSnapshot>;
 
 export type FeedbackCreateDraft = {
   readonly id: string;
@@ -79,6 +58,8 @@ export type CreateFeedbackIssueWriteInput = {
 export type CreateFeedbackIssueWriteResult =
   | { status: "ok"; feedbackId: string }
   | { status: "notFound" }
+  | { status: "forbidden" }
+  | { status: "invalidAssignee" }
   | { status: "invalid" };
 
 export type FeedbackCommandFailure = Exclude<FeedbackCommandResult, { status: "ok" }>;
@@ -111,16 +92,6 @@ export type UpdateFeedbackAssigneeWriteResult =
   | { status: "ok"; changed: false }
   | { status: "ok"; changed: true };
 
-export type TransitionFeedbackIssueWriteInput = {
-  readonly command: FeedbackTransitionInput;
-  readonly feedbackId: string;
-  readonly notificationDispatch?: FeedbackTransitionNotificationDispatchFactory | null;
-};
-
-export type TransitionFeedbackIssueWriteResult =
-  | FeedbackCommandFailure
-  | { status: "ok"; changed: true };
-
 export type CommitFeedbackFollowUpWriteInput = {
   readonly assigneeUserId?: string | null;
   readonly comment?: {
@@ -131,6 +102,7 @@ export type CommitFeedbackFollowUpWriteInput = {
   readonly feedbackId: string;
   readonly notificationDispatch?: (context: {
     readonly assigneeUserId: string | null;
+    readonly verificationUserIds?: readonly string[];
     readonly commentMessageId?: string;
     readonly commentThreadId?: string;
     readonly resolution: FeedbackResolution | null;

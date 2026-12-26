@@ -1,7 +1,8 @@
 import { findProject, listProjects } from "../modules/projects";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { isActiveFeedbackHuman } from "@orf/feedback-module/contracts";
 import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text";
 import { buildCommentNotificationContent } from "../notifications/notificationEventModel";
@@ -10,6 +11,8 @@ import { db } from "../db/client";
 import {
   commentMessages,
   commentThreads,
+  teamMembers,
+  users,
 } from "../db/schema";
 import { env } from "../env";
 import {
@@ -19,10 +22,6 @@ import {
   prepareCommentAttachmentStream,
   type PreparedCommentAttachment,
 } from "../modules/comments";
-import {
-  getActiveAdminNotificationRecipients,
-  getActiveMemberNotificationRecipientsByIds,
-} from "../repositories/notificationRepository";
 import { runtimeScope, runtimeScopeStorageId } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
 import { publishOrfDataInvalidation } from "../realtime/orfReadModelInvalidations";
@@ -47,6 +46,34 @@ type FeedbackPreparedReportAttachment = {
   readonly width?: number | null;
 };
 
+async function activeFeedbackMembers(
+  scope: FeedbackScope,
+  userIds?: readonly string[],
+  transaction?: Pick<NodePgDatabase<any>, "select">,
+) {
+  if (userIds?.length === 0) return [];
+  const query = (transaction ?? db)
+    .select({
+      authLinked: isNotNull(users.oryIdentityId).mapWith(Boolean),
+      id: users.id,
+      name: users.name,
+      role: teamMembers.role,
+      status: users.status,
+      teamId: teamMembers.teamId,
+    })
+    .from(teamMembers)
+    .innerJoin(users, eq(users.id, teamMembers.userId))
+    .where(and(
+      eq(teamMembers.teamId, scope.storageScopeId),
+      userIds ? inArray(sql<string>`${users.id}::text`, [...userIds]) : undefined,
+    ));
+  const rows = transaction ? await query.for("share") : await query;
+  return rows.filter(isActiveFeedbackHuman).map((member) => ({
+    ...member,
+    role: member.role === "admin" ? "admin" as const : "member" as const,
+  }));
+}
+
 export function createOrfFeedbackPorts(input: {
   readonly dailyDigest: FeedbackRequiredPorts["dailyDigest"];
   readonly log: FeedbackRequiredPorts["log"];
@@ -57,17 +84,13 @@ export function createOrfFeedbackPorts(input: {
       async requireUserScopeContext(request, reply) {
         const context = await requireUserScopeContext(request as FastifyRequest, reply as FastifyReply);
         if (!context) return null;
-        return {
-          scope: feedbackScopeFromRuntimeScope(context.scope),
-          user: {
-            avatarUrl: context.user.avatarUrl ?? null,
-            email: context.user.email,
-            id: context.user.id,
-            name: context.user.name,
-            role: context.user.role,
-            status: context.user.status,
-          },
-        };
+        const scope = feedbackScopeFromRuntimeScope(context.scope);
+        const [user] = await activeFeedbackMembers(scope, [context.user.id]);
+        if (!user) {
+          (reply as FastifyReply).code(403).send({ error: "仅本团队已启用且绑定登录身份的成员可操作反馈" });
+          return null;
+        }
+        return { scope, user };
       },
     },
     backgroundJobs: {
@@ -140,17 +163,21 @@ export function createOrfFeedbackPorts(input: {
       },
     },
     userDirectory: {
-      getActiveAdminUserIds(scope) {
-        return getActiveAdminNotificationRecipients(scope.storageScopeId);
+      listActiveMembers(scope, database, userIds) {
+        return activeFeedbackMembers(scope, userIds, database);
       },
-      getActiveMemberUserIdsByIds(scope, userIds) {
-        return getActiveMemberNotificationRecipientsByIds(scope.storageScopeId, [...userIds]);
+      async getActiveAdminUserIds(scope) {
+        const members = await activeFeedbackMembers(scope);
+        return members.filter((member) => member.role === "admin").map((member) => member.id);
+      },
+      async getActiveMemberUserIdsByIds(scope, userIds) {
+        const members = await activeFeedbackMembers(scope, userIds);
+        return members.map((member) => member.id);
       },
       async getActiveMemberById(scope, userId) {
         const normalizedUserId = userId.trim();
         if (!normalizedUserId) return null;
-        const users = await getScopedUsers(runtimeScope(scope.storageScopeId));
-        const member = users.find((user) => user.status === "active" && user.id === normalizedUserId);
+        const [member] = await activeFeedbackMembers(scope, [normalizedUserId]);
         return member ? { id: member.id, name: member.name } : null;
       },
       listScopedUsers(scope) {

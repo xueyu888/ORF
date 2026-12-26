@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { canCreateTeamFeedback } from "@orf/feedback-module/contracts";
+import { canCreateTeamFeedback, canImportExportTeamFeedback } from "@orf/feedback-module/contracts";
 import {
   emptyFeedbackFollowUpDraft,
   feedbackFollowUpDraftHasCommand,
@@ -15,6 +15,12 @@ test("feedback creation follows the active-user frontend gate", () => {
   assert.equal(canCreateTeamFeedback(user({ id: "disabled-1", role: "member", status: "disabled" })), false);
   assert.equal(canCreateTeamFeedback(user({ id: "pending-1", role: "member", status: "pending" })), false);
   assert.equal(canCreateTeamFeedback(null), false);
+  for (const authLinked of [false, undefined]) {
+    const unlinked = { ...user({ id: "integration", role: "admin" }), authLinked };
+    assert.equal(canCreateTeamFeedback(unlinked), false);
+    assert.equal(canImportExportTeamFeedback(unlinked), false);
+  }
+  assert.equal(canImportExportTeamFeedback(user({ id: "member-1", role: "member" })), true);
 });
 
 test("feedback follow-up sends comment, lifecycle, and assignee through one endpoint", async (t) => {
@@ -36,9 +42,9 @@ test("feedback follow-up sends comment, lifecycle, and assignee through one endp
 
   const body = {
     expectedVersion: 7,
-    comment: { body: "已完成修复并验证。" },
+    comment: { body: "已分配并开始处理。" },
     assigneeUserId: "user-2",
-    transition: { type: "submit_verification" as const, resolution: "resolved" as const, note: "已完成修复并验证。" },
+    transition: { type: "start" as const },
   };
   await submitFeedbackFollowUpForTesting("feedback 1", body);
 
@@ -80,6 +86,7 @@ test("feedback follow-up keeps the comment UnitOfWork active until target commit
 
 function user(input: Pick<OrfUser, "id" | "role"> & Partial<Pick<OrfUser, "status">>): OrfUser {
   return {
+    authLinked: true,
     email: `${input.id}@example.com`,
     id: input.id,
     name: input.id,

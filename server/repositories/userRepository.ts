@@ -195,7 +195,7 @@ export async function getScopedUsers(scope: RuntimeScope): Promise<OrfUser[]> {
       id: users.id,
       name: users.name,
       email: users.email,
-      oryIdentityId: users.oryIdentityId,
+      authLinked: isNotNull(users.oryIdentityId).mapWith(Boolean),
       role: teamMembers.role,
       status: users.status,
       lastOnlineAt: users.lastOnlineAt,
@@ -213,7 +213,7 @@ export async function getScopedUsers(scope: RuntimeScope): Promise<OrfUser[]> {
     email: row.email ?? "",
     role: normalizeRole(row.role),
     status: row.status ?? "active",
-    authLinked: Boolean(row.oryIdentityId),
+    authLinked: row.authLinked,
     lastOnlineAt: row.lastOnlineAt,
     avatarUrl: avatarUrlForUser(row),
   }));

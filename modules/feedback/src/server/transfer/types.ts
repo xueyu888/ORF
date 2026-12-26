@@ -78,6 +78,8 @@ export type FeedbackImportResultReport = {
 
 export type FeedbackImportCommitResult =
   | { status: "ok"; batchId: string; createdFeedbackIds: string[]; report: FeedbackImportResultReport; skippedRecords: number }
+  | { status: "invalidAssignee" }
+  | { status: "forbidden" }
   | { status: "notFound" }
   | { status: "invalid" };
 
@@ -103,7 +105,7 @@ export type ExistingFeedbackImportRecord = {
   causeCategories: string[];
   description: string;
   id: string;
-  impact: FeedbackImpact;
+  impact: FeedbackImpact | null;
   priority: FeedbackPriority | null;
   projectId: string | null;
   title: string;

@@ -13,7 +13,7 @@ import {
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
-import { teamFeedbackCauseOptions, type FeedbackImpact, type FeedbackPriority, type FeedbackRelationType } from "../../contracts";
+import { feedbackTransitionAllowsReassignment, teamFeedbackCauseOptions, type FeedbackImpact, type FeedbackPriority, type FeedbackRelationType } from "../../contracts";
 import { feedbackRootPath } from "../../contracts/links";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackRelationTypeLabel, feedbackResolutionLabel, feedbackStageLabel } from "../../contracts/labels";
 import type { FormEvent, MutableRefObject, ReactNode } from "react";
@@ -34,6 +34,7 @@ import {
   feedbackFollowUpDraftHasCommand,
   feedbackFollowUpLifecycleOptions,
   feedbackFollowUpTransition,
+  requiresFeedbackTakeover,
 } from "../model/followUp";
 import {
   feedbackIssueTimelineEntries,
@@ -54,7 +55,7 @@ type FeedbackCommentEntry = FeedbackTimelineCommentEntry;
 
 type FeedbackMetadataDraft = {
   causeCategories: string[];
-  impact: FeedbackImpact;
+  impact: FeedbackImpact | null;
   priority: "" | FeedbackPriority;
   projectId: string;
   title: string;
@@ -65,7 +66,11 @@ const feedbackPriorityOptions: FeedbackPriority[] = ["p0", "p1", "p2", "p3"];
 const feedbackRelationOptions: FeedbackRelationType[] = ["related", "duplicates", "blocks"];
 
 export function FeedbackIssuePage() {
-  const { feedbackId = "" } = useParams();
+  const { feedbackId, idOrKey = feedbackId ?? "" } = useParams();
+  return <FeedbackIssueDetail key={idOrKey} idOrKey={idOrKey} />;
+}
+
+function FeedbackIssueDetail({ idOrKey }: { idOrKey: string }) {
   const [searchParams] = useSearchParams();
   const host = useFeedbackWebHost();
   const {
@@ -86,10 +91,10 @@ export function FeedbackIssuePage() {
     updateCommentMessage,
     uploadCommentAttachment,
   } = host.useSession();
-  const feedbackReadModel = useFeedbackIssueDetailReadModel(feedbackId, Boolean(currentUser && feedbackId), feedbackInvalidationKey);
+  const feedbackReadModel = useFeedbackIssueDetailReadModel(idOrKey, Boolean(currentUser && idOrKey), feedbackInvalidationKey);
   const feedbackData = feedbackReadModel.data;
   const users = feedbackData.users;
-  const feedback = feedbackData.feedback.find((item) => item.id === feedbackId) ?? null;
+  const feedback = feedbackData.feedback[0] ?? null;
   const relationReferenceIds = useMemo(
     () => feedback ? feedback.relations.map((relation) => feedbackRelationOtherId(feedback.id, relation)).filter((id): id is string => Boolean(id)) : [],
     [feedback],
@@ -184,15 +189,6 @@ export function FeedbackIssuePage() {
   };
 
   useEffect(() => {
-    setDraft(host.commentDraft.empty());
-    setDraftMode({ type: "default" });
-    setEditState(null);
-    setFollowUpDraft(emptyFeedbackFollowUpDraft());
-    setImagePreview(null);
-    setInspectorOpen(false);
-  }, [feedbackId]);
-
-  useEffect(() => {
     if (editState && !entries.some((entry) => entry.message.id === editState.messageId)) {
       setEditState(null);
     }
@@ -278,6 +274,7 @@ export function FeedbackIssuePage() {
     );
   }
 
+  const readOnly = feedback.stage === "triage";
   const selectedAssigneeUserId = followUpDraft.assignee === "unassigned" ? null : followUpDraft.assignee;
   const hasAssigneeChange = canChangeAssignee &&
     followUpDraft.assignee !== "unchanged" &&
@@ -431,10 +428,10 @@ export function FeedbackIssuePage() {
             <LinkIcon aria-hidden="true" />
             复制链接
           </FeedbackButton>
-          <FeedbackButton onClick={focusComposer} variant="ghost">
+          {!readOnly && <FeedbackButton onClick={focusComposer} variant="ghost">
             <MessageSquare aria-hidden="true" />
             回复
-          </FeedbackButton>
+          </FeedbackButton>}
           <FeedbackButton
             aria-controls="feedback-issue-inspector"
             aria-expanded={inspectorOpen}
@@ -450,6 +447,7 @@ export function FeedbackIssuePage() {
 
       <main className="feedback-issue-detail-layout">
         <section className="feedback-issue-thread" aria-label="反馈讨论">
+          {readOnly && <p role="status">此反馈待分诊，当前版本仅支持查看。</p>}
           <PendingVerificationBanner feedback={feedback} />
           <OriginalFeedbackCard
             canEdit={canEditMetadata}
@@ -482,7 +480,7 @@ export function FeedbackIssuePage() {
                     <div className="feedback-issue-comment-header">
                       <strong>{message.author}</strong>
                       <time dateTime={message.createdAt} title={commentTimeDisplay(message.createdAt).title}>{commentTimeDisplay(message.createdAt).label}</time>
-                      <div className="feedback-issue-comment-actions">
+                      {!readOnly && <div className="feedback-issue-comment-actions">
                         {canManageFeedbackComment(message, currentUser, canManageAllComments) && (
                           <FeedbackButton type="button" size="sm" variant="ghost" onClick={() => startEdit({ message, thread })}>
                             <Pencil aria-hidden="true" />
@@ -493,10 +491,10 @@ export function FeedbackIssuePage() {
                           <Reply aria-hidden="true" />
                           回复
                         </FeedbackButton>
-                      </div>
+                      </div>}
                     </div>
                     <div className="feedback-issue-comment-body">
-                      {editState?.messageId === message.id ? (
+                      {!readOnly && editState?.messageId === message.id ? (
                         <CommentInlineEditor
                           currentUserId={currentUser?.id ?? ""}
                           draft={editState.draft}
@@ -531,7 +529,7 @@ export function FeedbackIssuePage() {
             })}
           </div>
 
-          <div ref={composerRef} className="feedback-issue-composer" data-follow-up-command-active={hasFollowUpCommand ? "true" : "false"}>
+          {!readOnly && <div ref={composerRef} className="feedback-issue-composer" data-follow-up-command-active={hasFollowUpCommand ? "true" : "false"}>
             <CommentComposer
               allowEmptySubmit={allowEmptyFollowUp}
               currentMember={currentUser?.name ?? "User"}
@@ -541,14 +539,14 @@ export function FeedbackIssuePage() {
               footerActions={(
                 <FeedbackFollowUpControls
                   adminReason={followUpDraft.adminReason}
-                  administrativeTakeoverRequired={Boolean(currentUser?.role === "admin" && currentUser.id !== feedback.createdBy)}
+                  administrativeTakeoverRequired={requiresFeedbackTakeover(feedback, currentUser)}
                   assigneeOptions={assigneeOptions}
                   assigneeValue={followUpDraft.assignee}
-                  canChangeAssignee={canChangeAssignee}
+                  canChangeAssignee={canChangeAssignee && (followUpDraft.lifecycle === "unchanged" || feedbackTransitionAllowsReassignment(followUpDraft.lifecycle))}
                   duplicateTargetFeedbackId={followUpDraft.duplicateTargetFeedbackId}
                   duplicateTargets={duplicateTargets}
                   lifecycleChoice={followUpDraft.lifecycle}
-                  lifecycleOptions={lifecycleOptions}
+                  lifecycleOptions={hasAssigneeChange ? lifecycleOptions.filter(({ value }) => value === "unchanged" || feedbackTransitionAllowsReassignment(value)) : lifecycleOptions}
                   onAdminReasonChange={(adminReason) => setFollowUpDraft((current) => ({ ...current, adminReason }))}
                   onAssigneeChange={(assignee) => setFollowUpDraft((current) => ({ ...current, assignee }))}
                   onDuplicateTargetChange={(duplicateTargetFeedbackId) => setFollowUpDraft((current) => ({ ...current, duplicateTargetFeedbackId }))}
@@ -568,7 +566,7 @@ export function FeedbackIssuePage() {
               onUploadAttachment={uploadFeedbackCommentAttachment}
               submitLabel={followUpSubmitting ? "正在发布" : "发布跟进"}
             />
-          </div>
+          </div>}
         </section>
 
         <FeedbackIssueInspector
@@ -578,7 +576,7 @@ export function FeedbackIssuePage() {
         >
           <details className="feedback-issue-related-resources">
             <summary>相关资源</summary>
-            <RelatedResourcesPanel canEdit={Boolean(currentUser)} contextId={feedback.id} contextType="feedback" notify={notify} />
+            <RelatedResourcesPanel canEdit={canEditMetadata} contextId={feedback.id} contextType="feedback" notify={notify} />
           </details>
           <FeedbackSubscriptionControls
             disabled={subscriptionLoading}
@@ -623,7 +621,7 @@ function PendingVerificationBanner({ feedback }: { feedback: FeedbackWebIssue })
   const command = activity?.payload.command;
   const note = command && typeof command === "object" && "note" in command && typeof command.note === "string"
     ? command.note
-    : "等待反馈发起人确认处理结果。";
+    : "等待独立验收人确认处理结果。";
   const resolution = typeof activity?.payload.nextResolution === "string"
     ? activity.payload.nextResolution as keyof typeof feedbackResolutionLabel
     : null;
@@ -635,7 +633,9 @@ function PendingVerificationBanner({ feedback }: { feedback: FeedbackWebIssue })
         <strong>等待验证{resolution ? ` · ${feedbackResolutionLabel[resolution]}` : ""}</strong>
         <p>{note}</p>
       </div>
-      <small>可在下方跟进区确认关闭或退回处理</small>
+      {feedback.capabilities.verificationRole === "admin_takeover" ? (
+        <small>{feedback.requiresAction ? "待接管" : "可接管"}，请在跟进区填写接管原因后确认或退回</small>
+      ) : feedback.capabilities.canAcceptVerification && <small>可在下方跟进区确认关闭或退回处理</small>}
     </aside>
   );
 }
@@ -1022,7 +1022,7 @@ function IssueSidebar({
       </div>
       <div className="feedback-issue-sidebar-block">
         <span>影响</span>
-        {canEdit ? (
+        {canEdit && metadataDraft.impact ? (
           <SelectMenu
             ariaLabel="影响"
             disabled={metadataSaving}
@@ -1031,7 +1031,7 @@ function IssueSidebar({
             onChange={(value) => void saveSelect("impact", value, value)}
           />
         ) : (
-          <strong>{feedbackImpactLabel[feedback.impact]}</strong>
+          <strong>{feedback.impact ? feedbackImpactLabel[feedback.impact] : "未设置"}</strong>
         )}
       </div>
       <div className="feedback-issue-sidebar-block">

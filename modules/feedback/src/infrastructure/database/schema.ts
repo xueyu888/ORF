@@ -22,7 +22,7 @@ import {
   feedbackPriorityValues,
   feedbackRelationTypeValues,
   feedbackResolutionValues,
-  feedbackStageValues,
+  feedbackBaseStageValues,
   type FeedbackActivityType,
   type FeedbackImpact,
   type FeedbackPriority,
@@ -37,7 +37,7 @@ const feedbackHostProjectKeys = pgTable("projects", { id: text("id").notNull() }
 const feedbackHostUserKeys = pgTable("users", { id: uuid("id").notNull() });
 const feedbackHostNotificationEventKeys = pgTable("notification_events", { id: text("id").notNull() });
 
-export const feedbackStageEnum = pgEnum("feedback_stage", feedbackStageValues);
+export const feedbackStageEnum = pgEnum("feedback_stage", feedbackBaseStageValues);
 export const feedbackResolutionEnum = pgEnum("feedback_resolution", feedbackResolutionValues);
 export const feedbackImpactEnum = pgEnum("feedback_impact", feedbackImpactValues);
 export const feedbackPriorityEnum = pgEnum("feedback_priority", feedbackPriorityValues);
@@ -56,7 +56,8 @@ export const feedback = pgTable(
     description: text("description").notNull(),
     stage: feedbackStageEnum("stage").$type<FeedbackStage>().notNull().default("open"),
     resolution: feedbackResolutionEnum("resolution").$type<FeedbackResolution>(),
-    impact: feedbackImpactEnum("impact").$type<FeedbackImpact>().notNull().default("medium"),
+    // Keep the 0103 DDL contract while accepting nullable rows after the next migration.
+    impact: feedbackImpactEnum("impact").$type<FeedbackImpact | null>().notNull().default("medium"),
     priority: feedbackPriorityEnum("priority").$type<FeedbackPriority>(),
     assigneeUserId: uuid("assignee_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
     createdBy: uuid("created_by")

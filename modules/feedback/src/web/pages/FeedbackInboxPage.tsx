@@ -207,6 +207,7 @@ export function FeedbackInboxPage() {
   const hasActiveFilters = activeFilterCount > 0;
   const setFilter = (key: string, value: string, defaultValue: string) => {
     const next = new URLSearchParams(searchParams);
+    if (key === "state") next.delete("view");
     if (value === defaultValue || !value.trim()) {
       next.delete(key);
     } else {
@@ -453,7 +454,9 @@ function FeedbackIssueRow({ item }: { item: FeedbackIssueListItem }) {
           <h2 title={feedback.title}>{feedback.title}</h2>
           <div className="feedback-issue-labels">
             {feedback.unread && <FeedbackBadge tone="accent">新动态</FeedbackBadge>}
-            {feedback.requiresAction && <FeedbackBadge tone="warning">待处理</FeedbackBadge>}
+            {feedback.requiresAction && <FeedbackBadge tone="warning">
+              {feedback.capabilities.verificationRole === "admin_takeover" ? "待接管" : feedback.capabilities.canAcceptVerification ? "待我验证" : "待处理"}
+            </FeedbackBadge>}
             {item.labels.map((label) => (
               <FeedbackBadge key={label.key} tone={label.tone}>{label.name}</FeedbackBadge>
             ))}

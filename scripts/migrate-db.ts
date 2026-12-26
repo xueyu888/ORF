@@ -2,6 +2,7 @@ import "dotenv/config";
 import pg from "pg";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { createPgPoolConfig } from "../server/db/connectionOptions";
+import { runMigration } from "../server/db/migrationRunner";
 
 const { Pool } = pg;
 
@@ -28,25 +29,8 @@ async function main() {
   const pending = migrations.filter((migration) => !appliedHashes.has(migration.hash));
 
   for (const migration of pending) {
-    await pool.query("begin");
-    try {
-      for (const statement of migration.sql) {
-        const sql = statement.trim();
-        if (sql) {
-          await pool.query(sql);
-        }
-      }
-
-      await pool.query(`insert into "__drizzle_migrations" (hash, created_at) values ($1, $2)`, [
-        migration.hash,
-        migration.folderMillis,
-      ]);
-      await pool.query("commit");
-      console.log(`Applied migration ${migration.folderMillis}`);
-    } catch (error) {
-      await pool.query("rollback").catch(() => undefined);
-      throw error;
-    }
+    await runMigration(pool, migration);
+    console.log(`Applied migration ${migration.folderMillis}`);
   }
 
   console.log(`Database migrations complete. Pending applied: ${pending.length}.`);

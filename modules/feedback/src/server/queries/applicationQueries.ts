@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import {
   buildFeedbackIssueListProjection,
   defaultFeedbackIssueListFilters,
+  feedbackAssigneeOptionsFromUsers,
   type FeedbackIssueReadModelData,
   type FeedbackWebUser,
 } from "../../contracts";
@@ -21,6 +22,7 @@ import {
   feedbackReportAttachmentResponseContentType,
   getFeedbackReportAttachmentContentFacts,
 } from "./reportAttachmentContent";
+import { activeFeedbackActors } from "../membership";
 import type { FeedbackReadModelViewer } from "./types";
 
 export type FeedbackReportAttachmentContentOutcome =
@@ -52,7 +54,7 @@ export async function queryFeedbackIssueList(
     filters,
     pagination: scope.pagination ?? null,
     teamId: storageScopeId,
-    viewer: feedbackReadModelViewer(users, scope.viewerUserId),
+    viewer: feedbackReadModelViewer(users, scope),
   });
   const commentSummaries = await ports.discussion.getCommentSummaries(
     scope.scope,
@@ -123,11 +125,11 @@ export async function queryFeedbackIssueDetail(
   const feedback = await getFeedbackReadModelIssue(ports.database, {
     feedbackId,
     teamId: scope.scope.storageScopeId.trim(),
-    viewer: feedbackReadModelViewer(users, scope.viewerUserId),
+    viewer: feedbackReadModelViewer(users, scope),
   });
   if (!feedback) return null;
 
-  const comments = await ports.discussion.getThreads(scope.scope, [feedbackId]);
+  const comments = await ports.discussion.getThreads(scope.scope, [feedback.id]);
   return {
     comments: [...comments],
     feedback: [feedback],
@@ -138,13 +140,7 @@ export async function queryFeedbackIssueDetail(
 
 export async function queryFeedbackAssigneeOptions(ports: FeedbackServerApplicationPorts, scope: FeedbackScope) {
   const users = await ports.userDirectory.listScopedUsers(scope);
-  return users
-    .filter((user) => user.status === "active")
-    .map((user) => ({
-      avatarUrl: user.avatarUrl ?? null,
-      id: user.id,
-      name: user.name,
-    }));
+  return feedbackAssigneeOptionsFromUsers(users);
 }
 
 export async function queryFeedbackReportAttachmentContent(
@@ -183,17 +179,12 @@ export async function queryFeedbackReportAttachmentContent(
   };
 }
 
-function feedbackReadModelViewer(users: readonly FeedbackWebUser[], viewerUserId: string | null | undefined): FeedbackReadModelViewer | null {
-  const normalizedViewerUserId = viewerUserId?.trim();
-  if (!normalizedViewerUserId) return null;
-  const user = users.find((item) => item.id === normalizedViewerUserId);
-  return user
-    ? {
-        id: user.id,
-        role: user.role,
-        status: user.status === "active" ? "active" : "inactive",
-      }
-    : null;
+function feedbackReadModelViewer(users: readonly FeedbackWebUser[], scope: FeedbackReadModelScope): FeedbackReadModelViewer | null {
+  const viewerId = scope.viewerUserId?.trim();
+  if (!viewerId) return null;
+  const members = activeFeedbackActors(scope.scope.storageScopeId.trim(), users);
+  const viewer = members.find((user) => user.id === viewerId);
+  return viewer ? { ...viewer, members } : null;
 }
 
 function feedbackListUserOptions(userIds: readonly string[], users: readonly FeedbackWebUser[]) {

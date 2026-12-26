@@ -66,9 +66,9 @@ export function buildFeedbackIssueCurrentViewCsv(input: FeedbackIssueCsvExportIn
         case "state_label":
           return feedbackLifecycleLabel(feedback);
         case "impact":
-          return feedback.impact;
+          return feedback.impact ?? "";
         case "impact_label":
-          return feedbackImpactLabel[feedback.impact];
+          return feedback.impact ? feedbackImpactLabel[feedback.impact] : "";
         case "priority":
           return priority;
         case "priority_label":

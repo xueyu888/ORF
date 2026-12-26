@@ -8,6 +8,10 @@ export {
   deriveFeedbackCapabilities,
   validateFeedbackLifecycle,
 } from "../domain/index";
+export { feedbackVerificationRecipients } from "../domain/verification";
+export { feedbackNotificationPublisher } from "../server/outbox/dispatchCoordinator";
+export { mapFeedbackIssueListRows } from "../server/queries/rowMappers";
+export { feedbackFollowUpLifecycleOptions } from "../web/model/followUp";
 export {
   feedbackDailyDigestListHref,
   feedbackDailyDigestTargetId,
@@ -23,6 +27,10 @@ export {
 export {
   commitFeedbackFollowUp,
 } from "../server/commands/lifecycleAndFollowUp";
+export {
+  createFeedbackIssue,
+  updateFeedbackIssueAssignee,
+} from "../server/commands/createAndEdit";
 export {
   feedbackServerMinimumPollIntervalMs,
   feedbackServerPollIntervalMs,
@@ -70,6 +78,7 @@ export function feedbackActorFixture(
   overrides: Partial<FeedbackActorSnapshot> = {},
 ): FeedbackActorSnapshot {
   return {
+    authLinked: true,
     id: "member-1",
     teamId: "team-1",
     role: "member",

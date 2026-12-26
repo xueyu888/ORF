@@ -1,8 +1,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackActivityType,
-  FeedbackActorRole,
-  FeedbackActorStatus,
+  FeedbackActorSnapshot,
   FeedbackCapabilities,
   FeedbackImpact,
   FeedbackIssueListCounts,
@@ -24,10 +23,13 @@ import type {
 
 export type FeedbackReadModelDatabase = Pick<NodePgDatabase<any>, "select">;
 
-export type FeedbackReadModelViewer = {
+export type FeedbackReadModelViewer = FeedbackActorSnapshot & {
+  readonly members: readonly FeedbackActorSnapshot[];
+};
+
+export type FeedbackListViewer = {
   readonly id: string;
-  readonly role: FeedbackActorRole;
-  readonly status: FeedbackActorStatus;
+  readonly verificationIds: readonly string[];
 };
 
 export type FeedbackReportAttachmentObjectRef = {
@@ -68,7 +70,7 @@ export type FeedbackReadModelIssue = {
   readonly description: string;
   readonly reportAttachments: FeedbackReadModelReportAttachment[];
   readonly causeCategories: string[];
-  readonly impact: FeedbackImpact;
+  readonly impact: FeedbackImpact | null;
   readonly priority: FeedbackPriority | null;
   readonly stage: FeedbackStage;
   readonly resolution: FeedbackResolution | null;

@@ -15,6 +15,7 @@ export type FeedbackWebUserRole = "admin" | "member";
 export type FeedbackWebUserStatus = "active" | "disabled" | "pending" | "rejected";
 
 export type FeedbackWebUser = {
+  authLinked?: boolean;
   avatarUrl?: string | null;
   email?: string;
   id: string;
@@ -82,7 +83,7 @@ export type FeedbackWebIssue = {
   createdBy: string;
   description: string;
   id: string;
-  impact: FeedbackImpact;
+  impact: FeedbackImpact | null;
   lastActivityByUserId?: string | null;
   lastActivitySequence: number;
   lastSeenSequence: number;

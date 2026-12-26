@@ -1,3 +1,4 @@
+import { orfRichTextMarkdownToPlainText } from "@orf/rich-text/markdown";
 import type { FeedbackImpact, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
 import type { FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebProject, FeedbackWebUser } from "./readModel";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackResolutionLabel, feedbackStageLabel } from "./labels";
@@ -32,6 +33,7 @@ export type FeedbackIssueListFilterInput = {
   sort?: string | readonly string[] | null;
   stage?: string | readonly string[] | null;
   state?: string | readonly string[] | null;
+  view?: string | readonly string[] | null;
 };
 
 export type FeedbackIssueListPageInput = {
@@ -183,7 +185,7 @@ export function feedbackIssueListFiltersFromInput(input: FeedbackIssueListFilter
     authorUserId: feedbackIssueListStringFilter(input.author, "All"),
     cause: feedbackIssueListStringFilter(input.label, "All"),
     impact: feedbackIssueListImpactFilter(input.impact),
-    listState: feedbackIssueListStateFilter(input.state),
+    listState: feedbackIssueListStateFilter(input.state ?? input.view),
     priority: feedbackIssueListPriorityFilter(input.priority),
     projectId: feedbackIssueListStringFilter(input.project, "All"),
     query: feedbackIssueListInputValue(input.q),
@@ -508,7 +510,7 @@ export function feedbackIssueDisplayId(value: string) {
 }
 
 export function feedbackIssueBodyPreview(value: string) {
-  return feedbackMarkdownToPlainText(value, { attachmentText: "[附件]" });
+  return orfRichTextMarkdownToPlainText(value, { attachmentText: "[附件]" });
 }
 
 export function feedbackIssueCommentCount(comments: readonly FeedbackWebCommentThread[], feedbackId: string) {
@@ -544,17 +546,6 @@ export function feedbackIssueAuthor(feedback: Pick<FeedbackWebIssue, "createdBy"
     id: user?.id ?? feedback.createdBy ?? null,
     name: user?.name ?? "未知成员",
   };
-}
-
-function feedbackMarkdownToPlainText(value: string, options: { attachmentText?: string } = {}) {
-  const attachmentText = options.attachmentText ?? "[附件]";
-  return value
-    .replace(/!\[[^\]]*]\([^)]+\)/g, attachmentText)
-    .replace(/\[([^\]]+)]\([^)]+\)/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/[*_~>#-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function compareFeedbackIssueListItems(left: FeedbackIssueListItem, right: FeedbackIssueListItem, sort: FeedbackIssueSortKey) {
@@ -609,7 +600,8 @@ function personMatches(userId: string, term: string) {
   return normalizeSearchText(userId).includes(normalizedTerm);
 }
 
-function impactMatches(impact: FeedbackImpact, term: string) {
+function impactMatches(impact: FeedbackImpact | null, term: string) {
+  if (impact === null) return false;
   const normalizedTerm = normalizeSearchText(term);
   return normalizeSearchText(impact).includes(normalizedTerm) || normalizeSearchText(feedbackImpactLabel[impact]).includes(normalizedTerm);
 }

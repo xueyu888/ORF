@@ -1,9 +1,10 @@
+import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import {
   feedbackReportAttachmentDto,
-  type FeedbackActorSnapshot,
   type FeedbackCapabilities,
 } from "../../contracts";
 import { deriveFeedbackCapabilities } from "../../domain";
+import { feedbackVerificationRecipients } from "../../domain/verification";
 import type {
   FeedbackActivityRow,
   FeedbackActivitySummaryRow,
@@ -169,10 +170,12 @@ function buildFeedbackReadModelIssue(input: {
   viewer: FeedbackReadModelViewer | null;
   viewerUserId: string | null;
 }): FeedbackReadModelIssue {
-  const { item } = input;
+  const { item, viewer } = input;
+  const snapshot = entitySnapshot(item);
+  const capabilities = viewer ? deriveFeedbackCapabilities({ feedback: snapshot, actor: viewer }) : emptyFeedbackCapabilities();
   return {
     id: item.id,
-    capabilities: deriveReadModelFeedbackCapabilities(item, input.viewer),
+    capabilities,
     projectId: item.projectId,
     title: item.title,
     description: item.description,
@@ -191,7 +194,10 @@ function buildFeedbackReadModelIssue(input: {
     lastActivityByUserId: input.lastActivityByUserId,
     lastActivitySequence: input.lastActivitySequence,
     lastSeenSequence: input.lastSeenSequence,
-    requiresAction: feedbackRequiresAction(item, input.viewerUserId),
+    requiresAction: Boolean(viewer && (
+      ((item.stage === "open" || item.stage === "in_progress") && item.assigneeUserId === viewer.id) ||
+      (capabilities.verificationRole && feedbackVerificationRecipients(snapshot, viewer.members).includes(viewer.id))
+    )),
     unread: input.viewerUserId ? input.lastOtherActivitySequence > input.lastSeenSequence : false,
     createdAt: item.createdAt,
     updatedAt: item.updatedAt,
@@ -200,45 +206,9 @@ function buildFeedbackReadModelIssue(input: {
   };
 }
 
-function feedbackRequiresAction(item: FeedbackRow, viewerUserId: string | null) {
-  if (!viewerUserId) return false;
-  if ((item.stage === "open" || item.stage === "in_progress") && item.assigneeUserId === viewerUserId) return true;
-  if (item.stage === "pending_verification" && item.createdBy === viewerUserId) return true;
-  return false;
-}
-
-function deriveReadModelFeedbackCapabilities(item: FeedbackRow, viewer: FeedbackReadModelViewer | null): FeedbackCapabilities {
-  if (!viewer) return emptyFeedbackCapabilities();
-  return deriveFeedbackCapabilities({
-    actor: feedbackReadModelActor(viewer, item.teamId),
-    feedback: {
-      id: item.id,
-      assigneeUserId: item.assigneeUserId,
-      closedAt: item.closedAt,
-      closedByUserId: item.closedByUserId,
-      createdByUserId: item.createdBy,
-      impact: item.impact,
-      priority: item.priority,
-      projectId: item.projectId,
-      resolution: item.resolution,
-      stage: item.stage,
-      teamId: item.teamId,
-      version: item.version,
-    },
-  });
-}
-
-function feedbackReadModelActor(viewer: FeedbackReadModelViewer, teamId: string): FeedbackActorSnapshot {
-  return {
-    id: viewer.id,
-    role: viewer.role,
-    status: viewer.status,
-    teamId,
-  };
-}
-
 function emptyFeedbackCapabilities(): FeedbackCapabilities {
   return {
+    verificationRole: null,
     canAcceptVerification: false,
     canChangeAssignee: false,
     canEditReport: false,

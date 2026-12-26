@@ -25,6 +25,7 @@ import {
 import {
   startFeedbackNotificationDispatchWorker,
 } from "../server/outbox/dispatchWorker";
+import { feedbackNotificationPublisher } from "../server/outbox/dispatchCoordinator";
 import type { FeedbackNotificationPort } from "../server/outbox/protocol";
 import {
   createFeedbackServerApplication,
@@ -114,15 +115,17 @@ export function registerFeedbackServerModule(host: FeedbackServerHost): Feedback
         start: () => startFeedbackNotificationDispatchWorker({
           database: host.ports.database,
           log: host.ports.log,
-          publishNotification: host.ports.notificationDispatch.publish,
+          publishNotification: feedbackNotificationPublisher(host.ports, host.ports.notificationDispatch.publish),
         }),
       }));
     }
-    host.http.registerRoutes({
-      moduleId: "feedback",
-      mountPath: "/api/feedback",
-      register: (app) => registerFeedbackHttpRoutes(app, application),
-    });
+    for (const mountPath of ["/api/feedback", "/api/issues"] as const) {
+      host.http.registerRoutes({
+        moduleId: "feedback",
+        mountPath,
+        register: (app) => registerFeedbackHttpRoutes(app, application, mountPath),
+      });
+    }
   } catch (error) {
     void stopFeedbackTasks(taskStops).catch((stopError) => {
       host.ports.log.warn({ error: errorMessage(stopError) }, "Failed to stop feedback runtime tasks after registration failure.");

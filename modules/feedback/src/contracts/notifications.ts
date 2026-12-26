@@ -35,7 +35,7 @@ const feedbackNotificationFeedbackSnapshotSchema = z.object({
 });
 const feedbackNotificationDigestItemSchema = z.object({
   id: feedbackNotificationNonEmptyTextSchema,
-  impact: z.enum(feedbackImpactValues),
+  impact: z.enum(feedbackImpactValues).nullable(),
   title: feedbackNotificationNonEmptyTextSchema,
   updatedAt: feedbackNotificationTextSchema,
 });
