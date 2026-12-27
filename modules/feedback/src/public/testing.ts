@@ -26,7 +26,11 @@ export {
 export {
   feedbackIssueTimelineEntries,
   feedbackTimelineRows,
+  filterFeedbackTimelineRows,
+  resolveGitLabUploadMarkdown,
+  rewriteGitLabRelativeUploads,
 } from "../web/model/timeline";
+export { deriveMrAutoTransition } from "../domain/externalWorkflow";
 
 export { issueViewUrl, workbenchLocation, withChanges } from "../web/model/workbench";
 export { activeFilters, changeFilter, clearFilters } from "../web/model/filters";

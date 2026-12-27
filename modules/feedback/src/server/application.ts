@@ -14,6 +14,7 @@ import type {
   FeedbackTransitionInput,
 } from "../contracts";
 import type {
+  FeedbackAuthenticatedUser,
   FeedbackRangedContentResponse,
   FeedbackReadModelScope,
   FeedbackReferencePort,
@@ -26,7 +27,7 @@ import { createIssueTemplates } from "./commands/templates";
 import { updateIssueOrder } from "./commands/order";
 import { listInbox, readInbox, inboxCounts, snoozeInbox } from "./queries/inbox";
 import { createIssueViews } from "./queries/savedViews";
-import { queryIssueInsights } from "./queries/applicationQueries";
+import { removeFeedbackExternalLink } from "./commands/externalLinks";
 import { getFeedbackRowsByIdOrKey } from "./queries/rowLoaders";
 import { recordFeedbackCommentCreatedActivity } from "./commands/activity";
 import {
@@ -38,7 +39,6 @@ import {
   updateFeedbackMetadataCommand,
   updateFeedbackReportCommand,
   type FeedbackApplicationActor,
-  type FeedbackApplicationCreateAttachmentInput,
   type FeedbackApplicationCreateInput,
   type FeedbackApplicationCreateOutcome,
   type FeedbackApplicationRelationInput,
@@ -58,12 +58,13 @@ import {
 import { notifyFeedbackCommentCreated } from "./outbox/dispatchCoordinator";
 import { getFeedbackSubscriptionMode, setFeedbackSubscriptionMode } from "./outbox/subscriptions";
 import {
-  queryAllFeedbackIssueData,
+  queryIssueInsights,
   queryFeedbackAssigneeOptions,
   queryFeedbackDashboardSummary,
   queryFeedbackIssueDetail,
   queryFeedbackIssueList,
   queryFeedbackReportAttachmentContent,
+  queryFeedbackSidebarCounts,
   type FeedbackReportAttachmentContentOutcome,
 } from "./queries/applicationQueries";
 import {
@@ -79,24 +80,9 @@ import {
   type FeedbackImportReferenceMappings,
 } from "./transfer";
 
-export type {
-  FeedbackApplicationActor,
-  FeedbackApplicationCreateAttachmentInput,
-  FeedbackApplicationCreateInput,
-  FeedbackApplicationCreateOutcome,
-  FeedbackApplicationRelationInput,
-  FeedbackApplicationRemoveRelationInput,
-  FeedbackApplicationUpdateAssigneeInput,
-  FeedbackApplicationUpdateMetadataInput,
-  FeedbackApplicationUpdateReportInput,
-  FeedbackApplicationViewedInput,
-  FeedbackReportAttachmentContentOutcome,
-};
-
-export type FeedbackApplicationImportUpload = {
+type FeedbackApplicationImportUpload = {
   readonly body: Buffer;
   readonly fileName: string;
-  readonly mimeType?: string;
   readonly referenceMappings?: FeedbackImportReferenceMappings;
 };
 
@@ -121,6 +107,10 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
 
   getIssueList(scope: FeedbackReadModelScope): Promise<FeedbackIssueReadModelData> {
     return queryFeedbackIssueList(this.ports, scope);
+  }
+
+  getSidebarCounts(scope: FeedbackScope, viewer: FeedbackAuthenticatedUser) {
+    return queryFeedbackSidebarCounts(this.ports, scope, viewer);
   }
 
   getInbox(scope: FeedbackScope, userId: string, filter: FeedbackInboxFilter) {
@@ -164,10 +154,6 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     return queryFeedbackDashboardSummary(this.ports, scope);
   }
 
-  getAllIssueData(scope: FeedbackScope): Promise<FeedbackIssueReadModelData> {
-    return queryAllFeedbackIssueData(this.ports, scope);
-  }
-
   getIssueDetail(feedbackId: string, scope: FeedbackReadModelScope): Promise<FeedbackIssueReadModelData | null> {
     return queryFeedbackIssueDetail(this.ports, feedbackId, scope);
   }
@@ -209,7 +195,24 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
   async updateParent(feedbackId: string, input: FeedbackParentInput, actor: FeedbackApplicationActor) {
     const result = await updateIssueParent(this.ports.database, feedbackId, input, feedbackWriteActor(actor));
     if (result.status === "ok" && result.changed) {
-      await publishFeedbackChangedAfterCommit(this.ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+      await publishFeedbackChangedAfterCommit(this.ports, {
+        actorUserId: actor.id,
+        feedbackId,
+        scope: actor.scope,
+        affectsProjects: false,
+      });
+    }
+    return result;
+  }
+
+  async removeExternalLink(feedbackId: string, linkId: string, actor: FeedbackApplicationActor) {
+    const result = await removeFeedbackExternalLink(this.ports.database, {
+      teamId: storageScopeIdFor(actor.scope), feedbackId, linkId, actorUserId: actor.id,
+    });
+    if (result.deleted) {
+      await publishFeedbackChangedAfterCommit(this.ports, {
+        actorUserId: actor.id, scope: actor.scope, feedbackId, affectsProjects: false,
+      }, { suppressGitLabWake: true });
     }
     return result;
   }
@@ -293,7 +296,6 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
       fileName: input.fileName,
       knownAssigneeUserIds: new Set(assignees.map((user) => user.id)),
       knownProjectIds: new Set(projects.map((project) => project.id)),
-      mimeType: input.mimeType,
       referenceMappings: input.referenceMappings,
     });
     return { ...preflight, referenceOptions: { assignees, projects } };
@@ -305,7 +307,11 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
       batchId,
     }, this.ports.userDirectory.listActiveMembers);
     if (result.status === "ok" && result.createdFeedbackIds.length > 0) {
-      await publishFeedbackChangedAfterCommit(this.ports, { actorUserId: actor.id, scope: actor.scope });
+      await publishFeedbackChangedAfterCommit(this.ports, {
+        actorUserId: actor.id,
+        scope: actor.scope,
+        affectsProjects: true,
+      });
     }
     return result;
   }

@@ -484,6 +484,14 @@ export const feedbackExternalLinks = pgTable("feedback_external_links", {
   state: text("state").$type<"opened" | "merged" | "closed" | "committed">().notNull(),
   isDraft: boolean("is_draft").notNull().default(false),
   branchName: text("branch_name").notNull().default(""),
+  targetBranch: text("target_branch").notNull().default(""),
+  pipelineStatus: text("pipeline_status").$type<"pending" | "running" | "success" | "failed" | "canceled">(),
+  pipelineUpdatedAt: timestamp("pipeline_updated_at", { withTimezone: true, mode: "string" }),
+  dismissedAt: timestamp("dismissed_at", { withTimezone: true, mode: "string" }),
+  approvalCount: integer("approval_count"),
+  approvalsRequired: integer("approvals_required"),
+  mergeStatus: text("merge_status"),
+  hasClosingKeyword: boolean("has_closing_keyword").notNull().default(false),
   authorName: text("author_name").notNull().default(""),
   externalUpdatedAt: timestamp("external_updated_at", { withTimezone: true, mode: "string" }),
   createdAt: text("created_at").notNull(),
@@ -492,8 +500,22 @@ export const feedbackExternalLinks = pgTable("feedback_external_links", {
   check("feedback_external_links_provider_check", sql`${t.provider} = 'gitlab'`),
   check("feedback_external_links_link_kind_check", sql`${t.linkKind} in ('merge_request','commit')`),
   check("feedback_external_links_state_check", sql`${t.state} in ('opened','merged','closed','committed')`),
+  check("feedback_external_links_pipeline_status_check", sql`${t.pipelineStatus} is null or ${t.pipelineStatus} in ('pending','running','success','failed','canceled')`),
   unique("feedback_external_identity").on(t.teamId, t.feedbackId, t.provider, t.instanceKey, t.repoExternalId, t.linkKind, t.externalKey),
   index("feedback_external_repository_idx").on(t.teamId, t.instanceKey, t.repoExternalId),
+  index("feedback_external_links_lookup_idx").on(t.teamId, t.instanceKey, t.repoExternalId, t.provider, t.linkKind, t.externalKey),
+]);
+
+export const feedbackGitLabUploadCache = pgTable("feedback_gitlab_upload_cache", {
+  teamId: text("team_id").notNull().references(() => feedbackHostTeamKeys.id, { onDelete: "cascade" }),
+  instanceKey: text("instance_key").notNull(),
+  gitlabProjectId: text("gitlab_project_id").notNull(),
+  attachmentId: text("attachment_id").notNull(),
+  gitlabMarkdown: text("gitlab_markdown").notNull(),
+  gitlabUrl: text("gitlab_url").notNull(),
+  createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.teamId, t.instanceKey, t.gitlabProjectId, t.attachmentId] }),
 ]);
 
 export type { FeedbackGitLabConflictMap as FeedbackGitLabSyncConflictMap, FeedbackGitLabInFlightSnapshot };

@@ -6,7 +6,7 @@ import { makeId } from "../../recordId";
 import type { GitLabOrfChatConfig } from "../gitlab-orf-chat/config";
 import { gitLabInstanceKey, listGitLabGroupProjects, type GitLabApiProject } from "./api";
 
-export type ProjectGitLabRepositoryRecord = {
+type ProjectGitLabRepositoryRecord = {
   teamId: string;
   instanceKey: string;
   gitlabProjectId: string;
@@ -20,7 +20,7 @@ export type ProjectGitLabRepositoryRecord = {
   updatedAt: string;
 };
 
-export type DiscoverableGitLabRepository = GitLabApiProject & {
+type DiscoverableGitLabRepository = GitLabApiProject & {
   boundProjectId: string | null;
   boundProjectName: string | null;
   lastSyncedAt: string | null;
@@ -84,13 +84,47 @@ export async function getGitLabRepoBinding(
   return row ?? null;
 }
 
-export async function isGitLabRepoBound(
+export async function getGitLabRepoBindings(
   teamId: string,
-  instanceKey: string,
-  gitlabProjectId: string,
-  tx?: unknown,
-): Promise<boolean> {
-  return Boolean(await getGitLabRepoBinding(teamId, instanceKey, gitlabProjectId, tx));
+  repos: ReadonlyArray<{ readonly instanceKey: string; readonly gitlabProjectId: string }>,
+): Promise<Map<string, { projectId: string; createdAt: string }>> {
+  const result = new Map<string, { projectId: string; createdAt: string }>();
+  if (!teamId || repos.length === 0) return result;
+
+  const deduped = new Map<string, { instanceKey: string; gitlabProjectId: string }>();
+  for (const repo of repos) {
+    if (!repo.instanceKey || !repo.gitlabProjectId) continue;
+    deduped.set(`${repo.instanceKey}\0${repo.gitlabProjectId}`, {
+      instanceKey: repo.instanceKey,
+      gitlabProjectId: repo.gitlabProjectId,
+    });
+  }
+  if (deduped.size === 0) return result;
+
+  const pairs = Array.from(deduped.values());
+  const instanceKeys = pairs.map((pair) => pair.instanceKey);
+  const gitlabProjectIds = pairs.map((pair) => pair.gitlabProjectId);
+
+  const rows = await db
+    .select({
+      instanceKey: projectGitLabRepositories.instanceKey,
+      gitlabProjectId: projectGitLabRepositories.gitlabProjectId,
+      projectId: projectGitLabRepositories.projectId,
+      createdAt: projectGitLabRepositories.createdAt,
+    })
+    .from(projectGitLabRepositories)
+    .where(and(
+      eq(projectGitLabRepositories.teamId, teamId),
+      sql`(${projectGitLabRepositories.instanceKey}, ${projectGitLabRepositories.gitlabProjectId}) in (select * from unnest(${sql.param(instanceKeys)}::text[], ${sql.param(gitlabProjectIds)}::text[]))`,
+    ));
+
+  for (const row of rows) {
+    result.set(`${row.instanceKey}\0${row.gitlabProjectId}`, {
+      projectId: row.projectId,
+      createdAt: row.createdAt,
+    });
+  }
+  return result;
 }
 
 export async function listBoundGitLabRepositoriesForInstance(
@@ -286,7 +320,7 @@ export async function unbindGitLabRepository(
   return listProjectGitLabRepositories(teamId, { instanceKey });
 }
 
-export type BatchOnboardInput =
+type BatchOnboardInput =
   | { mode: "existing"; projectId: string; gitlabProjectIds: string[]; expectedInstanceKey?: string }
   | { mode: "create_each"; gitlabProjectIds: string[]; expectedInstanceKey?: string }
   | { mode: "create_one"; projectName: string; gitlabProjectIds: string[]; expectedInstanceKey?: string };

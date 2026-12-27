@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   canPreviewFeedbackReportAttachment,
@@ -7,13 +7,12 @@ import {
   type FeedbackReportAttachmentPreviewKind,
 } from "../../contracts";
 import { feedbackReportAttachments } from "../../infrastructure/database/schema";
-import type { FeedbackReportAttachmentObjectRef } from "./types";
 
 export type FeedbackReportAttachmentContentDatabase = Pick<NodePgDatabase<any>, "select">;
 
-export type FeedbackReportAttachmentContentDisposition = "attachment" | "inline";
+type FeedbackReportAttachmentContentDisposition = "attachment" | "inline";
 
-export type FeedbackReportAttachmentContentFacts = {
+type FeedbackReportAttachmentContentFacts = {
   readonly canPreview: boolean;
   readonly contentDisposition: FeedbackReportAttachmentContentDisposition;
   readonly fileName: string;
@@ -23,40 +22,10 @@ export type FeedbackReportAttachmentContentFacts = {
   readonly previewKind: FeedbackReportAttachmentPreviewKind;
 };
 
-export type FeedbackReportAttachmentContentFactsOutcome =
+type FeedbackReportAttachmentContentFactsOutcome =
   | { status: "ok"; facts: FeedbackReportAttachmentContentFacts }
   | { status: "notFound" }
   | { status: "forbidden" };
-
-export async function listFeedbackReportAttachmentObjectRefs(
-  database: FeedbackReportAttachmentContentDatabase,
-  input: {
-    readonly attachmentIds: readonly string[];
-    readonly teamId: string;
-  },
-): Promise<FeedbackReportAttachmentObjectRef[]> {
-  const teamId = input.teamId.trim();
-  const attachmentIds = [...new Set(input.attachmentIds.map((id) => id.trim()).filter(Boolean))];
-  if (!teamId || attachmentIds.length === 0) return [];
-
-  const rows = await database
-    .select()
-    .from(feedbackReportAttachments)
-    .where(and(
-      eq(feedbackReportAttachments.teamId, teamId),
-      inArray(feedbackReportAttachments.id, attachmentIds),
-    ));
-
-  return rows.map((row) => ({
-    feedbackId: row.feedbackId,
-    fileName: row.fileName,
-    fileSize: row.fileSize,
-    id: row.id,
-    mimeType: row.mimeType,
-    objectKey: row.objectKey,
-    sortOrder: row.sortOrder,
-  }));
-}
 
 export async function getFeedbackReportAttachmentContentFacts(
   database: FeedbackReportAttachmentContentDatabase,

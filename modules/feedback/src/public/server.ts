@@ -56,6 +56,8 @@ import {
   createFeedbackSchemaGuard as createFeedbackModuleSchemaGuard,
 } from "../server/schemaGuard";
 
+import { createFeedbackGitLabStorage as gitLabStorage } from "../server/gitlabStorage";
+
 type FeedbackServerDatabase = FeedbackApplicationDatabase & FeedbackReferenceDatabase & Pick<NodePgDatabase<any>, "select">;
 
 interface FeedbackRequiredPorts extends FeedbackServerApplicationPorts {
@@ -97,6 +99,10 @@ export function createExternalLinkCommands(ports: FeedbackRequiredPorts) {
 
 export function createGitLabSyncCommands(ports: FeedbackRequiredPorts) {
   return gitLabSyncCommands(ports);
+}
+
+export function createFeedbackGitLabStorage(database: Pick<NodePgDatabase<any>, "select" | "insert">) {
+  return gitLabStorage(database);
 }
 
 export function createFeedbackSchemaGuard(): FeedbackSchemaGuard {

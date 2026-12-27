@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyRequest } from "fastify";
+import type { FeedbackReportAttachmentUpload } from "../applicationPorts";
 import { createFeedbackBodySchema } from "../../contracts";
 import {
   createFeedbackMultipartFieldsSchema,
@@ -31,7 +32,7 @@ type MultipartPart = MultipartFilePart | MultipartFieldPart;
 
 const feedbackReportAttachmentFileLimit = 1_000;
 
-export class FeedbackAttachmentUploadLimitError extends Error {
+class FeedbackAttachmentUploadLimitError extends Error {
   readonly statusCode = 413;
 
   constructor(readonly maxBytes: number) {
@@ -78,7 +79,7 @@ export async function readUpdateReportBody(request: FastifyRequest, uploadMaxByt
 
 async function readReportMultipart<T>(request: FastifyRequest, uploadMaxBytes: number, parse: (fields: Record<string, string>) => T) {
   const fields: Record<string, string> = {};
-  const attachments: Array<{ body: Readable; clientId: string; fileName: string; mimeType: string }> = [];
+  const attachments: FeedbackReportAttachmentUpload[] = [];
   const temporaryDirectory = await mkdtemp(join(tmpdir(), "orf-feedback-upload-"));
   let aggregateBytes = 0;
   let attachmentIndex = 0;

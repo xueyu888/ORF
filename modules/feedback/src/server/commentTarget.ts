@@ -5,7 +5,7 @@ import type {
 } from "@orf/module-protocol";
 import type { FeedbackServerApplication } from "./application";
 
-export type FeedbackCommentTargetAdapterContribution = CommentTargetAdapter<"feedback", "feedback">;
+type FeedbackCommentTargetAdapterContribution = CommentTargetAdapter<"feedback", "feedback">;
 
 export function createFeedbackCommentTargetAdapter(application: FeedbackServerApplication): FeedbackCommentTargetAdapterContribution {
   return {

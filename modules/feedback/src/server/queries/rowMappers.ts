@@ -6,6 +6,7 @@ import {
 } from "../../contracts";
 import { deriveFeedbackCapabilities } from "../../domain";
 import { feedbackVerificationRecipients } from "../../domain/verification";
+import type { FeedbackActivityAggregateRow } from "./rowLoaders";
 import type {
   FeedbackActivityRow,
   FeedbackActivitySummaryRow,
@@ -73,7 +74,8 @@ export function mapFeedbackIssueRows(input: {
 }
 
 export function mapFeedbackIssueListRows(input: {
-  activityRows: readonly FeedbackActivitySummaryRow[];
+  activitySummaries?: readonly FeedbackActivityAggregateRow[];
+  activityRows?: readonly FeedbackActivitySummaryRow[];
   causeRows: readonly FeedbackCauseRow[];
   feedbackRows: readonly FeedbackRow[];
   relationRows: readonly FeedbackRelationRow[];
@@ -86,8 +88,18 @@ export function mapFeedbackIssueListRows(input: {
   const lastActivitySequenceByFeedback = new Map<string, number>();
   const lastActivityActorByFeedback = new Map<string, string | null>();
   const lastOtherActivitySequenceByFeedback = new Map<string, number>();
-  for (const item of input.activityRows) {
-    recordActivityCursor(item, viewerUserId, lastActivitySequenceByFeedback, lastActivityActorByFeedback, lastOtherActivitySequenceByFeedback);
+  if (input.activitySummaries) {
+    for (const summary of input.activitySummaries) {
+      lastActivitySequenceByFeedback.set(summary.feedbackId, summary.lastActivitySequence);
+      lastActivityActorByFeedback.set(summary.feedbackId, summary.lastActivityByUserId ?? null);
+      if (viewerUserId) {
+        lastOtherActivitySequenceByFeedback.set(summary.feedbackId, summary.lastOtherActivitySequence);
+      }
+    }
+  } else {
+    for (const item of input.activityRows ?? []) {
+      recordActivityCursor(item, viewerUserId, lastActivitySequenceByFeedback, lastActivityActorByFeedback, lastOtherActivitySequenceByFeedback);
+    }
   }
 
   const lastSeenSequenceByFeedback = new Map(input.userViewRows.map((row) => [row.feedbackId, row.lastSeenSequence]));
@@ -194,7 +206,7 @@ function buildFeedbackReadModelIssue(input: {
     impact: item.impact,
     priority: item.priority,
     stage: item.stage,
-    resolution: item.resolution,
+    resolution: snapshot.resolution,
     assigneeUserId: item.assigneeUserId,
     createdBy: item.createdBy,
     updatedBy: item.updatedBy,

@@ -100,7 +100,7 @@ export function mergeFeedbackNotificationDispatchRecipients(
   return [...merged.values()].sort((left, right) => left.userId.localeCompare(right.userId));
 }
 
-export function feedbackNotificationRecipient(input: {
+function feedbackNotificationRecipient(input: {
   readonly attentionLevel?: FeedbackNotificationAttentionLevel;
   readonly deliveryClass?: FeedbackNotificationDeliveryClass;
   readonly muted?: boolean;
@@ -239,6 +239,7 @@ export async function getFeedbackLifecycleNotificationDispatchRecipients(
   directory: FeedbackNotificationRecipientDirectory,
   input: {
     actionRequiredUserIds?: readonly string[];
+    includeCommentParticipants?: boolean;
     assigneeUserId?: string | null;
     createdBy?: string | null;
     feedbackId: string;
@@ -250,7 +251,7 @@ export async function getFeedbackLifecycleNotificationDispatchRecipients(
       assigneeUserId: input.assigneeUserId,
       createdBy: input.createdBy,
       feedbackId: input.feedbackId,
-      includeCommentParticipants: true,
+      includeCommentParticipants: input.includeCommentParticipants ?? true,
       teamId: input.teamId,
     }),
     directory.getActiveMemberUserIdsByIds(input.teamId, uniqueUserIds([...(input.actionRequiredUserIds ?? [])])),

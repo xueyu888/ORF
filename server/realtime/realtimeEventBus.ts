@@ -171,10 +171,11 @@ export function publishRealtimeWorkLogReminderResolved(teamId: string, userId: s
 export function publishRealtimeReadModelInvalidation(
   teamId: string,
   invalidation: Omit<OrfReadModelInvalidation, "createdAt" | "id"> & Partial<Pick<OrfReadModelInvalidation, "createdAt" | "id">>,
+  targetUserId?: string,
 ) {
   const createdAt = invalidation.createdAt ?? nowIso();
   const id = invalidation.id ?? makeEventId("orf-read-model-invalidation");
-  publishRealtimeEventToTeam(teamId, {
+  const event: RealtimeEvent = {
     id,
     kind: "orf.read-model.invalidated",
     createdAt,
@@ -183,7 +184,9 @@ export function publishRealtimeReadModelInvalidation(
       id,
       createdAt,
     },
-  });
+  };
+  if (targetUserId !== undefined) publishRealtimeEventToUser(teamId, targetUserId, event);
+  else publishRealtimeEventToTeam(teamId, event);
 }
 
 export function publishRealtimeChatEvent(teamId: string, recipientUserIds: string[], event: Omit<ChatRealtimeEvent, "createdAt" | "id" | "kind"> & Partial<Pick<ChatRealtimeEvent, "createdAt" | "id">>) {

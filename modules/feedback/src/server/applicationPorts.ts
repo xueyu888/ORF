@@ -45,7 +45,7 @@ export type FeedbackRequestContext = {
   readonly user: FeedbackAuthenticatedUser;
 };
 
-export type FeedbackActorPort = {
+type FeedbackActorPort = {
   requireUserScopeContext(request: unknown, reply: unknown): Promise<FeedbackRequestContext | null>;
 };
 
@@ -63,11 +63,11 @@ export type FeedbackUserDirectoryPort = {
 
 export type FeedbackProjectDirectoryPort = {
   hasActiveMilestone(scope: FeedbackScope, projectId: string, milestoneId: string, database: FeedbackWriteClient): Promise<boolean>;
-  getById(scope: FeedbackScope, projectId: string): Promise<{ readonly id: string; readonly name: string } | null>;
+  getById(scope: FeedbackScope, projectId: string, database?: FeedbackWriteClient): Promise<{ readonly id: string; readonly name: string } | null>;
   list(scope: FeedbackScope): Promise<readonly FeedbackWebProject[]>;
 };
 
-export type FeedbackDiscussionPort = {
+type FeedbackDiscussionPort = {
   commitFollowUp(input: {
     readonly actor: {
       readonly id: string;
@@ -108,7 +108,7 @@ export type FeedbackDiscussionPort = {
   }, database: unknown): Promise<void>;
 };
 
-export type FeedbackUnitOfWorkPort = {
+type FeedbackUnitOfWorkPort = {
   use<T>(token: OrfUnitOfWorkToken, operation: (client: FeedbackWriteClient) => Promise<T>): Promise<T>;
 };
 
@@ -130,12 +130,12 @@ export type FeedbackPreparedReportAttachment = {
   readonly width?: number | null;
 };
 
-export type FeedbackPreparedReport = {
+type FeedbackPreparedReport = {
   readonly attachments: readonly FeedbackPreparedReportAttachment[];
   readonly description: string;
 };
 
-export type FeedbackReportAttachmentPort = {
+type FeedbackReportAttachmentPort = {
   deletePrepared(attachments: readonly FeedbackPreparedReportAttachment[]): Promise<void>;
   prepareReport(input: {
     readonly actorUserId: string;
@@ -169,7 +169,7 @@ export type FeedbackRangedContentResponse = {
   readonly xContentTypeOptions?: "nosniff";
 };
 
-export type FeedbackRangedObjectOutcome =
+type FeedbackRangedObjectOutcome =
   | {
       readonly status: "ok";
       readonly body: Readable;
@@ -180,7 +180,7 @@ export type FeedbackRangedObjectOutcome =
   | { readonly status: "notFound" }
   | { readonly status: "rangeNotSatisfiable"; readonly totalContentLength: number };
 
-export type FeedbackObjectStoragePort = {
+type FeedbackObjectStoragePort = {
   getRangedObject(
     objectKey: string,
     options: { readonly rangeHeader?: string | readonly string[]; readonly totalContentLength: number },
@@ -189,19 +189,23 @@ export type FeedbackObjectStoragePort = {
   sendRangedContent(reply: unknown, response: FeedbackRangedContentResponse): unknown;
 };
 
-export type FeedbackRealtimePort = {
+type FeedbackRealtimePort = {
   publishFeedbackChanged(input: {
     readonly actorUserId?: string | null;
     readonly feedbackId?: string | null;
     readonly scope: FeedbackScope;
+    /** Project issue statistics or GitLab sync health changed. */
+    readonly affectsProjects?: boolean;
+    /** When set (e.g. private view/read receipts), publish only to this user rather than the entire team. */
+    readonly targetUserId?: string | null;
   }): void | Promise<void>;
 };
 
-export type FeedbackApplicationLogPort = {
+type FeedbackApplicationLogPort = {
   warn(data: Record<string, unknown>, message: string): void;
 };
 
-export type FeedbackNotificationContentPort = {
+type FeedbackNotificationContentPort = {
   buildCommentContent(input: {
     readonly attachments: readonly {
       readonly fileName: string;
@@ -214,12 +218,6 @@ export type FeedbackNotificationContentPort = {
   }): { readonly body: string; readonly metadata: Record<string, string> };
 };
 
-export type FeedbackReferenceQuery = {
-  readonly ids: readonly string[];
-  readonly limit: number;
-  readonly q: string;
-};
-
 export type FeedbackReadModelScope = {
   readonly filters?: FeedbackIssueListFilters;
   readonly pagination?: FeedbackIssueListPagination | null;
@@ -227,7 +225,7 @@ export type FeedbackReadModelScope = {
   readonly viewerUserId?: string | null;
 };
 
-export type FeedbackInboxReceipt = {
+type FeedbackInboxReceipt = {
   eventId: string;
   targetId: string;
   kind: string;
@@ -249,8 +247,17 @@ export type FeedbackServerApplicationPorts = {
     gitlabProjectId: string,
     tx?: unknown,
   ) => Promise<{ readonly projectId: string; readonly createdAt: string } | null>;
+  readonly getGitLabRepoBindings?: (
+    teamId: string,
+    repos: ReadonlyArray<{ readonly instanceKey: string; readonly gitlabProjectId: string }>,
+  ) => Promise<ReadonlyMap<string, { readonly projectId: string; readonly createdAt: string }>>;
   readonly receipts: {
-    list(teamId: string, userId: string, targetId?: string): Promise<FeedbackInboxReceipt[]>;
+    list(
+      teamId: string,
+      userId: string,
+      targetId?: string,
+      options?: { readonly unreadOnly?: boolean; readonly limit?: number },
+    ): Promise<FeedbackInboxReceipt[]>;
     markRead(input: { teamId: string; userId: string; eventIds: string[]; readAt: string },
       advance: (unitOfWork: OrfUnitOfWorkToken) => Promise<void>): Promise<number>;
   };

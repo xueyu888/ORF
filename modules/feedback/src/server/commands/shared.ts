@@ -9,13 +9,13 @@ import type {
   FeedbackWriteClient,
 } from "./types";
 
-export type FeedbackParticipantDatabase = Pick<NodePgDatabase<any>, "insert">;
+type FeedbackParticipantDatabase = Pick<NodePgDatabase<any>, "insert">;
 
 export function normalizeTeamId(actor: FeedbackWriteActor) {
   return actor.teamId.trim();
 }
 
-export function uniqueStrings(values: readonly string[]) {
+function uniqueStrings(values: readonly string[]) {
   return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
 }
 

@@ -1,22 +1,26 @@
+import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { loadExternalLinks, loadGitLabNotes, loadGitLabSyncSummaries } from "./externalLinks";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
   buildFeedbackDashboardSummary,
   feedbackIssueListCursorForFeedback,
   feedbackIssueListCursorFromText,
   feedbackIssueListStates,
+  isActiveFeedbackHuman,
+  type FeedbackActorSnapshot,
   type FeedbackDashboardSummary,
   type FeedbackChatSourceRef,
   type FeedbackIssueListCounts,
   type FeedbackIssueListFilters,
   type FeedbackIssueListPagination,
+  type FeedbackIssueSidebarCounts,
   type FeedbackIssueSortKey,
 } from "../../contracts";
 import { issueFamilies, issueFamilyDetail } from "./subIssues";
-import { feedback } from "../../infrastructure/database/schema";
+import { feedback, feedbackCauseCategories } from "../../infrastructure/database/schema";
 import { domainResolution, feedbackWorkflowColumns, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
-import { feedbackVerificationRecipients } from "../../domain/verification";
+import { feedbackVerificationRecipients, feedbackVerificationRole } from "../../domain/verification";
 import {
   feedbackListConditions,
   feedbackListCursorCondition,
@@ -31,7 +35,6 @@ import {
   getFeedbackListCursorRow,
   getFeedbackRelationRows,
   getFeedbackReportAttachmentRows,
-  getFeedbackRows,
   getFeedbackRowsByIdOrKey,
   getFeedbackUserViewRows,
 } from "./rowLoaders";
@@ -41,7 +44,6 @@ import {
   mapFeedbackIssueRows,
 } from "./rowMappers";
 import type {
-  FeedbackListOptionRow,
   FeedbackListViewer,
   FeedbackQueryDirectory,
   FeedbackReadModelDatabase,
@@ -52,27 +54,11 @@ import type {
   FeedbackRow,
 } from "./types";
 
-export async function getFeedbackReadModelIssues(
-  database: FeedbackReadModelDatabase,
-  input: {
-    readonly getGitLabRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>;
-    readonly teamId: string;
-    readonly viewer?: FeedbackReadModelViewer | null;
-  },
-): Promise<FeedbackReadModelIssue[]> {
-  const feedbackRows = await getFeedbackRows(database, input.teamId);
-  return getFeedbackReadModelIssuesFromRows(database, {
-    feedbackRows,
-    getGitLabRepoBinding: input.getGitLabRepoBinding,
-    teamId: input.teamId,
-    viewer: input.viewer ?? null,
-  });
-}
+type GitLabRepoLookups = Pick<FeedbackServerApplicationPorts, "getGitLabRepoBinding" | "getGitLabRepoBindings">;
 
 export async function prepareIssueQuery(
   database: FeedbackReadModelDatabase,
-  input: {
-    readonly getGitLabRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>;
+  input: GitLabRepoLookups & {
     readonly filters: FeedbackIssueListFilters;
     readonly directory: FeedbackQueryDirectory;
     readonly teamId: string;
@@ -102,6 +88,7 @@ export async function getFeedbackReadModelListPage(
   const issues = await getFeedbackReadModelListPageIssues(database, {
     feedbackRows: page.feedbackRows,
     getGitLabRepoBinding: input.getGitLabRepoBinding,
+    getGitLabRepoBindings: input.getGitLabRepoBindings,
     teamId,
     viewer: input.viewer,
   });
@@ -117,10 +104,75 @@ export async function getFeedbackReadModelListPage(
   };
 }
 
+export async function getFeedbackSidebarCounts(
+  database: FeedbackReadModelDatabase,
+  teamId: string,
+  viewer: FeedbackActorSnapshot | null,
+  resolveActiveMemberIds?: (userIds: readonly string[]) => Promise<readonly string[]>,
+): Promise<FeedbackIssueSidebarCounts> {
+  const normalizedTeamId = teamId.trim();
+  if (!normalizedTeamId) return { triage: 0, verification: 0 };
+
+  const activeViewer = viewer && isActiveFeedbackHuman(viewer) && viewer.teamId === normalizedTeamId ? viewer : null;
+  const pendingQuery = activeViewer
+    ? database
+        .select({
+          id: feedback.id,
+          teamId: feedback.teamId,
+          stage: feedback.stage,
+          assigneeUserId: feedback.assigneeUserId,
+          createdByUserId: feedback.createdBy,
+          verificationSubmittedBy,
+        })
+        .from(feedback)
+        .where(and(
+          eq(feedback.teamId, normalizedTeamId),
+          eq(feedback.stage, "pending_verification"),
+          activeViewer.role === "admin" ? undefined : eq(feedback.createdBy, activeViewer.id),
+        ))
+    : Promise.resolve([]);
+
+  const [triage, pending] = await Promise.all([
+    countFeedbackRows(database, [eq(feedback.teamId, normalizedTeamId), eq(feedback.stage, "triage")]),
+    pendingQuery,
+  ]);
+
+  if (!activeViewer || pending.length === 0) {
+    return { triage, verification: 0 };
+  }
+
+  if (activeViewer.role !== "admin") {
+    const verification = pending.filter((issue) => feedbackVerificationRole(issue, activeViewer) === "reporter").length;
+    return { triage, verification };
+  }
+
+  const otherCreatorIds = uniqueTexts(
+    pending
+      .filter((issue) => issue.createdByUserId !== activeViewer.id)
+      .map((issue) => issue.createdByUserId),
+  );
+  const activeCreatorIds = otherCreatorIds.length > 0 && resolveActiveMemberIds
+    ? await resolveActiveMemberIds(otherCreatorIds)
+    : [];
+  const members: FeedbackActorSnapshot[] = [
+    activeViewer,
+    ...activeCreatorIds
+      .filter((id) => id !== activeViewer.id)
+      .map((id): FeedbackActorSnapshot => ({
+        authLinked: true,
+        id,
+        role: "member",
+        status: "active",
+        teamId: normalizedTeamId,
+      })),
+  ];
+  const verification = pending.filter((issue) => feedbackVerificationRecipients(issue, members).includes(activeViewer.id)).length;
+  return { triage, verification };
+}
+
 export async function getFeedbackReadModelIssue(
   database: FeedbackReadModelDatabase,
-  input: {
-    readonly getGitLabRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>;
+  input: GitLabRepoLookups & {
     readonly feedbackId: string;
     readonly teamId: string;
     readonly viewer?: FeedbackReadModelViewer | null;
@@ -130,27 +182,33 @@ export async function getFeedbackReadModelIssue(
   const feedbackId = input.feedbackId.trim();
   if (!feedbackId) return null;
   const feedbackRows = await getFeedbackRowsByIdOrKey(database, input.teamId, feedbackId);
-  const [issue] = await getFeedbackReadModelIssuesFromRows(database, {
-    feedbackRows,
-    includeGitLabNotes: true,
-    getGitLabRepoBinding: input.getGitLabRepoBinding,
-    teamId: input.teamId,
-    viewer: input.viewer ?? null,
+  const row = feedbackRows[0];
+  if (!row) return null;
+  const ids = [row.id];
+  const { teamId, viewer = null } = input;
+  const [causeRows, activityRows, relationRows, reportAttachmentRows, userViewRows, external, sync, gitlabNotes] = await Promise.all([
+    getFeedbackCauseRows(database, ids),
+    getFeedbackActivityRows(database, ids),
+    getFeedbackRelationRows(database, teamId, ids),
+    getFeedbackReportAttachmentRows(database, ids),
+    getFeedbackUserViewRows(database, teamId, ids, viewer?.id),
+    loadExternalLinks(database, teamId, ids),
+    loadGitLabSyncSummaries(database, teamId, ids, input.getGitLabRepoBinding, input.getGitLabRepoBindings),
+    loadGitLabNotes(database, teamId, row.id),
+  ]);
+  const [issue] = mapFeedbackIssueRows({
+    activityRows, causeRows, feedbackRows, relationRows, reportAttachmentRows, userViewRows, viewer,
   });
-  if (!issue) return null;
-  const { parent, subIssues, ...stats } = await issueFamilyDetail(database, feedbackRows[0]);
-  const family = {
-    ...stats,
-    parent: parent && { ...parent, resolution: domainResolution(parent) },
-    subIssues: subIssues.map(child => ({ ...child, resolution: domainResolution(child) })),
-  };
-  const source = feedbackRows[0].sourceRef;
-  if (!source) return { ...issue, ...family, sourceRef: null };
-  const accessible = input.viewer && await input.canReadSource?.(input.viewer.id, source);
+  const family = await issueFamilyDetail(database, row);
+  const source = row.sourceRef;
+  const accessible = source && viewer && await input.canReadSource?.(viewer.id, source);
   return {
     ...issue,
     ...family,
-    sourceRef: accessible
+    externalLinks: external.byFeedbackId.get(row.id) ?? [],
+    gitlabSync: sync.get(row.id) ?? null,
+    gitlabNotes,
+    sourceRef: !source ? null : accessible
       ? { kind: source.kind, channelId: source.channelId, messageId: source.messageId, accessible: true }
       : { accessible: false },
   };
@@ -179,69 +237,28 @@ export async function getFeedbackDashboardSummary(
   });
 }
 
-async function getFeedbackReadModelIssuesFromRows(
-  database: FeedbackReadModelDatabase,
-  input: {
-    readonly feedbackRows: readonly FeedbackRow[];
-    readonly includeGitLabNotes?: boolean;
-    readonly getGitLabRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>;
-    readonly teamId: string;
-    readonly viewer: FeedbackReadModelViewer | null;
-  },
-): Promise<FeedbackReadModelIssue[]> {
-  const feedbackRows = input.feedbackRows;
-  const feedbackIds = feedbackRows.map((item) => item.id);
-  const [causeRows, activityRows, relationRows, reportAttachmentRows, userViewRows, external, gitlabSyncMap, gitlabNotesMap] = await Promise.all([
-    getFeedbackCauseRows(database, feedbackIds),
-    getFeedbackActivityRows(database, feedbackIds),
-    getFeedbackRelationRows(database, feedbackIds),
-    getFeedbackReportAttachmentRows(database, feedbackIds),
-    getFeedbackUserViewRows(database, input.teamId, feedbackIds, input.viewer?.id),
-    loadExternalLinks(database, input.teamId, feedbackIds),
-    loadGitLabSyncSummaries(database, input.teamId, feedbackIds, input.getGitLabRepoBinding),
-    input.includeGitLabNotes ? loadGitLabNotes(database, input.teamId, feedbackIds) : Promise.resolve(new Map()),
-  ]);
-
-  return mapFeedbackIssueRows({
-    activityRows,
-    causeRows,
-    feedbackRows,
-    relationRows,
-    reportAttachmentRows,
-    userViewRows,
-    viewer: input.viewer,
-  }).map((issue) => ({
-    ...issue,
-    resolution: domainResolution(issue),
-    externalLinks: external.byFeedbackId.get(issue.id) ?? [],
-    gitlabSync: gitlabSyncMap.get(issue.id) ?? null,
-    ...(input.includeGitLabNotes ? { gitlabNotes: gitlabNotesMap.get(issue.id) ?? [] } : {}),
-  }));
-}
-
 async function getFeedbackReadModelListPageIssues(
   database: FeedbackReadModelDatabase,
-  input: {
+  input: GitLabRepoLookups & {
     readonly feedbackRows: readonly FeedbackRow[];
-    readonly getGitLabRepoBinding?: (teamId: string, instanceKey: string, gitlabProjectId: string) => Promise<{ readonly projectId: string } | null>;
     readonly teamId: string;
     readonly viewer: FeedbackReadModelViewer | null;
   },
 ): Promise<FeedbackReadModelIssue[]> {
   const feedbackRows = input.feedbackRows;
   const feedbackIds = feedbackRows.map((item) => item.id);
-  const [families, causeRows, activityRows, relationRows, userViewRows, external, gitlabSyncMap] = await Promise.all([
+  const [families, causeRows, activitySummaries, relationRows, userViewRows, external, gitlabSyncMap] = await Promise.all([
     issueFamilies(database, input.teamId, feedbackRows),
     getFeedbackCauseRows(database, feedbackIds),
-    getFeedbackActivitySummaryRows(database, feedbackIds),
-    getFeedbackRelationRows(database, feedbackIds),
+    getFeedbackActivitySummaryRows(database, input.teamId, feedbackIds, input.viewer?.id),
+    getFeedbackRelationRows(database, input.teamId, feedbackIds),
     getFeedbackUserViewRows(database, input.teamId, feedbackIds, input.viewer?.id),
-    loadExternalLinks(database, input.teamId, feedbackIds),
-    loadGitLabSyncSummaries(database, input.teamId, feedbackIds, input.getGitLabRepoBinding),
+    loadExternalLinks(database, input.teamId, feedbackIds, { onlyMergeRequests: true }),
+    loadGitLabSyncSummaries(database, input.teamId, feedbackIds, input.getGitLabRepoBinding, input.getGitLabRepoBindings),
   ]);
 
   return mapFeedbackIssueListRows({
-    activityRows,
+    activitySummaries,
     causeRows,
     feedbackRows,
     relationRows,
@@ -249,7 +266,6 @@ async function getFeedbackReadModelListPageIssues(
     viewer: input.viewer,
   }).map((issue) => ({
     ...issue,
-    resolution: domainResolution(issue),
     externalLinks: external.byFeedbackId.get(issue.id) ?? [],
     gitlabSync: gitlabSyncMap.get(issue.id) ?? null,
     parentKey: issue.parentId ? families.get(issue.parentId)?.key ?? null : null,
@@ -328,21 +344,36 @@ async function getFeedbackListOptionFacts(
   database: FeedbackReadModelDatabase,
   conditions: readonly SQL[],
 ): Promise<FeedbackReadModelListOptionFacts> {
-  const optionRows: FeedbackListOptionRow[] = await database
-    .select({
-      assigneeUserId: feedback.assigneeUserId,
-      createdBy: feedback.createdBy,
-      id: feedback.id,
-    })
-    .from(feedback)
-    .where(and(...conditions))
-    .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id));
-  const causeRows = await getFeedbackCauseRows(database, optionRows.map((row) => row.id));
+  const where = and(...conditions);
+  const [assigneeRows, authorRows, labelRows] = await Promise.all([
+    database
+      .select({ assigneeUserId: feedback.assigneeUserId })
+      .from(feedback)
+      .where(and(where, sql`${feedback.assigneeUserId} is not null`))
+      .groupBy(feedback.assigneeUserId),
+    database
+      .select({ createdBy: feedback.createdBy })
+      .from(feedback)
+      .where(where)
+      .groupBy(feedback.createdBy),
+    database
+      .select({ category: feedbackCauseCategories.category })
+      .from(feedbackCauseCategories)
+      .innerJoin(
+        feedback,
+        and(
+          eq(feedbackCauseCategories.teamId, feedback.teamId),
+          eq(feedbackCauseCategories.feedbackId, feedback.id),
+        ),
+      )
+      .where(where)
+      .groupBy(feedbackCauseCategories.category),
+  ]);
 
   return {
-    assigneeUserIds: uniqueTexts(optionRows.map((row) => row.assigneeUserId ?? "")),
-    authorUserIds: uniqueTexts(optionRows.map((row) => row.createdBy)),
-    labelOptions: uniqueTexts(causeRows.map((row) => row.category))
+    assigneeUserIds: uniqueTexts(assigneeRows.map((row) => row.assigneeUserId ?? "")),
+    authorUserIds: uniqueTexts(authorRows.map((row) => row.createdBy)),
+    labelOptions: uniqueTexts(labelRows.map((row) => row.category))
       .map((category) => ({ label: category, value: category }))
       .sort((left, right) => left.label.localeCompare(right.label, "zh-Hans-CN")),
   };

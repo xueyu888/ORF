@@ -21,9 +21,9 @@ import {
 
 function issueQuery(request: FastifyRequest, context: FeedbackRequestContext, defaultToAll = true) {
   const input = request.query as FeedbackIssueListRequestInput;
-  const view = input.view ?? (defaultToAll ? "all" : undefined);
+  const state = input.state ?? (defaultToAll ? "all" : undefined);
   return {
-    ...feedbackIssueListRequestFromInput({ ...input, view }),
+    ...feedbackIssueListRequestFromInput({ ...input, state }),
     scope: context.scope,
     viewerUserId: context.user.id,
   };
@@ -62,6 +62,13 @@ export function registerFeedbackQueryRoutes(app: FastifyInstance, feedback: Feed
         .send(buildFeedbackIssueCurrentViewCsv({ exportedAt, filters: list.filters, items: list.items }));
     });
   }
+
+  app.get(`${mountPath}/counts`, async (request, reply) => {
+    const context = await feedback.actor.requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    return feedback.getSidebarCounts(context.scope, context.user);
+  });
 
   app.get(`${mountPath}/assignees`, async (request, reply) => {
     const context = await feedback.actor.requireUserScopeContext(request, reply);

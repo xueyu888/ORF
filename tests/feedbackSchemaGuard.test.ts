@@ -96,9 +96,12 @@ test("feedback schema guard covers metadata activity and subscription tables", (
         .map(key => column("feedback_templates", key)),
       ...["default_project_id", "default_priority", "created_by"].map(key => column("feedback_templates", key, "YES")),
       ...["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "repo_path", "link_kind",
-        "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"]
+        "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "target_branch", "has_closing_keyword", "author_name", "created_at", "updated_at"]
         .map(key => column("feedback_external_links", key)),
-      column("feedback_external_links", "external_updated_at", "YES"),
+      ...["external_updated_at", "pipeline_status", "approval_count", "approvals_required", "merge_status"]
+        .map(key => column("feedback_external_links", key, "YES")),
+      ...["pipeline_updated_at", "dismissed_at"]
+        .map(key => column("feedback_external_links", key, "YES", "timestamp with time zone")),
       ...["feedback_id", "team_id", "instance_key", "gitlab_project_id", "gitlab_project_path", "issue_iid", "web_url",
         "external_author_name", "external_state", "external_assignee_ids", "external_labels", "external_milestone_title",
         "base_title", "base_description", "base_state", "local_revision", "synced_revision", "dirty_fields",
@@ -146,6 +149,7 @@ test("feedback schema guard covers metadata activity and subscription tables", (
       column("feedback_event_dispatch_recipients", "dispatch_id"),
       column("feedback_import_batches", "id"),
       column("feedback_import_origins", "feedback_id"),
+      column("feedback_gitlab_upload_cache", "attachment_id"),
     ],
   }), []);
 
@@ -157,6 +161,7 @@ test("feedback schema guard covers metadata activity and subscription tables", (
   });
   assert.match(errors.join("\n"), /feedback_issue_number_counters\.next_number/);
   for (const field of ["feedback_extended_views.sort_key", "feedback_user_views.snoozed_at", "feedback_user_views.snoozed_until",
+    "feedback_external_links.pipeline_updated_at", "feedback_external_links.dismissed_at",
     "feedback_templates.default_labels", "feedback_gitlab_issues.sync_status", "feedback_gitlab_notes.delivery_state"]) {
     assert.ok(errors.includes(field + " is missing."), field);
   }
@@ -164,6 +169,16 @@ test("feedback schema guard covers metadata activity and subscription tables", (
   assert.match(errors.join("\n"), /feedback_activity_events\.feedback_id/);
   assert.match(errors.join("\n"), /feedback_subscriptions\.mode/);
   assert.match(errors.join("\n"), /feedback_report_attachments\.object_key/);
+});
+
+test("external link clocks must be nullable timestamps with time zone", () => {
+  for (const key of ["pipeline_updated_at", "dismissed_at"]) {
+    const errors = validateFeedbackMetadataSubscriptionSchema({
+      columns: [column("feedback_external_links", key, "NO", "timestamp without time zone")],
+    });
+    assert.ok(errors.includes(`feedback_external_links.${key} must be nullable.`));
+    assert.ok(errors.includes(`feedback_external_links.${key} must be timestamptz.`));
+  }
 });
 
 test("feedback lifecycle enum guard rejects old status enum and validates module enums", () => {

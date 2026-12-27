@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
 import { feedbackNumberFromKey } from "../../contracts/links";
 import {
@@ -10,18 +10,16 @@ import {
   feedbackUserViews,
 } from "../../infrastructure/database/schema";
 import type {
-  FeedbackActivitySummaryRow,
   FeedbackDashboardSummaryRow,
   FeedbackReadModelDatabase,
 } from "./types";
 
-export async function getFeedbackRows(database: FeedbackReadModelDatabase, storageScopeId: string) {
-  return database
-    .select(feedbackWorkflowColumns)
-    .from(feedback)
-    .where(eq(feedback.teamId, storageScopeId))
-    .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id));
-}
+export type FeedbackActivityAggregateRow = {
+  readonly feedbackId: string;
+  readonly lastActivitySequence: number;
+  readonly lastActivityByUserId: string | null;
+  readonly lastOtherActivitySequence: number;
+};
 
 export async function getFeedbackDashboardSummaryRows(
   database: FeedbackReadModelDatabase,
@@ -69,41 +67,70 @@ export async function getFeedbackRowsByIdOrKey(
 
 export async function getFeedbackCauseRows(database: FeedbackReadModelDatabase, feedbackIssueIds: string[]) {
   if (feedbackIssueIds.length === 0) return [];
-  return database.select().from(feedbackCauseCategories).where(inArray(feedbackCauseCategories.feedbackId, feedbackIssueIds));
+  return database
+    .select()
+    .from(feedbackCauseCategories)
+    .where(sql`${feedbackCauseCategories.feedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`);
 }
 
 export async function getFeedbackActivityRows(database: FeedbackReadModelDatabase, feedbackIssueIds: string[]) {
   if (feedbackIssueIds.length === 0) return [];
-  return database.select().from(feedbackActivityEvents).where(inArray(feedbackActivityEvents.feedbackId, feedbackIssueIds));
+  return database
+    .select()
+    .from(feedbackActivityEvents)
+    .where(sql`${feedbackActivityEvents.feedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`);
 }
 
 export async function getFeedbackActivitySummaryRows(
   database: FeedbackReadModelDatabase,
+  teamId: string,
   feedbackIssueIds: string[],
-): Promise<FeedbackActivitySummaryRow[]> {
+  viewerUserId?: string | null,
+): Promise<FeedbackActivityAggregateRow[]> {
   if (feedbackIssueIds.length === 0) return [];
+  const normalizedViewerUserId = viewerUserId?.trim() || null;
   return database
     .select({
-      payload: feedbackActivityEvents.payload,
-      actorUserId: feedbackActivityEvents.actorUserId,
       feedbackId: feedbackActivityEvents.feedbackId,
-      sequence: feedbackActivityEvents.sequence,
+      lastActivitySequence: sql<number>`coalesce(max(${feedbackActivityEvents.sequence}), 0)`.mapWith(Number),
+      lastActivityByUserId: sql<string | null>`(array_agg(${feedbackActivityEvents.actorUserId}::text order by ${feedbackActivityEvents.sequence} desc))[1]`,
+      lastOtherActivitySequence: normalizedViewerUserId
+        ? sql<number>`coalesce(max(${feedbackActivityEvents.sequence}) filter (where ${feedbackActivityEvents.actorUserId}::text is distinct from ${normalizedViewerUserId}), 0)`.mapWith(Number)
+        : sql<number>`0`.mapWith(Number),
     })
     .from(feedbackActivityEvents)
-    .where(inArray(feedbackActivityEvents.feedbackId, feedbackIssueIds));
+    .where(and(
+      eq(feedbackActivityEvents.teamId, teamId),
+      sql`${feedbackActivityEvents.feedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`,
+      sql`(${feedbackActivityEvents.activityType} <> 'feedback.metadata.changed' or ${feedbackActivityEvents.payload}->>'field' is distinct from 'externalLink')`,
+    ))
+    .groupBy(feedbackActivityEvents.feedbackId);
 }
 
 export async function getFeedbackReportAttachmentRows(database: FeedbackReadModelDatabase, feedbackIssueIds: string[]) {
   if (feedbackIssueIds.length === 0) return [];
-  return database.select().from(feedbackReportAttachments).where(inArray(feedbackReportAttachments.feedbackId, feedbackIssueIds));
+  return database
+    .select()
+    .from(feedbackReportAttachments)
+    .where(sql`${feedbackReportAttachments.feedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`);
 }
 
-export async function getFeedbackRelationRows(database: FeedbackReadModelDatabase, feedbackIssueIds: string[]) {
+export async function getFeedbackRelationRows(
+  database: FeedbackReadModelDatabase,
+  teamId: string,
+  feedbackIssueIds: string[],
+) {
   if (feedbackIssueIds.length === 0) return [];
   return database
     .select()
     .from(feedbackRelations)
-    .where(or(inArray(feedbackRelations.sourceFeedbackId, feedbackIssueIds), inArray(feedbackRelations.targetFeedbackId, feedbackIssueIds)));
+    .where(and(
+      eq(feedbackRelations.teamId, teamId),
+      or(
+        sql`${feedbackRelations.sourceFeedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`,
+        sql`${feedbackRelations.targetFeedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`,
+      ),
+    ));
 }
 
 export async function getFeedbackUserViewRows(
@@ -124,7 +151,7 @@ export async function getFeedbackUserViewRows(
       and(
         eq(feedbackUserViews.teamId, teamId),
         eq(feedbackUserViews.userId, normalizedViewerUserId),
-        inArray(feedbackUserViews.feedbackId, feedbackIssueIds),
+        sql`${feedbackUserViews.feedbackId} = any(${sql.param(feedbackIssueIds)}::text[])`,
       ),
     );
 }

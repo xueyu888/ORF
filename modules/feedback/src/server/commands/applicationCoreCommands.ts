@@ -1,5 +1,4 @@
 import { feedbackIssueKey } from "../../contracts";
-import type { Readable } from "node:stream";
 import type {
   FeedbackCreateInput,
   FeedbackEditResult,
@@ -8,6 +7,7 @@ import type {
 import type {
   FeedbackAuthenticatedUser,
   FeedbackPreparedReportAttachment,
+  FeedbackReportAttachmentUpload,
   FeedbackScope,
   FeedbackServerApplicationPorts,
 } from "../applicationPorts";
@@ -25,15 +25,8 @@ import {
 } from "./createAndEdit";
 import type { FeedbackMetadataEdit } from "./types";
 
-export type FeedbackApplicationCreateAttachmentInput = {
-  readonly body: Readable;
-  readonly clientId: string;
-  readonly fileName: string;
-  readonly mimeType: string;
-};
-
 export type FeedbackApplicationCreateInput = FeedbackCreateInput & {
-  readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
+  readonly attachments?: readonly FeedbackReportAttachmentUpload[];
 };
 
 export type FeedbackApplicationActor = FeedbackAuthenticatedUser & {
@@ -52,7 +45,7 @@ export type FeedbackApplicationCreateOutcome =
 export type FeedbackApplicationUpdateMetadataInput = FeedbackMetadataEdit;
 
 export type FeedbackApplicationUpdateReportInput = {
-  readonly attachments?: readonly FeedbackApplicationCreateAttachmentInput[];
+  readonly attachments?: readonly FeedbackReportAttachmentUpload[];
   readonly description: string;
   readonly expectedVersion: number;
 };
@@ -74,6 +67,11 @@ export type FeedbackApplicationRemoveRelationInput = {
 
 export type FeedbackApplicationViewedInput = {
   readonly seenThroughSequence: number;
+};
+
+export type FeedbackCommandPostCommitOptions = {
+  readonly suppressRealtime?: boolean;
+  readonly suppressGitLabWake?: boolean;
 };
 
 export async function createFeedbackCommand(
@@ -160,6 +158,7 @@ export async function createFeedbackCommand(
       actorUserId: actor.id,
       feedbackId: created.feedbackId,
       scope: actor.scope,
+      affectsProjects: true,
     });
     const issueKey = feedbackIssueKey(created.issueNumber);
     if (input.sourceRef && input.postBackToChannel) {
@@ -183,6 +182,7 @@ export async function updateFeedbackMetadataCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateMetadataInput,
   actor: FeedbackApplicationActor,
+  options?: FeedbackCommandPostCommitOptions,
 ): Promise<FeedbackEditResult> {
   const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
   if (nextProjectId && !(await ports.projectDirectory.getById(actor.scope, nextProjectId))) {
@@ -211,7 +211,12 @@ export async function updateFeedbackMetadataCommand(
   });
 
   if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      affectsProjects: Boolean(input.projectId !== undefined || input.milestoneId !== undefined),
+    }, options);
   }
   return result;
 }
@@ -221,6 +226,7 @@ export async function updateFeedbackReportCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateReportInput,
   actor: FeedbackApplicationActor,
+  options?: FeedbackCommandPostCommitOptions,
 ): Promise<FeedbackEditResult | { status: "tooLarge" }> {
   const prepared = input.attachments?.length ? await ports.reportAttachments.prepareReport({
     actorUserId: actor.id,
@@ -243,7 +249,12 @@ export async function updateFeedbackReportCommand(
     }, feedbackWriteActor(actor));
     if (result.status === "ok" && result.changed) {
       committed = true;
-      await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+      await publishFeedbackChangedAfterCommit(ports, {
+        actorUserId: actor.id,
+        feedbackId,
+        scope: actor.scope,
+        affectsProjects: false,
+      }, options);
     }
     return result;
   } finally {
@@ -256,6 +267,7 @@ export async function updateFeedbackAssigneeCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateAssigneeInput,
   actor: FeedbackApplicationActor,
+  options?: FeedbackCommandPostCommitOptions,
 ): Promise<FeedbackEditResult> {
   const nextAssignee = input.assigneeUserId
     ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
@@ -290,7 +302,12 @@ export async function updateFeedbackAssigneeCommand(
 
   if (result.status !== "ok") return result;
   if (result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      affectsProjects: false,
+    }, options);
   }
   return result;
 }
@@ -301,18 +318,25 @@ export async function publishFeedbackChangedAfterCommit(
     readonly actorUserId?: string | null;
     readonly feedbackId?: string | null;
     readonly scope: FeedbackScope;
+    readonly affectsProjects?: boolean;
+    readonly targetUserId?: string | null;
   },
+  options?: FeedbackCommandPostCommitOptions,
 ) {
-  try {
-    await ports.realtime.publishFeedbackChanged(input);
-  } catch (error) {
-    warnSafely(ports, {
-      error: applicationErrorText(error),
-      feedbackId: input.feedbackId ?? null,
-      storageScopeId: input.scope.storageScopeId,
-    }, "Failed to publish feedback read-model invalidation after commit.");
+  if (!options?.suppressRealtime) {
+    try {
+      await ports.realtime.publishFeedbackChanged(input);
+    } catch (error) {
+      warnSafely(ports, {
+        error: applicationErrorText(error),
+        feedbackId: input.feedbackId ?? null,
+        storageScopeId: input.scope.storageScopeId,
+      }, "Failed to publish feedback read-model invalidation after commit.");
+    }
   }
-  ports.onGitLabOutboundQueued?.(input.scope.storageScopeId);
+  if (!options?.suppressGitLabWake && !input.targetUserId) {
+    ports.onGitLabOutboundQueued?.(input.scope.storageScopeId);
+  }
 }
 
 export function storageScopeIdFor(scope: FeedbackScope) {

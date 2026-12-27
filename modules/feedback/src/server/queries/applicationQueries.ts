@@ -3,10 +3,13 @@ import {
   buildFeedbackIssueListProjection,
   defaultFeedbackIssueListFilters,
   feedbackAssigneeOptionsFromUsers,
+  type FeedbackActorSnapshot,
   type FeedbackIssueReadModelData,
+  type FeedbackIssueSidebarCounts,
   type FeedbackWebUser,
 } from "../../contracts";
 import type {
+  FeedbackAuthenticatedUser,
   FeedbackReadModelScope,
   FeedbackResolvedByteRange,
   FeedbackScope,
@@ -15,8 +18,8 @@ import type {
 import {
   getFeedbackDashboardSummary,
   getFeedbackReadModelIssue,
-  getFeedbackReadModelIssues,
   getFeedbackReadModelListPage,
+  getFeedbackSidebarCounts,
   prepareIssueQuery,
 } from "./readModel";
 import {
@@ -49,11 +52,33 @@ async function prepareQuery(ports: FeedbackServerApplicationPorts, scope: Feedba
   ]);
   return prepareIssueQuery(ports.database, {
     getGitLabRepoBinding: ports.getGitLabRepoBinding,
+    getGitLabRepoBindings: ports.getGitLabRepoBindings,
     filters: scope.filters ?? defaultFeedbackIssueListFilters,
     teamId: scope.scope.storageScopeId.trim(),
     viewer: feedbackReadModelViewer(users, scope),
     directory: { users, projects },
   });
+}
+
+export function queryFeedbackSidebarCounts(
+  ports: FeedbackServerApplicationPorts,
+  scope: FeedbackScope,
+  viewer: FeedbackAuthenticatedUser,
+): Promise<FeedbackIssueSidebarCounts> {
+  const teamId = scope.storageScopeId.trim();
+  const actorSnapshot: FeedbackActorSnapshot = {
+    authLinked: viewer.authLinked,
+    id: viewer.id,
+    role: viewer.role,
+    status: viewer.status === "active" ? "active" : "inactive",
+    teamId,
+  };
+  return getFeedbackSidebarCounts(
+    ports.database,
+    teamId,
+    actorSnapshot,
+    (userIds) => ports.userDirectory.getActiveMemberUserIdsByIds(scope, userIds),
+  );
 }
 
 export async function queryIssueInsights(
@@ -106,28 +131,6 @@ export function queryFeedbackDashboardSummary(ports: FeedbackServerApplicationPo
   });
 }
 
-export async function queryAllFeedbackIssueData(
-  ports: FeedbackServerApplicationPorts,
-  scope: FeedbackScope,
-): Promise<FeedbackIssueReadModelData> {
-  const [projects, users] = await Promise.all([
-    ports.projectDirectory.list(scope),
-    ports.userDirectory.listScopedUsers(scope),
-  ]);
-  const feedback = await getFeedbackReadModelIssues(ports.database, {
-    getGitLabRepoBinding: ports.getGitLabRepoBinding,
-    teamId: scope.storageScopeId.trim(),
-    viewer: null,
-  });
-  const comments = await ports.discussion.getThreads(scope, feedback.map((item) => item.id));
-  return {
-    comments: [...comments],
-    feedback,
-    projects: [...projects],
-    users: [...users],
-  };
-}
-
 export async function queryFeedbackIssueDetail(
   ports: FeedbackServerApplicationPorts,
   feedbackId: string,
@@ -139,6 +142,7 @@ export async function queryFeedbackIssueDetail(
   ]);
   const feedback = await getFeedbackReadModelIssue(ports.database, {
     getGitLabRepoBinding: ports.getGitLabRepoBinding,
+    getGitLabRepoBindings: ports.getGitLabRepoBindings,
     feedbackId,
     canReadSource: (userId, source) => ports.chat.readSource(scope.scope, userId, source),
     teamId: scope.scope.storageScopeId.trim(),

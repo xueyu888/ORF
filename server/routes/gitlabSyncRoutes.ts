@@ -1,6 +1,9 @@
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireAdminContext, requireUserScopeContext } from "../auth/accessPolicy";
+import { feedbackGitLabStorage } from "../feedback/gitlabStorage";
 import { readGitLabOrfChatConfig } from "../integrations/gitlab-orf-chat/config";
 import { gitLabInstanceKey } from "../integrations/gitlab/api";
 import {
@@ -68,6 +71,8 @@ const mappingBodySchema = z.object({
 }).strict();
 
 const issueParamsSchema = z.object({ idOrKey: z.string().trim().min(1) });
+const feedbackUploadParamsSchema = z.object({ feedbackId: z.string().trim().min(1) });
+const feedbackUploadQuerySchema = z.object({ path: z.string().trim().min(1).max(2048) });
 const issueNoteParamsSchema = issueParamsSchema.extend({ noteId: z.string().trim().min(1) });
 const createNoteBodySchema = z.object({
   body: z.string().trim().min(1).max(20_000),
@@ -89,6 +94,81 @@ function routeErrorStatus(error: unknown) {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+function validateGitLabUploadPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith("/uploads/")) return null;
+  if (trimmed.includes("..") || trimmed.includes("\\") || trimmed.includes("\0") || /[\r\n?#]/.test(trimmed)) {
+    return null;
+  }
+  const rest = trimmed.slice("/uploads/".length);
+  if (!rest) return null;
+  const encodedSegments: string[] = [];
+  for (const seg of rest.split("/")) {
+    if (!seg) return null;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return null;
+    }
+    if (
+      !decoded ||
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("..") ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      /[\x00-\x1f\x7f]/.test(decoded)
+    ) {
+      return null;
+    }
+    encodedSegments.push(encodeURIComponent(decoded));
+  }
+  return `/uploads/${encodedSegments.join("/")}`;
+}
+
+const inlineUploadMime = /^(?:(?:image|video|audio)\/[a-z0-9.+-]+|application\/pdf)$/;
+async function fetchGitLabUploadWithSafeRedirects(
+  initialUrl: string,
+  gitlabOrigin: string,
+  accessToken: string,
+): Promise<Response | null> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= 3; hop += 1) {
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+    if (parsed.origin !== gitlabOrigin || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) return null;
+    const response = await fetch(parsed.href, {
+      method: "GET",
+      headers: { "PRIVATE-TOKEN": accessToken },
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      await response.body?.cancel().catch(() => undefined);
+      if (!location) return null;
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, parsed);
+      } catch {
+        return null;
+      }
+      if (nextUrl.pathname.includes("/users/sign_in")) {
+        return null;
+      }
+      currentUrl = nextUrl.href;
+      continue;
+    }
+    return response;
+  }
+  return null;
 }
 
 export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitLabBidirectionalSyncService) {
@@ -118,9 +198,9 @@ export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitL
     };
   }
 
-  // Discoverable GitLab repositories (for Projects page onboarding & new-repo prompt)
+  // Discoverable GitLab repositories (admin-only to prevent non-admin group enumeration)
   app.get("/api/gitlab/repositories", async (request, reply) => {
-    const context = await requireUserScopeContext(request, reply);
+    const context = await requireAdminContext(request, reply);
     if (!context) return reply;
     const teamId = runtimeScopeStorageId(context.scope);
     const data = await listDiscoverableGitLabRepositories(teamId, readGitLabOrfChatConfig());
@@ -370,5 +450,89 @@ export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitL
     if (result.status === "unbound") return reply.code(409).send({ error: "该仓库已解除绑定，无法将 ORF 版本写回 GitLab" });
     if (result.status === "invalidAssignee") return reply.code(409).send({ error: "远端映射的目标负责人已停用或不在当前团队中，请先在成员映射中核对后再处理冲突" });
     return { code: 0, message: "ok", data: result };
+  });
+
+  // Authenticated GitLab private upload proxy for synced issues (images/files in GitLab issue descriptions & notes)
+  app.get("/api/issues/:feedbackId/gitlab-uploads", async (request, reply) => {
+    const context = await requireUserScopeContext(request, reply);
+    if (!context) return reply;
+
+    const { feedbackId } = feedbackUploadParamsSchema.parse(request.params);
+    const parsedQuery = feedbackUploadQuerySchema.safeParse(request.query ?? {});
+    if (!parsedQuery.success) {
+      return reply.code(400).send({ error: "Invalid GitLab upload path" });
+    }
+    const safePath = validateGitLabUploadPath(parsedQuery.data.path);
+    if (!safePath) {
+      return reply.code(400).send({ error: "Invalid GitLab upload path" });
+    }
+
+    const config = readGitLabOrfChatConfig();
+    const gitlabBaseUrl = gitLabInstanceKey(config);
+    const accessToken = config.GITLAB_ORF_CHAT_ACCESS_TOKEN;
+    if (!gitlabBaseUrl || !accessToken) {
+      return reply.code(503).send({ error: "GitLab 集成未配置访问令牌" });
+    }
+
+    const teamId = runtimeScopeStorageId(context.scope);
+    const syncRow = await feedbackGitLabStorage.getIssueUploadProject(teamId, feedbackId);
+    if (!syncRow) {
+      return reply.code(404).send({ error: "未找到关联的 GitLab 问题" });
+    }
+    if (syncRow.instanceKey !== gitlabBaseUrl) {
+      return reply.code(404).send({ error: "GitLab 实例配置不匹配，无法读取该附件" });
+    }
+
+    const { gitlabProjectId, gitlabProjectPath } = syncRow;
+    const encodedProjectPath = gitlabProjectPath
+      .split("/")
+      .filter(Boolean)
+      .map(encodeURIComponent)
+      .join("/");
+
+    const candidates: string[] = [];
+    if (encodedProjectPath) {
+      candidates.push(`${gitlabBaseUrl}/${encodedProjectPath}${safePath}`);
+    }
+    candidates.push(`${gitlabBaseUrl}/-/project/${encodeURIComponent(gitlabProjectId)}${safePath}`);
+
+    const gitlabOrigin = new URL(gitlabBaseUrl).origin;
+    let upstream: Response | null = null;
+    for (const candidateUrl of candidates) {
+      try {
+        const res = await fetchGitLabUploadWithSafeRedirects(candidateUrl, gitlabOrigin, accessToken);
+        if (!res) continue;
+        const contentType = res.headers.get("content-type")?.toLowerCase() ?? "";
+        const looksLikeHtmlLogin =
+          res.ok && contentType.startsWith("text/html") && !/\.(?:html?|xhtml)$/i.test(safePath);
+        if (res.ok && !looksLikeHtmlLogin && res.body) {
+          upstream = res;
+          break;
+        }
+        await res.body?.cancel().catch(() => undefined);
+      } catch {
+        continue;
+      }
+    }
+
+    if (!upstream || !upstream.body) {
+      return reply.code(404).send({ error: "GitLab 附件不存在或无法读取" });
+    }
+
+    const mime = upstream.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+    const inlineSafe = inlineUploadMime.test(mime) && !/(?:svg|html|javascript|xml)/.test(mime);
+    reply.header("Content-Type", inlineSafe ? mime : "application/octet-stream");
+    reply.header("Cache-Control", "private, max-age=3600");
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Content-Security-Policy", "default-src 'none'; sandbox");
+    if (!inlineSafe) {
+      reply.header("Content-Disposition", "attachment");
+    }
+    const contentLength = upstream.headers.get("content-length");
+    if (!upstream.headers.has("content-encoding") && contentLength && /^\d+$/.test(contentLength)) {
+      reply.header("Content-Length", contentLength);
+    }
+
+    return reply.send(Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream));
   });
 }

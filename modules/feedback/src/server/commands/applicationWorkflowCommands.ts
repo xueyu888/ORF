@@ -22,6 +22,7 @@ import {
   type FeedbackApplicationRelationInput,
   type FeedbackApplicationRemoveRelationInput,
   type FeedbackApplicationViewedInput,
+  type FeedbackCommandPostCommitOptions,
 } from "./applicationCoreCommands";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { addFeedbackIssueRelation, removeFeedbackIssueRelation } from "./relations";
@@ -61,6 +62,7 @@ export async function followUpFeedbackCommand(
     transition,
   });
 
+  let lifecycleChanged = false;
   const followUpResult = await ports.discussion.commitFollowUp({
     actor: { id: actor.id, name: actor.name, role: actor.role, scope: actor.scope },
     body: input.comment?.body,
@@ -81,6 +83,7 @@ export async function followUpFeedbackCommand(
       expectedVersion: input.expectedVersion,
       feedbackId,
       notificationDispatch: (context) => {
+        if (context.lifecycleChanged) lifecycleChanged = true;
         const filteredRecipients = (context.lifecycleChanged ? withLifecycleRecipients : baseRecipients)
           .filter((recipient) => !excludedUserIds.has(recipient.userId));
         const changedLabels = [context.lifecycleChanged ? "生命周期" : "", assigneeChanged ? "处理人" : ""].filter(Boolean);
@@ -123,7 +126,15 @@ export async function followUpFeedbackCommand(
     }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
   }));
   if (followUpResult.status === "ok" && followUpResult.changed) {
-    ports.onGitLabOutboundQueued?.(teamId);
+    if (lifecycleChanged) {
+      await publishFeedbackChangedAfterCommit(ports, {
+        actorUserId: actor.id,
+        feedbackId,
+        scope: actor.scope,
+        affectsProjects: true,
+      }, { suppressGitLabWake: true });
+    }
+    if (lifecycleChanged || assigneeChanged) ports.onGitLabOutboundQueued?.(teamId);
   }
   return followUpResult;
 }
@@ -133,6 +144,7 @@ export async function transitionFeedbackCommand(
   feedbackId: string,
   command: FeedbackTransitionInput,
   actor: FeedbackApplicationActor,
+  options?: FeedbackCommandPostCommitOptions,
 ): Promise<FeedbackEditResult> {
   const teamId = storageScopeIdFor(actor.scope);
   const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
@@ -184,8 +196,12 @@ export async function transitionFeedbackCommand(
 
   if (result.status !== "ok") return result;
   if (result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
-    ports.onGitLabOutboundQueued?.(teamId);
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      affectsProjects: true,
+    }, options);
   }
   return result;
 }
@@ -204,7 +220,12 @@ export async function addFeedbackRelationCommand(
   }, feedbackWriteActor(actor));
 
   if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      affectsProjects: input.type === "blocks",
+    });
   }
   return result;
 }
@@ -216,14 +237,19 @@ export async function removeFeedbackRelationCommand(
   input: FeedbackApplicationRemoveRelationInput,
   actor: FeedbackApplicationActor,
 ): Promise<FeedbackCommandResult> {
-  const result = await removeFeedbackIssueRelation(ports.database, {
+  const { removedType, ...result } = await removeFeedbackIssueRelation(ports.database, {
     expectedVersion: input.expectedVersion,
     feedbackId,
     relationId,
   }, feedbackWriteActor(actor));
 
   if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      affectsProjects: removedType === "blocks",
+    });
   }
   return result;
 }
@@ -242,7 +268,13 @@ export async function markFeedbackViewedCommand(
     teamId: storageScopeIdFor(actor.scope),
   });
   if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, { actorUserId: actor.id, feedbackId, scope: actor.scope });
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      feedbackId,
+      scope: actor.scope,
+      targetUserId: actor.id,
+      affectsProjects: false,
+    }, { suppressGitLabWake: true });
   }
   return result;
 }

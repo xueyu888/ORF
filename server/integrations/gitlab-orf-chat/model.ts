@@ -1,6 +1,14 @@
+import type { FeedbackExternalLinkCommands } from "../../feedback/feedbackHostPorts";
+import { gitLabWebhookHeader, isPrivateGitLabWebhook } from "../gitlab/webhookEvents";
 import { createHash } from "node:crypto";
 import {
-  feedbackIssueIdsFromBranch, feedbackIssueIdsFromText, type FeedbackExternalEvent,
+  closingFeedbackIssueIdsFromText,
+  closingGitLabNativeIidsFromText,
+  feedbackIssueIdsFromBranch,
+  feedbackIssueIdsFromText,
+  gitLabNativeIidFromBranch,
+  gitLabNativeIidsFromText,
+  type FeedbackExternalPipelineStatus,
 } from "@orf/feedback-module/contracts";
 import {
   formatGitPushChatMessage,
@@ -20,7 +28,7 @@ export type GitLabOrfChatProject = {
 
 export const gitLabOrfChatEventTypes = ["push", "tag_push", "merge_request", "issue", "pipeline"] as const;
 export type GitLabOrfChatEventType = typeof gitLabOrfChatEventTypes[number];
-export type GitLabWebhookEventType = "push" | "tag_push" | "merge_request" | "issue" | "pipeline" | "generic";
+type GitLabWebhookEventType = GitLabOrfChatEventType | "generic";
 
 export type GitLabWebhookEvent = {
   actorName: string;
@@ -37,16 +45,16 @@ const gitLabOrfChatEventTypeSet = new Set<string>(gitLabOrfChatEventTypes);
 
 export function parseGitLabWebhookEvent(input: { headers?: HeaderMap; payload: unknown }): GitLabWebhookEvent | null {
   const payload = record(input.payload);
-  if (!payload) return null;
+  if (!payload || isPrivateGitLabWebhook(input)) return null;
   const project = gitLabProject(payload);
   if (!project) return null;
 
-  const headerEvent = header(input.headers, "x-gitlab-event");
+  const headerEvent = gitLabWebhookHeader(input.headers, "x-gitlab-event") || undefined;
   const objectKind = text(payload.object_kind) ?? headerEvent ?? "GitLab Hook";
   const eventType = gitLabWebhookEventType(objectKind, headerEvent);
   const eventKey = gitLabWebhookEventKey({
     eventType,
-    eventUuid: header(input.headers, "x-gitlab-event-uuid"),
+    eventUuid: gitLabWebhookHeader(input.headers, "x-gitlab-event-uuid"),
     objectKind,
     payload,
     projectId: project.id,
@@ -271,18 +279,6 @@ function gitLabWebhookEventKey(input: {
   return `gitlab:${input.projectId}:${input.eventType}:${digest(stableParts.join("|") || JSON.stringify(input.payload)).slice(0, 32)}`;
 }
 
-function header(headers: HeaderMap | undefined, name: string) {
-  if (!headers) return undefined;
-  const normalized = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== normalized) continue;
-    if (Array.isArray(value)) return value[0]?.trim() || undefined;
-    if (typeof value === "string") return value.trim() || undefined;
-    if (typeof value === "number") return String(value);
-  }
-  return undefined;
-}
-
 function record(value: unknown): JsonRecord | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : null;
 }
@@ -347,16 +343,100 @@ function eventTime(value: unknown) {
   return time && Number.isFinite(Date.parse(time)) ? time : null;
 }
 
+function nonNegativeInt(value: unknown): number | null {
+  const num = numberValue(value);
+  return num !== undefined && Number.isInteger(num) && num >= 0 ? num : null;
+}
+
+function normalizeGitLabPipelineStatus(value: unknown): FeedbackExternalPipelineStatus | null {
+  const status = text(value)?.toLowerCase();
+  if (!status) return null;
+  if (status === "created" || status === "waiting_for_resource" || status === "preparing" || status === "pending") {
+    return "pending";
+  }
+  if (status === "running") return "running";
+  if (status === "success") return "success";
+  if (status === "failed") return "failed";
+  if (status === "canceled" || status === "cancelled" || status === "skipped") return "canceled";
+  return null;
+}
+
+function pipelineTime(pipeline: JsonRecord) {
+  return eventTime(pipeline.finished_at) ?? eventTime(pipeline.updated_at) ?? eventTime(pipeline.created_at);
+}
+
+type GitLabPipelineIssueEvent = {
+  readonly instanceKey: string;
+  readonly repoExternalId: string;
+  readonly branchName: string;
+  readonly pipelineStatus: FeedbackExternalPipelineStatus;
+  readonly updatedAt: string;
+};
+
+export function gitLabPipelineIssueEvent(
+  eventName: string,
+  payload: unknown,
+  instanceKey: string,
+): GitLabPipelineIssueEvent | null {
+  const normalizedInstanceKey = instanceKey.trim().replace(/\/+$/, "");
+  if (!normalizedInstanceKey) return null;
+  const body = record(payload);
+  if (!body) return null;
+
+  const objectKind = text(body.object_kind)?.toLowerCase() ?? "";
+  const normalizedEventName = eventName.trim().toLowerCase();
+  if (objectKind) {
+    if (objectKind !== "pipeline") return null;
+  } else if (!normalizedEventName.includes("pipeline")) {
+    return null;
+  }
+
+  const attrs = record(body.object_attributes);
+  if (!attrs || attrs.tag === true) return null;
+
+  const pipelineStatus = normalizeGitLabPipelineStatus(attrs.status);
+  if (!pipelineStatus) return null;
+
+  const projectRecord = record(body.project) ?? record(body.repository);
+  const repoExternalId = text(projectRecord?.id) ?? text(body.project_id);
+  if (!repoExternalId) return null;
+
+  const mrRecord = record(body.merge_request);
+  const branchName =
+    text(mrRecord?.source_branch) ??
+    refName(text(attrs.ref) ?? text(body.ref) ?? "");
+  if (!branchName) return null;
+
+  const updatedAt = pipelineTime(attrs);
+  if (!updatedAt) return null;
+
+  return {
+    instanceKey: normalizedInstanceKey,
+    repoExternalId,
+    branchName,
+    pipelineStatus,
+    updatedAt,
+  };
+}
+
+type FeedbackExternalEvent = Parameters<FeedbackExternalLinkCommands["syncExternalLinks"]>[1]["events"][number];
+
 export function gitLabIssueEvents(event: GitLabWebhookEvent, instanceKey: string): FeedbackExternalEvent[] {
   const { project, payload, eventType } = event;
-  const path = project.path.split("/").map(encodeURIComponent).join("/");
+  const normalizedInstanceKey = instanceKey.trim().replace(/\/+$/, "");
+  const path = project.path.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   function link(value: unknown, suffix: string) {
     const candidate = text(value);
-    if (candidate && URL.canParse(candidate)) {
+    if (candidate && URL.canParse(candidate) && URL.canParse(normalizedInstanceKey)) {
       const url = new URL(candidate);
-      if (/^https?:$/.test(url.protocol) && url.origin === instanceKey && !url.username && !url.password) return url.href;
+      const instanceUrl = new URL(normalizedInstanceKey);
+      const basePath = instanceUrl.pathname.replace(/\/+$/, "");
+      const pathAllowed = !basePath || url.pathname === basePath || url.pathname.startsWith(`${basePath}/`);
+      if (/^https?:$/.test(url.protocol) && url.origin === instanceUrl.origin && pathAllowed && !url.username && !url.password) {
+        return url.href;
+      }
     }
-    return `${instanceKey}/${path}/-/${suffix}`;
+    return `${normalizedInstanceKey}/${path}/-/${suffix}`;
   }
   if (eventType === "merge_request") {
     const mr = record(payload.object_attributes);
@@ -364,35 +444,130 @@ export function gitLabIssueEvents(event: GitLabWebhookEvent, instanceKey: string
     if (!mr || !iid || !/^[1-9]\d*$/.test(iid)) return [];
     const action = text(mr.action);
     const state = text(mr.state) ?? (action === "merge" ? "merged" : action === "close" ? "closed"
-      : action === "open" || action === "reopen" ? "opened" : undefined);
+      : action === "open" || action === "reopen" || action === "approved" || action === "unapproved" ? "opened" : undefined);
     if (state !== "opened" && state !== "closed" && state !== "merged") return [];
     const title = text(mr.title) ?? "";
+    const description = text(mr.description) ?? "";
     const branchName = text(mr.source_branch) ?? "";
+    const targetBranch = text(mr.target_branch) ?? "";
+    const projectRecord = record(payload.project);
+    const defaultBranch = text(projectRecord?.default_branch) ?? "";
+    const targetsDefaultBranch = Boolean(targetBranch && defaultBranch && targetBranch === defaultBranch);
+    const mergeStatus = text(mr.detailed_merge_status) ?? text(mr.merge_status) ?? null;
+    const head = record(mr.head_pipeline);
+    const pipelineStatus = normalizeGitLabPipelineStatus(head?.status ?? record(mr.last_commit)?.status ?? mr.pipeline_status);
+    const headUpdatedAt = head?.status != null ? pipelineTime(head) : null;
+    const externalUpdatedAt = eventTime(mr.updated_at);
+    const approvalsRequired =
+      nonNegativeInt(mr.approvals_before_merge) ?? nonNegativeInt(mr.approvals_required);
+    const explicitApprovalCount =
+      nonNegativeInt(mr.approval_count) ??
+      nonNegativeInt(mr.approvals_count) ??
+      (Array.isArray(mr.approved_by)
+        ? mr.approved_by.length
+        : Array.isArray(payload.approved_by)
+          ? payload.approved_by.length
+          : null);
+    const approvalCount =
+      explicitApprovalCount ??
+      (action === "approved" ? 1 : action === "unapproved" ? 0 : null);
+
+    const combinedText = `${title}\n${description}`;
+    const keys = issueKeys(branchName, title, description);
+    const closingIssueKeys = closingFeedbackIssueIdsFromText(combinedText);
+    const branchNativeIid = gitLabNativeIidFromBranch(branchName);
+    const gitlabIssueIids = [
+      ...new Set([
+        ...gitLabNativeIidsFromText(combinedText),
+        ...(branchNativeIid ? [branchNativeIid] : []),
+      ]),
+    ];
+    const closingGitlabIssueIids = closingGitLabNativeIidsFromText(combinedText);
+    const hasClosingKeyword = closingIssueKeys.length > 0 || closingGitlabIssueIids.length > 0;
+
     const author = record(mr.author) ?? record(payload.author);
     const actor = record(payload.user);
     const authorName = text(author?.name) ?? text(author?.username) ??
       (text(mr.author_id) && text(mr.author_id) !== text(actor?.id) ? "" : text(actor?.name) ?? event.actorName);
     return [{
-      linkKind: "merge_request", externalKey: iid, displayRef: "!" + iid, state,
+      linkKind: "merge_request",
+      externalKey: iid,
+      displayRef: "!" + iid,
+      state,
       isDraft: mr.draft === true || mr.work_in_progress === true ||
         (mr.draft == null && mr.work_in_progress == null && /^(?:draft:|wip:|\[draft\])/i.test(title)),
-      title, branchName, authorName, url: link(mr.url, "merge_requests/" + iid),
-      externalUpdatedAt: eventTime(mr.updated_at), issueKeys: issueKeys(branchName, title, text(mr.description) ?? ""),
+      title,
+      branchName,
+      targetBranch,
+      targetsDefaultBranch,
+      pipelineStatus,
+      pipelineUpdatedAt: pipelineStatus ? headUpdatedAt ?? externalUpdatedAt : null,
+      approvalCount,
+      approvalsRequired,
+      mergeStatus,
+      hasClosingKeyword,
+      authorName,
+      url: link(mr.url, "merge_requests/" + iid),
+      externalUpdatedAt,
+      issueKeys: keys,
+      closingIssueKeys,
+      gitlabIssueIids,
+      closingGitlabIssueIids,
     }];
   }
   if (eventType !== "push" && eventType !== "tag_push") return [];
-  const branchName = eventType === "push" ? refName(text(payload.ref) ?? "") : "";
-  return records(payload.commits).flatMap((commit): FeedbackExternalEvent[] => {
+  const rawRef = text(payload.ref) ?? "";
+  const branchName = eventType === "push" ? refName(rawRef) : "";
+  const branchNativeIid = eventType === "push" ? gitLabNativeIidFromBranch(branchName) : null;
+  const commitRecords = records(payload.commits);
+
+  if (eventType === "push" && commitRecords.length === 0 && rawRef.startsWith("refs/heads/")) {
+    const afterSha = text(payload.after)?.toLowerCase();
+    if (!afterSha || !/^[0-9a-f]{7,64}$/.test(afterSha) || zeroShaPattern.test(afterSha)) return [];
+    const branchKeys = feedbackIssueIdsFromBranch(branchName);
+    if (!branchKeys.length && branchNativeIid === null) return [];
+    return [{
+      linkKind: "commit",
+      externalKey: afterSha,
+      displayRef: shortSha(afterSha),
+      state: "committed",
+      isDraft: false,
+      title: `推送分支 ${branchName}`,
+      branchName,
+      authorName: event.actorName,
+      url: link(undefined, "commit/" + afterSha),
+      externalUpdatedAt: null,
+      issueKeys: branchKeys,
+      gitlabIssueIids: branchNativeIid ? [branchNativeIid] : [],
+    }];
+  }
+
+  return commitRecords.flatMap((commit): FeedbackExternalEvent[] => {
     const sha = text(commit.id)?.toLowerCase();
     if (!sha || !/^[0-9a-f]{7,64}$/.test(sha) || zeroShaPattern.test(sha)) return [];
     const message = text(commit.message) ?? "";
     const title = text(commit.title) ?? message.split(/\r?\n/)[0];
     const keys = issueKeys(branchName, title, message);
-    if (!keys.length) return [];
+    const nativeIids = [
+      ...new Set([
+        ...gitLabNativeIidsFromText(`${title}\n${message}`),
+        ...(branchNativeIid ? [branchNativeIid] : []),
+      ]),
+    ];
+    if (!keys.length && !nativeIids.length) return [];
     return [{
-      linkKind: "commit", externalKey: sha, displayRef: shortSha(sha), state: "committed", isDraft: false,
-      title, branchName, authorName: text(record(commit.author)?.name) ?? "", url: link(commit.url, "commit/" + sha),
-      externalUpdatedAt: eventTime(commit.timestamp), issueKeys: keys,
+      linkKind: "commit",
+      externalKey: sha,
+      displayRef: shortSha(sha),
+      state: "committed",
+      isDraft: false,
+      title,
+      branchName,
+      authorName: text(record(commit.author)?.name) ?? "",
+      url: link(commit.url, "commit/" + sha),
+      externalUpdatedAt: eventTime(commit.timestamp),
+      issueKeys: keys,
+      gitlabIssueIids: nativeIids,
     }];
   });
 }

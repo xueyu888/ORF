@@ -4,7 +4,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { isActiveFeedbackHuman } from "@orf/feedback-module/contracts";
-import type { registerFeedbackServerModule } from "@orf/feedback-module/server";
+import type { createExternalLinkCommands, registerFeedbackServerModule } from "@orf/feedback-module/server";
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text";
 import { buildCommentNotificationContent } from "../notifications/notificationEventModel";
 import { requireUserScopeContext } from "../auth/accessPolicy";
@@ -33,21 +33,13 @@ import { readFeedbackSettings } from "../settings/feedbackSettings";
 import { feedbackNotificationPort } from "./feedbackNotificationPort";
 import { listTargetReceipts, markNotificationReceiptsReadByEventIds } from "../modules/notifications";
 import { resolveUnitOfWork, withDrizzleAndPgTransaction } from "../db/unitOfWork";
-import { getGitLabRepoBinding } from "../integrations/gitlab/repositories";
+import { getGitLabRepoBinding, getGitLabRepoBindings } from "../integrations/gitlab/repositories";
+
+export type FeedbackExternalLinkCommands = ReturnType<typeof createExternalLinkCommands>;
 
 type FeedbackRequiredPorts = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
 type FeedbackScope = { readonly storageScopeId: string };
 type FeedbackReportAttachmentPort = FeedbackRequiredPorts["reportAttachments"];
-type FeedbackPreparedReportAttachment = {
-  readonly fileName: string;
-  readonly fileSize: number;
-  readonly height?: number | null;
-  readonly id: string;
-  readonly markdown: string;
-  readonly mimeType: string;
-  readonly objectKey: string;
-  readonly width?: number | null;
-};
 
 async function activeFeedbackMembers(
   scope: FeedbackScope,
@@ -99,9 +91,16 @@ export function createOrfFeedbackPorts(input: {
     },
     onGitLabOutboundQueued: input.onGitLabOutboundQueued,
     getGitLabRepoBinding,
+    getGitLabRepoBindings,
     receipts: {
-      list: (teamId, userId, targetId) => listTargetReceipts({
-        teamId, userId, targetType: "feedback", targetId, activityMetadataKey: "feedbackActivityId",
+      list: (teamId, userId, targetId, options) => listTargetReceipts({
+        teamId,
+        userId,
+        targetType: "feedback",
+        targetId,
+        activityMetadataKey: "feedbackActivityId",
+        unreadOnly: options?.unreadOnly,
+        limit: options?.limit,
       }),
       async markRead(input, advance) {
         const updated = await withDrizzleAndPgTransaction(async ({ client, token }) => {
@@ -110,7 +109,11 @@ export function createOrfFeedbackPorts(input: {
           return count;
         });
         if (updated) publishOrfDataInvalidation({
-          teamId: input.teamId, actorUserId: input.userId, models: ["notifications", "feedback"], reason: "notification.changed",
+          teamId: input.teamId,
+          targetUserId: input.userId,
+          actorUserId: input.userId,
+          models: ["notifications", "feedback"],
+          reason: "notification.changed",
         });
         return updated;
       },
@@ -180,17 +183,19 @@ export function createOrfFeedbackPorts(input: {
       },
     },
     projectDirectory: {
-      getById: (scope, projectId) => findProject(runtimeScope(scope.storageScopeId), projectId),
+      getById: (scope, projectId, database) => findProject(runtimeScope(scope.storageScopeId), projectId, database),
       hasActiveMilestone,
       list: (scope) => listProjectsWithMilestones(runtimeScope(scope.storageScopeId)),
     },
     realtime: {
       publishFeedbackChanged(event) {
+        const target = event.feedbackId ? { id: event.feedbackId, type: "feedback" as const } : undefined;
         publishOrfDataInvalidation({
           actorUserId: event.actorUserId ?? undefined,
-          models: ["feedback", "projects"],
+          targetUserId: event.targetUserId ?? undefined,
+          models: event.affectsProjects && !event.targetUserId ? ["feedback", "projects"] : ["feedback"],
           reason: "feedback.changed",
-          target: event.feedbackId ? { id: event.feedbackId, type: "feedback" } : undefined,
+          target,
           teamId: event.scope.storageScopeId,
         });
       },
@@ -247,7 +252,7 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
         return receipt;
       },
       invalidationReason: "feedback.changed",
-      additionalModels: ["projects"],
+      additionalModels: [],
     });
     if (result.status !== "ok") return result;
     if (!receipt) throw new Error("Missing feedback follow-up receipt");
@@ -263,7 +268,11 @@ const feedbackDiscussionPort: FeedbackRequiredPorts["discussion"] = {
       })
       .from(commentThreads)
       .leftJoin(commentMessages, eq(commentMessages.threadId, commentThreads.id))
-      .where(and(eq(commentThreads.teamId, scope.storageScopeId), eq(commentThreads.targetType, "feedback"), inArray(commentThreads.targetId, [...feedbackIds])))
+      .where(and(
+        eq(commentThreads.teamId, scope.storageScopeId),
+        eq(commentThreads.targetType, "feedback"),
+        sql`${commentThreads.targetId} = any(${sql.param([...feedbackIds])}::text[])`,
+      ))
       .groupBy(commentThreads.targetId);
 
     return rows.map((row) => ({
@@ -326,15 +335,15 @@ const feedbackReportAttachmentPort: FeedbackReportAttachmentPort = {
       status: "ok",
       report: {
         description: report.description,
-        attachments: preparedUploads.map((upload): FeedbackPreparedReportAttachment => ({
-          fileName: upload.prepared.row.fileName,
-          fileSize: upload.prepared.row.fileSize,
-          height: upload.prepared.row.height ?? null,
-          id: upload.prepared.row.id,
-          markdown: upload.prepared.markdown,
-          mimeType: upload.prepared.row.mimeType,
-          objectKey: upload.prepared.row.objectKey,
-          width: upload.prepared.row.width ?? null,
+        attachments: preparedUploads.map(({ prepared: { row, markdown } }) => ({
+          fileName: row.fileName,
+          fileSize: row.fileSize,
+          height: row.height ?? null,
+          id: row.id,
+          markdown,
+          mimeType: row.mimeType,
+          objectKey: row.objectKey,
+          width: row.width ?? null,
         })),
       },
     };

@@ -103,7 +103,13 @@ export type FeedbackWebRelation = {
 
 export type SubIssueStats = { total: number; resolved: number; open: number };
 export type FeedbackParentSummary = Pick<FeedbackWebIssue, "id" | "title" | "issueKey" | "stage" | "resolution">;
-export type FeedbackSubIssue = FeedbackParentSummary & { version: number };
+export type FeedbackSubIssue = FeedbackParentSummary & {
+  version: number;
+  priority?: FeedbackPriority | null;
+  assigneeUserId?: string | null;
+};
+
+export type FeedbackExternalPipelineStatus = "pending" | "running" | "success" | "failed" | "canceled";
 
 export type FeedbackExternalLink = {
   id: string;
@@ -114,6 +120,12 @@ export type FeedbackExternalLink = {
   updatedAt: string;
   title: string;
   branchName: string;
+  targetBranch?: string;
+  pipelineStatus?: FeedbackExternalPipelineStatus | null;
+  approvalCount?: number | null;
+  approvalsRequired?: number | null;
+  mergeStatus?: string | null;
+  hasClosingKeyword?: boolean;
   authorName: string;
   repoPath: string;
   url: string;
@@ -121,10 +133,24 @@ export type FeedbackExternalLink = {
 
 export type FeedbackExternalEvent = Pick<FeedbackExternalLink,
   "linkKind" | "displayRef" | "state" | "isDraft" | "title" | "branchName" | "authorName" | "url"
+  | "targetBranch" | "pipelineStatus" | "approvalCount" | "approvalsRequired" | "mergeStatus" | "hasClosingKeyword"
 > & {
   externalKey: string;
   externalUpdatedAt: string | null;
   issueKeys: string[];
+  /** Explicit closing keys (e.g. `Closes ORF-123`) parsed from MR title/description. */
+  closingIssueKeys?: string[];
+  /** GitLab native `#iid` references (e.g. `#42` or branch `42-slug`) for synced GitLab issues in the same repo. */
+  gitlabIssueIids?: number[];
+  /** GitLab native closing `#iid` references (e.g. `Closes #42`). */
+  closingGitlabIssueIids?: number[];
+  /** True when the MR target branch matches the repository's default branch. */
+  targetsDefaultBranch?: boolean;
+};
+
+export type FeedbackIssueSidebarCounts = {
+  triage: number;
+  verification: number;
 };
 
 export type FeedbackGitLabSyncField = "title" | "description" | "state" | "assignee";

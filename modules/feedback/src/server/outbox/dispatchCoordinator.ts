@@ -1,4 +1,5 @@
 import type {
+  FeedbackActorSnapshot,
   FeedbackResolution,
   FeedbackStage,
   FeedbackTransitionInput,
@@ -6,6 +7,7 @@ import type {
 import { activeFeedbackActors } from "../membership";
 import { feedbackVerificationRecipients } from "../../domain/verification";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
+import type { FeedbackWriteClient } from "../commands/types";
 import { getFeedbackCommentNotificationFacts } from "../queries/references";
 import {
   buildFeedbackAssigneeChangedNotificationDispatch,
@@ -27,7 +29,7 @@ import {
   mergeFeedbackNotificationDispatchRecipients,
 } from "./recipients";
 
-export function feedbackRecipientDirectory(ports: FeedbackServerApplicationPorts): FeedbackNotificationRecipientDirectory {
+function feedbackRecipientDirectory(ports: FeedbackServerApplicationPorts): FeedbackNotificationRecipientDirectory {
   return {
     getActiveAdminUserIds: (teamId) => ports.userDirectory.getActiveAdminUserIds({ storageScopeId: teamId }).then((ids) => [...ids]),
     getActiveMemberUserIdsByIds: (teamId, userIds) =>
@@ -139,7 +141,7 @@ export async function prepareFeedbackLifecycleNotificationDispatchFactory(
   });
 }
 
-export type FeedbackFollowUpNotificationRecipientsInput = {
+type FeedbackFollowUpNotificationRecipientsInput = {
   readonly assigneeChanged: boolean;
   readonly createdBy: string;
   readonly feedbackId: string;
@@ -197,14 +199,6 @@ export async function prepareFeedbackFollowUpNotificationRecipientsSplit(
     ? mergeFeedbackNotificationDispatchRecipients([...baseRecipients, ...lifecycleRecipients])
     : baseRecipients;
   return { baseRecipients, withLifecycleRecipients };
-}
-
-export async function prepareFeedbackFollowUpNotificationRecipients(
-  ports: FeedbackServerApplicationPorts,
-  input: FeedbackFollowUpNotificationRecipientsInput,
-) {
-  const { withLifecycleRecipients } = await prepareFeedbackFollowUpNotificationRecipientsSplit(ports, input);
-  return withLifecycleRecipients;
 }
 
 export async function notifyFeedbackCommentCreated(
@@ -292,7 +286,53 @@ function uniqueUserIds(userIds: ReadonlyArray<string | null | undefined>) {
   return Array.from(new Set(userIds.map((userId) => userId?.trim()).filter((userId): userId is string => Boolean(userId))));
 }
 
-// An outbox retry can outlive the review or the reporter's membership.
+// Use the already loaded member snapshot. An open webhook transaction may hold the only connection.
+function mrVerificationRecipients(
+  database: FeedbackWriteClient,
+  teamId: string,
+  feedbackId: string,
+  members: readonly FeedbackActorSnapshot[],
+  actionRequiredUserIds: readonly string[],
+) {
+  const activeIds = new Set(members.map(member => member.id));
+  return getFeedbackLifecycleNotificationDispatchRecipients(database, {
+    getActiveAdminUserIds: async () => members.filter(member => member.role === "admin").map(member => member.id),
+    getActiveMemberUserIdsByIds: async (_, ids) => ids.filter(id => activeIds.has(id)),
+  }, { teamId, feedbackId, actionRequiredUserIds, includeCommentParticipants: false });
+}
+
+export async function enqueueMrVerificationNotification(
+  database: FeedbackWriteClient,
+  ports: Pick<FeedbackServerApplicationPorts, "userDirectory" | "projectDirectory">,
+  input: {
+    activityEventId: string;
+    teamId: string;
+    feedbackId: string;
+    title: string;
+    projectId: string | null;
+    createdByUserId: string;
+    assigneeUserId: string | null;
+    verificationSubmittedBy: string | null;
+    botUserId?: string | null;
+  },
+) {
+  const { activityEventId, teamId, feedbackId, title, projectId } = input;
+  const scope = { storageScopeId: teamId };
+  const stage = "pending_verification";
+  const members = await ports.userDirectory.listActiveMembers(scope, database);
+  const reviewers = feedbackVerificationRecipients({ ...input, stage }, members);
+  const recipients = await mrVerificationRecipients(database, teamId, feedbackId, members, reviewers);
+  const project = projectId ? await ports.projectDirectory.getById(scope, projectId, database) : null;
+  await insertFeedbackNotificationDispatch(database, {
+    activityEventId,
+    dispatch: buildFeedbackLifecycleChangedNotificationDispatch({
+      actorName: "GitLab", actorUserId: input.verificationSubmittedBy ?? input.botUserId ?? "",
+      teamId, feedbackId, title, project, stage, recipients,
+    }),
+  });
+}
+
+// An outbox retry can outlive the review, a subscription or the reporter's membership.
 export function feedbackNotificationPublisher(
   ports: Pick<FeedbackServerApplicationPorts, "database" | "userDirectory">,
   publish: FeedbackNotificationPort,
@@ -307,10 +347,14 @@ export function feedbackNotificationPublisher(
     const issue = await getFeedbackCommentNotificationFacts(ports.database, payload.feedback.id, teamId);
     if (!issue || issue.teamId !== teamId || issue.stage !== "pending_verification") return {};
     const users = await ports.userDirectory.listScopedUsers({ storageScopeId: teamId });
-    const recipientUserIds = feedbackVerificationRecipients(
-      { ...issue, createdByUserId: issue.createdBy }, activeFeedbackActors(teamId, users),
-    );
-    if (!recipientUserIds.length) return {};
-    return publish({ ...plan, recipientUserIds }, { ...context, recipients: verificationRecipients(recipientUserIds) });
+    const members = activeFeedbackActors(teamId, users);
+    const reviewers = feedbackVerificationRecipients({ ...issue, createdByUserId: issue.createdBy }, members);
+    const followers = new Set(context.recipients.filter(r => r.reasons.includes("follower")).map(r => r.userId));
+    const recipients = followers.size
+      ? (await mrVerificationRecipients(ports.database, teamId, payload.feedback.id, members, reviewers))
+          .filter(r => r.attentionLevel === "action_required" || followers.has(r.userId))
+      : verificationRecipients(reviewers);
+    if (!recipients.length) return {};
+    return publish({ ...plan, recipientUserIds: recipients.map(r => r.userId) }, { ...context, recipients });
   };
 }

@@ -52,30 +52,9 @@ export async function preflightFeedbackImport(
     referenceMappings?: FeedbackImportReferenceMappings;
   },
 ): Promise<FeedbackImportPreflight> {
-  return preflightFeedbackImportCsv(database, {
-    actor: input.actor,
-    fileName: input.fileName,
-    knownAssigneeUserIds: input.knownAssigneeUserIds,
-    knownProjectIds: input.knownProjectIds,
-    referenceMappings: input.referenceMappings,
-    text: input.body.toString("utf8"),
-  });
-}
-
-export async function preflightFeedbackImportCsv(
-  database: FeedbackTransferDatabase,
-  input: {
-    actor: FeedbackImportActor;
-    fileName: string;
-    knownAssigneeUserIds: ReadonlySet<string>;
-    knownProjectIds: ReadonlySet<string>;
-    referenceMappings?: FeedbackImportReferenceMappings;
-    text: string;
-  },
-): Promise<FeedbackImportPreflight> {
   const batchId = makeFeedbackImportBatchId();
   const createdAt = feedbackNowIso();
-  const parsed = parseCsv(input.text);
+  const parsed = parseCsv(input.body.toString("utf8"));
   const errors: FeedbackImportMessage[] = [];
   const warnings: FeedbackImportMessage[] = [];
   const referenceIssues = new Map<string, FeedbackImportReferenceIssue>();

@@ -277,14 +277,33 @@ export async function markNotificationReceiptsUnreadByEventIds(
 
 // Include direct comment mentions/replies as well as events addressed to the resource itself.
 export async function listTargetReceipts(input: {
-  teamId: string; userId: string; targetType: string; targetId?: string; activityMetadataKey: string;
+  teamId: string;
+  userId: string;
+  targetType: string;
+  targetId?: string;
+  activityMetadataKey: string;
+  unreadOnly?: boolean;
+  /** Cap read history only. Unread receipts must agree with the sidebar. */
+  limit?: number;
 }) {
+  const readLimit = !input.unreadOnly && input.limit !== undefined ? Math.max(1, Math.floor(input.limit)) : null;
+  const params: unknown[] = [
+    input.teamId,
+    input.userId,
+    input.targetType,
+    input.targetId ?? null,
+    e2eNotificationActorNameSqlPattern(),
+    normalizedE2eNotificationViewerEmails(),
+    input.activityMetadataKey,
+  ];
+  if (readLimit !== null) params.push(readLimit);
   const { rows } = await pool.query<{
     eventId: string; targetId: string; kind: string; actorUserId: string | null;
     activityId: string | null; commentId: string | null; reasons: string[];
     deliveryClass: "mandatory" | "direct" | "ordinary"; attentionLevel: "action_required" | "normal";
     deliveredAt: Date; readAt: Date | null;
   }>(`
+    WITH eligible AS NOT MATERIALIZED (
     SELECT e.id AS "eventId", target.id AS "targetId", e.kind, e.actor_user_id AS "actorUserId",
            e.metadata->>$7 AS "activityId", e.metadata->>'commentMessageId' AS "commentId",
            r.recipient_reasons AS reasons, r.delivery_class AS "deliveryClass",
@@ -297,6 +316,7 @@ export async function listTargetReceipts(input: {
       WHEN e.target_type = 'comment' AND e.metadata->>'targetType' = $3 THEN e.metadata->>'targetId' END AS id) target
     WHERE e.team_id = $1 AND r.recipient_user_id = $2 AND e.actor_user_id IS DISTINCT FROM $2
       AND target.id IS NOT NULL AND ($4::text IS NULL OR target.id = $4)
+      ${input.unreadOnly ? "AND r.read_at IS NULL" : ""}
       AND ${notificationResourceVisibleSql("e", "r.recipient_user_id")}
       AND ${e2eNotificationRecipientVisibilitySql({
         actorNamePatternParam: "$5",
@@ -305,8 +325,13 @@ export async function listTargetReceipts(input: {
         recipientNameSql: "recipient.name",
         viewerEmailsParam: "$6",
       })}
-    ORDER BY r.delivered_at DESC, e.id DESC
-  `, [input.teamId, input.userId, input.targetType, input.targetId ?? null,
-    e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails(), input.activityMetadataKey]);
+    )
+    SELECT * FROM eligible
+    ${readLimit === null ? "" : `WHERE "readAt" IS NULL
+    UNION ALL
+    (SELECT * FROM eligible WHERE "readAt" IS NOT NULL
+     ORDER BY "deliveredAt" DESC, "eventId" DESC LIMIT $${params.length})`}
+    ORDER BY "deliveredAt" DESC, "eventId" DESC
+  `, params);
   return rows;
 }

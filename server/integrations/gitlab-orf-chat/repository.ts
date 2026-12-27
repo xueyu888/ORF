@@ -46,7 +46,7 @@ type SubscriptionRow = {
   updated_at: Date | string;
 };
 
-export type GitLabOrfChatMatchingSubscription = GitLabOrfChatSubscription & {
+type GitLabOrfChatMatchingSubscription = GitLabOrfChatSubscription & {
   project: GitLabOrfChatProject;
 };
 

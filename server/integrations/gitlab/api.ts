@@ -61,6 +61,7 @@ const gitLabNoteSchema = z.object({
   body: z.string().default(""),
   system: z.boolean().optional().default(false),
   internal: z.boolean().optional().default(false),
+  confidential: z.boolean().optional().default(false),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
   author: gitLabUserSchema.nullable().optional(),
@@ -81,6 +82,20 @@ const gitLabHookSchema = z.object({
   push_events_branch_filter: z.string().nullable().optional(),
 });
 const gitLabHooksSchema = z.array(gitLabHookSchema);
+
+const gitLabUploadSchema = z.object({
+  alt: z.string().optional().default(""),
+  url: z.string().min(1),
+  full_path: z.string().optional().default(""),
+  markdown: z.string().min(1),
+});
+
+type GitLabApiUpload = {
+  alt: string;
+  url: string;
+  fullPath: string;
+  markdown: string;
+};
 
 export type GitLabApiProject = {
   id: string;
@@ -115,7 +130,7 @@ export type GitLabApiIssue = {
   milestoneTitle: string;
 };
 
-export type GitLabApiNote = {
+type GitLabApiNote = {
   id: number;
   body: string;
   system: boolean;
@@ -125,7 +140,7 @@ export type GitLabApiNote = {
   author: GitLabApiUser | null;
 };
 
-export type PaginatedGitLabResult<T> = {
+type PaginatedGitLabResult<T> = {
   items: T[];
   truncated: boolean;
 };
@@ -133,7 +148,7 @@ export type PaginatedGitLabResult<T> = {
 type GitLabProject = z.infer<typeof gitLabProjectSchema>;
 type GitLabHook = z.infer<typeof gitLabHookSchema>;
 
-export type GitLabOrfChatHookReconcileAction = "created" | "updated" | "unchanged";
+type GitLabOrfChatHookReconcileAction = "created" | "updated" | "unchanged";
 
 export type GitLabOrfChatHookReconcileResult = {
   created: string[];
@@ -221,7 +236,7 @@ function toApiNote(raw: z.infer<typeof gitLabNoteSchema>): GitLabApiNote {
     id: raw.id,
     body: raw.body,
     system: raw.system,
-    internal: raw.internal,
+    internal: raw.internal || raw.confidential,
     createdAt: raw.created_at ?? null,
     updatedAt: raw.updated_at ?? null,
     author: toApiUser(raw.author),
@@ -260,27 +275,6 @@ export async function listGitLabGroupProjects(config: GitLabOrfChatConfig, optio
   }));
 }
 
-export async function getGitLabProject(
-  config: GitLabOrfChatConfig,
-  projectId: string,
-  options: { fetchImpl?: Fetch } = {},
-): Promise<GitLabApiProject> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const raw = await gitLabRequest(
-    config,
-    fetchImpl,
-    `/projects/${encodeURIComponent(projectId)}?simple=true`,
-    {},
-    gitLabProjectSchema,
-  );
-  return {
-    id: raw.id,
-    name: raw.name || raw.path_with_namespace.split("/").pop() || raw.path_with_namespace,
-    path: raw.path_with_namespace,
-    url: raw.web_url,
-  };
-}
-
 export async function listGitLabGroupMembers(
   config: GitLabOrfChatConfig,
   options: { fetchImpl?: Fetch; maxPages?: number } = {},
@@ -313,6 +307,7 @@ export async function listGitLabProjectIssues(
   input: {
     projectId: string;
     state?: "opened" | "closed" | "all";
+    confidential?: boolean;
     updatedAfter?: string | null;
     orderBy?: "created_at" | "updated_at";
     sort?: "asc" | "desc";
@@ -340,6 +335,9 @@ export async function listGitLabProjectIssues(
     });
     if (input.state && input.state !== "all") {
       query.set("state", input.state);
+    }
+    if (input.confidential !== undefined) {
+      query.set("confidential", String(input.confidential));
     }
     if (input.updatedAfter) {
       query.set("updated_after", input.updatedAfter);
@@ -400,7 +398,7 @@ function parseRetryAfterMs(headerValue: string | null): number | undefined {
   return undefined;
 }
 
-export type GitLabIssueWriteResult =
+type GitLabIssueWriteResult =
   | {
       readonly kind: "committed_snapshot";
       readonly issue: GitLabApiIssue;
@@ -645,6 +643,47 @@ export async function createGitLabIssueNote(
     gitLabNoteSchema,
   );
   return toApiNote(raw);
+}
+
+export async function uploadGitLabProjectFile(
+  config: GitLabOrfChatConfig,
+  input: {
+    projectId: string;
+    fileName: string;
+    mimeType: string;
+    body: Buffer;
+  },
+  options: { fetchImpl?: Fetch } = {},
+): Promise<GitLabApiUpload> {
+  if (!config.GITLAB_URL || !config.GITLAB_ORF_CHAT_ACCESS_TOKEN) {
+    throw new Error("GitLab URL and access token are required");
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const form = new FormData();
+  const blob = new Blob([new Uint8Array(input.body)], { type: input.mimeType || "application/octet-stream" });
+  form.set("file", blob, input.fileName || "attachment");
+
+  const response = await fetchImpl(
+    `${baseUrl(config.GITLAB_URL)}/api/v4/projects/${encodeURIComponent(input.projectId)}/uploads`,
+    {
+      method: "POST",
+      headers: {
+        "PRIVATE-TOKEN": config.GITLAB_ORF_CHAT_ACCESS_TOKEN,
+      },
+      body: form,
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
+  if (!response.ok) {
+    throw await gitLabApiError(response, "GitLab file upload failed");
+  }
+  const parsed = gitLabUploadSchema.parse(await response.json());
+  return {
+    alt: parsed.alt,
+    url: parsed.url,
+    fullPath: parsed.full_path,
+    markdown: parsed.markdown,
+  };
 }
 
 export async function reconcileGitLabOrfGroupHook(input: {

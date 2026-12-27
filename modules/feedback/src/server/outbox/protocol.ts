@@ -25,7 +25,7 @@ export type FeedbackNotificationDispatchDraft = {
   readonly recipients: readonly FeedbackNotificationDispatchRecipient[];
 };
 
-export type FeedbackNotificationPortResult = {
+type FeedbackNotificationPortResult = {
   readonly notificationEventId?: string | null;
 };
 

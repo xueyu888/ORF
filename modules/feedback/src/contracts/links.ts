@@ -187,3 +187,70 @@ export function feedbackIssueIdsFromBranch(branch: string) {
       return number ? [feedbackIssueKey(number)] : [];
     }))];
 }
+
+// GitLab closing keywords (case-insensitive): closes / fixes / resolves / implements
+const closingOrfPattern = /\b(?:close[sd]?|closing|fix(?:e[sd])?|fixing|resolve[sd]?|resolving|implement(?:s|ed|ing)?)\s+(?:(?:#[1-9]\d*|ORF-[1-9]\d*)(?![A-Za-z0-9_-]|\.\d)(?:\s*(?:,|and\b|&)\s*)?)+/gi;
+const gitLabNativeIidPattern = /(?<![A-Za-z0-9_/#-])#([1-9]\d*)(?![A-Za-z0-9_-]|\.\d)/g;
+const gitLabNativeBranchIidPattern = /^(?:[A-Za-z0-9_.-]+\/)?([1-9]\d*)(?:[-_.]|$)/;
+
+function parseBoundedPositiveInt(digits: string | undefined): number | null {
+  if (!digits) return null;
+  const num = Number(digits);
+  return Number.isInteger(num) && num > 0 && num <= 2147483647 ? num : null;
+}
+
+export function closingFeedbackIssueIdsFromText(text: string): string[] {
+  const keys = new Set<string>();
+  for (const match of text.matchAll(closingOrfPattern)) {
+    for (const ref of feedbackIssueIdsFromText(match[0])) keys.add(ref);
+  }
+  return [...keys];
+}
+
+export function gitLabNativeIidsFromText(text: string): number[] {
+  const iids = new Set<number>();
+  for (const match of text.matchAll(gitLabNativeIidPattern)) {
+    const num = parseBoundedPositiveInt(match[1]);
+    if (num) iids.add(num);
+  }
+  return [...iids];
+}
+
+export function closingGitLabNativeIidsFromText(text: string): number[] {
+  const iids = new Set<number>();
+  for (const match of text.matchAll(closingOrfPattern)) {
+    for (const iid of gitLabNativeIidsFromText(match[0])) iids.add(iid);
+  }
+  return [...iids];
+}
+
+export function gitLabNativeIidFromBranch(branch: string): number | null {
+  if (!branch || feedbackIssueIdsFromBranch(branch).length > 0) return null;
+  const match = gitLabNativeBranchIidPattern.exec(branch.trim());
+  return parseBoundedPositiveInt(match?.[1]);
+}
+
+function asciiBranchSlug(value: string, maxLength: number): string {
+  return value
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLength)
+    .replace(/-+$/g, "");
+}
+
+/**
+ * Generates a deterministic Git branch name for an ORF issue (e.g. `feat/orf-324-fix-login`
+ * or `xueyu/orf-324` when the title has no ASCII slug). Guaranteed parseable by `feedbackIssueIdsFromBranch`.
+ */
+export function issueGitBranchName(input: {
+  readonly issueKey: string;
+  readonly title?: string | null;
+  readonly userName?: string | null;
+}): string {
+  const key = input.issueKey.trim().toLowerCase();
+  const prefix = asciiBranchSlug(input.userName ?? "", 18) || "feat";
+  const slug = asciiBranchSlug(input.title ?? "", 40);
+  return slug ? `${prefix}/${key}-${slug}` : `${prefix}/${key}`;
+}

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 import {
   feedbackBulkInputSchema,
   feedbackParentInputSchema,
@@ -25,6 +26,10 @@ import {
   updateFeedbackAssigneeBodySchema,
   updateFeedbackSubscriptionBodySchema,
 } from "./schemas";
+
+const externalLinkParamsSchema = z.object({
+  linkId: z.string().trim().min(1),
+});
 
 export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: FeedbackServerApplication, mountPath: string) {
   async function getTarget(request: FastifyRequest, reply: FastifyReply) {
@@ -78,7 +83,6 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     return feedback.preflightImport({
       body: file.body,
       fileName: file.fileName,
-      mimeType: file.mimeType,
       referenceMappings,
     }, actor);
   });
@@ -172,6 +176,15 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
     const target = await getTarget(request, reply);
     if (!target) return reply;
     return sendFeedbackCommandOutcome(reply, await feedback.removeRelation(target.feedbackId, params.relationId, body, target.actor));
+  });
+
+  app.delete(`${mountPath}/:feedbackId/external-links/:linkId`, async (request, reply) => {
+    const { linkId } = externalLinkParamsSchema.parse(request.params);
+    const target = await getTarget(request, reply);
+    if (!target) return reply;
+    const result = await feedback.removeExternalLink(target.feedbackId, linkId, target.actor);
+    if (!result.deleted) return reply.code(404).send({ error: "External link not found" });
+    return { ok: true, linkId };
   });
 
   app.put(`${mountPath}/:feedbackId/view`, async (request, reply) => {

@@ -1,6 +1,6 @@
 import type { GitLabApiUser } from "./api";
 
-export type ParsedGitLabIssueWebhook = {
+type ParsedGitLabIssueWebhook = {
   instanceKey: string;
   projectId: string;
   projectPath: string;
@@ -17,7 +17,6 @@ export type ParsedGitLabIssueWebhook = {
   action: string;
   webUrl: string;
   labels: string[];
-  confidential: boolean;
   updatedAt: string | null;
   closedAt: string | null;
   author: GitLabApiUser | null;
@@ -28,7 +27,7 @@ export type ParsedGitLabIssueWebhook = {
   assigneesProvided: boolean;
 };
 
-export type ParsedGitLabNoteWebhook = {
+type ParsedGitLabNoteWebhook = {
   instanceKey: string;
   projectId: string;
   projectPath: string;
@@ -89,7 +88,7 @@ function parseUser(value: unknown): GitLabApiUser | null {
   };
 }
 
-function parseHeader(headers: Record<string, string | string[] | number | undefined> | undefined, name: string) {
+export function gitLabWebhookHeader(headers: Record<string, string | string[] | number | undefined> | undefined, name: string) {
   if (!headers) return "";
   const lower = name.toLowerCase();
   for (const [key, value] of Object.entries(headers)) {
@@ -120,7 +119,7 @@ export function verifyGitLabInstanceOrigin(
   const instanceUrl = new URL(instanceKey);
   const basePath = safeDecodePath(instanceUrl.pathname).replace(/\/+$/, "");
 
-  const instanceHeader = parseHeader(headers, "x-gitlab-instance");
+  const instanceHeader = gitLabWebhookHeader(headers, "x-gitlab-instance");
   if (instanceHeader) {
     if (!URL.canParse(instanceHeader)) return false;
     const headerUrl = new URL(instanceHeader);
@@ -166,14 +165,30 @@ function validTimestamp(value: unknown): string | null {
   return str && Number.isFinite(Date.parse(str)) ? str : null;
 }
 
+export function isPrivateGitLabWebhook(input: {
+  headers?: Record<string, string | string[] | number | undefined>;
+  payload: unknown;
+}): boolean {
+  const body = record(input.payload);
+  const attrs = record(body?.object_attributes);
+  return gitLabWebhookHeader(input.headers, "x-gitlab-event").toLowerCase().includes("confidential")
+    || [body?.object_kind, body?.event_type].some((kind) => kind === "confidential_issue" || kind === "confidential_note")
+    || attrs?.confidential === true
+    || attrs?.internal === true
+    || record(body?.issue)?.confidential === true;
+}
+
 export function parseGitLabIssueWebhook(
   input: { headers?: Record<string, string | string[] | number | undefined>; payload: unknown },
   instanceKey: string,
 ): ParsedGitLabIssueWebhook | null {
   const body = record(input.payload);
   if (!body) return null;
-  const kind = text(body.object_kind) || text(body.event_type);
-  if (kind !== "issue" && kind !== "confidential_issue") return null;
+  const objectKind = text(body.object_kind);
+  const eventType = text(body.event_type);
+  if (isPrivateGitLabWebhook(input)) return null;
+  const kind = objectKind || eventType;
+  if (kind !== "issue") return null;
 
   const project = record(body.project);
   const attrs = record(body.object_attributes);
@@ -292,7 +307,6 @@ export function parseGitLabIssueWebhook(
     action,
     webUrl: safeGitLabUrl(text(attrs.url), instanceKey, projectPath, `issues/${issueIid}`),
     labels,
-    confidential: attrs.confidential === true || kind === "confidential_issue",
     updatedAt: validTimestamp(attrs.updated_at),
     closedAt: validTimestamp(attrs.closed_at),
     author,
@@ -309,15 +323,18 @@ export function parseGitLabNoteWebhook(
 ): ParsedGitLabNoteWebhook | null {
   const body = record(input.payload);
   if (!body) return null;
-  const kind = text(body.object_kind) || text(body.event_type);
-  if (kind !== "note" && kind !== "confidential_note") return null;
+  const objectKind = text(body.object_kind);
+  const eventType = text(body.event_type);
+  if (isPrivateGitLabWebhook(input)) return null;
+  const kind = objectKind || eventType;
+  if (kind !== "note") return null;
 
   const project = record(body.project);
   const attrs = record(body.object_attributes);
   const issue = record(body.issue);
   if (!project || !attrs || !issue) return null;
   if (text(attrs.noteable_type) !== "Issue") return null;
-  if (attrs.system === true || attrs.internal === true) return null;
+  if (attrs.system === true) return null;
 
   const projectId = text(project.id);
   const projectPath = text(project.path_with_namespace);

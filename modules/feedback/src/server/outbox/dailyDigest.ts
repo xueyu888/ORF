@@ -1,7 +1,7 @@
 import { feedbackPriorityLabel, priorityRank, type FeedbackPriority } from "../../contracts";
 import { feedbackIssuePath, feedbackListPath } from "../../contracts/links";
 
-export type FeedbackDailyDigestClock = {
+type FeedbackDailyDigestClock = {
   date: string;
   minuteOfDay: number;
 };

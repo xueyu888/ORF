@@ -10,13 +10,13 @@ export type { FeedbackReferenceSummary } from "../../contracts";
 
 export type FeedbackReferenceDatabase = Pick<NodePgDatabase<any>, "select">;
 
-export type FeedbackCommentTargetReference = {
+type FeedbackCommentTargetReference = {
   readonly feedbackId: string;
   readonly storageScopeId: string;
   readonly title: string;
 };
 
-export type FeedbackCommentNotificationFacts = {
+type FeedbackCommentNotificationFacts = {
   readonly verificationSubmittedBy: string | null;
   readonly stage: FeedbackStage;
   readonly assigneeUserId: string | null;
@@ -39,7 +39,7 @@ const referenceFields = {
   issueKey: sql`${feedback.issueNumber}`.mapWith(feedbackIssueKey),
 };
 
-export async function findFeedbackTeamId(
+async function findFeedbackTeamId(
   database: FeedbackReferenceDatabase,
   feedbackId: string,
 ): Promise<string | null> {
@@ -110,7 +110,7 @@ export async function searchFeedbackReferences(
     .map(normalizeReference);
 }
 
-export async function hasFeedbackLinkedToProject(
+async function hasFeedbackLinkedToProject(
   database: FeedbackReferenceDatabase,
   input: { readonly projectId: string; readonly storageScopeId: string },
 ) {
@@ -122,7 +122,7 @@ export async function hasFeedbackLinkedToProject(
   return Boolean(target);
 }
 
-export async function hasFeedbackUserReference(
+async function hasFeedbackUserReference(
   database: FeedbackReferenceDatabase,
   input: {
     readonly storageScopeId: string;

@@ -40,17 +40,7 @@ export type FeedbackListViewer = {
   readonly verificationIds: readonly string[];
 };
 
-export type FeedbackReportAttachmentObjectRef = {
-  readonly feedbackId: string;
-  readonly fileName: string;
-  readonly fileSize: number;
-  readonly id: string;
-  readonly mimeType: string;
-  readonly objectKey: string;
-  readonly sortOrder: number;
-};
-
-export type FeedbackReadModelActivityItem = {
+type FeedbackReadModelActivityItem = {
   readonly id: string;
   readonly actorUserId?: string | null;
   readonly activityType: FeedbackActivityType;
@@ -59,7 +49,7 @@ export type FeedbackReadModelActivityItem = {
   readonly at: string;
 };
 
-export type FeedbackReadModelRelation = {
+type FeedbackReadModelRelation = {
   readonly id: string;
   readonly type: FeedbackRelationType;
   readonly sourceFeedbackId: string;
@@ -68,7 +58,7 @@ export type FeedbackReadModelRelation = {
   readonly createdAt: string;
 };
 
-export type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReportAttachmentDto>;
+type FeedbackReadModelReportAttachment = ReturnType<typeof feedbackReportAttachmentDto>;
 
 export type FeedbackReadModelIssue = Pick<FeedbackWebIssue,
   "milestoneId" | "sortOrder" | "externalLinks" | "gitlabSync" | "gitlabNotes" | "parentId" | "parentKey" | "subIssueStats" | "parent" | "subIssues"
@@ -113,7 +103,7 @@ export type FeedbackReadModelListOptionFacts = {
   readonly labelOptions: readonly FeedbackIssueListOption[];
 };
 
-export type FeedbackReadModelListFacts = {
+type FeedbackReadModelListFacts = {
   readonly counts: FeedbackIssueListCounts;
   readonly matchedCount: number;
   readonly optionFacts: FeedbackReadModelListOptionFacts;
@@ -132,7 +122,6 @@ export type FeedbackDashboardSummaryRow = Pick<
   "assigneeUserId" | "description" | "id" | "impact" | "resolution" | "stage" | "title" | "updatedAt"
 >;
 export type FeedbackCauseRow = typeof feedbackCauseCategories.$inferSelect;
-export type FeedbackListOptionRow = Pick<FeedbackRow, "assigneeUserId" | "createdBy" | "id">;
 export type FeedbackActivityRow = typeof feedbackActivityEvents.$inferSelect;
 export type FeedbackActivitySummaryRow = Pick<FeedbackActivityRow, "payload" | "actorUserId" | "feedbackId" | "sequence">;
 export type FeedbackRelationRow = typeof feedbackRelations.$inferSelect;

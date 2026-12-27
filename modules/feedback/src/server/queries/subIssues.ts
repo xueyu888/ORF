@@ -50,9 +50,19 @@ export async function issueFamilyDetail(database: FeedbackReadModelDatabase, row
     ...summary, version: feedback.version,
     resolved: sql`${counts.resolved} over ()`.mapWith(Number),
     open: sql`${counts.open} over ()`.mapWith(Number),
+    priority: feedback.priority, assigneeUserId: feedback.assigneeUserId,
   }).from(feedback).where(and(scope, eq(feedback.parentId, row.id))).orderBy(feedback.issueNumber);
-  const subIssues: FeedbackSubIssue[] = children.map(({ id, issueNumber, title, stage, resolution, version }) =>
-    ({ id, issueKey: feedbackIssueKey(issueNumber), title, stage, resolution: domainResolution({ stage, resolution }), version }));
+  const subIssues: FeedbackSubIssue[] = children.map(({ id, issueNumber, title, stage, resolution, version, priority, assigneeUserId }) =>
+    ({
+      id,
+      issueKey: feedbackIssueKey(issueNumber),
+      title,
+      stage,
+      resolution: domainResolution({ stage, resolution }),
+      version,
+      priority: priority ?? null,
+      assigneeUserId: assigneeUserId ?? null,
+    }));
   return {
     parent: null, parentKey: null, subIssues,
     subIssueStats: { total: children.length, resolved: children[0]?.resolved ?? 0, open: children[0]?.open ?? 0 },

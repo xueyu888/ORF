@@ -171,6 +171,7 @@ export type InboundGitLabNoteInput = {
   externalUpdatedAt: string | null;
   allowEditMatchedBody?: boolean;
   authoritative?: boolean;
+  suppressNotifications?: boolean;
 };
 
 export type ClaimedOutboundGitLabIssue = {
@@ -186,6 +187,8 @@ export type ClaimedOutboundGitLabIssue = {
   dirtyFields: FeedbackGitLabSyncField[];
   localTitle: string;
   localDescription: string;
+  /** Raw ORF description before attachment normalization so outbound sync can upload `orf-attachment:*` files to GitLab. */
+  rawLocalDescription?: string;
   localState: "opened" | "closed";
   localAssigneeUserId: string | null;
   baseTitle: string;
@@ -341,7 +344,6 @@ export type SyncedGitLabNoteCandidate = {
 
 export type GitLabSyncCommandPort = {
   upsertInboundGitLabIssue(input: InboundGitLabIssueInput): Promise<InboundGitLabIssueOutcome>;
-  hasSyncedGitLabIssue(teamId: string, instanceKey: string, gitlabProjectId: string, issueIid: number): Promise<boolean>;
   /** Captures existence, remoteStateRevision, and active HTTP 429 rate-limit deadline BEFORE an authoritative GET (R10-P1-03, R23-P2-02). */
   getGitLabIssueSyncAnchor(
     teamId: string,
@@ -493,7 +495,7 @@ export type GitLabSyncCommandPort = {
   }>;
 };
 
-const ORF_ATTACHMENT_TOKEN_PATTERN = /!?\[[^\]]*\]\(orf-attachment:[^)\s]+\)/g;
+const ORF_ATTACHMENT_TOKEN_PATTERN = /(!?\[[^\]]*\])\(orf-attachment:([^)\s]+)\)/g;
 const STANDALONE_ATTACHMENT_LINE_PATTERN = /^[ \t]*(?:!?\[[^\]]*\]\(orf-attachment:[^)\s]+\)[ \t]*)+$/;
 
 /** Single canonical GitLab issue title normalization shared across API adapter, webhooks, outbound service, and sync commands (R23-P2-04). */
@@ -502,18 +504,31 @@ export function normalizeGitLabIssueTitle(title: string): string {
 }
 
 /**
- * Normalize ORF description for GitLab comparison/outbound sync by removing ONLY ORF-private
- * `orf-attachment:*` markdown tokens. Markdown with no private attachments is returned verbatim.
+ * Extract all distinct `orf-attachment:<id>` IDs referenced in a Markdown string.
  */
-export function normalizeDescriptionForGitLab(markdown: string): string {
-  ORF_ATTACHMENT_TOKEN_PATTERN.lastIndex = 0;
-  if (!ORF_ATTACHMENT_TOKEN_PATTERN.test(markdown)) {
-    ORF_ATTACHMENT_TOKEN_PATTERN.lastIndex = 0;
-    return markdown;
-  }
-  ORF_ATTACHMENT_TOKEN_PATTERN.lastIndex = 0;
+export function extractOrfAttachmentIds(markdown: string): string[] {
+  return [...new Set(Array.from(markdown.matchAll(ORF_ATTACHMENT_TOKEN_PATTERN), (match) => match[2]))];
+}
 
-  const lines = markdown.split("\n");
+/**
+ * Normalize ORF description for GitLab comparison/outbound sync:
+ * - If `uploadedMarkdownByAttachmentId` provides a GitLab upload markdown for an `orf-attachment:<id>`,
+ *   deterministically rewrite that token to the uploaded GitLab markdown so images/files sync cleanly.
+ * - Otherwise strip private `orf-attachment:*` markdown tokens.
+ * Markdown with no private attachments is returned verbatim.
+ */
+export function normalizeDescriptionForGitLab(
+  markdown: string,
+  uploadedMarkdownByAttachmentId?: ReadonlyMap<string, string>,
+): string {
+  if (!markdown.includes("orf-attachment:")) return markdown;
+  const working = uploadedMarkdownByAttachmentId?.size
+    ? markdown.replace(ORF_ATTACHMENT_TOKEN_PATTERN, (full, _prefix: string, id: string) =>
+        uploadedMarkdownByAttachmentId.get(id) ?? full)
+    : markdown;
+  if (!working.includes("orf-attachment:")) return working;
+
+  const lines = working.split("\n");
   const kept: string[] = [];
   let removedStandalone = false;
 
@@ -542,9 +557,20 @@ export function normalizeDescriptionForGitLab(markdown: string): string {
  * When applying an inbound GitLab description edit into ORF, preserve any existing ORF-private
  * attachment markdown tokens so local report attachments remain referenced.
  */
-export function mergeRemoteDescriptionPreservingOrfAttachments(localDescription: string, remoteDescription: string): string {
-  ORF_ATTACHMENT_TOKEN_PATTERN.lastIndex = 0;
-  const existingTokens = localDescription.match(ORF_ATTACHMENT_TOKEN_PATTERN) ?? [];
-  if (!existingTokens.length) return remoteDescription;
-  return [remoteDescription, ...existingTokens].filter((part) => part.length > 0).join("\n\n");
+export function mergeRemoteDescriptionPreservingOrfAttachments(
+  localDescription: string,
+  remoteDescription: string,
+  uploadedMarkdownByAttachmentId?: ReadonlyMap<string, string>,
+): string {
+  const unmatched: string[] = [];
+  let body = remoteDescription;
+  for (const [token, , id] of localDescription.matchAll(ORF_ATTACHMENT_TOKEN_PATTERN)) {
+    const uploaded = uploadedMarkdownByAttachmentId?.get(id);
+    if (uploaded && body.includes(uploaded)) {
+      body = body.replace(uploaded, () => token);
+    } else {
+      unmatched.push(token);
+    }
+  }
+  return [body, ...unmatched].filter(Boolean).join("\n\n");
 }

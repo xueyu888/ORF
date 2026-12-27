@@ -9,7 +9,7 @@ export type FeedbackImportMessage = {
   row?: number;
 };
 
-export type FeedbackImportSourceKind = "csv";
+type FeedbackImportSourceKind = "csv";
 
 export type FeedbackImportFieldMapping = {
   field: string;

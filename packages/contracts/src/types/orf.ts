@@ -211,6 +211,11 @@ export interface ProjectGitLabRepositorySummary {
   gitlabProjectUrl: string;
   lastSyncedAt: string | null;
   lastSyncError: string | null;
+  syncedCount?: number;
+  pendingCount?: number;
+  failedCount?: number;
+  conflictCount?: number;
+  failedNoteCount?: number;
 }
 
 export interface ProjectDetails extends OrfProject {

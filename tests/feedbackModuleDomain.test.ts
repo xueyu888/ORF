@@ -887,6 +887,41 @@ describe("feedback module domain", () => {
     assert.equal(sent.length, 2);
   });
 
+  it("keeps current MR followers separate from reviewers and drops unsubscribed or newly added followers on retry", async t => {
+    const client = new pg.Client();
+    const follower = feedbackActorFixture({ id: "existing" });
+    const later = feedbackActorFixture({ id: "new" });
+    let subscribed = true;
+    t.mock.method(client, "query", async ({ text }: { text: string }) => {
+      if (text.includes('from "feedback_subscriptions"')) {
+        return { rows: [["subscribed", later.id], [subscribed ? "subscribed" : "muted", follower.id]] };
+      }
+      assert.match(text, /from "feedback" where/);
+      return { rows: [["pending_verification", null, owner.id, reporter.id, null, pending.teamId, "标题"]] };
+    });
+    const sent: string[][] = [];
+    const publish = feedbackNotificationPublisher({
+      database: drizzle(client),
+      userDirectory: { listScopedUsers: async () => [reporter, owner, follower, later] } as never,
+    }, async (plan, context) => {
+      assert.deepEqual(plan.recipientUserIds, context.recipients.map(r => r.userId));
+      sent.push(context.recipients.map(r => r.userId + "/" + r.attentionLevel).sort());
+      return {};
+    });
+    const plan = planFeedbackLifecycleChangedNotification({
+      teamId: pending.teamId, feedbackId: pending.id, title: "标题", project: null,
+      stage: "pending_verification", actorName: "GitLab", actorUserId: "bot", recipientUserIds: [reporter.id, follower.id],
+    });
+    const context = {
+      activityEventId: "a", dispatchId: "d", idempotencyKey: "k",
+      recipients: [{ userId: follower.id, attentionLevel: "normal", deliveryClass: "ordinary", reasons: ["follower"] }],
+    } as const;
+    await publish(plan, context);
+    subscribed = false;
+    await publish(plan, context);
+    assert.deepEqual(sent, [["existing/normal", "reporter-1/action_required"], ["reporter-1/action_required"]]);
+  });
+
   it("allows combined transitions and assignments but rejects bots", async () => {
     const commands: FeedbackTransitionInput[] = [
       submit, { type: "withdraw", note: "撤回", expectedVersion: 0 },
@@ -1551,13 +1586,19 @@ it("GitLab 代码关联读取不再依赖旧脱敏规则或 authorized_rule_ids 
       rows: [[
         "id", "f", "merge_request", "!42", "opened", false, "",
         "修复登录", "feat/login", "张三", "group/app", "https://git.example/group/app/-/merge_requests/42",
+        "main", "success", 1, 2, "mergeable", true,
       ]],
     };
   });
   const database = drizzle(client);
   const loaded = await loadExternalLinks(database, "t", ["f"]);
+  await loadExternalLinks(database, "t", ["f"], { onlyMergeRequests: true });
+  assert.equal(executedSql.length, 2);
+  for (const query of executedSql) assert.match(query, /"dismissed_at" is null/i);
   assert.equal(executedSql.some((sqlText) => sqlText.includes("authorized_rule_ids")), false);
   const link = loaded.byFeedbackId.get("f")![0];
+  assert.equal(link.pipelineStatus, "success");
+  for (const key of ["feedbackId", "dismissedAt", "pipelineUpdatedAt"]) assert.equal(key in link, false);
   assert.deepEqual(
     [link.title, link.branchName, link.authorName, link.repoPath, link.url],
     ["修复登录", "feat/login", "张三", "group/app", "https://git.example/group/app/-/merge_requests/42"],

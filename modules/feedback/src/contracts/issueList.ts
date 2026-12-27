@@ -228,7 +228,7 @@ export function feedbackIssueListFiltersFromInput(input: FeedbackIssueListFilter
     authorUserId: feedbackIssueListStringFilter(input.author, "All"),
     cause: feedbackIssueListStringFilter(input.label, "All"),
     impact: feedbackIssueListImpactFilter(input.impact),
-    listState: feedbackIssueListStateFilter(input.state ?? input.view),
+    listState: feedbackIssueListStateFilter(input.view ?? input.state),
     priority: feedbackIssueListPriorityFilter(input.priority),
     projectId: feedbackIssueListStringFilter(input.project, "All"),
     query: feedbackIssueListInputValue(input.q),
@@ -672,27 +672,35 @@ export function resolveIssueTerms(
   }
   add("assignee", filters.assigneeUserId);
   add("author", filters.authorUserId);
-  add("project", filters.projectId);
   add("label", filters.cause);
   add("priority", filters.priority);
   add("stage", filters.stage);
   add("impact", filters.impact);
   add("resolution", filters.resolution);
 
-  const terms = (Object.keys(filterFields) as FilterKey[]).flatMap(key =>
-    sources.filter(term => term.key === key).map(({ value, negated }) => {
-      const normalized = normalizeSearchText(value);
-      return { field: filterFields[key], value: normalized, negated,
-        matches: normalized ? termValues(key, normalized, directory, viewerId) : [] };
-    }));
-  const unknown = terms.find(term => !term.matches.length);
+  function resolve({ key, value, negated }: IssueTerm) {
+    const normalized = normalizeSearchText(value);
+    return { field: filterFields[key], value: normalized, negated,
+      matches: normalized ? termValues(key, normalized, directory, viewerId) : [] };
+  }
+  const terms: ReturnType<typeof resolve>[] = [];
   // Combine alternatives before applying exclusions. Keep the original terms for chips and summaries.
   const groups: Pick<typeof terms[number], "field" | "negated" | "matches">[] = [];
-  for (const { field, negated, matches } of terms) {
-    const group = groups.find(g => g.field === field && g.negated === negated);
-    if (group) group.matches.push(...matches);
-    else groups.push({ field, negated, matches: [...matches] });
+  for (const key of Object.keys(filterFields) as FilterKey[]) {
+    const alternatives = sources.filter(term => term.key === key).map(resolve);
+    terms.push(...alternatives);
+    for (const negated of [false, true]) {
+      const matches = alternatives.filter(term => term.negated === negated);
+      if (matches.length) groups.push({ field: filterFields[key], negated, matches: matches.flatMap(term => term.matches) });
+    }
+    // The page scope intersects the entire set of project alternatives from the query.
+    if (key === "project" && filters.projectId !== "All") {
+      const scope = resolve({ key, value: filters.projectId, negated: false });
+      terms.push(scope);
+      groups.push(scope);
+    }
   }
+  const unknown = terms.find(term => !term.matches.length);
   const conflict = groups.some(term => !term.negated && groups.some(other =>
     other.negated && term.field === other.field && term.matches.some(value => other.matches.includes(value))));
   const warning = unknown ? "未匹配到条件值 · " + unknown.value : conflict ? "筛选条件冲突" : null;

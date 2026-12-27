@@ -9,15 +9,15 @@ import {
   type FeedbackDailyDigestItem,
 } from "./dailyDigest";
 
-export type FeedbackDailyDigestDatabase = Pick<NodePgDatabase<any>, "insert" | "select" | "update">;
+type FeedbackDailyDigestDatabase = Pick<NodePgDatabase<any>, "insert" | "select" | "update">;
 
-export type FeedbackDailyDigestRecipient = {
+type FeedbackDailyDigestRecipient = {
   readonly name: string;
   readonly teamId: string;
   readonly userId: string;
 };
 
-export type FeedbackDailyDigestConfig = {
+type FeedbackDailyDigestConfig = {
   readonly enabled: boolean;
   readonly hour: number;
   readonly minute: number;
@@ -25,12 +25,12 @@ export type FeedbackDailyDigestConfig = {
   readonly timeZone: string;
 };
 
-export type FeedbackDailyDigestLogger = {
+type FeedbackDailyDigestLogger = {
   info(data: Record<string, unknown>, message: string): void;
   warn(data: Record<string, unknown>, message: string): void;
 };
 
-export type FeedbackDailyDigestNotificationInput = FeedbackNotificationEventPlan;
+type FeedbackDailyDigestNotificationInput = FeedbackNotificationEventPlan;
 
 export type FeedbackDailyDigestRuntime = {
   readonly config: FeedbackDailyDigestConfig;
@@ -72,14 +72,33 @@ function groupDigestItemsByRecipient(items: readonly FeedbackDailyDigestItemRow[
   for (const item of items) {
     if (!item.assigneeUserId) continue;
     const key = `${item.teamId}:${item.assigneeUserId}`;
-    grouped.set(key, [...(grouped.get(key) ?? []), {
+    let list = grouped.get(key);
+    if (!list) {
+      list = [];
+      grouped.set(key, list);
+    }
+    list.push({
       id: item.id,
       priority: item.priority,
       title: item.title,
       updatedAt: item.updatedAt,
-    }]);
+    });
   }
   return grouped;
+}
+
+async function listSentDigestRecipientKeys(database: FeedbackDailyDigestDatabase, localDate: string) {
+  const rows = await database
+    .select({
+      assigneeUserId: feedbackDailyDigestRuns.assigneeUserId,
+      teamId: feedbackDailyDigestRuns.teamId,
+    })
+    .from(feedbackDailyDigestRuns)
+    .where(and(
+      eq(feedbackDailyDigestRuns.localDate, localDate),
+      eq(feedbackDailyDigestRuns.status, "sent"),
+    ));
+  return new Set(rows.map((row) => `${row.teamId}:${row.assigneeUserId}`));
 }
 
 async function claimPendingDigestRun(input: {
@@ -244,8 +263,11 @@ async function publishDigestForRecipient(input: {
   }
 }
 
-export async function runFeedbackDailyDigestSweep(runtime: FeedbackDailyDigestRuntime, now = new Date()) {
-  if (!runtime.config.enabled) return;
+async function runFeedbackDailyDigestSweep(
+  runtime: FeedbackDailyDigestRuntime,
+  now = new Date(),
+): Promise<{ readonly completed: boolean; readonly localDate: string } | undefined> {
+  if (!runtime.config.enabled) return undefined;
 
   const schedule = shouldRunFeedbackDailyDigest({
     hour: runtime.config.hour,
@@ -253,19 +275,26 @@ export async function runFeedbackDailyDigestSweep(runtime: FeedbackDailyDigestRu
     now,
     timeZone: runtime.config.timeZone,
   });
-  if (!schedule.due) return;
+  if (!schedule.due) return undefined;
 
-  const [recipients, feedbackItems] = await Promise.all([
+  const [recipients, sentKeys] = await Promise.all([
     runtime.listActiveRecipients(),
-    listOpenFeedbackDigestItems(runtime.database),
+    listSentDigestRecipientKeys(runtime.database, schedule.localDate),
   ]);
+  const pendingRecipients = recipients.filter((recipient) => !sentKeys.has(`${recipient.teamId}:${recipient.userId}`));
+  if (pendingRecipients.length === 0) {
+    return { completed: true, localDate: schedule.localDate };
+  }
+
+  const feedbackItems = await listOpenFeedbackDigestItems(runtime.database);
   const itemsByRecipient = groupDigestItemsByRecipient(feedbackItems);
   const nowValue = now.toISOString();
   let sentCount = 0;
   let emptyCount = 0;
   let failedCount = 0;
+  let skippedCount = 0;
 
-  for (const recipient of recipients) {
+  for (const recipient of pendingRecipients) {
     const key = `${recipient.teamId}:${recipient.userId}`;
     try {
       const result = await publishDigestForRecipient({
@@ -276,7 +305,8 @@ export async function runFeedbackDailyDigestSweep(runtime: FeedbackDailyDigestRu
         runtime,
       });
       if (result.status === "sent") sentCount += 1;
-      if (result.status === "empty") emptyCount += 1;
+      else if (result.status === "empty") emptyCount += 1;
+      else skippedCount += 1;
     } catch (error) {
       failedCount += 1;
       runtime.log.warn({ error, localDate: schedule.localDate, teamId: recipient.teamId, userId: recipient.userId }, "ORF feedback daily digest failed");
@@ -286,6 +316,7 @@ export async function runFeedbackDailyDigestSweep(runtime: FeedbackDailyDigestRu
   if (sentCount > 0 || emptyCount > 0 || failedCount > 0) {
     runtime.log.info({ emptyCount, failedCount, localDate: schedule.localDate, sentCount }, "Completed ORF feedback daily digest sweep");
   }
+  return { completed: failedCount === 0 && skippedCount === 0, localDate: schedule.localDate };
 }
 
 export function startFeedbackDailyDigestScheduler(runtime: FeedbackDailyDigestRuntime) {
@@ -295,11 +326,27 @@ export function startFeedbackDailyDigestScheduler(runtime: FeedbackDailyDigestRu
 
   schedulerStarted = true;
   let running = false;
+  let lastCompletedLocalDate: string | null = null;
   const tick = async () => {
     if (running) return;
+    const now = new Date();
+    const schedule = shouldRunFeedbackDailyDigest({
+      hour: runtime.config.hour,
+      minute: runtime.config.minute,
+      now,
+      timeZone: runtime.config.timeZone,
+    });
+    if (lastCompletedLocalDate && schedule.localDate !== lastCompletedLocalDate) {
+      lastCompletedLocalDate = null;
+    }
+    if (!schedule.due || lastCompletedLocalDate === schedule.localDate) return;
+
     running = true;
     try {
-      await runFeedbackDailyDigestSweep(runtime);
+      const outcome = await runFeedbackDailyDigestSweep(runtime, now);
+      if (outcome?.completed) {
+        lastCompletedLocalDate = outcome.localDate;
+      }
     } catch (error) {
       runtime.log.warn({ error }, "ORF feedback daily digest scheduler failed");
     } finally {

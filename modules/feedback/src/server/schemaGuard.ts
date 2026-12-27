@@ -11,27 +11,27 @@ import {
 
 type NullableFlag = "YES" | "NO";
 
-export type FeedbackRuntimeSchemaColumn = {
+type FeedbackRuntimeSchemaColumn = {
   columnName: string;
   dataType?: string;
   isNullable: NullableFlag | string;
 };
 
-export type FeedbackRuntimeTableColumn = FeedbackRuntimeSchemaColumn & {
+type FeedbackRuntimeTableColumn = FeedbackRuntimeSchemaColumn & {
   tableName: string;
 };
 
-export type FeedbackRuntimeSchemaConstraint = {
+type FeedbackRuntimeSchemaConstraint = {
   constraintName: string;
   definition: string;
 };
 
-export type FeedbackRuntimeSchemaSnapshot = {
+type FeedbackRuntimeSchemaSnapshot = {
   columns: FeedbackRuntimeSchemaColumn[];
   constraints: FeedbackRuntimeSchemaConstraint[];
 };
 
-export type FeedbackRuntimeEnumSnapshot = {
+type FeedbackRuntimeEnumSnapshot = {
   labels: string[];
 };
 
@@ -44,7 +44,7 @@ type FeedbackTableManifest = {
   readonly columnTypes?: Readonly<Record<string, { readonly expected: string; readonly message: string }>>;
 };
 
-export class FeedbackSchemaMismatchError extends Error {
+class FeedbackSchemaMismatchError extends Error {
   readonly details: string[];
 
   constructor(details: string[]) {
@@ -88,8 +88,12 @@ const feedbackCompanionManifests: readonly FeedbackTableManifest[] = [
   {
     table: "feedback_external_links",
     notNull: ["id", "team_id", "feedback_id", "provider", "instance_key", "repo_external_id", "repo_path",
-      "link_kind", "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "author_name", "created_at", "updated_at"],
-    nullable: ["external_updated_at"],
+      "link_kind", "external_key", "display_ref", "title", "url", "state", "is_draft", "branch_name", "target_branch", "has_closing_keyword", "author_name", "created_at", "updated_at"],
+    nullable: ["external_updated_at", "pipeline_status", "pipeline_updated_at", "dismissed_at", "approval_count", "approvals_required", "merge_status"],
+    columnTypes: {
+      pipeline_updated_at: { expected: "timestamp with time zone", message: "feedback_external_links.pipeline_updated_at must be timestamptz." },
+      dismissed_at: { expected: "timestamp with time zone", message: "feedback_external_links.dismissed_at must be timestamptz." },
+    },
   },
   {
     table: "feedback_gitlab_issues",
@@ -141,6 +145,7 @@ const feedbackPresenceTables = [
   "feedback_event_dispatch_recipients",
   "feedback_import_batches",
   "feedback_import_origins",
+  "feedback_gitlab_upload_cache",
 ] as const;
 
 const feedbackDailyDigestManifest: FeedbackTableManifest = {
@@ -304,7 +309,7 @@ function sqlStringList(values: readonly string[]) {
   return values.map((value) => `'${value}'`).join(", ");
 }
 
-export async function ensureFeedbackDatabaseSchemaReady(database: unknown): Promise<void> {
+async function ensureFeedbackDatabaseSchemaReady(database: unknown): Promise<void> {
   const columnsRows = await runSchemaQuery<FeedbackRuntimeTableColumn>(
     database,
     `select table_name as "tableName", column_name as "columnName", data_type as "dataType", is_nullable as "isNullable"

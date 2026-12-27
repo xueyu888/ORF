@@ -13,14 +13,14 @@ import {
 import { feedbackCommentPath, feedbackIssuePath } from "../../contracts/links";
 import { feedbackDailyDigestListHref, feedbackDailyDigestTargetId, formatFeedbackDailyDigestBody } from "./dailyDigest";
 
-export type FeedbackNotificationPresentation = NotificationPresentation<
+type FeedbackNotificationPresentation = NotificationPresentation<
   FeedbackNotificationEventKind,
   "feedback",
   "feedback",
   "personalNotification"
 >;
 
-export type FeedbackNotificationPresentationProviderContribution = NotificationPresentationProvider<
+type FeedbackNotificationPresentationProviderContribution = NotificationPresentationProvider<
   FeedbackNotificationPayloadV1,
   string,
   string,

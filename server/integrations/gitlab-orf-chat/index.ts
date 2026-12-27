@@ -9,12 +9,15 @@ import {
   type GitLabOrfChatConfig,
 } from "./config";
 import {
+  gitLabInstanceKey,
   listGitLabGroupProjects,
   reconcileGitLabOrfGroupHook,
   reconcileGitLabOrfProjectHook,
   type GitLabOrfChatHookReconcileResult,
 } from "../gitlab/api";
 import type { GitLabBidirectionalSyncService } from "../gitlab/syncService";
+import { gitLabWebhookHeader, isPrivateGitLabWebhook } from "../gitlab/webhookEvents";
+import { createGitLabWebhookQueueWorker } from "../gitlab/webhookQueue";
 import { formatGitLabWebhookChatMessage, parseGitLabWebhookEvent } from "./model";
 import {
   ensureGitLabOrfChatBotActor,
@@ -25,42 +28,13 @@ import {
   sendGitLabOrfChatMessage,
 } from "./repository";
 
-type DeliveredGitLabWebhookMessage = {
-  channelId: string;
-  messageId: string;
-  subscriptionId: string;
-};
-
-type DuplicateGitLabWebhookMessage = {
-  channelId: string;
-  subscriptionId: string;
-};
-
-export type GitLabOrfChatWebhookDeliveryResult =
-  | {
-      status: "delivered";
-      delivered: DeliveredGitLabWebhookMessage[];
-      duplicates: DuplicateGitLabWebhookMessage[];
-      eventKey: string;
-      projectId: string;
-    }
-  | {
-      status: "duplicate";
-      duplicates: DuplicateGitLabWebhookMessage[];
-      eventKey: string;
-      projectId: string;
-    }
-  | { status: "ignored"; reason: string };
-
-export async function deliverGitLabWebhookToOrfChat(input: {
+async function deliverGitLabWebhookToOrfChat(input: {
   config: GitLabOrfChatConfig;
   headers?: Record<string, string | string[] | number | undefined>;
   payload: unknown;
-}): Promise<GitLabOrfChatWebhookDeliveryResult> {
+}): Promise<void> {
   const event = parseGitLabWebhookEvent({ headers: input.headers, payload: input.payload });
-  if (!event) {
-    return { status: "ignored", reason: "payload_without_project" };
-  }
+  if (!event) return;
 
   const scope = await getDefaultRuntimeScope();
   if (!scope) {
@@ -69,9 +43,7 @@ export async function deliverGitLabWebhookToOrfChat(input: {
 
   const teamId = runtimeScopeStorageId(scope);
   const subscriptions = await listMatchingGitLabOrfChatSubscriptions({ event, teamId });
-  if (subscriptions.length === 0) {
-    return { status: "ignored", reason: "no_matching_subscription" };
-  }
+  if (!subscriptions.length) return;
 
   const actor = await ensureGitLabOrfChatBotActor({
     botEmail: input.config.GITLAB_ORF_CHAT_BOT_EMAIL,
@@ -79,8 +51,6 @@ export async function deliverGitLabWebhookToOrfChat(input: {
     teamId,
   });
   const body = formatGitLabWebhookChatMessage(event);
-  const delivered: DeliveredGitLabWebhookMessage[] = [];
-  const duplicates: DuplicateGitLabWebhookMessage[] = [];
 
   for (const subscription of subscriptions) {
     const reserved = await reserveGitLabOrfEventDelivery({
@@ -91,10 +61,7 @@ export async function deliverGitLabWebhookToOrfChat(input: {
       subscriptionId: subscription.id,
       teamId,
     });
-    if (!reserved) {
-      duplicates.push({ channelId: subscription.channelId, subscriptionId: subscription.id });
-      continue;
-    }
+    if (!reserved) continue;
 
     try {
       const messageId = await sendGitLabOrfChatMessage({
@@ -108,7 +75,6 @@ export async function deliverGitLabWebhookToOrfChat(input: {
         eventKey: event.eventKey,
         teamId,
       });
-      delivered.push({ channelId: subscription.channelId, messageId, subscriptionId: subscription.id });
     } catch (error) {
       await markGitLabOrfEventFailed({
         channelId: subscription.channelId,
@@ -119,11 +85,6 @@ export async function deliverGitLabWebhookToOrfChat(input: {
       throw error;
     }
   }
-
-  if (delivered.length === 0) {
-    return { status: "duplicate", duplicates, eventKey: event.eventKey, projectId: event.project.id };
-  }
-  return { status: "delivered", delivered, duplicates, eventKey: event.eventKey, projectId: event.project.id };
 }
 
 export async function reconcileGitLabOrfChatHooks(
@@ -254,7 +215,7 @@ function registerOptionalWebhook(app: FastifyInstance, config: GitLabOrfChatConf
       return payload;
     }
 
-    const contentLength = Number(header(request.headers, "content-length"));
+    const contentLength = Number(gitLabWebhookHeader(request.headers, "content-length"));
     if (Number.isFinite(contentLength) && contentLength > config.GITLAB_ORF_CHAT_WEBHOOK_MAX_BODY_BYTES) {
       throw webhookPayloadTooLargeError();
     }
@@ -275,24 +236,45 @@ function registerOptionalWebhook(app: FastifyInstance, config: GitLabOrfChatConf
     return Readable.from(rawBody);
   });
 
+  const webhookQueue = createGitLabWebhookQueueWorker({
+    log: app.log,
+    concurrency: 4,
+    async processDelivery(delivery) {
+      const input = { config, headers: delivery.headers, payload: delivery.payload };
+      await Promise.all([
+        config.GITLAB_ORF_CHAT_ENABLED ? deliverGitLabWebhookToOrfChat(input) : Promise.resolve(),
+        syncService.handleWebhook(input),
+      ]);
+    },
+  });
+  const stopWebhookQueue = webhookQueue.start();
+  app.addHook("onClose", async () => {
+    await stopWebhookQueue();
+  });
+
   app.post(webhookPath, { bodyLimit: config.GITLAB_ORF_CHAT_WEBHOOK_MAX_BODY_BYTES }, async (request, reply) => {
     if (!requireGitLabWebhookAuthentication(config, request, reply)) {
       return reply;
     }
 
-    const input = { config, headers: request.headers, payload: request.body };
-    const [result] = await Promise.all([
-      config.GITLAB_ORF_CHAT_ENABLED
-        ? deliverGitLabWebhookToOrfChat(input)
-        : Promise.resolve<GitLabOrfChatWebhookDeliveryResult>({ status: "ignored", reason: "chat_delivery_disabled" }),
-      syncService.handleWebhook(input),
-    ]);
-    if (result.status === "delivered") {
-      return { ok: true, result };
+    if (isPrivateGitLabWebhook({ headers: request.headers, payload: request.body })) {
+      return reply.code(202).send({ ok: true, queued: false, deduplicated: false, deliveryId: null });
     }
-    return reply.code(202).send({ ok: true, result });
+    const enqueued = await webhookQueue.enqueueAndWake({
+      instanceKey: gitLabInstanceKey(config),
+      headers: request.headers,
+      payload: request.body,
+    });
+    return reply.code(202).send({
+      ok: true,
+      queued: !enqueued.deduplicated,
+      deduplicated: enqueued.deduplicated,
+      deliveryId: enqueued.id,
+    });
   });
 }
+
+const MAX_WEBHOOK_TIMESTAMP_SKEW_SECONDS = 300;
 
 function requireGitLabWebhookAuthentication(config: GitLabOrfChatConfig, request: FastifyRequest, reply: FastifyReply) {
   const rawBody = (request.raw as typeof request.raw & { rawBody?: Buffer }).rawBody;
@@ -301,11 +283,22 @@ function requireGitLabWebhookAuthentication(config: GitLabOrfChatConfig, request
       reply.code(400).send({ error: "Missing raw request body" });
       return false;
     }
-    const signature = header(request.headers, "webhook-signature");
-    const webhookId = header(request.headers, "webhook-id");
-    const timestamp = header(request.headers, "webhook-timestamp");
-    if (signature && webhookId && timestamp && verifyGitLabStandardSignature({ rawBody, signature, timestamp, token: config.GITLAB_ORF_CHAT_SIGNING_TOKEN, webhookId })) {
-      return true;
+    const signature = gitLabWebhookHeader(request.headers, "webhook-signature");
+    const webhookId = gitLabWebhookHeader(request.headers, "webhook-id");
+    const timestamp = gitLabWebhookHeader(request.headers, "webhook-timestamp");
+    const hasAnyStandardHeader = ["webhook-signature", "webhook-id", "webhook-timestamp"].some((key) => key in request.headers);
+    if (hasAnyStandardHeader) {
+      if (
+        signature &&
+        webhookId &&
+        timestamp &&
+        verifyGitLabStandardSignature({ rawBody, signature, timestamp, token: config.GITLAB_ORF_CHAT_SIGNING_TOKEN, webhookId })
+      ) {
+        return true;
+      }
+      // Do not downgrade to legacy static token when standard HMAC signature headers are present and invalid/stale.
+      reply.code(401).send({ error: "Invalid GitLab webhook signature" });
+      return false;
     }
   }
 
@@ -324,9 +317,13 @@ function verifyGitLabStandardSignature(input: {
   token: string;
   webhookId: string;
 }) {
+  const parsedTimestamp = Number(input.timestamp);
+  if (!Number.isFinite(parsedTimestamp) || Math.abs(Math.floor(Date.now() / 1000) - parsedTimestamp) > MAX_WEBHOOK_TIMESTAMP_SKEW_SECONDS) {
+    return false;
+  }
   const key = gitLabStandardSigningKey(input.token);
-  const message = `${input.webhookId}.${input.timestamp}.${input.rawBody.toString("utf8")}`;
-  const expected = `v1,${createHmac("sha256", key).update(message).digest("base64")}`;
+  const prefix = `${input.webhookId}.${input.timestamp}.`;
+  const expected = `v1,${createHmac("sha256", key).update(prefix).update(input.rawBody).digest("base64")}`;
   return input.signature.split(/\s+/).some((signature) => safeEqual(signature, expected));
 }
 
@@ -338,7 +335,7 @@ function gitLabStandardSigningKey(token: string) {
 }
 
 function verifyGitLabWebhookSecret(headers: Record<string, string | string[] | number | undefined>, secret: string) {
-  const provided = header(headers, "x-gitlab-token");
+  const provided = gitLabWebhookHeader(headers, "x-gitlab-token");
   return Boolean(secret && provided && safeEqual(provided, secret));
 }
 
@@ -346,17 +343,6 @@ function webhookPayloadTooLargeError() {
   const error = new Error("GitLab webhook payload is too large") as Error & { statusCode: number };
   error.statusCode = 413;
   return error;
-}
-
-function header(headers: Record<string, string | string[] | number | undefined>, name: string) {
-  const normalized = name.toLowerCase();
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() !== normalized) continue;
-    if (Array.isArray(value)) return value[0]?.trim() ?? "";
-    if (typeof value === "string") return value.trim();
-    if (typeof value === "number") return String(value);
-  }
-  return "";
 }
 
 function safeEqual(left: string, right: string) {

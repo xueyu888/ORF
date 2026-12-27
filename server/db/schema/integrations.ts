@@ -111,6 +111,30 @@ export const gitLabOrfEventDeliveries = pgTable(
   }),
 );
 
+export const gitlabWebhookDeliveries = pgTable(
+  "gitlab_webhook_deliveries",
+  {
+    id: text("id").primaryKey(),
+    deliveryKey: text("delivery_key").unique(),
+    eventKind: text("event_kind").notNull(),
+    instanceKey: text("instance_key").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<"pending" | "processing" | "done" | "failed">().notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { mode: "string", withTimezone: true }).notNull().defaultNow(),
+    leaseUntil: timestamp("lease_until", { mode: "string", withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    statusCheck: check("gitlab_webhook_deliveries_status_check", sql`${table.status} in ('pending','processing','done','failed')`),
+    pendingIdx: index("gitlab_webhook_deliveries_pending_idx")
+      .on(table.status, table.nextAttemptAt)
+      .where(sql`${table.status} in ('pending','failed')`),
+  }),
+);
+
 export const gitHubOrfChatDeliveries = pgTable(
   "github_orf_chat_deliveries",
   {

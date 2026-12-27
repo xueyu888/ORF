@@ -1,12 +1,11 @@
 import type { FastifyBaseLogger } from "fastify";
-import type { OrfUnitOfWorkToken } from "@orf/module-protocol";
+import type { FeedbackExternalLinkCommands } from "../../feedback/feedbackHostPorts";
 import {
   normalizeDescriptionForGitLab,
   normalizeGitLabIssueTitle,
   UNBOUND_REPO_SYNC_ERROR,
   type ClaimedOutboundGitLabIssue,
   type ClaimedOutboundGitLabNote,
-  type FeedbackExternalEvent,
   type FeedbackGitLabAdvancedBase,
   type FeedbackGitLabAttemptedValues,
   type FeedbackGitLabSyncField,
@@ -16,7 +15,7 @@ import {
 } from "@orf/feedback-module/contracts";
 import { withDrizzleAndPgTransaction } from "../../db/unitOfWork";
 import { readGitLabOrfChatConfig, type GitLabOrfChatConfig } from "../gitlab-orf-chat/config";
-import { gitLabIssueEvents, parseGitLabWebhookEvent } from "../gitlab-orf-chat/model";
+import { gitLabIssueEvents, gitLabPipelineIssueEvent, parseGitLabWebhookEvent } from "../gitlab-orf-chat/model";
 import {
   createGitLabIssueNote,
   getGitLabIssue,
@@ -51,22 +50,15 @@ import {
   stripOrfNoteEnvelope,
   verifyGitLabInstanceOrigin,
 } from "./webhookEvents";
+import {
+  ensureOutboundOrfAttachmentsUploadedToGitLab,
+  rewriteOutboundMarkdownWithGitLabUploads,
+} from "./uploads";
 
-export type ExternalLinkCommandPort = {
-  syncExternalLinks(
-    token: OrfUnitOfWorkToken,
-    input: {
-      teamId: string;
-      instanceKey: string;
-      repoExternalId: string;
-      repoPath: string;
-      events: readonly FeedbackExternalEvent[];
-    },
-  ): Promise<boolean>;
-  publishExternalLinksChanged(teamId: string): void | Promise<void>;
-};
+type ExternalLinkCommandPort = Pick<FeedbackExternalLinkCommands, "syncExternalLinks" | "publishExternalLinksChanged">
+  & Partial<Pick<FeedbackExternalLinkCommands, "updateGitLabPipelineStatus">>;
 
-export type GitLabImportResult = {
+type GitLabImportResult = {
   scanned: number;
   created: number;
   updated: number;
@@ -170,7 +162,25 @@ export function createGitLabBidirectionalSyncService(input: {
     if (!event) return;
     // R3-P0-01: pass exact project path so root, sibling, and nested sub-path instances never collide.
     if (!verifyGitLabInstanceOrigin(headers, event.project.url, instanceKey, event.project.path)) return;
-    const events: FeedbackExternalEvent[] = gitLabIssueEvents(event, instanceKey);
+
+    if (event.eventType === "pipeline") {
+      const pipeline = gitLabPipelineIssueEvent(event.objectKind, payload, instanceKey);
+      const update = externalLinks.updateGitLabPipelineStatus;
+      if (!pipeline || !update) return;
+      const boundTeams = await findBoundTeamsForGitLabRepo(instanceKey, pipeline.repoExternalId);
+      await Promise.all(boundTeams.map(async ({ teamId }) => {
+        const updated = await update({ teamId, ...pipeline });
+        for (const row of updated) {
+          await externalLinks.publishExternalLinksChanged(row.teamId, {
+            feedbackId: row.feedbackId,
+            affectsProjects: false,
+          });
+        }
+      }));
+      return;
+    }
+
+    const events = gitLabIssueEvents(event, instanceKey);
     if (!events.length) return;
 
     const boundTeams = await findBoundTeamsForGitLabRepo(instanceKey, event.project.id);
@@ -178,6 +188,7 @@ export function createGitLabBidirectionalSyncService(input: {
 
     // R6-P2-02: re-verify repo binding batch (`projectId` + `createdAt`) inside `tx.db` (`FOR SHARE`) before writing code links!
     await Promise.all(boundTeams.map(async ({ teamId, projectId, createdAt }) => {
+      const botUserId = await ensureGitLabBotUserId(teamId, config);
       const changed = await withDrizzleAndPgTransaction(async (tx) => {
         const liveBinding = await getGitLabRepoBinding(teamId, instanceKey, event.project.id, tx.db);
         const sameBatch = Boolean(
@@ -193,10 +204,11 @@ export function createGitLabBidirectionalSyncService(input: {
           repoExternalId: event.project.id,
           repoPath: event.project.path,
           events,
+          botUserId,
         });
       });
       if (changed) {
-        await externalLinks.publishExternalLinksChanged(teamId);
+        await externalLinks.publishExternalLinksChanged(teamId, { affectsProjects: events.some((item) => item.linkKind === "merge_request") });
       }
     }));
   }
@@ -341,6 +353,9 @@ export function createGitLabBidirectionalSyncService(input: {
           ));
         }
         throw error;
+      }
+      if (authoritative.confidential) {
+        break;
       }
       const profiles: GitLabApiUser[] = [];
       if (authoritative.author) profiles.push(authoritative.author);
@@ -587,6 +602,7 @@ export function createGitLabBidirectionalSyncService(input: {
           throw new Error("Parent GitLab issue not synced and access token unavailable to hydrate it");
         }
         const parentIssue = await loadParentIssue();
+        if (parentIssue.confidential) return;
         const parentProfiles: GitLabApiUser[] = [];
         if (parentIssue.author) parentProfiles.push(parentIssue.author);
         if (parentIssue.closedBy) parentProfiles.push(parentIssue.closedBy);
@@ -677,6 +693,7 @@ export function createGitLabBidirectionalSyncService(input: {
               externalUpdatedAt: freshNote.updatedAt,
               allowEditMatchedBody: true,
               authoritative: true,
+              suppressNotifications: false,
             });
           }));
         }
@@ -698,6 +715,7 @@ export function createGitLabBidirectionalSyncService(input: {
     gitlabProjectId: string,
     issueIid: number,
     fallbackUserMap: ReadonlyMap<number, string | null>,
+    suppressNotifications = false,
   ): Promise<{ syncedCount: number; truncated: boolean; incomplete: boolean }> {
     const beforeScan = await gitlabSync.listSyncedGitLabNotesBeforeScan({
       teamId,
@@ -742,6 +760,7 @@ export function createGitLabBidirectionalSyncService(input: {
         externalUpdatedAt: note.updatedAt,
         allowEditMatchedBody: true,
         authoritative: false,
+        suppressNotifications,
       });
       if (noteOutcome?.needsRefresh) {
         try {
@@ -784,6 +803,7 @@ export function createGitLabBidirectionalSyncService(input: {
               externalUpdatedAt: freshNote.updatedAt,
               allowEditMatchedBody: true,
               authoritative: true,
+              suppressNotifications,
             });
             if (refreshedOutcome?.changed) syncedCount += 1;
           }
@@ -913,6 +933,41 @@ export function createGitLabBidirectionalSyncService(input: {
           { projectId: claimed.gitlabProjectId, issueIid: claimed.issueIid },
           { fetchImpl },
         );
+        if (remote.confidential) {
+          await gitlabSync.completeOutboundGitLabIssueSync(claimed.feedbackId, {
+            leaseToken: claimed.leaseToken,
+            claimedRevision: claimed.claimedRevision,
+            expectedProjectId: binding.projectId,
+            expectedBindingCreatedAt: binding.createdAt,
+            error: "GitLab 远端问题已设为机密（Confidential），为防止泄密已暂停同步",
+            permanentError: true,
+            issueWidePermanentError: true,
+            putOutcome: "not_attempted",
+          });
+          return "ok" as const;
+        }
+
+        let effectiveLocalDescription = claimed.localDescription;
+        if (claimed.dirtyFields.includes("description") && claimed.rawLocalDescription) {
+          try {
+            const uploadedMap = await ensureOutboundOrfAttachmentsUploadedToGitLab({
+              config,
+              teamId: claimed.teamId,
+              instanceKey: claimed.instanceKey,
+              gitlabProjectId: claimed.gitlabProjectId,
+              markdown: claimed.rawLocalDescription,
+              fetchImpl,
+            });
+            if (uploadedMap.size > 0) {
+              effectiveLocalDescription = normalizeDescriptionForGitLab(claimed.rawLocalDescription, uploadedMap);
+            }
+          } catch (uploadErr) {
+            log?.warn(
+              { err: uploadErr, feedbackId: claimed.feedbackId, issueIid: claimed.issueIid },
+              "Failed to upload ORF description attachments to GitLab; falling back to stripped markdown",
+            );
+          }
+        }
 
         remoteUserMap = await resolveGitLabUsersToOrf(claimed.teamId, claimed.instanceKey, remote.assignees);
         const selectedRemote = selectPrimaryAssignee(remote.assignees, remoteUserMap);
@@ -951,12 +1006,12 @@ export function createGitLabBidirectionalSyncService(input: {
             const hasPrevAttempt = prevInFlight?.description !== undefined;
             const matchedPrevInFlight = hasPrevAttempt && normalizedRemoteDescription === prevInFlight.description;
             const canPush = matchedPrevInFlight || (!hasPrevAttempt && normalizedRemoteDescription === claimed.baseDescription);
-            if (normalizedRemoteDescription !== claimed.localDescription && canPush) {
+            if (normalizedRemoteDescription !== effectiveLocalDescription && canPush) {
               if (matchedPrevInFlight && normalizedRemoteDescription !== claimed.baseDescription) {
                 advancedBase.description = normalizedRemoteDescription;
               }
-              putPayload.description = claimed.localDescription;
-              pushedValues.description = claimed.localDescription;
+              putPayload.description = effectiveLocalDescription;
+              pushedValues.description = effectiveLocalDescription;
               pushedFields.push("description");
             }
           } else if (field === "state") {
@@ -1224,6 +1279,21 @@ export function createGitLabBidirectionalSyncService(input: {
         return "unbound" as const;
       }
 
+      const parent = await getGitLabIssue(
+        config,
+        { projectId: claimed.gitlabProjectId, issueIid: claimed.issueIid },
+        { fetchImpl },
+      );
+      if (parent.confidential) {
+        await gitlabSync.completeOutboundGitLabNoteSync(claimed.id, {
+          leaseToken: claimed.leaseToken,
+          status: "failed",
+          error: "GitLab 远端问题已设为机密，已暂停发送评论",
+          permanentError: true,
+        });
+        return "ok" as const;
+      }
+
       if (claimed.sendAttempted) {
         const createdMs = Date.parse(claimed.createdAt);
         const stopBeforeCreatedAtMs = Number.isFinite(createdMs) ? createdMs - 5 * 60 * 1000 : undefined;
@@ -1260,6 +1330,24 @@ export function createGitLabBidirectionalSyncService(input: {
         }
       }
 
+      let outboundNoteBody = claimed.body;
+      try {
+        outboundNoteBody = await rewriteOutboundMarkdownWithGitLabUploads({
+          config,
+          teamId: claimed.teamId,
+          instanceKey: claimed.instanceKey,
+          gitlabProjectId: claimed.gitlabProjectId,
+          markdown: claimed.body,
+          fetchImpl,
+        });
+      } catch (uploadErr) {
+        log?.warn(
+          { err: uploadErr, noteId: claimed.id, issueIid: claimed.issueIid },
+          "Failed to upload ORF note attachments to GitLab; falling back to stripped markdown",
+        );
+        outboundNoteBody = normalizeDescriptionForGitLab(claimed.body);
+      }
+
       const prePost = await gitlabSync.verifyOutboundNoteBeforePost({
         noteId: claimed.id,
         leaseToken: claimed.leaseToken,
@@ -1271,7 +1359,7 @@ export function createGitLabBidirectionalSyncService(input: {
         return prePost.reason === "unbound" ? ("unbound" as const) : ("ok" as const);
       }
 
-      const formattedBody = formatOutboundGitLabNoteBody(claimed.authorName, claimed.body, claimed.id);
+      const formattedBody = formatOutboundGitLabNoteBody(claimed.authorName, outboundNoteBody, claimed.id);
       const created = await createGitLabIssueNote(
         config,
         { projectId: claimed.gitlabProjectId, issueIid: claimed.issueIid, body: formattedBody },
@@ -1311,35 +1399,54 @@ export function createGitLabBidirectionalSyncService(input: {
     let boundRepositories = await listBoundGitLabRepositoriesForInstance(instanceKey);
     if (!boundRepositories.length) return;
 
-    for (let i = 0; i < 10 && !stopped && boundRepositories.length > 0; i += 1) {
-      const [issue] = await gitlabSync.claimPendingGitLabIssues({
+    const OUTBOUND_CONCURRENCY = 4;
+    const MAX_DRAIN_ROUNDS = 50;
+
+    for (let round = 0; round < MAX_DRAIN_ROUNDS && !stopped && boundRepositories.length > 0; round += 1) {
+      const issues = await gitlabSync.claimPendingGitLabIssues({
         instanceKey,
         boundRepositories,
-        limit: 1,
+        limit: OUTBOUND_CONCURRENCY,
         leaseSeconds: 60,
       });
-      if (!issue) break;
-      const outcome = await syncOutboundIssue(config, issue);
-      if (outcome === "unbound") {
-        boundRepositories = boundRepositories.filter(
-          (repo) => !(repo.teamId === issue.teamId && repo.gitlabProjectId === issue.gitlabProjectId),
-        );
+      if (issues.length === 0) break;
+      const outcomes = await Promise.all(issues.map(async (issue) => ({
+        issue,
+        outcome: await syncOutboundIssue(config, issue),
+      })));
+      for (const { issue, outcome } of outcomes) {
+        if (outcome === "unbound") {
+          boundRepositories = boundRepositories.filter(
+            (repo) => !(repo.teamId === issue.teamId && repo.gitlabProjectId === issue.gitlabProjectId),
+          );
+        }
+      }
+      if (round === MAX_DRAIN_ROUNDS - 1 && issues.length === OUTBOUND_CONCURRENCY) {
+        drainRequested = true;
       }
     }
 
-    for (let i = 0; i < 10 && !stopped && boundRepositories.length > 0; i += 1) {
-      const [note] = await gitlabSync.claimPendingGitLabNotes({
+    for (let round = 0; round < MAX_DRAIN_ROUNDS && !stopped && boundRepositories.length > 0; round += 1) {
+      const notes = await gitlabSync.claimPendingGitLabNotes({
         instanceKey,
         boundRepositories,
-        limit: 1,
+        limit: OUTBOUND_CONCURRENCY,
         leaseSeconds: 60,
       });
-      if (!note) break;
-      const outcome = await syncOutboundNote(config, note);
-      if (outcome === "unbound") {
-        boundRepositories = boundRepositories.filter(
-          (repo) => !(repo.teamId === note.teamId && repo.gitlabProjectId === note.gitlabProjectId),
-        );
+      if (notes.length === 0) break;
+      const outcomes = await Promise.all(notes.map(async (note) => ({
+        note,
+        outcome: await syncOutboundNote(config, note),
+      })));
+      for (const { note, outcome } of outcomes) {
+        if (outcome === "unbound") {
+          boundRepositories = boundRepositories.filter(
+            (repo) => !(repo.teamId === note.teamId && repo.gitlabProjectId === note.gitlabProjectId),
+          );
+        }
+      }
+      if (round === MAX_DRAIN_ROUNDS - 1 && notes.length === OUTBOUND_CONCURRENCY) {
+        drainRequested = true;
       }
     }
   }
@@ -1474,11 +1581,12 @@ export function createGitLabBidirectionalSyncService(input: {
       try {
         // R3-P1-07: ALWAYS scan with stable append-only `state=all&order_by=created_at&sort=asc` so
         // mid-scan closes never shift offset pages and skip historical opened issues!
-        const { items: allIssues, truncated: issuesTruncated } = await listGitLabProjectIssues(
+        const { items: rawAllIssues, truncated: issuesTruncated } = await listGitLabProjectIssues(
           config,
-          { projectId: repo.gitlabProjectId, state: "all", orderBy: "created_at", sort: "asc" },
+          { projectId: repo.gitlabProjectId, state: "all", confidential: false, orderBy: "created_at", sort: "asc" },
           { fetchImpl },
         );
+        const allIssues = rawAllIssues.filter((item) => !item.confidential);
         if (issuesTruncated) {
           repoTruncated = true;
           result.truncated = true;
@@ -1548,6 +1656,7 @@ export function createGitLabBidirectionalSyncService(input: {
                 repo.gitlabProjectId,
                 issue.iid,
                 userMap,
+                true,
               );
               result.notesSynced += noteSummary.syncedCount;
               if (noteSummary.truncated) {
@@ -1620,11 +1729,12 @@ export function createGitLabBidirectionalSyncService(input: {
 
         try {
           const botUserId = await ensureGitLabBotUserId(repo.teamId, config);
-          const { items: issues, truncated: issuesTruncated } = await listGitLabProjectIssues(
+          const { items: rawIssues, truncated: issuesTruncated } = await listGitLabProjectIssues(
             config,
-            { projectId: repo.gitlabProjectId, state: "all", updatedAfter, orderBy: "created_at", sort: "asc" },
+            { projectId: repo.gitlabProjectId, state: "all", confidential: false, updatedAfter, orderBy: "created_at", sort: "asc" },
             { fetchImpl },
           );
+          const issues = rawIssues.filter((item) => !item.confidential);
           let hadIncomplete = issuesTruncated;
           let abortedUnbound = false;
 
@@ -1707,6 +1817,13 @@ export function createGitLabBidirectionalSyncService(input: {
           }
         } catch (error) {
           log?.warn({ err: error, repo: repo.gitlabProjectPath }, "GitLab incremental catch-up failed");
+          await markGitLabRepositorySyncStatus(repo.teamId, instanceKey, repo.gitlabProjectId, {
+            error: `增量补查失败: ${errorMessage(error)}`,
+            expectedProjectId: repo.projectId,
+            expectedBindingCreatedAt: repo.createdAt,
+          }).catch((statusErr) => {
+            log?.warn({ err: statusErr, repo: repo.gitlabProjectPath }, "Failed to persist GitLab incremental catch-up error status");
+          });
         }
       }
     } catch (error) {

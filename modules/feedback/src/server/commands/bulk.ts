@@ -7,6 +7,7 @@ import {
 } from "../../contracts";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import {
+  publishFeedbackChangedAfterCommit,
   updateFeedbackAssigneeCommand,
   updateFeedbackMetadataCommand,
   type FeedbackApplicationActor,
@@ -23,6 +24,11 @@ const failureMessages = {
   internalError: "操作未能确认，请刷新后核对。",
 };
 
+const bulkItemPostCommitOptions = {
+  suppressRealtime: true,
+  suppressGitLabWake: true,
+} as const;
+
 function editItem(
   ports: FeedbackServerApplicationPorts,
   actor: FeedbackApplicationActor,
@@ -30,15 +36,27 @@ function editItem(
   action: FeedbackBulkInput["action"],
 ): Promise<FeedbackEditResult> {
   if (action.type === "setStatus") {
-    return transitionFeedbackCommand(ports, id, { ...action, type: "set_status", expectedVersion }, actor);
+    return transitionFeedbackCommand(
+      ports,
+      id,
+      { ...action, type: "set_status", expectedVersion },
+      actor,
+      bulkItemPostCommitOptions,
+    );
   }
   if (action.type === "setAssignee") {
-    return updateFeedbackAssigneeCommand(ports, id, { expectedVersion, assigneeUserId: action.assigneeUserId }, actor);
+    return updateFeedbackAssigneeCommand(
+      ports,
+      id,
+      { expectedVersion, assigneeUserId: action.assigneeUserId },
+      actor,
+      bulkItemPostCommitOptions,
+    );
   }
   const patch = action.type === "setProject"
     ? { projectId: action.projectId, clearMilestoneOnProjectChange: action.clearMismatchedMilestone }
     : "label" in action ? { labelChange: action } : action;
-  return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor);
+  return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor, bulkItemPostCommitOptions);
 }
 
 function failure(id: string, result: Exclude<FeedbackEditResult, { status: "ok" }>): FeedbackBulkFailure {
@@ -73,5 +91,17 @@ export async function bulkEditIssues(
       results.push({ id, ok: false, code: "internalError", message: failureMessages.internalError });
     }
   }
-  return { results, succeeded: results.filter((item) => item.ok), failed: results.filter((item) => !item.ok) };
+  const succeeded = results.filter((item) => item.ok);
+  if (succeeded.some((item) => item.changed)) {
+    const affectsProjects = input.action.type === "setStatus" || input.action.type === "setProject";
+    const wakesGitLab = input.action.type === "setStatus" || input.action.type === "setAssignee";
+    await publishFeedbackChangedAfterCommit(ports, {
+      actorUserId: actor.id,
+      scope: actor.scope,
+      affectsProjects,
+    }, {
+      suppressGitLabWake: !wakesGitLab,
+    });
+  }
+  return { results, succeeded, failed: results.filter((item) => !item.ok) };
 }

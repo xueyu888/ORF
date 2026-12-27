@@ -10,7 +10,7 @@ import { upsertFeedbackParticipants } from "./shared";
 
 export type FeedbackActivityDatabase = Pick<NodePgDatabase<any>, "insert" | "select">;
 
-export type FeedbackViewedInput = {
+type FeedbackViewedInput = {
   readonly actorStatus: "active" | "inactive";
   readonly actorUserId: string;
   readonly feedbackId: string;
@@ -18,13 +18,13 @@ export type FeedbackViewedInput = {
   readonly teamId: string;
 };
 
-export type FeedbackViewedResult =
+type FeedbackViewedResult =
   | { status: "ok"; changed: boolean }
   | { status: "notFound" }
   | { status: "invalid" }
   | { status: "forbidden" };
 
-export type FeedbackCommentCreatedActivityInput = {
+type FeedbackCommentCreatedActivityInput = {
   readonly actorUserId: string;
   readonly commentMessageId: string;
   readonly feedbackId: string;

@@ -5,7 +5,7 @@ import { ensureOrfChatBotActor } from "../orf-chat-delivery";
 import type { GitLabOrfChatConfig } from "../gitlab-orf-chat/config";
 import { gitLabInstanceKey, listGitLabGroupMembers, type GitLabApiUser } from "./api";
 
-export type GitLabUserMappingRecord = {
+type GitLabUserMappingRecord = {
   gitlabUserId: number;
   gitlabUsername: string;
   gitlabName: string;

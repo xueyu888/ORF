@@ -7,7 +7,7 @@ import type {
   ParsedCsvRow,
 } from "./types";
 
-export const feedbackCsvImportFields = [
+const feedbackCsvImportFields = [
   { key: "export_version", label: "导出版本", required: true, aliases: ["export_version", "导出版本", "版本"] },
   { key: "feedback_id", label: "反馈 ID", required: true, aliases: ["feedback_id", "反馈ID", "反馈 ID", "id", "issue_id"] },
   { key: "title", label: "标题", required: true, aliases: ["title", "标题", "问题标题"] },

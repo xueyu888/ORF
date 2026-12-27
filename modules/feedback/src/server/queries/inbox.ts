@@ -39,8 +39,16 @@ export async function snoozeInbox(
   return { snoozedUntil: until };
 }
 
-async function inboxEvents(ports: FeedbackServerApplicationPorts, teamId: string, userId: string, issueId?: string) {
-  const receipts = await ports.receipts.list(teamId, userId, issueId);
+const INBOX_READ_HISTORY_LIMIT = 500;
+
+async function inboxEvents(
+  ports: FeedbackServerApplicationPorts,
+  teamId: string,
+  userId: string,
+  issueId?: string,
+  options?: { readonly unreadOnly?: boolean; readonly limit?: number },
+) {
+  const receipts = await ports.receipts.list(teamId, userId, issueId, options);
   const ids = [...new Set(receipts.map((item) => item.targetId))];
   const activityIds = receipts.flatMap(({ activityId }) => activityId ? [activityId] : []);
   const commentIds = receipts.flatMap(({ commentId }) => commentId ? [commentId] : []);
@@ -97,7 +105,10 @@ async function inboxEvents(ports: FeedbackServerApplicationPorts, teamId: string
 }
 
 async function projectInbox(ports: FeedbackServerApplicationPorts, teamId: string, userId: string, filter: FeedbackInboxFilter) {
-  const { rows, issues } = await inboxEvents(ports, teamId, userId);
+  const receiptOptions = filter === "unread"
+    ? { unreadOnly: true as const }
+    : { limit: INBOX_READ_HISTORY_LIMIT };
+  const { rows, issues } = await inboxEvents(ports, teamId, userId, undefined, receiptOptions);
   const now = Date.now();
   const groups = new Map<string, FeedbackInboxItem>();
   const unreadCommentSet = new Set<string>();
@@ -168,7 +179,7 @@ export async function listInbox(ports: FeedbackServerApplicationPorts, teamId: s
 }
 
 export async function readInbox(ports: FeedbackServerApplicationPorts, teamId: string, userId: string, issueId?: string) {
-  const { rows } = await inboxEvents(ports, teamId, userId, issueId);
+  const { rows } = await inboxEvents(ports, teamId, userId, issueId, { unreadOnly: true });
   const cursors = new Map<string, number>();
   const eventIds: string[] = [];
   for (const { issue, receipt, sequence } of rows) {

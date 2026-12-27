@@ -45,11 +45,3 @@ export function gitLabHookReconcilerConfigured(config: GitLabOrfChatConfig) {
       gitLabWebhookEndpointConfigured(config),
   );
 }
-
-export function gitLabOrfChatWebhookConfigured(config: GitLabOrfChatConfig) {
-  return Boolean(config.GITLAB_ORF_CHAT_ENABLED && gitLabWebhookEndpointConfigured(config));
-}
-
-export function gitLabOrfChatReconcilerConfigured(config: GitLabOrfChatConfig) {
-  return Boolean(config.GITLAB_ORF_CHAT_ENABLED && gitLabHookReconcilerConfigured(config));
-}

@@ -1,4 +1,4 @@
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import {
   feedbackNotificationEventKindFromPayload,
@@ -21,7 +21,7 @@ import {
   notificationRecipientUserIds,
 } from "./recipients";
 
-export type FeedbackNotificationDispatchDatabase = Pick<NodePgDatabase<any>, "insert" | "select" | "update">;
+export type FeedbackNotificationDispatchDatabase = Pick<NodePgDatabase<any>, "select" | "update" | "execute">;
 
 type DispatchRow = {
   readonly activityEventId: string;
@@ -29,9 +29,9 @@ type DispatchRow = {
   readonly id: string;
   readonly idempotencyKey: string;
   readonly payload: Record<string, unknown>;
-  readonly status: "failed" | "pending" | "published";
-  readonly updatedAt: string;
 };
+
+type DispatchWorkerWakeHandler = () => void;
 
 const feedbackNotificationRetryInitialMs = 30_000;
 const feedbackNotificationRetryMaximumMs = 30 * 60 * 1000;
@@ -39,9 +39,36 @@ const feedbackNotificationClaimLeaseMs = 5 * 60 * 1000;
 const feedbackNotificationRetryMaximumExponent = Math.ceil(
   Math.log2(feedbackNotificationRetryMaximumMs / feedbackNotificationRetryInitialMs),
 );
+const feedbackNotificationWakeDebounceMs = 25;
+export const FEEDBACK_NOTIFICATION_DRAIN_CAP = 200;
+
+const dispatchWorkerWakeHandlers = new Set<DispatchWorkerWakeHandler>();
+let pendingWakeTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function registerFeedbackNotificationDispatchWakeHandler(handler: DispatchWorkerWakeHandler) {
+  dispatchWorkerWakeHandlers.add(handler);
+  return () => {
+    dispatchWorkerWakeHandlers.delete(handler);
+    if (dispatchWorkerWakeHandlers.size === 0 && pendingWakeTimer) {
+      clearTimeout(pendingWakeTimer);
+      pendingWakeTimer = null;
+    }
+  };
+}
+
+function wakeFeedbackNotificationDispatchWorker() {
+  if (dispatchWorkerWakeHandlers.size === 0 || pendingWakeTimer) return;
+  pendingWakeTimer = setTimeout(() => {
+    pendingWakeTimer = null;
+    for (const handler of dispatchWorkerWakeHandlers) {
+      handler();
+    }
+  }, feedbackNotificationWakeDebounceMs);
+  pendingWakeTimer.unref?.();
+}
 
 export async function insertFeedbackNotificationDispatch(
-  database: FeedbackNotificationDispatchDatabase,
+  database: Pick<NodePgDatabase<any>, "insert" | "select">,
   input: {
     readonly activityEventId: string;
     readonly dispatch: FeedbackNotificationDispatchDraft | null | undefined;
@@ -105,6 +132,7 @@ export async function insertFeedbackNotificationDispatch(
     })),
   ).onConflictDoNothing();
 
+  wakeFeedbackNotificationDispatchWorker();
   return inserted.id;
 }
 
@@ -116,53 +144,6 @@ function feedbackNotificationPlanFromPayload(payload: Record<string, unknown>): 
 function dispatchErrorText(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return message.slice(0, 500);
-}
-
-export function feedbackNotificationRetryDelayMs(attempts: number) {
-  const completedAttempts = Math.max(1, Math.floor(attempts));
-  const exponent = Math.min(feedbackNotificationRetryMaximumExponent, completedAttempts - 1);
-  return Math.min(
-    feedbackNotificationRetryMaximumMs,
-    feedbackNotificationRetryInitialMs * (2 ** exponent),
-  );
-}
-
-function isFeedbackNotificationRetryDue(dispatch: DispatchRow, nowMs = Date.now()) {
-  const updatedAtMs = Date.parse(dispatch.updatedAt);
-  if (dispatch.status === "pending") {
-    return dispatch.attempts === 0
-      || !Number.isFinite(updatedAtMs)
-      || updatedAtMs + feedbackNotificationClaimLeaseMs <= nowMs;
-  }
-  if (dispatch.status !== "failed") return false;
-  return !Number.isFinite(updatedAtMs)
-    || updatedAtMs + feedbackNotificationRetryDelayMs(dispatch.attempts) <= nowMs;
-}
-
-function feedbackNotificationRetryableDispatchCondition(nowIso: string) {
-  const retryDelay = sql`
-    ${feedbackNotificationRetryInitialMs}
-    * power(
-      2,
-      least(
-        greatest(${feedbackEventDispatches.attempts} - 1, 0),
-        ${feedbackNotificationRetryMaximumExponent}
-      )
-    )
-  `;
-  return or(
-    and(
-      eq(feedbackEventDispatches.status, "pending"),
-      or(
-        eq(feedbackEventDispatches.attempts, 0),
-        sql`${feedbackEventDispatches.updatedAt} + (${feedbackNotificationClaimLeaseMs} * interval '1 millisecond') <= ${nowIso}::timestamptz`,
-      ),
-    ),
-    and(
-      eq(feedbackEventDispatches.status, "failed"),
-      sql`${feedbackEventDispatches.updatedAt} + (${retryDelay} * interval '1 millisecond') <= ${nowIso}::timestamptz`,
-    ),
-  );
 }
 
 async function markDispatchPublished(
@@ -204,76 +185,51 @@ async function markDispatchFailed(
     ));
 }
 
-async function claimDispatchForPublish(
+async function claimPendingFeedbackNotificationDispatches(
   database: FeedbackNotificationDispatchDatabase,
-  dispatch: DispatchRow,
-) {
-  if (!isFeedbackNotificationRetryDue(dispatch)) {
-    return false;
-  }
-  const [claimed] = await database
-    .update(feedbackEventDispatches)
-    .set({
-      attempts: sql`${feedbackEventDispatches.attempts} + 1`,
-      status: "pending",
-      updatedAt: feedbackNowIso(),
-    })
-    .where(and(
-      eq(feedbackEventDispatches.id, dispatch.id),
-      eq(feedbackEventDispatches.status, dispatch.status),
-      eq(feedbackEventDispatches.attempts, dispatch.attempts),
-    ))
-    .returning({
-      attempts: feedbackEventDispatches.attempts,
-      status: feedbackEventDispatches.status,
-      updatedAt: feedbackEventDispatches.updatedAt,
-    });
-  return claimed ? {
-    ...dispatch,
-    attempts: claimed.attempts,
-    status: claimed.status,
-    updatedAt: claimed.updatedAt,
-  } : null;
+  limit: number,
+): Promise<DispatchRow[]> {
+  const now = feedbackNowIso();
+  const result = await database.execute<DispatchRow>(sql`
+    WITH candidates AS (
+      SELECT id
+      FROM feedback_event_dispatches
+      WHERE (
+        status = 'pending'
+        AND (
+          attempts = 0
+          OR updated_at + (${feedbackNotificationClaimLeaseMs} * interval '1 millisecond') <= ${now}::timestamptz
+        )
+      ) OR (
+        status = 'failed'
+        AND updated_at + (
+          least(${feedbackNotificationRetryMaximumMs}, ${feedbackNotificationRetryInitialMs}
+            * power(2, least(greatest(attempts - 1, 0), ${feedbackNotificationRetryMaximumExponent})))
+          * interval '1 millisecond'
+        ) <= ${now}::timestamptz
+      )
+      ORDER BY updated_at ASC, id ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )
+    UPDATE feedback_event_dispatches d
+    SET attempts = d.attempts + 1,
+        status = 'pending',
+        updated_at = ${now}::timestamptz
+    FROM candidates
+    WHERE d.id = candidates.id
+    RETURNING d.id, d.activity_event_id AS "activityEventId", d.attempts,
+              d.idempotency_key AS "idempotencyKey", d.payload
+  `);
+  return result.rows;
 }
 
-export async function publishFeedbackNotificationDispatch(
+async function deliverClaimedFeedbackNotificationDispatch(
   database: FeedbackNotificationDispatchDatabase,
-  dispatchId: string | null | undefined,
+  claimedDispatch: DispatchRow,
   publishNotification: FeedbackNotificationPort,
 ) {
-  const normalizedDispatchId = dispatchId?.trim();
-  if (!normalizedDispatchId) {
-    return { status: "notFound" as const };
-  }
-
-  const [dispatch] = await database
-    .select({
-      activityEventId: feedbackEventDispatches.activityEventId,
-      attempts: feedbackEventDispatches.attempts,
-      id: feedbackEventDispatches.id,
-      idempotencyKey: feedbackEventDispatches.idempotencyKey,
-      payload: feedbackEventDispatches.payload,
-      status: feedbackEventDispatches.status,
-      updatedAt: feedbackEventDispatches.updatedAt,
-    })
-    .from(feedbackEventDispatches)
-    .where(eq(feedbackEventDispatches.id, normalizedDispatchId))
-    .limit(1);
-  if (!dispatch) {
-    return { status: "notFound" as const };
-  }
-  if (dispatch.status === "published") {
-    return { status: "published" as const, notificationEventId: null };
-  }
-  if (!isFeedbackNotificationRetryDue(dispatch)) {
-    return { status: "deferred" as const };
-  }
-  const claimedDispatch = await claimDispatchForPublish(database, dispatch);
-  if (!claimedDispatch) {
-    return { status: "claimed" as const };
-  }
-
-  const plan = feedbackNotificationPlanFromPayload(dispatch.payload);
+  const plan = feedbackNotificationPlanFromPayload(claimedDispatch.payload);
   if (!plan) {
     await markDispatchFailed(database, claimedDispatch, new Error("Invalid feedback notification dispatch payload."));
     return { status: "failed" as const };
@@ -288,7 +244,7 @@ export async function publishFeedbackNotificationDispatch(
       recipientUserId: feedbackEventDispatchRecipients.recipientUserId,
     })
     .from(feedbackEventDispatchRecipients)
-    .where(eq(feedbackEventDispatchRecipients.dispatchId, dispatch.id));
+    .where(eq(feedbackEventDispatchRecipients.dispatchId, claimedDispatch.id));
   const recipients = mergeFeedbackNotificationDispatchRecipients(recipientRows.map((recipient) => ({
     attentionLevel: recipient.attentionLevel,
     deliveryClass: recipient.deliveryClass,
@@ -309,9 +265,9 @@ export async function publishFeedbackNotificationDispatch(
       ...plan,
       recipientUserIds,
     }, {
-      activityEventId: dispatch.activityEventId,
-      dispatchId: dispatch.id,
-      idempotencyKey: dispatch.idempotencyKey,
+      activityEventId: claimedDispatch.activityEventId,
+      dispatchId: claimedDispatch.id,
+      idempotencyKey: claimedDispatch.idempotencyKey,
       recipients: activeRecipients,
     });
     await markDispatchPublished(database, claimedDispatch, result.notificationEventId ?? null);
@@ -325,22 +281,24 @@ export async function publishFeedbackNotificationDispatch(
 export async function publishPendingFeedbackNotificationDispatches(
   database: FeedbackNotificationDispatchDatabase,
   publishNotification: FeedbackNotificationPort,
-  input: { readonly limit?: number } = {},
+  input: { readonly limit?: number; readonly maxProcessed?: number } = {},
 ) {
-  const limit = Math.max(1, Math.min(100, input.limit ?? 25));
-  const now = feedbackNowIso();
-  const rows = await database
-    .select({ id: feedbackEventDispatches.id })
-    .from(feedbackEventDispatches)
-    .where(feedbackNotificationRetryableDispatchCondition(now))
-    .orderBy(
-      asc(feedbackEventDispatches.updatedAt),
-      asc(feedbackEventDispatches.id),
-    )
-    .limit(limit);
+  const batchSize = Math.max(1, Math.min(100, input.limit ?? 25));
+  const maxProcessed = Math.max(batchSize, Math.min(1000, input.maxProcessed ?? FEEDBACK_NOTIFICATION_DRAIN_CAP));
+  let processed = 0;
 
-  for (const row of rows) {
-    await publishFeedbackNotificationDispatch(database, row.id, publishNotification);
+  while (processed < maxProcessed) {
+    const remaining = maxProcessed - processed;
+    const requested = Math.min(batchSize, remaining);
+    const claimed = await claimPendingFeedbackNotificationDispatches(database, requested);
+    if (claimed.length === 0) break;
+
+    for (const dispatch of claimed) {
+      await deliverClaimedFeedbackNotificationDispatch(database, dispatch, publishNotification);
+    }
+    processed += claimed.length;
+    if (claimed.length < requested) break;
   }
-  return { processed: rows.length };
+
+  return { processed };
 }

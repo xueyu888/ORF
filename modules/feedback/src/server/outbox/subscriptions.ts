@@ -4,10 +4,10 @@ import type { FeedbackSubscriptionMode } from "../../contracts";
 import { feedback, feedbackParticipants, feedbackSubscriptions } from "../../infrastructure/database/schema";
 import { feedbackNowIso } from "../ids";
 
-export type ExplicitFeedbackSubscriptionMode = "subscribed" | "muted";
+type ExplicitFeedbackSubscriptionMode = "subscribed" | "muted";
 export type FeedbackSubscriptionMutationMode = ExplicitFeedbackSubscriptionMode | "none";
-export type FeedbackSubscriptionActor = { id: string; teamId?: string | null };
-export type FeedbackSubscriptionResult =
+type FeedbackSubscriptionActor = { id: string; teamId?: string | null };
+type FeedbackSubscriptionResult =
   | { status: "ok"; mode: FeedbackSubscriptionMode }
   | { status: "notFound" }
   | { status: "invalid" };

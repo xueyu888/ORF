@@ -632,6 +632,47 @@ test("feedback list filters by explicit project id and unassigned project bucket
   );
 });
 
+test("项目页范围与搜索中的项目候选取交集，列表计数和 SQL 保持一致", async t => {
+  const items = buildFeedbackIssueListItems({ users, projects, feedback: [
+    feedback({ id: "A", title: "甲", projectId: "project-client" }),
+    feedback({ id: "B", title: "乙", projectId: "project-backend" }),
+    feedback({ id: "C", title: "丙", projectId: null }),
+  ] });
+  const project = "project-client";
+  const both = "project:客户端项目 project:后端项目";
+  const cases: [string | undefined, string, string[]][] = [
+    [project, "project:后端项目", []],
+    [project, both, ["A"]],
+    [undefined, both, ["A", "B"]],
+    [project, "-project:后端项目", ["A"]],
+    [project, "-project:客户端项目", []],
+    [project, "project:none", []],
+    ["unassigned", "project:none", ["C"]],
+  ];
+  for (const [scope, q, expected] of cases) {
+    const parsed = feedbackIssueListFiltersFromInput({ project: scope, q, view: "all" });
+    const actual = filterFeedbackIssueListItems(items, parsed, undefined, { users, projects });
+    assert.deepEqual(actual.map(item => item.feedback.id).sort(), expected, q);
+    assert.equal(feedbackIssueListCountsForFilters(items, parsed, undefined, { users, projects }).all, expected.length);
+  }
+  const { get, statements } = issueQueryApp(t);
+  await get("/api/issues?" + new URLSearchParams({ project, q: "project:后端项目" }));
+  const query = statements.find(s => s.text.includes("order by case") && s.params.includes(project));
+  assert.match(query!.text, /"project_id" in \(\$\d+\) and "feedback"\."project_id" in \(\$\d+\)/);
+  assert.ok(query!.params.includes("project-backend"));
+});
+
+test("view 优先于旧参数 state，单独传 state 不被 issues 的默认值覆盖", async t => {
+  const { get } = issueQueryApp(t);
+  for (const [query, expected] of [
+    ["state=closed&view=open", "open"], ["view=closed&state=open", "closed"], ["state=closed", "closed"],
+  ]) {
+    const params = new URLSearchParams(query);
+    assert.equal(feedbackIssueListFiltersFromInput(Object.fromEntries(params)).listState, expected);
+    assert.equal((await get("/api/issues?" + params)).list.filters.listState, expected);
+  }
+});
+
 test("feedback query supports project qualifier by stable project id and unassigned alias", () => {
   const items = buildFeedbackIssueListItems({
     comments: [],
@@ -1603,6 +1644,8 @@ test("手动排序保留 bigint 精度，校验同间隙和筛选锚点，重排
   const left = 9007199254740993n;
   const rows = [{ id: "a", sortOrder: left }, { id: "b", sortOrder: left + 6n }];
   assert.equal(assignRanks([...rows], 1, "c")[0].sortOrder, left + 3n);
+  assert.deepEqual(assignRanks([rows[0], { id: "tail", sortOrder: null }], 1, "c"),
+    [{ id: "c", sortOrder: left + 1024n }]);
   const gap = { beforeIssueId: "a", afterIssueId: "b", expectedVersion: 2 };
   assert.equal(insertionIndex(rows, gap), 1);
   const hidden = [rows[0], { id: "c", sortOrder: left + 1n }, rows[1]];

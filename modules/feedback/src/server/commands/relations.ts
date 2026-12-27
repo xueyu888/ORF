@@ -86,18 +86,20 @@ export async function insertFeedbackRelation(
   return true;
 }
 
+type RemoveRelationResult = FeedbackCommandResult & { readonly removedType?: FeedbackRelationCanonicalForm["type"] };
+
 export async function removeFeedbackIssueRelation(
   database: FeedbackWriteDatabase,
   input: RemoveFeedbackRelationWriteInput,
   actor: FeedbackWriteActor,
-): Promise<FeedbackCommandResult> {
+): Promise<RemoveRelationResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
 
   const normalizedRelationId = input.relationId.trim();
   if (!normalizedRelationId) return { status: "invalid" };
 
-  return database.transaction(async (tx): Promise<FeedbackCommandResult> => {
+  return database.transaction(async (tx): Promise<RemoveRelationResult> => {
     const [relation] = await tx
       .select()
       .from(feedbackRelations)
@@ -160,6 +162,6 @@ export async function removeFeedbackIssueRelation(
       createdAt: occurredAt,
     });
 
-    return { status: "ok", changed: true };
+    return { status: "ok", changed: true, removedType: relation.type };
   });
 }

@@ -9,6 +9,7 @@ import { requireFeedbackReferenceProvider } from "../../references/feedbackRefer
 import { runtimeScopeStorageId, type RuntimeScope } from "../../repositories/runtimeScope";
 import { makeId } from "../../recordId";
 import { canPatchProject, projectActorForTeam } from "./policy";
+import { feedbackGitLabStorage } from "../../feedback/gitlabStorage";
 import { listProjectGitLabRepositories } from "../../integrations/gitlab/repositories";
 import { hasProjectMilestones, listProjectMilestones, writeMilestone, type MilestoneCommand } from "./milestones";
 
@@ -43,23 +44,33 @@ export function listProjects(scope: RuntimeScope, includeArchived = true): Promi
     .orderBy(desc(projects.createdAt), desc(projects.id));
 }
 
-export async function findProject(scope: RuntimeScope, projectId: string) {
-  const [project] = await db.select(projectFields).from(projects).where(projectFilter(scope, projectId)).limit(1);
+export async function findProject(scope: RuntimeScope, projectId: string, database: Pick<typeof db, "select"> = db) {
+  const [project] = await database.select(projectFields).from(projects).where(projectFilter(scope, projectId)).limit(1);
   return project ?? null;
 }
+
+type EnrichedProjectGitLabRepository = NonNullable<ProjectDetails["gitlabRepositories"]>[number] & {
+  syncedCount: number;
+  pendingCount: number;
+  failedCount: number;
+  conflictCount: number;
+  failedNoteCount: number;
+};
 
 export async function projectsWithIssueStats(scope: RuntimeScope, items: readonly ProjectDetails[]) {
   if (!items.length) return [];
   const teamId = runtimeScopeStorageId(scope);
-  const [stats, repos] = await Promise.all([
+  const [stats, repos, syncHealth] = await Promise.all([
     requireFeedbackReferenceProvider().getProjectStats(
       { storageScopeId: teamId },
       items.map((project) => project.id),
     ),
     listProjectGitLabRepositories(teamId),
+    feedbackGitLabStorage.listProjectGitLabSyncHealth(teamId),
   ]);
-  const reposByProject = new Map<string, NonNullable<ProjectDetails["gitlabRepositories"]>>();
+  const reposByProject = new Map<string, EnrichedProjectGitLabRepository[]>();
   for (const repo of repos) {
+    const health = syncHealth.get(`${repo.instanceKey}\0${repo.gitlabProjectId}`);
     const list = reposByProject.get(repo.projectId) ?? [];
     list.push({
       instanceKey: repo.instanceKey,
@@ -68,6 +79,11 @@ export async function projectsWithIssueStats(scope: RuntimeScope, items: readonl
       gitlabProjectUrl: repo.gitlabProjectUrl,
       lastSyncedAt: repo.lastSyncedAt,
       lastSyncError: repo.lastSyncError,
+      syncedCount: health?.syncedCount ?? 0,
+      pendingCount: health?.pendingCount ?? 0,
+      failedCount: health?.failedCount ?? 0,
+      conflictCount: health?.conflictCount ?? 0,
+      failedNoteCount: health?.failedNoteCount ?? 0,
     });
     reposByProject.set(repo.projectId, list);
   }

@@ -785,6 +785,20 @@
       "when": 1798243200111,
       "tag": "0111_migrate_legacy_objectives_and_points",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1798329600112,
+      "tag": "0112_linear_issue_perf_and_gitlab_workflow",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1798416000113,
+      "tag": "0113_external_link_pipeline_ts_and_dismiss",
+      "breakpoints": true
     }
   ]
 }
