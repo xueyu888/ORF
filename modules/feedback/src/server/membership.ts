@@ -11,16 +11,15 @@ export function activeFeedbackActors(teamId: string, users: readonly FeedbackWeb
 export async function checkFeedbackAssignmentMembers(
   tx: FeedbackWriteClient,
   actor: FeedbackWriteActor,
-  assigneeIds: readonly (string | null)[] | "verification",
+  assigneeIds: readonly (string | null)[],
   listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
+  includeReviewers = false,
 ) {
   const teamId = actor.teamId.trim();
   if (!isActiveFeedbackHuman(actor)) return { status: "forbidden" } as const;
   const required = new Set([actor.id]);
-  if (assigneeIds !== "verification") {
-    for (const id of assigneeIds) if (id !== null) required.add(id);
-  }
-  const members = await listActiveMembers({ storageScopeId: teamId }, tx, assigneeIds === "verification" ? undefined : [...required]);
+  for (const id of assigneeIds) if (id !== null) required.add(id);
+  const members = await listActiveMembers({ storageScopeId: teamId }, tx, includeReviewers ? undefined : [...required]);
   const eligible = new Map(members
     .filter((user) => user.teamId === teamId && isActiveFeedbackHuman(user))
     .map((user) => [user.id, user]));

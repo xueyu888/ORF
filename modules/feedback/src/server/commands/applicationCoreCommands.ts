@@ -85,7 +85,6 @@ export async function createFeedbackCommand(
   const teamId = storageScopeIdFor(actor.scope);
   if (!teamId) return { status: "notFound" };
 
-  if (input.createIntent === "triage_direct" && actor.role !== "admin") return { status: "forbidden" };
   if (input.postBackToChannel && !input.sourceRef) return { status: "invalid" };
   if (input.sourceRef && !await ports.chat.readSource(actor.scope, actor.id, input.sourceRef)) {
     return { status: "forbidden" };
@@ -130,6 +129,7 @@ export async function createFeedbackCommand(
     const created = await createFeedbackIssue(ports.database, {
       assigneeUserId: assigneeUser?.id ?? null,
       createIntent: input.createIntent,
+      stage: input.stage,
       sourceRef: input.sourceRef,
       dueDate: input.dueDate,
       causeCategories: input.causeCategories,

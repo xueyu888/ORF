@@ -30,10 +30,10 @@ function jsonField(value: unknown): unknown {
 }
 
 export const createFeedbackMultipartFieldsSchema = createFeedbackBodySchema.extend({
-  causeCategories: z.preprocess(jsonField, createFeedbackBodySchema.shape.causeCategories),
+  causeCategories: z.preprocess(jsonField, createFeedbackBodySchema.shape.causeCategories).default([]),
   sourceRef: z.preprocess(jsonField, createFeedbackBodySchema.shape.sourceRef.unwrap()).optional(),
   postBackToChannel: z.enum(["true", "false"]).transform((value) => value === "true").optional(),
-  priority: z.preprocess(normalizeOptionalId, feedbackPrioritySchema.nullable()),
+  priority: z.preprocess(normalizeOptionalId, feedbackPrioritySchema.nullable()).default(null),
   assigneeUserId: z.string().optional(),
   milestoneId: z.string().optional(),
   projectId: z.string().optional(),

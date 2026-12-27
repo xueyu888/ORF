@@ -11,6 +11,7 @@ import {
   updateFeedbackMetadataCommand,
   type FeedbackApplicationActor,
 } from "./applicationCoreCommands";
+import { transitionFeedbackCommand } from "./applicationWorkflowCommands";
 
 const failureMessages = {
   notFound: "问题不存在或不可见。",
@@ -28,6 +29,9 @@ function editItem(
   { id, expectedVersion }: FeedbackBulkInput["items"][number],
   action: FeedbackBulkInput["action"],
 ): Promise<FeedbackEditResult> {
+  if (action.type === "setStatus") {
+    return transitionFeedbackCommand(ports, id, { ...action, type: "set_status", expectedVersion }, actor);
+  }
   if (action.type === "setAssignee") {
     return updateFeedbackAssigneeCommand(ports, id, { expectedVersion, assigneeUserId: action.assigneeUserId }, actor);
   }

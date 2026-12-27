@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { feedbackIssueKey, type FeedbackSubIssue, type SubIssueStats } from "../../contracts";
 import { feedback } from "../../infrastructure/database/schema";
+import { domainResolution } from "../../infrastructure/database/feedbackSnapshot";
 import type { FeedbackReadModelDatabase, FeedbackRow } from "./types";
 
 const parent = alias(feedback, "parent");
@@ -39,7 +40,7 @@ export async function issueFamilyDetail(database: FeedbackReadModelDatabase, row
     const [record] = await database.select(summary).from(feedback).where(and(scope, eq(feedback.id, row.parentId)));
     const parent = record && {
       id: record.id, title: record.title, stage: record.stage,
-      resolution: record.resolution, issueKey: feedbackIssueKey(record.issueNumber),
+      resolution: domainResolution(record), issueKey: feedbackIssueKey(record.issueNumber),
     };
     return { parent: parent ?? null, parentKey: parent?.issueKey ?? null, subIssues: [], subIssueStats: { total: 0, resolved: 0, open: 0 } };
   }
@@ -51,7 +52,7 @@ export async function issueFamilyDetail(database: FeedbackReadModelDatabase, row
     open: sql`${counts.open} over ()`.mapWith(Number),
   }).from(feedback).where(and(scope, eq(feedback.parentId, row.id))).orderBy(feedback.issueNumber);
   const subIssues: FeedbackSubIssue[] = children.map(({ id, issueNumber, title, stage, resolution, version }) =>
-    ({ id, issueKey: feedbackIssueKey(issueNumber), title, stage, resolution, version }));
+    ({ id, issueKey: feedbackIssueKey(issueNumber), title, stage, resolution: domainResolution({ stage, resolution }), version }));
   return {
     parent: null, parentKey: null, subIssues,
     subIssueStats: { total: children.length, resolved: children[0]?.resolved ?? 0, open: children[0]?.open ?? 0 },

@@ -9,7 +9,7 @@ export function feedbackVerificationRole(issue: VerificationIssue, actor: Feedba
   return actor.role === "admin" ? "admin_takeover" : null;
 }
 
-// A takeover is possible with a reason, but only becomes an outstanding duty without an independent reporter.
+// Review routing affects notifications and personal queues only.
 export function feedbackVerificationRecipients(issue: VerificationIssue, members: readonly FeedbackActorSnapshot[]) {
   const admins: string[] = [];
   for (const member of members) {

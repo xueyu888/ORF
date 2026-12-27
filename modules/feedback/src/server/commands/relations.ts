@@ -1,13 +1,14 @@
 import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { and, eq, or } from "drizzle-orm";
 import type { FeedbackCommandResult } from "../../contracts";
-import { canonicalizeFeedbackRelation, deriveFeedbackCapabilities } from "../../domain";
+import { canonicalizeFeedbackRelation, deriveFeedbackCapabilities, type FeedbackRelationCanonicalForm } from "../../domain";
 import { feedback, feedbackActivityEvents, feedbackRelations } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId, makeFeedbackRelationId } from "../ids";
 import { lockFeedbackRows, normalizeTeamId } from "./shared";
 import type {
   AddFeedbackRelationWriteInput,
   FeedbackWriteActor,
+  FeedbackWriteClient,
   FeedbackWriteDatabase,
   RemoveFeedbackRelationWriteInput,
 } from "./types";
@@ -46,30 +47,8 @@ export async function addFeedbackIssueRelation(
     });
     if (!canonical.ok) return { status: "invalid" };
 
-    const relationId = makeFeedbackRelationId();
     const occurredAt = feedbackNowIso();
-    const inserted = await tx
-      .insert(feedbackRelations)
-      .values({
-        id: relationId,
-        teamId,
-        sourceFeedbackId: canonical.value.sourceFeedbackId,
-        targetFeedbackId: canonical.value.targetFeedbackId,
-        type: canonical.value.type,
-        createdBy: actor.id,
-        createdAt: occurredAt,
-      })
-      .onConflictDoNothing({
-        target: [
-          feedbackRelations.teamId,
-          feedbackRelations.type,
-          feedbackRelations.sourceFeedbackId,
-          feedbackRelations.targetFeedbackId,
-        ],
-      })
-      .returning({ id: feedbackRelations.id });
-
-    if (inserted.length === 0) {
+    if (!await insertFeedbackRelation(tx, actor, input.feedbackId, canonical.value, occurredAt)) {
       return { status: "ok", changed: false };
     }
 
@@ -82,23 +61,29 @@ export async function addFeedbackIssueRelation(
       })
       .where(and(eq(feedback.id, input.feedbackId), eq(feedback.teamId, teamId), eq(feedback.version, input.expectedVersion)));
 
-    await tx.insert(feedbackActivityEvents).values({
-      id: makeFeedbackActivityId(),
-      teamId,
-      feedbackId: input.feedbackId,
-      actorUserId: actor.id,
-      activityType: "feedback.relation.added",
-      payload: {
-        relationId,
-        type: canonical.value.type,
-        sourceFeedbackId: canonical.value.sourceFeedbackId,
-        targetFeedbackId: canonical.value.targetFeedbackId,
-      },
-      createdAt: occurredAt,
-    });
-
     return { status: "ok", changed: true };
   });
+}
+
+export async function insertFeedbackRelation(
+  tx: FeedbackWriteClient, actor: FeedbackWriteActor, feedbackId: string,
+  relation: FeedbackRelationCanonicalForm, occurredAt: string,
+) {
+  const relationId = makeFeedbackRelationId();
+  const teamId = normalizeTeamId(actor);
+  const [inserted] = await tx.insert(feedbackRelations).values({
+    ...relation, id: relationId, teamId, createdBy: actor.id, createdAt: occurredAt,
+  }).onConflictDoNothing({
+    target: [feedbackRelations.teamId, feedbackRelations.type, feedbackRelations.sourceFeedbackId, feedbackRelations.targetFeedbackId],
+  }).returning({ id: feedbackRelations.id });
+  if (!inserted) return false;
+  await tx.insert(feedbackActivityEvents).values({
+    id: makeFeedbackActivityId(), teamId, feedbackId, actorUserId: actor.id,
+    activityType: "feedback.relation.added",
+    payload: { relationId, ...relation },
+    createdAt: occurredAt,
+  });
+  return true;
 }
 
 export async function removeFeedbackIssueRelation(

@@ -1,12 +1,14 @@
 import type {
   FeedbackCommandResult,
+  FeedbackEditResult,
   FeedbackFollowUpInput,
   FeedbackTransitionInput,
 } from "../../contracts";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { buildFeedbackFollowUpNotificationDispatch } from "../outbox/dispatchPlans";
 import {
-  prepareFeedbackFollowUpNotificationRecipients,
+  prepareFeedbackAssignedNotificationDispatch,
+  prepareFeedbackFollowUpNotificationRecipientsSplit,
   verificationRecipients,
   prepareFeedbackLifecycleNotificationDispatchFactory,
 } from "../outbox/dispatchCoordinator";
@@ -49,7 +51,7 @@ export async function followUpFeedbackCommand(
     : undefined;
   const project = current.projectId ? await ports.projectDirectory.getById(actor.scope, current.projectId) : null;
 
-  const recipients = await prepareFeedbackFollowUpNotificationRecipients(ports, {
+  const { baseRecipients, withLifecycleRecipients } = await prepareFeedbackFollowUpNotificationRecipientsSplit(ports, {
     assigneeChanged,
     createdBy: current.createdBy,
     feedbackId,
@@ -72,48 +74,51 @@ export async function followUpFeedbackCommand(
       ...(comment?.mentionedUserIds ?? []),
       comment?.replyRecipientUserId ?? "",
     ].filter(Boolean));
-    const filteredRecipients = recipients.filter((recipient) => !excludedUserIds.has(recipient.userId));
-    const changedLabels = [transition ? "生命周期" : "", assigneeChanged ? "处理人" : ""].filter(Boolean);
-    const content = comment
-      ? ports.notificationContent.buildCommentContent({
-          attachments: comment.attachments,
-          commentBody: comment.body,
-          summary: `${actor.name} 跟进了反馈「${current.title}」${changedLabels.length ? `，同时更新了${changedLabels.join("和")}` : ""}：`,
-        })
-      : {
-          body: `${actor.name} 跟进了反馈「${current.title}」，更新了${changedLabels.join("和")}。`,
-          metadata: {},
-        };
 
     return commitFeedbackFollowUp(database, {
       ...(hasAssigneeCommand ? { assigneeUserId: nextAssigneeUserId } : {}),
       comment: comment ? { messageId: comment.commentMessageId, threadId: comment.commentThreadId } : undefined,
       expectedVersion: input.expectedVersion,
       feedbackId,
-      notificationDispatch: (context) => buildFeedbackFollowUpNotificationDispatch({
-        actorName: actor.name,
-        actorUserId: actor.id,
-        assignee: assigneeChanged
-          ? {
-              nextName: nextAssignee?.name ?? null,
-              previousName: previousAssignee?.name ?? null,
-            }
-          : undefined,
-        body: content.body,
-        comment: context.commentMessageId && context.commentThreadId
-          ? {
-              messageId: context.commentMessageId,
-              metadata: content.metadata,
-              threadId: context.commentThreadId,
-            }
-          : undefined,
-        feedbackId,
-        lifecycle: transition ? { resolution: context.resolution, stage: context.stage } : undefined,
-        project,
-        recipients: context.verificationUserIds ? verificationRecipients(context.verificationUserIds) : filteredRecipients,
-        teamId,
-        title: current.title,
-      }),
+      notificationDispatch: (context) => {
+        const filteredRecipients = (context.lifecycleChanged ? withLifecycleRecipients : baseRecipients)
+          .filter((recipient) => !excludedUserIds.has(recipient.userId));
+        const changedLabels = [context.lifecycleChanged ? "生命周期" : "", assigneeChanged ? "处理人" : ""].filter(Boolean);
+        const content = comment
+          ? ports.notificationContent.buildCommentContent({
+              attachments: comment.attachments,
+              commentBody: comment.body,
+              summary: `${actor.name} 跟进了反馈「${current.title}」${changedLabels.length ? `，同时更新了${changedLabels.join("和")}` : ""}：`,
+            })
+          : {
+              body: `${actor.name} 跟进了反馈「${current.title}」，更新了${changedLabels.join("和")}。`,
+              metadata: {},
+            };
+        return buildFeedbackFollowUpNotificationDispatch({
+          actorName: actor.name,
+          actorUserId: actor.id,
+          assignee: assigneeChanged
+            ? {
+                nextName: nextAssignee?.name ?? null,
+                previousName: previousAssignee?.name ?? null,
+              }
+            : undefined,
+          body: content.body,
+          comment: context.commentMessageId && context.commentThreadId
+            ? {
+                messageId: context.commentMessageId,
+                metadata: content.metadata,
+                threadId: context.commentThreadId,
+              }
+            : undefined,
+          feedbackId,
+          lifecycle: context.lifecycleChanged ? { resolution: context.resolution, stage: context.stage } : undefined,
+          project,
+          recipients: context.verificationUserIds ? verificationRecipients(context.verificationUserIds) : filteredRecipients,
+          teamId,
+          title: current.title,
+        });
+      },
       transition,
     }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
   }));
@@ -128,15 +133,16 @@ export async function transitionFeedbackCommand(
   feedbackId: string,
   command: FeedbackTransitionInput,
   actor: FeedbackApplicationActor,
-): Promise<FeedbackCommandResult> {
+): Promise<FeedbackEditResult> {
   const teamId = storageScopeIdFor(actor.scope);
   const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
   if (!currentFacts || currentFacts.teamId !== teamId) return { status: "notFound" };
   const project = currentFacts.projectId ? await ports.projectDirectory.getById(actor.scope, currentFacts.projectId) : null;
-  const notificationDispatch = await prepareFeedbackLifecycleNotificationDispatchFactory(ports, {
+  const nextAssigneeUserId = command.assigneeUserId === undefined ? currentFacts.assigneeUserId : command.assigneeUserId;
+  const lifecycleNotificationDispatch = await prepareFeedbackLifecycleNotificationDispatchFactory(ports, {
     actorName: actor.name,
     actorUserId: actor.id,
-    assigneeUserId: currentFacts.assigneeUserId,
+    assigneeUserId: nextAssigneeUserId,
     command,
     createdBy: currentFacts.createdBy,
     feedbackId,
@@ -144,12 +150,36 @@ export async function transitionFeedbackCommand(
     teamId,
     title: currentFacts.title,
   });
+  const assigneeOnlyDispatch = command.type === "set_status" &&
+    command.assigneeUserId !== undefined &&
+    command.assigneeUserId !== currentFacts.assigneeUserId &&
+    currentFacts.stage === command.stage
+    ? await prepareFeedbackAssignedNotificationDispatch(ports, {
+        actorName: actor.name,
+        actorUserId: actor.id,
+        createdBy: currentFacts.createdBy,
+        feedbackId,
+        nextAssigneeName: command.assigneeUserId
+          ? (await ports.userDirectory.getActiveMemberById?.(actor.scope, command.assigneeUserId))?.name ?? null
+          : null,
+        nextAssigneeUserId: command.assigneeUserId,
+        previousAssigneeName: currentFacts.assigneeUserId
+          ? (await ports.userDirectory.getActiveMemberById?.(actor.scope, currentFacts.assigneeUserId))?.name ?? null
+          : null,
+        previousAssigneeUserId: currentFacts.assigneeUserId,
+        teamId,
+        title: currentFacts.title,
+      })
+    : null;
 
   const result = await ports.database.transaction((tx) => commitFeedbackFollowUp(tx, {
     expectedVersion: command.expectedVersion,
+    assigneeUserId: command.assigneeUserId,
     transition: command,
     feedbackId,
-    notificationDispatch,
+    notificationDispatch: (context) => context.lifecycleChanged
+      ? lifecycleNotificationDispatch(context)
+      : assigneeOnlyDispatch,
   }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers));
 
   if (result.status !== "ok") return result;

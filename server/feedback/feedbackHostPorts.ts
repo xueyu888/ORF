@@ -366,5 +366,5 @@ function buildReportDescription(input: { description: string; uploads: Array<{ c
     .filter((upload) => !usedClientIds.has(upload.clientId))
     .map((upload) => upload.prepared.markdown);
   const description = [replaced.trim(), ...unreferencedMarkdown].filter(Boolean).join("\n\n").trim();
-  return description ? { status: "ok" as const, description } : { status: "invalid" as const };
+  return { status: "ok" as const, description };
 }

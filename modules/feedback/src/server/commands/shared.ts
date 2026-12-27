@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { FeedbackCommandResult } from "../../contracts";
 import type { FeedbackDomainErrorCode } from "../../domain";
-import { feedback, feedbackParticipants, feedbackRelations } from "../../infrastructure/database/schema";
+import { feedback, feedbackParticipants } from "../../infrastructure/database/schema";
 import type {
   FeedbackCreateReportAttachmentInput,
   FeedbackWriteActor,
@@ -31,7 +31,7 @@ export function sameStringList(left: readonly string[], right: readonly string[]
 
 export function domainErrorToCommandStatus(code: FeedbackDomainErrorCode): FeedbackCommandResult["status"] {
   if (code === "expected_version_mismatch") return "conflict";
-  if (code === "forbidden" || code === "actor_inactive" || code === "actor_out_of_scope" || code === "administrative_takeover_reason_required") {
+  if (code === "forbidden" || code === "actor_inactive" || code === "actor_out_of_scope") {
     return "forbidden";
   }
   return "invalid";
@@ -44,20 +44,6 @@ export function invalidReportAttachment(input: FeedbackCreateReportAttachmentInp
     !input.mimeType.trim() ||
     !Number.isFinite(input.fileSize) ||
     input.fileSize < 0;
-}
-
-export async function duplicateTargetFeedbackIds(database: FeedbackWriteClient, teamId: string, feedbackId: string) {
-  const rows = await database
-    .select({ targetFeedbackId: feedbackRelations.targetFeedbackId })
-    .from(feedbackRelations)
-    .where(
-      and(
-        eq(feedbackRelations.teamId, teamId),
-        eq(feedbackRelations.sourceFeedbackId, feedbackId),
-        eq(feedbackRelations.type, "duplicates"),
-      ),
-    );
-  return rows.map((row) => row.targetFeedbackId);
 }
 
 export async function upsertFeedbackParticipants(

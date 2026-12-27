@@ -1,6 +1,6 @@
-import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { storedResolution, entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
-import { isGitLabSyncedFeedbackInTx, markFeedbackGitLabDirtyInTx } from "./gitlabSync";
+import { markFeedbackGitLabDirtyInTx } from "./gitlabSync";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { and, eq, max, sql } from "drizzle-orm";
 import { invalidIssueParent } from "../../domain/subIssues";
@@ -63,12 +63,12 @@ export async function createFeedbackIssue(
   const createdAt = input.draft.createdAt.trim();
   const title = input.title.trim();
   const description = input.description.trim();
-  const causeCategories = normalizeCauseCategories(input.causeCategories);
+  const causeCategories = normalizeCauseCategories(input.causeCategories) ?? [];
   const assigneeUserId = input.assigneeUserId?.trim() || null;
   const parentId = input.parentId ?? null;
   const reportAttachments = input.reportAttachments ?? [];
 
-  if (!id || !createdAt || !title || !description || !causeCategories?.length || reportAttachments.some(invalidReportAttachment)) {
+  if (!id || !createdAt || !title || reportAttachments.some(invalidReportAttachment)) {
     return { status: "invalid" };
   }
 
@@ -77,9 +77,8 @@ export async function createFeedbackIssue(
     if (parentId && !parent) return { status: "notFound" };
     const membership = await checkFeedbackAssignmentMembers(tx, actor, [assigneeUserId], listActiveMembers);
     if (membership.status !== "ok") return membership;
-    const createIntent = input.createIntent ?? "team";
-    const state = initialIssueState(membership.actor, createIntent, assigneeUserId);
-    if (!state) return { status: "forbidden" };
+    const createIntent = input.createIntent;
+    const state = initialIssueState(membership.actor, createIntent, assigneeUserId, input.stage);
     const teamReplay = input.draft.replayScope === "team";
     if (teamReplay) {
       // Number allocation precedes INSERT, so serialize imports and resolve retries first.
@@ -110,7 +109,7 @@ export async function createFeedbackIssue(
       description,
       ...state,
       selfCloseEligible: teamReplay ? false : state.selfCloseEligible,
-      resolution: null,
+      resolution: storedResolution({ stage: state.stage, resolution: state.stage === "closed" ? "resolved" : null }),
       sourceRef: input.sourceRef ?? null,
       dueDate: input.dueDate ?? null,
       impact: input.impact ?? null,
@@ -120,8 +119,8 @@ export async function createFeedbackIssue(
       version: 0,
       createdAt,
       updatedAt: createdAt,
-      closedAt: null,
-      closedByUserId: null,
+      closedAt: state.stage === "closed" ? createdAt : null,
+      closedByUserId: state.stage === "closed" ? actor.id : null,
     }).onConflictDoNothing({ target: feedback.id }).returning({ issueNumber: feedback.issueNumber });
     if (!created) {
       // The PK arbitrates concurrent retries. Never emit another event or attach a second set of files.
@@ -130,7 +129,7 @@ export async function createFeedbackIssue(
       return { status: "ok", feedbackId: id, issueNumber: existing.issueNumber, replayed: true };
     }
 
-    await tx.insert(feedbackCauseCategories).values(
+    if (causeCategories.length) await tx.insert(feedbackCauseCategories).values(
       causeCategories.map((category, index) => ({
         teamId,
         feedbackId: id,
@@ -180,7 +179,7 @@ export async function updateFeedbackIssueMetadata(
 
   const nextTitle = input.title === undefined ? undefined : input.title.trim();
   const categories = normalizeCauseCategories(input.causeCategories);
-  if (nextTitle === "" || (categories && (input.labelChange || categories.length === 0))) {
+  if (nextTitle === "" || (categories && input.labelChange)) {
     return { status: "invalid" };
   }
   const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
@@ -208,7 +207,6 @@ export async function updateFeedbackIssueMetadata(
     const nextCauseCategories = !change ? categories : change.type === "addLabel"
       ? normalizeCauseCategories([...currentCauseCategories, change.label])
       : currentCauseCategories.filter((label) => label !== change.label);
-    if (nextCauseCategories?.length === 0) return { status: "invalid", message: "至少保留一个标签。" };
     const changedFields: string[] = [];
     const patch: Partial<typeof feedback.$inferInsert> = {};
     const payload: Record<string, unknown> = {};
@@ -260,7 +258,7 @@ export async function updateFeedbackIssueMetadata(
       payload.previousCauseCategories = currentCauseCategories;
       payload.nextCauseCategories = nextCauseCategories;
       await tx.delete(feedbackCauseCategories).where(eq(feedbackCauseCategories.feedbackId, input.feedbackId));
-      await tx.insert(feedbackCauseCategories).values(
+      if (nextCauseCategories.length) await tx.insert(feedbackCauseCategories).values(
         nextCauseCategories.map((category, index) => ({
           teamId,
           feedbackId: input.feedbackId,
@@ -339,7 +337,6 @@ export async function updateFeedbackIssueReport(
     const [target] = await tx.select().from(feedback)
       .where(and(eq(feedback.teamId, teamId), eq(feedback.id, input.feedbackId))).limit(1).for("update");
     if (!target || target.teamId !== teamId) return { status: "notFound" };
-    if (!description && !(await isGitLabSyncedFeedbackInTx(tx, input.feedbackId))) return { status: "invalid" };
     if (target.version !== input.expectedVersion) return { status: "conflict" };
     const capabilities = deriveFeedbackCapabilities({
       actor,

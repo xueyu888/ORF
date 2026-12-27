@@ -368,7 +368,6 @@ export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitL
     if (result.status === "noConflict") return reply.code(409).send({ error: "该字段当前没有冲突" });
     if (result.status === "staleConflict") return reply.code(409).send({ error: "远端内容在操作期间已再次更新，请刷新查看最新对比后再决定" });
     if (result.status === "unbound") return reply.code(409).send({ error: "该仓库已解除绑定，无法将 ORF 版本写回 GitLab" });
-    if (result.status === "frozen") return reply.code(409).send({ error: "当前问题处于已关闭或待验证阶段，不可直接采用远端负责人" });
     if (result.status === "invalidAssignee") return reply.code(409).send({ error: "远端映射的目标负责人已停用或不在当前团队中，请先在成员映射中核对后再处理冲突" });
     return { code: 0, message: "ok", data: result };
   });

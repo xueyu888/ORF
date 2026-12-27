@@ -354,6 +354,7 @@ export type FeedbackInboxItem = FeedbackReferenceSummary & {
   latestAt: string;
   actorUserId: string | null;
   actor?: FeedbackWebUserSummary;
+  focusCommentId?: string | null;
   kinds: string[];
   reasons: string[];
   count: number;

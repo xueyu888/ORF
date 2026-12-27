@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNotNull, lt, lte, or, sql } from "drizzle-orm";
 import { feedbackIssueKey, type FeedbackInboxCounts, type FeedbackInboxFilter, type FeedbackInboxItem } from "../../contracts";
 import { feedback, feedbackActivityEvents as events, feedbackSubscriptions, feedbackUserViews as views } from "../../infrastructure/database/schema";
+import { domainResolution } from "../../infrastructure/database/feedbackSnapshot";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import type { FeedbackWriteClient } from "../commands/types";
 
@@ -89,7 +90,8 @@ async function inboxEvents(ports: FeedbackServerApplicationPorts, teamId: string
     const event = receipt.activityId ? byEvent.get(receipt.activityId) : byComment.get(receipt.commentId);
     const sequence = event?.issueId === issue.id ? event.sequence : null;
     const unread = !receipt.readAt && (sequence === null || sequence > (issue.seen ?? 0));
-    return [{ issue, receipt, sequence, unread }];
+    const commentId = receipt.commentId ?? (event?.issueId === issue.id ? event.commentId : null) ?? null;
+    return [{ issue, receipt, sequence, unread, commentId }];
   });
   return { rows, issues };
 }
@@ -98,21 +100,30 @@ async function projectInbox(ports: FeedbackServerApplicationPorts, teamId: strin
   const { rows, issues } = await inboxEvents(ports, teamId, userId);
   const now = Date.now();
   const groups = new Map<string, FeedbackInboxItem>();
+  const unreadCommentSet = new Set<string>();
   for (const issue of issues) {
     const snoozedUntil = issue.snoozedUntil ? new Date(issue.snoozedUntil).toISOString() : null;
     groups.set(issue.id, {
       id: issue.id, projectId: issue.projectId, title: issue.title, issueKey: feedbackIssueKey(issue.issueNumber), issueNumber: issue.issueNumber,
-      stage: issue.stage, resolution: issue.resolution, snoozedUntil,
+      stage: issue.stage, resolution: domainResolution(issue), snoozedUntil,
       snoozeDue: !!snoozedUntil && Date.parse(snoozedUntil) <= now,
-      latestAt: snoozedUntil ?? "", actorUserId: null, count: 0, unreadCount: 0, unread: false, kinds: [], reasons: [],
+      latestAt: snoozedUntil ?? "", actorUserId: null, focusCommentId: null, count: 0, unreadCount: 0, unread: false, kinds: [], reasons: [],
     });
   }
-  for (const { issue, receipt, unread } of rows) {
+  for (const { issue, receipt, unread, commentId } of rows) {
     if (filter === "unread" && !unread) continue;
     const item = groups.get(issue.id)!;
     if (!item.count) {
       item.latestAt = receipt.deliveredAt.toISOString();
       item.actorUserId = receipt.actorUserId;
+    }
+    if (commentId) {
+      if (unread && !unreadCommentSet.has(issue.id)) {
+        item.focusCommentId = commentId;
+        unreadCommentSet.add(issue.id);
+      } else if (!item.focusCommentId) {
+        item.focusCommentId = commentId;
+      }
     }
     item.count++;
     if (unread) {

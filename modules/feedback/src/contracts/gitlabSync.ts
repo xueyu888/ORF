@@ -61,7 +61,7 @@ export type FeedbackGitLabFieldAttempts = {
  * Tracks per-field outbound PUT attempts with explicit request ownership (`leaseToken`) and certainty
  * (`sending` | `uncertain` | `echo_verify`), durable pending authoritative refresh fields, per-field manual
  * pause reasons (`pausedReasons`), per-field GET observed baseline timestamps (`fieldObservedUpdatedAt`),
- * frozen-stage deferred assignee flag, monotonic remote state / assignee revisions, and strictly monotonic
+ * legacy deferred assignee flag, monotonic remote state / assignee revisions, and strictly monotonic
  * conflict version high-water mark.
  */
 export type FeedbackGitLabInFlightSnapshot = {
@@ -485,7 +485,7 @@ export type GitLabSyncCommandPort = {
     resolution: "keep_orf" | "use_gitlab";
     expectedDetectedAt: string;
     actorUserId: string;
-  }): Promise<{ status: "ok"; feedbackId: string } | { status: "notFound" | "noConflict" | "staleConflict" | "frozen" | "unbound" | "invalidAssignee" }>;
+  }): Promise<{ status: "ok"; feedbackId: string } | { status: "notFound" | "noConflict" | "staleConflict" | "unbound" | "invalidAssignee" }>;
   listGitLabSyncDiagnostics(teamId: string): Promise<{
     issues: GitLabSyncDiagnosticIssue[];
     notes: GitLabSyncDiagnosticNote[];

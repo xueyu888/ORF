@@ -291,13 +291,12 @@ function classifyFieldScheduleState(params: {
   readonly pausedSet: ReadonlySet<FeedbackGitLabSyncField>;
   readonly attemptState: "sending" | "echo_observed" | "uncertain" | "committed_unverified" | "echo_verify" | null;
   readonly deferredAssigneeCheck: boolean;
-  readonly deferredParkedFrozen: boolean;
 }): FieldScheduleState {
   if (params.pausedSet.has(params.field)) return "paused";
   if (params.attemptState === "uncertain" || params.attemptState === "committed_unverified") {
     return "backoff";
   }
-  const hasActiveDeferred = params.field === "assignee" && params.deferredAssigneeCheck && !params.deferredParkedFrozen;
+  const hasActiveDeferred = params.field === "assignee" && params.deferredAssigneeCheck;
   if (
     params.dirtySet.has(params.field) ||
     hasActiveDeferred ||
@@ -639,7 +638,6 @@ type FieldReconcileResult<T> = {
   requeuedByEcho: boolean;
   /** True when inbound matched an actively `"sending"` attempt with `remoteVal !== localVal`; caller transitions attempt to `"echo_observed"` instead of deleting it (R21-P1-01). */
   recordEchoObserved?: boolean;
-  deferredFrozen: boolean;
   clearDeferred: boolean;
   needsRefresh: boolean;
   refreshDisposition: FieldRefreshDisposition;
@@ -675,7 +673,6 @@ function reconcileSingleField<T extends string | null>(params: {
   /** True ONLY when a subsequent independent successful PUT returned a valid full primary snapshot, causally concluding `committed_unverified` (R18-P1-01). */
   readonly causalWriteConfirmed?: boolean;
   readonly canConfirmDirty?: boolean;
-  readonly deferIfFrozen?: boolean;
   readonly wasPushed?: boolean;
   readonly hasPushedVal?: boolean;
   readonly pushedVal?: T;
@@ -700,7 +697,6 @@ function reconcileSingleField<T extends string | null>(params: {
     incomingTimestampMs = null,
     causalWriteConfirmed = false,
     canConfirmDirty = true,
-    deferIfFrozen,
     wasPushed,
     hasPushedVal,
     pushedVal,
@@ -722,7 +718,6 @@ function reconcileSingleField<T extends string | null>(params: {
       nextBase: baseVal,
       adoptRemote: false,
       requeuedByEcho: false,
-      deferredFrozen: false,
       clearDeferred: false,
       needsRefresh: false,
       refreshDisposition: "preserve",
@@ -802,7 +797,6 @@ function reconcileSingleField<T extends string | null>(params: {
           nextBase: baseVal,
           adoptRemote: false,
           requeuedByEcho: false,
-          deferredFrozen: false,
           clearDeferred: false,
           needsRefresh: true,
           refreshDisposition: "request",
@@ -817,7 +811,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: remoteVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: true,
         needsRefresh: false,
         refreshDisposition: resolvedRefreshDisposition,
@@ -838,7 +831,6 @@ function reconcileSingleField<T extends string | null>(params: {
           nextBase: baseVal,
           adoptRemote: false,
           requeuedByEcho: false,
-          deferredFrozen: false,
           clearDeferred: false,
           needsRefresh: false,
           refreshDisposition: resolvedRefreshDisposition,
@@ -851,7 +843,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: baseVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: false,
         needsRefresh: true,
         refreshDisposition: "request",
@@ -864,7 +855,6 @@ function reconcileSingleField<T extends string | null>(params: {
       nextBase: baseVal,
       adoptRemote: false,
       requeuedByEcho: false,
-      deferredFrozen: false,
       clearDeferred: false,
       needsRefresh: false,
       refreshDisposition: resolvedRefreshDisposition,
@@ -882,7 +872,6 @@ function reconcileSingleField<T extends string | null>(params: {
           nextBase: baseVal,
           adoptRemote: false,
           requeuedByEcho: false,
-          deferredFrozen: false,
           clearDeferred: false,
           needsRefresh: true,
           refreshDisposition: "request",
@@ -896,7 +885,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: remoteVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: true,
         needsRefresh: false,
         refreshDisposition: resolvedRefreshDisposition,
@@ -918,7 +906,6 @@ function reconcileSingleField<T extends string | null>(params: {
           nextBase: baseVal,
           adoptRemote: false,
           requeuedByEcho: false,
-          deferredFrozen: false,
           clearDeferred: true,
           needsRefresh: false,
           refreshDisposition: resolvedRefreshDisposition,
@@ -931,7 +918,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: baseVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: false,
         needsRefresh: false,
         refreshDisposition: resolvedRefreshDisposition,
@@ -946,7 +932,6 @@ function reconcileSingleField<T extends string | null>(params: {
           nextBase: baseVal,
           adoptRemote: false,
           requeuedByEcho: false,
-          deferredFrozen: false,
           clearDeferred: false,
           needsRefresh: true,
           refreshDisposition: "request",
@@ -962,7 +947,6 @@ function reconcileSingleField<T extends string | null>(params: {
           adoptRemote: false,
           requeuedByEcho: false,
           recordEchoObserved: true,
-          deferredFrozen: false,
           clearDeferred: false,
           needsRefresh: false,
           refreshDisposition: "preserve",
@@ -975,7 +959,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: remoteVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: false,
         needsRefresh: false,
         refreshDisposition: resolvedRefreshDisposition,
@@ -996,7 +979,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: baseVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: true,
         needsRefresh: false,
         refreshDisposition: resolvedRefreshDisposition,
@@ -1009,7 +991,6 @@ function reconcileSingleField<T extends string | null>(params: {
       nextBase: baseVal,
       adoptRemote: false,
       requeuedByEcho: false,
-      deferredFrozen: false,
       clearDeferred: false,
       needsRefresh: true,
       refreshDisposition: "request",
@@ -1024,10 +1005,7 @@ function reconcileSingleField<T extends string | null>(params: {
       nextBase: baseVal,
       adoptRemote: false,
       requeuedByEcho: false,
-      deferredFrozen: false,
-      // R18-P2-01: never clear a parked `deferredAssigneeCheck` while still in a frozen stage (`pending_verification` / `closed`);
-      // keep it parked until unfreeze so a lagging same-timestamp GET cannot erase a real remote reassignment!
-      clearDeferred: !deferIfFrozen && canConfirmRefresh,
+      clearDeferred: canConfirmRefresh,
       needsRefresh: false,
       refreshDisposition: resolvedRefreshDisposition,
       deleteAttempt: shouldDeleteAttempt(false),
@@ -1042,7 +1020,6 @@ function reconcileSingleField<T extends string | null>(params: {
         nextBase: baseVal,
         adoptRemote: false,
         requeuedByEcho: false,
-        deferredFrozen: false,
         clearDeferred: false,
         needsRefresh: true,
         refreshDisposition: "request",
@@ -1059,7 +1036,6 @@ function reconcileSingleField<T extends string | null>(params: {
         adoptRemote: false,
         requeuedByEcho: false,
         recordEchoObserved: true,
-        deferredFrozen: false,
         clearDeferred: false,
         needsRefresh: false,
         refreshDisposition: "preserve",
@@ -1073,7 +1049,6 @@ function reconcileSingleField<T extends string | null>(params: {
       nextBase: remoteVal,
       adoptRemote: false,
       requeuedByEcho: true,
-      deferredFrozen: false,
       clearDeferred: true,
       needsRefresh: false,
       refreshDisposition: resolvedRefreshDisposition,
@@ -1083,27 +1058,11 @@ function reconcileSingleField<T extends string | null>(params: {
     };
   }
 
-  if (deferIfFrozen) {
-    return {
-      nextBase: baseVal,
-      adoptRemote: false,
-      requeuedByEcho: false,
-      deferredFrozen: true,
-      clearDeferred: false,
-      needsRefresh: false,
-      refreshDisposition: resolvedRefreshDisposition,
-      deleteAttempt: shouldDeleteAttempt(false),
-      retainEchoVerify: false,
-      uncertainUnconfirmed: isUncertainUnconfirmed(false),
-    };
-  }
-
   if (canAdoptCleanRemote) {
     return {
       nextBase: remoteVal,
       adoptRemote: remoteVal !== localVal,
       requeuedByEcho: false,
-      deferredFrozen: false,
       clearDeferred: true,
       needsRefresh: false,
       refreshDisposition: resolvedRefreshDisposition,
@@ -1117,7 +1076,6 @@ function reconcileSingleField<T extends string | null>(params: {
     nextBase: baseVal,
     adoptRemote: false,
     requeuedByEcho: false,
-    deferredFrozen: false,
     clearDeferred: false,
     needsRefresh: true,
     refreshDisposition: "request",
@@ -1165,9 +1123,9 @@ function didConflictTransition(
  * Single authoritative state-transition function for `feedback_gitlab_issues`.
  * Enforces:
  * - `pending` ALWAYS has a non-null `nextAttemptAt`.
- * - `synced` ALWAYS has empty `dirtyFields`, empty `conflicts`, no active unfrozen deferred work,
+ * - `synced` ALWAYS has empty `dirtyFields`, empty `conflicts`, no active deferred work,
  *   no uncertain attempts, no pending authoritative refreshes, null `lastError`, null `nextAttemptAt`.
- * - `conflict` ALWAYS has empty `dirtyFields`, non-empty `conflicts`, no active unfrozen deferred work,
+ * - `conflict` ALWAYS has empty `dirtyFields`, non-empty `conflicts`, no active deferred work,
  *   no uncertain attempts, no pending authoritative refreshes, null `nextAttemptAt`.
  * - Permanent failure (`failed` + `nextAttemptAt = null`) is NEVER turned into unscheduled `pending`.
  * - Newer local edits (`!revisionUnchanged`) are NEVER frozen by an old request's failure.
@@ -1196,8 +1154,6 @@ export function deriveIssueSyncLifecycle(input: {
   readonly nextRateLimitedUntil?: string | null;
   /** True when `nextAttempts` contains at least one `"uncertain"` attempt requiring bounded verification. */
   readonly hasUncertainAttempts: boolean;
-  /** True when `deferredAssigneeCheck` is parked because issue is currently frozen (`pending_verification`/`closed`). */
-  readonly deferredParkedFrozen?: boolean;
   /** R15-P2-03: true ONLY when this inbound event genuinely requested new pendingRefresh verification. */
   readonly inboundAddedPendingRefresh?: boolean;
   readonly completion?: {
@@ -1251,7 +1207,6 @@ export function deriveIssueSyncLifecycle(input: {
     nextMissingTimestampRetries,
     nextRateLimitedUntil,
     hasUncertainAttempts,
-    deferredParkedFrozen,
     inboundAddedPendingRefresh,
     completion,
   } = input;
@@ -1307,7 +1262,6 @@ export function deriveIssueSyncLifecycle(input: {
       pausedSet,
       attemptState,
       deferredAssigneeCheck: nextDeferredAssigneeCheck,
-      deferredParkedFrozen: Boolean(deferredParkedFrozen),
     });
     return state === "immediate" || state === "backoff";
   });
@@ -1578,54 +1532,6 @@ export async function markFeedbackGitLabDirtyInTx(
   return true;
 }
 
-// R4-P1-03 & R11-P1-04: when an issue leaves a frozen stage (`pending_verification` / `closed`) and a remote
-// reassignment occurred while frozen, schedule deferred reconciliation WITHOUT marking `assignee`
-// in `dirtyFields` and WITHOUT unpausing a manually paused `assignee` field.
-export async function reconcileGitLabAssigneeOnUnfreezeInTx(
-  tx: FeedbackWriteClient,
-  feedbackId: string,
-): Promise<boolean> {
-  const [syncRow] = await tx
-    .select({
-      feedbackId: feedbackGitLabIssues.feedbackId,
-      localRevision: feedbackGitLabIssues.localRevision,
-      dirtyFields: feedbackGitLabIssues.dirtyFields,
-      conflictJson: feedbackGitLabIssues.conflictJson,
-      inFlightJson: feedbackGitLabIssues.inFlightJson,
-    })
-    .from(feedbackGitLabIssues)
-    .where(eq(feedbackGitLabIssues.feedbackId, feedbackId))
-    .limit(1)
-    .for("update");
-  if (!syncRow || syncRow.feedbackId !== feedbackId || !Array.isArray(syncRow.dirtyFields)) return false;
-  if (!syncRow.inFlightJson?.deferredAssigneeCheck) return false;
-  if (syncRow.dirtyFields.includes("assignee") || syncRow.conflictJson?.assignee) return false;
-  const pausedReasons = normalizePausedReasons(syncRow.inFlightJson);
-  if (pausedReasons.assignee) return false;
-
-  const now = feedbackNowIso();
-  const rateLimitedUntil = activeRateLimitedUntil(syncRow.inFlightJson?.rateLimitedUntil);
-  const hasRemainingPaused = pausedFieldList(pausedReasons).length > 0;
-  await tx.update(feedbackGitLabIssues).set({
-    localRevision: syncRow.localRevision + 1,
-    syncStatus: "pending",
-    lastError: hasRemainingPaused ? formatPausedReasonsMessage(pausedReasons) : null,
-    attempts: 0,
-    nextAttemptAt: applyRateLimitFloor(now, rateLimitedUntil),
-    updatedAt: now,
-  }).where(eq(feedbackGitLabIssues.feedbackId, feedbackId));
-  return true;
-}
-
-export async function isGitLabSyncedFeedbackInTx(tx: FeedbackWriteClient, feedbackId: string): Promise<boolean> {
-  const [row] = await tx
-    .select({ feedbackId: feedbackGitLabIssues.feedbackId })
-    .from(feedbackGitLabIssues)
-    .where(eq(feedbackGitLabIssues.feedbackId, feedbackId))
-    .limit(1);
-  return Boolean(row && row.feedbackId === feedbackId);
-}
-
 async function resolveFeedbackIdByKeyOrId(
   tx: Pick<FeedbackWriteClient, "select">,
   teamId: string,
@@ -1708,6 +1614,7 @@ export function createGitLabSyncCommands(
 
     await tx.update(feedback).set({
       ...input.patch,
+      ...((input.assigneeChanged || input.stageChanged) && { teamAdopted: input.nextStage !== "triage" }),
       updatedAt: input.now,
       updatedBy: input.updatedBy,
       version: input.target.version + 1,
@@ -2334,7 +2241,6 @@ export function createGitLabSyncCommands(
           const existingPending = normalizePendingRefreshFields(inFlight.pendingRefreshFields);
           const mergedPending = normalizePendingRefreshFields([...existingPending, ...ambiguousFields]);
           const nextRemoteRev = currentRemoteRev + 1;
-          const isFrozenForPending = target.stage === "pending_verification" || target.stage === "closed";
           const pendingLifecycle = deriveIssueSyncLifecycle({
             mode: "inbound",
             now: lockedNow,
@@ -2358,7 +2264,6 @@ export function createGitLabSyncCommands(
             nextMissingTimestampRetries: inboundQualifiesToResetMissingTs ? 0 : inFlight.missingTimestampRetries,
             nextRateLimitedUntil: mergedRateLimitedUntil,
             hasUncertainAttempts: hasUncertainFieldAttempts(inFlight.attempts, existingSync.leaseToken),
-            deferredParkedFrozen: isFrozenForPending,
             inboundAddedPendingRefresh: true,
           });
           await tx.update(feedbackGitLabIssues).set({
@@ -2808,12 +2713,8 @@ export function createGitLabSyncCommands(
               feedbackPatch.closedByUserId = input.closedByUserId ?? input.botUserId;
               stageChanged = true;
             } else if (input.state === "opened" && target.stage === "closed") {
-              // R17-P2-01: decide reopen adoption using ONLY already-confirmed local facts (`teamAdopted` or
-              // existing `target.assigneeUserId`), identical to Worker completion! If Step 4 below genuinely
-              // adopts a qualified remote assignee, Step 4 atomically upgrades `triage -> open` + `teamAdopted = true`.
               if (target.teamAdopted || Boolean(target.assigneeUserId)) {
                 nextStage = "open";
-                if (!target.teamAdopted) feedbackPatch.teamAdopted = true;
               } else {
                 nextStage = "triage";
               }
@@ -2852,7 +2753,6 @@ export function createGitLabSyncCommands(
           const prevAssigneeConflict = conflicts.assignee;
           const remoteAssignee = effectiveAssigneeUserId;
           const localAssignee = target.assigneeUserId ?? null;
-          const isFrozenStageAfterState = nextStage === "pending_verification" || nextStage === "closed";
           const prevAssigneeAttemptState = nextAttempts.assignee
             ? effectiveAttemptState(nextAttempts.assignee, existingSync.leaseToken)
             : null;
@@ -2872,7 +2772,6 @@ export function createGitLabSyncCommands(
             canUpdateConflict: true,
             canConfirmRefresh: assigneeInboundCanConfirm,
             incomingTimestampMs: incomingMs,
-            deferIfFrozen: isFrozenStageAfterState,
           });
           nextBaseAssigneeUserId = assigneeResult.nextBase;
           // R18-P1-02: stamp `remotePrimaryGitLabAssigneeId` onto `conflicts.assignee` so resolving keeps primary ID consistent!
@@ -2900,9 +2799,7 @@ export function createGitLabSyncCommands(
             }
           }
           if (assigneeResult.requeuedByEcho) requeuedByStaleInFlightEcho = true;
-          if (assigneeResult.deferredFrozen) {
-            deferredAssigneeCheck = true;
-          } else if (assigneeResult.clearDeferred) {
+          if (assigneeResult.clearDeferred) {
             deferredAssigneeCheck = false;
           }
           if (shouldReleasePausedField({
@@ -2916,28 +2813,12 @@ export function createGitLabSyncCommands(
           })) {
             delete pausedReasons.assignee;
           }
-          if (
-            !assigneeResult.deferredFrozen &&
-            (nextBaseAssigneeUserId === remoteAssignee || effectivePrimaryGitLabAssigneeId !== existingSync.primaryGitlabAssigneeId) &&
-            !conflicts.assignee
-          ) {
-            if (nextBaseAssigneeUserId === remoteAssignee) {
-              nextPrimaryGitLabAssigneeId = effectivePrimaryGitLabAssigneeId;
-            }
+          if (nextBaseAssigneeUserId === remoteAssignee && !conflicts.assignee) {
+            nextPrimaryGitLabAssigneeId = effectivePrimaryGitLabAssigneeId;
           }
           if (assigneeResult.adoptRemote) {
             feedbackPatch.assigneeUserId = remoteAssignee;
             assigneeChanged = true;
-            if (nextStage === "triage" && remoteAssignee) {
-              nextStage = "open";
-              feedbackPatch.stage = "open";
-              feedbackPatch.teamAdopted = true;
-              stageChanged = true;
-            } else if (nextStage === "in_progress") {
-              nextStage = "open";
-              feedbackPatch.stage = "open";
-              stageChanged = true;
-            }
           }
         }
 
@@ -2964,7 +2845,6 @@ export function createGitLabSyncCommands(
 
         const remainingDirty = Array.from(dirty);
         const hasConflicts = Object.keys(conflicts).length > 0;
-        const isFrozenStage = nextStage === "pending_verification" || nextStage === "closed";
         // R19-P1-02 & R23-P1-04: preserve DB assignees whenever omitted/incomplete in webhook OR unverified same-ts!
         const inboundCollaboratorSetUnverifiedSameTs = assigneesProvided && !assigneeOlderThanObserved && !unverifiedSameTsAssigneeSetDiff &&
           isCollaboratorSetUnverifiedSameTs({
@@ -3086,7 +2966,6 @@ export function createGitLabSyncCommands(
           nextMissingTimestampRetries: inboundQualifiesToResetMissingTs ? 0 : inFlight.missingTimestampRetries,
           nextRateLimitedUntil: mergedRateLimitedUntil,
           hasUncertainAttempts: hasUncertainFieldAttempts(nextAttempts, existingSync.leaseToken),
-          deferredParkedFrozen: isFrozenStage,
           ...(addedAnyPostInboundRefresh ? { inboundAddedPendingRefresh: true } : {}),
         });
 
@@ -3543,6 +3422,13 @@ export function createGitLabSyncCommands(
       const leaseIso = new Date(now.getTime() + leaseSeconds * 1000).toISOString();
 
       return ports.database.transaction(async (tx) => {
+        // Older versions parked deferred remote assignments on closed or pending issues.
+        const deferredAssignment = sql`coalesce((${feedbackGitLabIssues.inFlightJson}->>'deferredAssigneeCheck')::boolean, false) = true
+          AND 'assignee' NOT IN (
+            SELECT jsonb_object_keys(coalesce(${feedbackGitLabIssues.inFlightJson}->'pausedReasons', '{}'::jsonb))
+            UNION
+            SELECT jsonb_array_elements_text(coalesce(${feedbackGitLabIssues.inFlightJson}->'pausedFields', '[]'::jsonb))
+          )`;
         const candidates = await tx
           .select({
             sync: feedbackGitLabIssues,
@@ -3558,9 +3444,11 @@ export function createGitLabSyncCommands(
             eq(feedbackGitLabIssues.instanceKey, instanceKey),
             boundRepoCondition,
             or(
+              and(inArray(feedbackGitLabIssues.syncStatus, ["synced", "conflict"]), deferredAssignment),
               and(
                 inArray(feedbackGitLabIssues.syncStatus, ["pending", "failed"]),
                 or(
+                  deferredAssignment,
                   sql`EXISTS (
                     SELECT 1 FROM unnest(${feedbackGitLabIssues.dirtyFields}) AS f
                     WHERE f NOT IN (
@@ -3569,13 +3457,6 @@ export function createGitLabSyncCommands(
                       SELECT jsonb_array_elements_text(coalesce(${feedbackGitLabIssues.inFlightJson}->'pausedFields', '[]'::jsonb))
                     )
                   )`,
-                  sql`coalesce((${feedbackGitLabIssues.inFlightJson}->>'deferredAssigneeCheck')::boolean, false) = true
-                    AND ${feedback.stage} NOT IN ('pending_verification', 'closed')
-                    AND 'assignee' NOT IN (
-                      SELECT jsonb_object_keys(coalesce(${feedbackGitLabIssues.inFlightJson}->'pausedReasons', '{}'::jsonb))
-                      UNION
-                      SELECT jsonb_array_elements_text(coalesce(${feedbackGitLabIssues.inFlightJson}->'pausedFields', '[]'::jsonb))
-                    )`,
                   sql`EXISTS (
                     SELECT 1 FROM jsonb_object_keys(coalesce(${feedbackGitLabIssues.inFlightJson}->'attempts', '{}'::jsonb)) AS f
                     WHERE f NOT IN (
@@ -4233,7 +4114,6 @@ export function createGitLabSyncCommands(
         let nextBaseAssigneeUserId = current.baseAssigneeUserId;
         let nextPrimaryGitLabAssigneeId = current.primaryGitlabAssigneeId;
         let nextDeferredCheck = Boolean(current.inFlightJson?.deferredAssigneeCheck);
-        let finalStage: FeedbackStage | null = lockedFeedback?.stage ?? null;
         let effectiveError = outcome.error ?? null;
         let effectivePermanentError = Boolean(outcome.permanentError);
         let effectiveIssueWidePermanentError = Boolean(outcome.issueWidePermanentError);
@@ -4761,7 +4641,6 @@ export function createGitLabSyncCommands(
                 const adopt = lockedFeedback.teamAdopted || Boolean(lockedFeedback.assigneeUserId);
                 nextStage = adopt ? "open" : "triage";
                 feedbackPatch.stage = nextStage;
-                if (adopt && !lockedFeedback.teamAdopted) feedbackPatch.teamAdopted = true;
                 feedbackPatch.resolution = null;
                 feedbackPatch.closedAt = null;
                 feedbackPatch.closedByUserId = null;
@@ -4826,7 +4705,6 @@ export function createGitLabSyncCommands(
               }
 
               const assigneeStrictlyNewer = assigneeTsRel === "newer";
-              const isFrozenAfterState = nextStage === "pending_verification" || nextStage === "closed";
               const localAssignee = lockedFeedback.assigneeUserId ?? null;
               const assigneeWasDirty = dirty.has("assignee");
               const assigneeWasDeferred = nextDeferredCheck;
@@ -4853,7 +4731,6 @@ export function createGitLabSyncCommands(
                 incomingTimestampMs: outcomeExtMs,
                 causalWriteConfirmed: Boolean(putOutcome === "committed_snapshot" && !outcome.error && !assigneeOwnedPut),
                 canConfirmDirty: canConfirmDirtyForField("assignee", assigneeStrictlyNewer),
-                deferIfFrozen: isFrozenAfterState,
                 wasPushed: assigneeOwnedPut,
                 hasPushedVal: Boolean(outcome.attemptedValues && "assigneeUserId" in outcome.attemptedValues),
                 pushedVal: outcome.attemptedValues?.assigneeUserId ?? null,
@@ -4893,9 +4770,7 @@ export function createGitLabSyncCommands(
                 effectiveRevisionUnchanged = false;
                 shouldWakeOutbound = true;
               }
-              if (assigneeRes.deferredFrozen) {
-                nextDeferredCheck = true;
-              } else if (assigneeRes.clearDeferred) {
+              if (assigneeRes.clearDeferred) {
                 nextDeferredCheck = false;
               }
               if (
@@ -4912,27 +4787,16 @@ export function createGitLabSyncCommands(
               ) {
                 delete pausedReasons.assignee;
               }
-              if (!assigneeRes.deferredFrozen && !conflicts.assignee && nextBaseAssigneeUserId === effectiveRemoteAssignee) {
+              if (!conflicts.assignee && nextBaseAssigneeUserId === effectiveRemoteAssignee) {
                 nextPrimaryGitLabAssigneeId = effectiveRemotePrimaryGitLabId;
               }
               if (assigneeRes.adoptRemote) {
                 feedbackPatch.assigneeUserId = effectiveRemoteAssignee;
                 assigneeChanged = true;
-                if (nextStage === "triage" && effectiveRemoteAssignee) {
-                  nextStage = "open";
-                  feedbackPatch.stage = "open";
-                  feedbackPatch.teamAdopted = true;
-                  stageChanged = true;
-                } else if (nextStage === "in_progress") {
-                  nextStage = "open";
-                  feedbackPatch.stage = "open";
-                  stageChanged = true;
-                }
               }
             }
           }
 
-          finalStage = nextStage;
           if (Object.keys(feedbackPatch).length > 0 && outcome.remoteActor?.botUserId) {
             await applyExternalFeedbackChangesInTx(tx, {
               teamId: current.teamId,
@@ -5043,8 +4907,6 @@ export function createGitLabSyncCommands(
         );
         const nextRemoteStateRevision = remoteFactsChanged ? currentRemoteRev + 1 : currentRemoteRev;
 
-        // R19-P2-01: derive frozen parking directly from final business stage rather than a mutable branch flag!
-        const deferredParkedFrozen = finalStage === "pending_verification" || finalStage === "closed";
         // R20-P1-04: classify each field into a single schedule state (`paused | backoff | immediate | done`)
         // so same-field `pendingRefresh` / `dirty` / `deferred` can NEVER bypass pause or uncertain backoff!
         const finalFieldStates: Record<FeedbackGitLabSyncField, FieldScheduleState> = {
@@ -5055,7 +4917,6 @@ export function createGitLabSyncCommands(
             pausedSet: remainingPausedSet,
             attemptState: nextAttempts.title ? effectiveAttemptState(nextAttempts.title, null) : null,
             deferredAssigneeCheck: nextDeferredCheck,
-            deferredParkedFrozen,
           }),
           description: classifyFieldScheduleState({
             field: "description",
@@ -5064,7 +4925,6 @@ export function createGitLabSyncCommands(
             pausedSet: remainingPausedSet,
             attemptState: nextAttempts.description ? effectiveAttemptState(nextAttempts.description, null) : null,
             deferredAssigneeCheck: nextDeferredCheck,
-            deferredParkedFrozen,
           }),
           state: classifyFieldScheduleState({
             field: "state",
@@ -5073,7 +4933,6 @@ export function createGitLabSyncCommands(
             pausedSet: remainingPausedSet,
             attemptState: nextAttempts.state ? effectiveAttemptState(nextAttempts.state, null) : null,
             deferredAssigneeCheck: nextDeferredCheck,
-            deferredParkedFrozen,
           }),
           assignee: classifyFieldScheduleState({
             field: "assignee",
@@ -5082,7 +4941,6 @@ export function createGitLabSyncCommands(
             pausedSet: remainingPausedSet,
             attemptState: nextAttempts.assignee ? effectiveAttemptState(nextAttempts.assignee, null) : null,
             deferredAssigneeCheck: nextDeferredCheck,
-            deferredParkedFrozen,
           }),
         };
         const hasUncertainAttempts = (["title", "description", "state", "assignee"] as const).some(
@@ -5192,7 +5050,6 @@ export function createGitLabSyncCommands(
           nextMissingTimestampRetries: nextMissingTsRetries,
           nextRateLimitedUntil: current.inFlightJson?.rateLimitedUntil,
           hasUncertainAttempts,
-          deferredParkedFrozen,
           completion: {
             revisionUnchanged: effectiveRevisionUnchanged,
             snapshotIsStale: issueSnapshotStale || anyFieldSkippedByOlderBaseline,
@@ -5452,8 +5309,8 @@ export function createGitLabSyncCommands(
       const result = await ports.database.transaction(async (tx) => {
         const feedbackId = await resolveFeedbackIdByKeyOrId(tx, teamId, idOrKey);
         if (!feedbackId) return { status: "notFound" as const };
-        const [targetFeedback] = await tx
-          .select({ id: feedback.id, stage: feedback.stage })
+        await tx
+          .select({ id: feedback.id })
           .from(feedback)
           .where(eq(feedback.id, feedbackId))
           .limit(1)
@@ -5474,12 +5331,9 @@ export function createGitLabSyncCommands(
 
         const conflictKeys = new Set(Object.keys(syncRow.conflictJson ?? {}));
         const nextDirty = normalizeDirtyFields(syncRow.dirtyFields).filter((field) => !conflictKeys.has(field));
-        const isFrozen = Boolean(
-          targetFeedback && (targetFeedback.stage === "pending_verification" || targetFeedback.stage === "closed"),
-        );
         const existingPendingRefresh = normalizePendingRefreshFields(syncRow.inFlightJson?.pendingRefreshFields);
         const existingPaused = pausedFieldList(normalizePausedReasons(syncRow.inFlightJson));
-        const hasActiveDeferred = Boolean(syncRow.inFlightJson?.deferredAssigneeCheck) && !isFrozen;
+        const hasActiveDeferred = Boolean(syncRow.inFlightJson?.deferredAssigneeCheck);
         const hasUncertainAttempts = hasUncertainFieldAttempts(syncRow.inFlightJson?.attempts, null);
         const hasPendingRefresh = existingPendingRefresh.length > 0;
         const hasPaused = existingPaused.length > 0;
@@ -5506,7 +5360,6 @@ export function createGitLabSyncCommands(
             nextMaxConflictDetectedAtMs: syncRow.inFlightJson?.maxConflictDetectedAtMs,
             nextRateLimitedUntil: syncRow.inFlightJson?.rateLimitedUntil,
             hasUncertainAttempts: false,
-            deferredParkedFrozen: isFrozen,
           });
           await tx.update(feedbackGitLabIssues).set({
             dirtyFields: [],
@@ -5623,7 +5476,6 @@ export function createGitLabSyncCommands(
           const pausedSet = new Set(pausedFieldList(pausedReasons));
           const dirtySet = new Set(normalizeDirtyFields(sync.dirtyFields));
           const pendingRefreshSet = new Set(normalizePendingRefreshFields(sync.inFlightJson?.pendingRefreshFields));
-          const isFrozen = lockedFeedback.stage === "pending_verification" || lockedFeedback.stage === "closed";
           const hasAutoWork = (["title", "description", "state", "assignee"] as const).some((field) => {
             const attempt = sync.inFlightJson?.attempts?.[field];
             const state = classifyFieldScheduleState({
@@ -5633,7 +5485,6 @@ export function createGitLabSyncCommands(
               pausedSet,
               attemptState: attempt ? effectiveAttemptState(attempt, null) : null,
               deferredAssigneeCheck: Boolean(sync.inFlightJson?.deferredAssigneeCheck),
-              deferredParkedFrozen: isFrozen,
             });
             return state === "immediate" || state === "backoff";
           });
@@ -5791,10 +5642,6 @@ export function createGitLabSyncCommands(
         if (input.resolution === "keep_orf" && !(await checkRepoBindingInTx(tx, input.teamId, syncRow.instanceKey, syncRow.gitlabProjectId))) {
           return { status: "unbound" as const };
         }
-        if (input.resolution === "use_gitlab" && input.field === "assignee" && (target.stage === "pending_verification" || target.stage === "closed")) {
-          return { status: "frozen" as const };
-        }
-
         // R4-P1-06, R18-P1-02 & R19-P2-02: check legacy missing `remotePrimaryGitLabAssigneeId` at the shared
         // entry for BOTH `use_gitlab` AND `keep_orf` so neither resolution can write non-null `baseAssigneeUserId`
         // paired with null `primaryGitlabAssigneeId`; trigger authoritative refresh and return `staleConflict`!
@@ -5804,7 +5651,6 @@ export function createGitLabSyncCommands(
           if (remoteAssignee && conflict.remotePrimaryGitLabAssigneeId === undefined) {
             const nextPendingForMissingId = normalizePendingRefreshFields([...pendingRefresh, "assignee"]);
             const nextRemoteRevForMissingId = (syncRow.inFlightJson?.remoteStateRevision ?? 0) + 1;
-            const isFrozenMissing = target.stage === "pending_verification" || target.stage === "closed";
             const missingIdLifecycle = deriveIssueSyncLifecycle({
               mode: "inbound",
               now,
@@ -5828,7 +5674,6 @@ export function createGitLabSyncCommands(
               nextMissingTimestampRetries: syncRow.inFlightJson?.missingTimestampRetries,
               nextRateLimitedUntil: syncRow.inFlightJson?.rateLimitedUntil,
               hasUncertainAttempts: hasUncertainFieldAttempts(syncRow.inFlightJson?.attempts, syncRow.leaseToken),
-              deferredParkedFrozen: isFrozenMissing,
               inboundAddedPendingRefresh: true,
             });
             await tx.update(feedbackGitLabIssues).set({
@@ -5862,7 +5707,6 @@ export function createGitLabSyncCommands(
         let nextBaseState = syncRow.baseState;
         let nextBaseAssigneeUserId = syncRow.baseAssigneeUserId;
         let nextPrimaryGitlabAssigneeId = syncRow.primaryGitlabAssigneeId;
-        let effectiveStageAfterResolve: FeedbackStage = target.stage;
 
         if (input.resolution === "keep_orf") {
           if (input.field === "title" && typeof conflict.remote === "string") nextBaseTitle = conflict.remote;
@@ -5914,7 +5758,6 @@ export function createGitLabSyncCommands(
               const adopt = target.teamAdopted || Boolean(target.assigneeUserId);
               nextStage = adopt ? "open" : "triage";
               feedbackPatch.stage = nextStage;
-              if (adopt && !target.teamAdopted) feedbackPatch.teamAdopted = true;
               feedbackPatch.resolution = null;
               feedbackPatch.closedAt = null;
               feedbackPatch.closedByUserId = null;
@@ -5930,20 +5773,9 @@ export function createGitLabSyncCommands(
               feedbackPatch.assigneeUserId = remoteAssignee;
               assigneeChanged = true;
               nextAssigneeName = validatedRemoteAssigneeName;
-              if (target.stage === "triage" && remoteAssignee) {
-                nextStage = "open";
-                feedbackPatch.stage = "open";
-                feedbackPatch.teamAdopted = true;
-                stageChanged = true;
-              } else if (target.stage === "in_progress") {
-                nextStage = "open";
-                feedbackPatch.stage = "open";
-                stageChanged = true;
-              }
             }
           }
 
-          effectiveStageAfterResolve = nextStage;
           await applyExternalFeedbackChangesInTx(tx, {
             teamId: input.teamId,
             target,
@@ -5968,13 +5800,12 @@ export function createGitLabSyncCommands(
         const nextPausedReasons = normalizePausedReasons(syncRow.inFlightJson);
         delete nextPausedReasons[input.field];
         const nextDeferredAfterResolve = input.field === "assignee" ? false : Boolean(syncRow.inFlightJson?.deferredAssigneeCheck);
-        const isFrozenAfterResolve = effectiveStageAfterResolve === "pending_verification" || effectiveStageAfterResolve === "closed";
         const hasUncertainAttempts = hasUncertainFieldAttempts(
           syncRow.inFlightJson?.attempts,
           syncRow.leaseToken,
         );
         if (
-          (nextDeferredAfterResolve && !isFrozenAfterResolve && !nextPausedReasons.assignee) ||
+          (nextDeferredAfterResolve && !nextPausedReasons.assignee) ||
           hasUncertainAttempts ||
           pendingRefresh.length > 0
         ) {
@@ -6004,7 +5835,6 @@ export function createGitLabSyncCommands(
           nextMissingTimestampRetries: syncRow.inFlightJson?.missingTimestampRetries,
           nextRateLimitedUntil: syncRow.inFlightJson?.rateLimitedUntil,
           hasUncertainAttempts,
-          deferredParkedFrozen: isFrozenAfterResolve,
         });
         if (activeRateLimitedUntil(lifecycle.inFlightJson.rateLimitedUntil)) {
           queueOutbound = false;

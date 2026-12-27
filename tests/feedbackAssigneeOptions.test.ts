@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  commitFeedbackFollowUp,
   createFeedbackIssue,
   ensureFeedbackAssigneeOption,
   feedbackActorFixture,
@@ -9,6 +10,7 @@ import {
   mergeFeedbackAssigneeOptions,
   updateFeedbackIssueAssignee,
 } from "@orf/feedback-module/testing";
+import type { FeedbackStage } from "@orf/feedback-module/contracts";
 import type { OrfUser } from "../src/types/orf";
 
 test("feedback assignee options are active scoped members, not the visible users collection", () => {
@@ -69,34 +71,66 @@ test("creation and reassignment recheck direct assignee IDs on the writing trans
   }
 });
 
-test("even an active administrator cannot reassign or clear a pending or triage issue", async () => {
-  const actor = feedbackActorFixture({ id: "admin-1", role: "admin" });
-  for (const stage of ["pending_verification", "triage"] as const) {
-    const { database } = assignmentDatabase(stage);
+test("普通成员可在所有阶段改派和取消指派，GitLab 只标脏负责人", async () => {
+  const actor = feedbackActorFixture();
+  for (const stage of ["open", "in_progress", "pending_verification", "triage", "closed"] as const) {
     for (const assigneeUserId of [actor.id, null]) {
+      const { database, updates } = assignmentDatabase(stage);
       const result = await updateFeedbackIssueAssignee(database, {
         assigneeUserId, expectedVersion: 0, feedbackId: "feedback-1",
       }, actor, async () => [actor]);
-      assert.equal(result.status, "forbidden");
+      assert.equal(result.status, "ok");
+      assert.equal(updates[0].stage, stage);
+      assert.equal(updates[0].assigneeUserId, assigneeUserId);
+      assert.deepEqual(updates[1].dirtyFields, ["assignee"]);
+      assert.equal(updates[1].localRevision, 2);
     }
   }
 });
 
-function assignmentDatabase(stage: "open" | "pending_verification" | "triage" = "open") {
-  const issue = feedbackEntityFixture({ stage, resolution: stage === "pending_verification" ? "resolved" : null });
+test("直接流转只在跨关闭边界时标脏 GitLab 状态，复合改派合并为一次标脏", async () => {
+  const actor = feedbackActorFixture();
+  for (const [from, stage, dirty] of [
+    ["open", "closed", ["assignee", "state"]],
+    ["closed", "in_progress", ["assignee", "state"]],
+    ["triage", "open", ["assignee"]],
+    ["pending_verification", "triage", ["assignee"]],
+  ] as const) {
+    const { transaction, updates } = assignmentDatabase(from);
+    const result = await commitFeedbackFollowUp(transaction as never, {
+      feedbackId: "feedback-1", expectedVersion: 0, assigneeUserId: actor.id,
+      transition: { type: "set_status", stage, expectedVersion: 0 },
+    }, actor, async () => [actor]);
+    assert.equal(result.status, "ok");
+    assert.equal(updates.length, 2);
+    assert.deepEqual(updates[1].dirtyFields, dirty);
+  }
+});
+
+function assignmentDatabase(stage: FeedbackStage = "open") {
+  const issue = feedbackEntityFixture({
+    stage, resolution: stage === "pending_verification" || stage === "closed" ? "resolved" : null,
+    ...(stage === "closed" && { closedAt: "2026-12-25", closedByUserId: "member-1" }),
+  });
+  const updates: Record<string, unknown>[] = [];
   const transaction = {
-    select: () => ({
+    update: () => ({ set: (value: Record<string, unknown>) => ({ where: async () => { updates.push(value); } }) }),
+    insert: () => ({ values: async () => undefined }),
+    select: (fields: Record<string, unknown>) => "total" in fields
+      ? { from: () => ({ where: async () => [{ total: 0, open: 0, resolved: 0 }] }) }
+      : ({
       from: () => ({
         where: () => ({
           limit: () => ({
-            for: async () => [{ ...issue, createdBy: issue.createdByUserId }],
+            for: async () => "dirtyFields" in fields ?
+              [{ feedbackId: issue.id, dirtyFields: [], localRevision: 1 }] : [{ ...issue, createdBy: issue.createdByUserId }],
           }),
         }),
       }),
     }),
   };
   const database = { transaction: (run: (tx: unknown) => Promise<unknown>) => run(transaction) } as never;
-  return { database, transaction };
+  return { database, transaction, updates };
 }
 
 test("feedback assignee options preserve the selected owner for an existing issue", () => {

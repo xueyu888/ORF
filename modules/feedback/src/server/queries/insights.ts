@@ -28,9 +28,9 @@ export async function getIssueInsights(
   const eventKind = sql`case
     when ${events.activityType} = 'feedback.created' then 'created'
     when ${events.activityType} = 'feedback.lifecycle.changed'
-      and ${nextStage} = 'closed' and ${events.payload}->>'nextResolution' = 'resolved' then 'resolved'
+      and ${previousStage} is distinct from 'closed' and ${nextStage} = 'closed' and ${events.payload}->>'nextResolution' = 'resolved' then 'resolved'
     when ${events.activityType} = 'feedback.lifecycle.changed'
-      and ${previousStage} = 'closed' and ${nextStage} in ('open', 'triage') then 'reopened'
+      and ${previousStage} = 'closed' and ${nextStage} <> 'closed' then 'reopened'
   end`;
   // Keep the most recent actual entry into the current stage, even when a
   // subsequent comment, metadata change or reassignment advanced updated_at.
@@ -39,7 +39,8 @@ export async function getIssueInsights(
     assignee: feedback.assigneeUserId,
     firstAt: sql<number | null>`extract(epoch from min(${events.createdAt})) * 1000`.mapWith(Number),
     enteredAt: sql<number | null>`extract(epoch from max(${events.createdAt}) filter (
-      where ${nextStage} = ${feedback.stage}::text and ${previousStage} is distinct from ${nextStage}
+      where (${nextStage} = ${feedback.stage}::text and ${previousStage} is distinct from ${nextStage})
+        or (${events.activityType} = 'feedback.created' and ${events.payload}->>'stage' = ${feedback.stage}::text)
     )) * 1000`.mapWith(Number),
     createdAt: feedback.createdAt,
     lastActiveAt: sql<number>`extract(epoch from greatest(${feedback.updatedAt}, max(${events.createdAt}))) * 1000`.mapWith(Number),

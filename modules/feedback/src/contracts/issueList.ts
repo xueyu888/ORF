@@ -183,7 +183,7 @@ export type FeedbackIssueListCursor = {
 
 const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|due):("(?:\\.|[^"\\])+"|\S+)/gi;
 export function canNegateIssueFilter(key: string) {
-  return ["assignee", "owner", "label", "priority", "project", "milestone", "stage"].includes(key);
+  return key === "owner" || Object.hasOwn(filterFields, key);
 }
 const impactValues = new Set<FeedbackImpact>(["low", "medium", "high", "critical"]);
 export const feedbackIssueListDefaultPageLimit = 40;
@@ -438,21 +438,21 @@ function filterFeedbackIssueListMatches(
 ) {
   const { today, through } = issueDueWindow(new Date());
   const resolved = resolveIssueTerms(filters, parsedQuery, directory ?? itemDirectory(items), viewer?.userId);
-  if (resolved.warning) return [];
+  if (resolved.unknown) return [];
   return items
     .filter((item) => itemMatchesListState(item, listState, viewer))
-    .filter((item) => parsedQuery.dueTerms.every((term) => {
+    .filter((item) => !parsedQuery.dueTerms.length || parsedQuery.dueTerms.some((term) => {
       const { dueDate, stage } = item.feedback;
       if (term === "none") return dueDate === null;
       if (!dueDate || stage === "closed") return false;
       if (term === "soon") return dueDate >= today && dueDate <= through;
       return term === "overdue" && dueDate < today;
     }))
-    .filter((item) => parsedQuery.issueNumbers.every((number) => item.feedback.issueNumber === number))
+    .filter((item) => !parsedQuery.issueNumbers.length || parsedQuery.issueNumbers.some((number) => item.feedback.issueNumber === number))
     .filter((item) => parsedQuery.stateTerms.length === 0 || parsedQuery.stateTerms.some((state) => itemMatchesListState(item, state, viewer)))
-    .filter(item => resolved.terms.every(term => {
+    .filter(item => resolved.groups.every(term => {
       const matches = term.field === "causeCategories"
-        ? item.labels.some(label => normalizeSearchText(label.name).includes(term.value))
+        ? item.labels.some(label => term.matches.some(value => value !== null && normalizeSearchText(label.name).includes(value)))
         : term.matches.includes(item.feedback[term.field] ?? null);
       return matches !== term.negated;
     }))
@@ -511,11 +511,13 @@ function itemMatchesListState(item: FeedbackIssueListItem, state: FeedbackIssueL
   if (state === "all") return true;
   if (state === "assigned") return item.feedback.requiresAction && (item.feedback.stage === "open" || item.feedback.stage === "in_progress");
   if (state === "closed") return !isFeedbackIssueOpen(item.feedback);
-  if (state === "open") return isFeedbackIssueOpen(item.feedback);
+  if (state === "open") return activeIssueStages.includes(item.feedback.stage);
   if (state === "triage") return item.feedback.stage === "triage";
   if (state === "unread") return item.feedback.unread;
   return item.feedback.requiresAction && item.feedback.stage === "pending_verification";
 }
+
+export const activeIssueStages: readonly FeedbackStage[] = ["open", "in_progress", "pending_verification"];
 
 export function isFeedbackIssueOpen(feedback: Pick<FeedbackWebIssue, "stage">) {
   return feedback.stage !== "closed";
@@ -589,6 +591,12 @@ function compareFeedbackIssueListItems(left: FeedbackIssueListItem, right: Feedb
   return compareTextDescending(left.lastActivityAt, right.lastActivityAt) || compareTextDescending(left.feedback.createdAt, right.feedback.createdAt) || compareTextDescending(left.feedback.id, right.feedback.id);
 }
 
+export function gitLabIssueSearch(token: string) {
+  const match = /^([^\s#]*)#([1-9]\d*)$/.exec(token);
+  if (!match || Number(match[2]) > 2147483647) return null;
+  return { path: match[1].toLowerCase(), iid: Number(match[2]) };
+}
+
 function textMatches(item: FeedbackIssueListItem, text: string) {
   const normalizedText = normalizeSearchText(text);
   if (!normalizedText) return true;
@@ -599,7 +607,12 @@ function textMatches(item: FeedbackIssueListItem, text: string) {
     item.feedback.title,
     item.feedback.description,
   ].join(" "));
-  return normalizedText.split(" ").every((token) => searchable.includes(token));
+  return normalizedText.split(" ").every((token) => {
+    const external = gitLabIssueSearch(token);
+    const sync = item.feedback.gitlabSync;
+    return searchable.includes(token) || (external && sync?.issueIid === external.iid &&
+      sync.gitlabProjectPath.toLowerCase().includes(external.path));
+  });
 }
 
 function itemDirectory(items: readonly FeedbackIssueListItem[]): IssueDirectory {
@@ -673,10 +686,17 @@ export function resolveIssueTerms(
         matches: normalized ? termValues(key, normalized, directory, viewerId) : [] };
     }));
   const unknown = terms.find(term => !term.matches.length);
-  const conflict = terms.some(term => !term.negated && terms.some(other =>
-    other.negated && term.field === other.field && term.matches.every(value => other.matches.includes(value))));
+  // Combine alternatives before applying exclusions. Keep the original terms for chips and summaries.
+  const groups: Pick<typeof terms[number], "field" | "negated" | "matches">[] = [];
+  for (const { field, negated, matches } of terms) {
+    const group = groups.find(g => g.field === field && g.negated === negated);
+    if (group) group.matches.push(...matches);
+    else groups.push({ field, negated, matches: [...matches] });
+  }
+  const conflict = groups.some(term => !term.negated && groups.some(other =>
+    other.negated && term.field === other.field && term.matches.some(value => other.matches.includes(value))));
   const warning = unknown ? "未匹配到条件值 · " + unknown.value : conflict ? "筛选条件冲突" : null;
-  return { terms, warning };
+  return { terms, groups, unknown, warning };
 }
 
 function causeLabelTone(value: string): FeedbackIssueLabel["tone"] {

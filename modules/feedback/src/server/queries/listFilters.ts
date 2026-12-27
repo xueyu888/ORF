@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
+  activeIssueStages,
+  gitLabIssueSearch,
   issueDueWindow,
   resolveIssueTerms,
   parseFeedbackIssueListQuery,
@@ -13,6 +15,7 @@ import {
   feedback,
   feedbackActivityEvents,
   feedbackCauseCategories,
+  feedbackGitLabIssues,
   feedbackUserViews,
   feedbackIssueNumberCounters,
   feedbackSubscriptions,
@@ -84,27 +87,29 @@ export function feedbackListConditions(
 ) {
   const conditions: SQL[] = [eq(feedback.teamId, teamId)];
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
-  for (const number of parsedQuery.issueNumbers) conditions.push(eq(feedback.issueNumber, number));
+  if (parsedQuery.issueNumbers.length) conditions.push(inArray(feedback.issueNumber, parsedQuery.issueNumbers));
   const { today, through } = issueDueWindow(new Date());
-  for (const term of parsedQuery.dueTerms) {
-    if (term === "none") conditions.push(isNull(feedback.dueDate));
-    else if (term === "soon") conditions.push(sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} between ${today} and ${through}`);
-    else if (term === "overdue") conditions.push(sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} < ${today}`);
-    else conditions.push(sql`false`);
-  }
+  pushCondition(conditions, or(...parsedQuery.dueTerms.map(term => {
+    if (term === "none") return isNull(feedback.dueDate);
+    if (term === "soon") return sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} between ${today} and ${through}`;
+    if (term === "overdue") return sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} < ${today}`;
+    return sql`false`;
+  })));
   conditions.push(...feedbackListTextConditions(parsedQuery.text));
   const resolved = resolveIssueTerms(filters, parsedQuery, directory, viewer?.id);
-  if (resolved.warning) conditions.push(sql`false`);
-  for (const term of resolved.terms) {
+  if (resolved.unknown) conditions.push(sql`false`);
+  for (const term of resolved.groups) {
     if (term.field === "causeCategories") {
-      const exists = feedbackCauseTermCondition(term.value);
+      const exists = or(...term.matches.filter(value => value !== null).map(feedbackCauseTermCondition)) ?? sql`false`;
       conditions.push(term.negated ? sql`not ${exists}` : exists);
       continue;
     }
-    const column = feedback[term.field];
+    const expr = term.field === "resolution"
+      ? sql`(case when ${feedback.stage} = 'pending_verification' and ${feedback.resolution} = 'unspecified' then null else ${feedback.resolution} end)`
+      : feedback[term.field];
     const values = term.matches.filter(value => value !== null);
-    const match = or(term.matches.includes(null) ? isNull(column) : undefined,
-      values.length ? inArray(sql`${column}`, values) : undefined) ?? sql`false`;
+    const match = or(term.matches.includes(null) ? isNull(expr) : undefined,
+      values.length ? inArray(sql`${expr}`, values) : undefined) ?? sql`false`;
     // NULL belongs to the complement of every non-null predicate.
     conditions.push(term.negated ? sql`(${match}) is not true` : match);
   }
@@ -125,7 +130,7 @@ export function feedbackListStateCondition(state: FeedbackIssueListState, viewer
       : sql`false`;
   }
   if (state === "closed") return eq(feedback.stage, "closed");
-  if (state === "open") return sql`${feedback.stage} <> 'closed'`;
+  if (state === "open") return inArray(feedback.stage, activeIssueStages);
   if (state === "triage") return eq(feedback.stage, "triage");
   if (state === "legacy_review") {
     return sql`${feedback.stage} = 'open' and ${feedback.priority} is null and ${feedback.issueNumber} <= (
@@ -153,11 +158,24 @@ function feedbackListTextConditions(text: string): SQL<unknown>[] {
     .split(" ")
     .map((term) => term.trim())
     .filter(Boolean)
-    .map((term) => or(
-      sql`${feedback.id} ilike ${feedbackListLikePattern(term)} escape '\\'`,
-      sql`${feedback.title} ilike ${feedbackListLikePattern(term)} escape '\\'`,
-      sql`${feedback.description} ilike ${feedbackListLikePattern(term)} escape '\\'`,
-    ) ?? sql`false`);
+    .map(feedbackTextCondition);
+}
+
+export function feedbackTextCondition(term: string) {
+  const pattern = feedbackListLikePattern(term);
+  const external = gitLabIssueSearch(term);
+  const link = feedbackGitLabIssues;
+  return or(
+    sql`${feedback.id} ilike ${pattern} escape '\\'`,
+    sql`${feedback.title} ilike ${pattern} escape '\\'`,
+    sql`${feedback.description} ilike ${pattern} escape '\\'`,
+    external ? sql`exists (
+      select 1 from ${link}
+      where ${link.teamId} = ${feedback.teamId} and ${link.feedbackId} = ${feedback.id}
+        and ${link.issueIid} = ${external.iid}
+        and ${link.gitlabProjectPath} ilike ${feedbackListLikePattern(external.path)} escape '\\'
+    )` : undefined,
+  )!;
 }
 
 function feedbackCauseTermCondition(normalizedTerm: string): SQL<unknown> {

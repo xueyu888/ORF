@@ -139,21 +139,28 @@ export async function prepareFeedbackLifecycleNotificationDispatchFactory(
   });
 }
 
-export async function prepareFeedbackFollowUpNotificationRecipients(
+export type FeedbackFollowUpNotificationRecipientsInput = {
+  readonly assigneeChanged: boolean;
+  readonly createdBy: string;
+  readonly feedbackId: string;
+  readonly nextAssigneeUserId: string | null;
+  readonly previousAssigneeUserId: string | null;
+  readonly teamId: string;
+  readonly transition?: FeedbackTransitionInput;
+};
+
+export async function prepareFeedbackFollowUpNotificationRecipientsSplit(
   ports: FeedbackServerApplicationPorts,
-  input: {
-    readonly assigneeChanged: boolean;
-    readonly createdBy: string;
-    readonly feedbackId: string;
-    readonly nextAssigneeUserId: string | null;
-    readonly previousAssigneeUserId: string | null;
-    readonly teamId: string;
-    readonly transition?: FeedbackTransitionInput;
-  },
-) {
-  if (input.transition?.type === "submit_verification") return [];
+  input: FeedbackFollowUpNotificationRecipientsInput,
+): Promise<{
+  readonly baseRecipients: FeedbackNotificationDispatchRecipient[];
+  readonly withLifecycleRecipients: FeedbackNotificationDispatchRecipient[];
+}> {
+  if (input.transition?.type === "submit_verification") {
+    return { baseRecipients: [], withLifecycleRecipients: [] };
+  }
   const directory = feedbackRecipientDirectory(ports);
-  const recipientGroups = await Promise.all([
+  const [ordinaryRecipients, assignmentRecipients, lifecycleRecipients] = await Promise.all([
     getFeedbackOrdinaryNotificationDispatchRecipients(ports.database, directory, {
       assigneeUserId: input.nextAssigneeUserId,
       createdBy: input.createdBy,
@@ -182,7 +189,22 @@ export async function prepareFeedbackFollowUpNotificationRecipients(
         })
       : Promise.resolve([]),
   ]);
-  return mergeFeedbackNotificationDispatchRecipients(recipientGroups.flat());
+  const baseRecipients = mergeFeedbackNotificationDispatchRecipients([
+    ...ordinaryRecipients,
+    ...assignmentRecipients,
+  ]);
+  const withLifecycleRecipients = input.transition
+    ? mergeFeedbackNotificationDispatchRecipients([...baseRecipients, ...lifecycleRecipients])
+    : baseRecipients;
+  return { baseRecipients, withLifecycleRecipients };
+}
+
+export async function prepareFeedbackFollowUpNotificationRecipients(
+  ports: FeedbackServerApplicationPorts,
+  input: FeedbackFollowUpNotificationRecipientsInput,
+) {
+  const { withLifecycleRecipients } = await prepareFeedbackFollowUpNotificationRecipientsSplit(ports, input);
+  return withLifecycleRecipients;
 }
 
 export async function notifyFeedbackCommentCreated(
@@ -255,8 +277,11 @@ function feedbackLifecycleActionRequiredUserId(
   command: FeedbackTransitionInput,
   input: { readonly assigneeUserId?: string | null },
 ) {
+  if (command.type === "set_status" && (command.stage === "open" || command.stage === "in_progress")) {
+    return input.assigneeUserId ?? null;
+  }
   if (command.type === "accept_triage") {
-    if (command.startImmediately) return null;
+    if (command.startImmediately && command.assigneeUserId === undefined) return null;
     return command.assigneeUserId === undefined ? input.assigneeUserId : command.assigneeUserId;
   }
   if (command.type === "reject_verification" || command.type === "reopen") return input.assigneeUserId ?? null;

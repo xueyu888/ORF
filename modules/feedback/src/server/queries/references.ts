@@ -1,8 +1,9 @@
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { feedbackTextCondition } from "./listFilters";
 import type { FeedbackScope } from "../applicationPorts";
 import { feedbackIssueKey, feedbackNumberFromKey, type FeedbackReferenceSummary, type FeedbackStage, type FeedbackProjectStats } from "../../contracts";
-import { verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
+import { domainResolution, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
 import { feedback, feedbackActivityEvents, feedbackRelations } from "../../infrastructure/database/schema";
 
 export type { FeedbackReferenceSummary } from "../../contracts";
@@ -29,10 +30,6 @@ function uniqueFeedbackIds(feedbackIds: readonly string[]) {
   return Array.from(new Set(feedbackIds.map((value) => value.trim()).filter(Boolean))).slice(0, 100);
 }
 
-function likePatternForSearch(value: string) {
-  return `%${value.trim().replace(/[\\%_]/g, "\\$&")}%`;
-}
-
 const referenceFields = {
   id: feedback.id,
   title: feedback.title,
@@ -50,6 +47,11 @@ export async function findFeedbackTeamId(
   return target?.teamId ?? null;
 }
 
+function normalizeReference<T extends { stage: FeedbackStage; resolution: FeedbackReferenceSummary["resolution"] }>(row: T): T {
+  const resolution = domainResolution({ stage: row.stage, resolution: row.resolution ?? null });
+  return resolution === row.resolution ? row : { ...row, resolution };
+}
+
 export async function getFeedbackReferences(
   database: FeedbackReferenceDatabase,
   input: { readonly feedbackIds: readonly string[]; readonly teamId: string },
@@ -59,10 +61,11 @@ export async function getFeedbackReferences(
   if (!teamId || ids.length === 0) return [];
 
   const numbers = ids.map(feedbackNumberFromKey).filter((n) => n !== null);
-  const rows = await database
+  const rows = (await database
     .select(referenceFields)
     .from(feedback)
-    .where(and(eq(feedback.teamId, teamId), or(inArray(feedback.id, ids), inArray(feedback.issueNumber, numbers))));
+    .where(and(eq(feedback.teamId, teamId), or(inArray(feedback.id, ids), inArray(feedback.issueNumber, numbers)))))
+    .map(normalizeReference);
 
   const byId = new Map(rows.map((row) => [row.id, row]));
   const byKey = new Map(rows.map((row) => [row.issueKey, row]));
@@ -76,12 +79,13 @@ export async function listFeedbackReferences(
   const teamId = input.teamId.trim();
   if (!teamId) return [];
 
-  return database
+  return (await database
     .select(referenceFields)
     .from(feedback)
     .where(eq(feedback.teamId, teamId))
     .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), feedback.id)
-    .limit(Math.max(1, Math.min(120, input.limit ?? 20)));
+    .limit(Math.max(1, Math.min(120, input.limit ?? 20))))
+    .map(normalizeReference);
 }
 
 export async function searchFeedbackReferences(
@@ -92,22 +96,18 @@ export async function searchFeedbackReferences(
   const normalizedQuery = input.query.trim();
   if (!teamId || !normalizedQuery) return [];
 
-  const pattern = likePatternForSearch(normalizedQuery);
   const number = feedbackNumberFromKey(normalizedQuery);
-  return database
+  return (await database
     .select({ ...referenceFields, priority: feedback.priority, projectId: feedback.projectId, assigneeUserId: feedback.assigneeUserId })
     .from(feedback)
     .where(and(
       eq(feedback.teamId, teamId),
       input.feedbackIds ? inArray(feedback.id, [...input.feedbackIds]) : undefined,
-      number ? eq(feedback.issueNumber, number) : or(
-        sql`${feedback.id} ILIKE ${pattern} ESCAPE '\\'`,
-        sql`${feedback.title} ILIKE ${pattern} ESCAPE '\\'`,
-        sql`${feedback.description} ILIKE ${pattern} ESCAPE '\\'`,
-      ),
+      number ? eq(feedback.issueNumber, number) : feedbackTextCondition(normalizedQuery),
     ))
     .orderBy(desc(feedback.updatedAt), desc(feedback.createdAt), feedback.id)
-    .limit(Math.max(1, Math.min(120, input.limit ?? 20)));
+    .limit(Math.max(1, Math.min(120, input.limit ?? 20))))
+    .map(normalizeReference);
 }
 
 export async function hasFeedbackLinkedToProject(

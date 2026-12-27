@@ -15,7 +15,7 @@ import {
 } from "../../contracts";
 import { issueFamilies, issueFamilyDetail } from "./subIssues";
 import { feedback } from "../../infrastructure/database/schema";
-import { feedbackWorkflowColumns, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
+import { domainResolution, feedbackWorkflowColumns, verificationSubmittedBy } from "../../infrastructure/database/feedbackSnapshot";
 import { feedbackVerificationRecipients } from "../../domain/verification";
 import {
   feedbackListConditions,
@@ -138,7 +138,12 @@ export async function getFeedbackReadModelIssue(
     viewer: input.viewer ?? null,
   });
   if (!issue) return null;
-  const family = await issueFamilyDetail(database, feedbackRows[0]);
+  const { parent, subIssues, ...stats } = await issueFamilyDetail(database, feedbackRows[0]);
+  const family = {
+    ...stats,
+    parent: parent && { ...parent, resolution: domainResolution(parent) },
+    subIssues: subIssues.map(child => ({ ...child, resolution: domainResolution(child) })),
+  };
   const source = feedbackRows[0].sourceRef;
   if (!source) return { ...issue, ...family, sourceRef: null };
   const accessible = input.viewer && await input.canReadSource?.(input.viewer.id, source);
@@ -166,7 +171,7 @@ export async function getFeedbackDashboardSummary(
       description: item.description,
       id: item.id,
       impact: item.impact,
-      resolution: item.resolution,
+      resolution: domainResolution(item),
       stage: item.stage,
       title: item.title,
       updatedAt: item.updatedAt,
@@ -207,6 +212,7 @@ async function getFeedbackReadModelIssuesFromRows(
     viewer: input.viewer,
   }).map((issue) => ({
     ...issue,
+    resolution: domainResolution(issue),
     externalLinks: external.byFeedbackId.get(issue.id) ?? [],
     gitlabSync: gitlabSyncMap.get(issue.id) ?? null,
     ...(input.includeGitLabNotes ? { gitlabNotes: gitlabNotesMap.get(issue.id) ?? [] } : {}),
@@ -243,6 +249,7 @@ async function getFeedbackReadModelListPageIssues(
     viewer: input.viewer,
   }).map((issue) => ({
     ...issue,
+    resolution: domainResolution(issue),
     externalLinks: external.byFeedbackId.get(issue.id) ?? [],
     gitlabSync: gitlabSyncMap.get(issue.id) ?? null,
     parentKey: issue.parentId ? families.get(issue.parentId)?.key ?? null : null,

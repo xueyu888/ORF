@@ -86,6 +86,7 @@ export type CommitFeedbackFollowUpWriteInput = {
   readonly feedbackId: string;
   readonly notificationDispatch?: (context: {
     readonly assigneeUserId: string | null;
+    readonly lifecycleChanged: boolean;
     readonly verificationUserIds?: readonly string[];
     readonly commentMessageId?: string;
     readonly commentThreadId?: string;

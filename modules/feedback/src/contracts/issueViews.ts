@@ -7,7 +7,17 @@ import { feedbackImpactValues, feedbackPriorityValues, feedbackResolutionValues,
 
 const term = z.string().trim().min(1);
 const view = z.enum([...feedbackIssueListStates, "my_assigned", "my_verification"]);
+export const issueColumnSchema = z.enum(["priority", "key", "labels", "project", "dueDate", "assignee", "time"]);
+export const issueDisplaySchema = z.strictObject({
+  layout: z.enum(["list", "board"]).optional(),
+  group: z.enum(["stage", "priority", "project", "assignee", "none"]).optional(),
+  split: z.boolean().optional(),
+  triageColumn: z.enum(["auto", "show", "hide"]).optional(),
+  sourceRoute: z.enum(["/issues", "/triage", "/my-issues"]).optional(),
+  hiddenColumns: z.array(issueColumnSchema).optional(),
+});
 export const issueSavedFiltersSchema = z.strictObject({
+  display: issueDisplaySchema.optional(),
   view: view.optional(),
   state: view.optional(),
   project: term.optional(),
@@ -49,7 +59,7 @@ export type IssueSavedView = IssueViewInput & {
 };
 
 export function issueFiltersFromView(view: IssueViewInput): FeedbackIssueListFilterInput {
-  const filters = view.filtersJson;
+  const { display, ...filters } = view.filtersJson;
   return {
     ...filters,
     ...(!filters.state && !filters.view ? { view: "all" } : {}),

@@ -31,6 +31,7 @@ export const feedbackSubscriptionModeValues = ["none", "participating", "subscri
 export const feedbackSubscriptionMutationModeValues = ["none", "subscribed", "muted"] as const;
 export const feedbackCreateIntentValues = ["personal", "team", "triage_direct"] as const;
 export const feedbackTransitionTypeValues = [
+  "set_status",
   "accept_triage",
   "reject_triage",
   "complete_self",

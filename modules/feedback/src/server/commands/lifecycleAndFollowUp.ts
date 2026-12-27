@@ -1,10 +1,11 @@
-import { entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
+import { storedResolution, entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
 import { subIssueStats } from "../queries/subIssues";
 import { checkFeedbackAssignmentMembers } from "../membership";
-import { markFeedbackGitLabDirtyInTx, reconcileGitLabAssigneeOnUnfreezeInTx } from "./gitlabSync";
+import { markFeedbackGitLabDirtyInTx } from "./gitlabSync";
 import type { FeedbackGitLabSyncField } from "../../contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { feedbackTransitionAllowsReassignment, type FeedbackEditResult } from "../../contracts";
+import { insertFeedbackRelation } from "./relations";
+import type { FeedbackEditResult } from "../../contracts";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
 import { applyFeedbackAssignment, applyFeedbackTransition, triageAssignee } from "../../domain";
 import { feedback, feedbackActivityEvents } from "../../infrastructure/database/schema";
@@ -14,7 +15,7 @@ import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import { recordFeedbackCommentCreatedActivity } from "./activity";
 import {
   domainErrorToCommandStatus,
-  duplicateTargetFeedbackIds,
+  lockFeedbackRows,
   normalizeTeamId,
 } from "./shared";
 import type {
@@ -32,51 +33,46 @@ export async function commitFeedbackFollowUp(
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
 
-  const [target] = await database.select(feedbackWorkflowColumns).from(feedback)
-    .where(and(eq(feedback.teamId, teamId), eq(feedback.id, input.feedbackId))).limit(1).for("update");
+  const command = input.transition;
+  const duplicateTarget = command && "duplicateTargetFeedbackId" in command && command.resolution === "duplicate" &&
+    (command.type !== "set_status" || command.stage === "closed") ? command.duplicateTargetFeedbackId : undefined;
+  if (duplicateTarget === input.feedbackId) return { status: "invalid", message: "不能将问题标记为自身的重复项。" };
+  const locked = duplicateTarget ? await lockFeedbackRows(database, teamId, [input.feedbackId, duplicateTarget]) : null;
+  if (duplicateTarget && !locked?.has(duplicateTarget)) return { status: "notFound" };
+  const target = locked ? locked.get(input.feedbackId) : (await database.select(feedbackWorkflowColumns).from(feedback)
+    .where(and(eq(feedback.teamId, teamId), eq(feedback.id, input.feedbackId))).limit(1).for("update"))[0];
   if (!target || target.teamId !== teamId) return { status: "notFound" };
   if (target.version !== input.expectedVersion) return { status: "conflict" };
 
-  const hasAssigneeCommand = input.assigneeUserId !== undefined;
-  if (hasAssigneeCommand && input.transition && !feedbackTransitionAllowsReassignment(input.transition.type)) {
-    return { status: "invalid", message: "请先单独改派负责人，再提交验证、验收、退回或关闭。" };
+  const owner = input.assigneeUserId === undefined ? command?.assigneeUserId : input.assigneeUserId;
+  const hasAssigneeCommand = owner !== undefined;
+  if (command?.assigneeUserId !== undefined && command.assigneeUserId !== owner) {
+    return { status: "invalid", message: "同一次提交指定了不同的负责人。" };
   }
-  let command = input.transition;
-  if (command?.type === "accept_triage" && hasAssigneeCommand) {
-    if (command.assigneeUserId !== undefined) return { status: "invalid", message: "请只指定一次负责人。" };
-    command = { ...command, assigneeUserId: input.assigneeUserId };
-  }
-  const requestedOwner = command?.type === "accept_triage"
-    ? triageAssignee(command, actor.id, target.assigneeUserId) : input.assigneeUserId;
+  const requestedOwner = owner !== undefined ? owner :
+    command?.type === "accept_triage" ? triageAssignee(command, actor.id, target.assigneeUserId) : undefined;
+  const reviewing = command?.type === "submit_verification" ||
+    (command?.type === "set_status" && command.stage === "pending_verification");
   const membership = await checkFeedbackAssignmentMembers(
-    database, actor,
-    command?.type === "submit_verification" ? "verification" : [requestedOwner ?? null],
-    listActiveMembers,
+    database, actor, [requestedOwner ?? null], listActiveMembers, reviewing,
   );
   if (membership.status !== "ok") return membership;
 
-  // Claim before start, reassign only after a legal reopen. Adoption owns its assignment.
   let next = entitySnapshot(target);
-  if (hasAssigneeCommand && (!command || command.type === "start")) {
-    const assigned = applyFeedbackAssignment(next, membership.actor, requestedOwner ?? null);
-    if (!assigned.ok) {
-      return assigned.error.code === "invalid_transition_source"
-        ? { status: "forbidden", invalidState: assigned.error.message }
-        : { status: "forbidden" };
-    }
+  if (hasAssigneeCommand && command?.type !== "accept_triage") {
+    const assigned = applyFeedbackAssignment(next, membership.actor, owner);
+    if (!assigned.ok) return { status: "forbidden" };
     next = assigned.value;
   }
   const occurredAt = feedbackNowIso();
   let verificationUserIds: readonly string[] | undefined;
+  let transitionChanged = false;
+  let relationInserted = false;
   if (command) {
-    const needsRelations = next.resolution === "duplicate" || ("resolution" in command && command.resolution === "duplicate");
     const transition = applyFeedbackTransition({
       actor: membership.actor,
       verificationMembers: membership.members,
-      command,
-      duplicateRelations: needsRelations ? {
-        duplicateTargetFeedbackIds: await duplicateTargetFeedbackIds(database, teamId, input.feedbackId),
-      } : undefined,
+      command: command.type === "accept_triage" ? { ...command, assigneeUserId: requestedOwner } : command,
       lastClosedFromTriage: command.type === "reopen" && target.teamAdopted &&
         await closedFromTriage(database, teamId, target.id),
       feedback: next,
@@ -87,21 +83,24 @@ export async function commitFeedbackFollowUp(
       if (status === "conflict" || status === "forbidden") return { status };
       return { status: "invalid", message: transition.error.message };
     }
+    transitionChanged = transition.value.changed !== false;
     next = transition.value.feedback;
     verificationUserIds = transition.value.verificationUserIds;
-    if (hasAssigneeCommand && command.type === "reopen") {
-      const assigned = applyFeedbackAssignment(next, membership.actor, requestedOwner ?? null);
-      if (!assigned.ok) return { status: "forbidden" };
-      next = assigned.value;
+    if (duplicateTarget) {
+      relationInserted = await insertFeedbackRelation(database, actor, input.feedbackId, {
+        type: "duplicates", sourceFeedbackId: input.feedbackId, targetFeedbackId: duplicateTarget,
+      }, occurredAt);
     }
   }
 
   const nextAssigneeUserId = next.assigneeUserId;
   const assigneeChanged = nextAssigneeUserId !== target.assigneeUserId;
-  const hasFeedbackChange = assigneeChanged || Boolean(command);
+  const hasFeedbackChange = assigneeChanged || transitionChanged || relationInserted;
   const version = hasFeedbackChange ? target.version + 1 : target.version;
   if (!input.comment && !hasFeedbackChange) {
-    return hasAssigneeCommand ? { status: "ok", changed: false, stage: target.stage, version } : { status: "invalid" };
+    return hasAssigneeCommand || Boolean(command)
+      ? { status: "ok", changed: false, stage: target.stage, version }
+      : { status: "invalid" };
   }
 
   const followUpId = input.comment?.messageId ?? makeFeedbackActivityId();
@@ -115,7 +114,7 @@ export async function commitFeedbackFollowUp(
       .set({
         ...(assigneeChanged && { assigneeUserId: nextAssigneeUserId }),
         stage: next.stage,
-        resolution: next.resolution,
+        resolution: storedResolution(next),
         closedAt: next.closedAt ?? null,
         closedByUserId: next.closedByUserId ?? null,
         selfCloseEligible: next.selfCloseEligible,
@@ -131,11 +130,6 @@ export async function commitFeedbackFollowUp(
     if ((target.stage === "closed") !== (next.stage === "closed")) dirtyGitLabFields.push("state");
     if (dirtyGitLabFields.length > 0) {
       await markFeedbackGitLabDirtyInTx(database, input.feedbackId, dirtyGitLabFields);
-    }
-    const wasFrozen = target.stage === "pending_verification" || target.stage === "closed";
-    const isNowFrozen = next.stage === "pending_verification" || next.stage === "closed";
-    if (wasFrozen && !isNowFrozen) {
-      await reconcileGitLabAssigneeOnUnfreezeInTx(database, input.feedbackId);
     }
   }
 
@@ -161,7 +155,6 @@ export async function commitFeedbackFollowUp(
       activityType: "feedback.assignee.changed",
       payload: {
         followUpId,
-        ...(!command && next.stage !== target.stage && { previousStage: target.stage, nextStage: next.stage }),
         previousAssigneeUserId: target.assigneeUserId,
         nextAssigneeUserId,
       },
@@ -170,7 +163,7 @@ export async function commitFeedbackFollowUp(
     assigneeActivityEventId = activityEventId;
   }
 
-  if (command) {
+  if (command && transitionChanged) {
     const activityEventId = makeFeedbackActivityId();
     await database.insert(feedbackActivityEvents).values({
       id: activityEventId,
@@ -192,25 +185,29 @@ export async function commitFeedbackFollowUp(
   }
 
   const primaryActivityEventId = commentActivityEventId ?? lifecycleActivityEventId ?? assigneeActivityEventId;
-  if (!primaryActivityEventId) throw new Error("Feedback follow-up committed without an activity event");
-  await insertFeedbackNotificationDispatch(database, {
-    activityEventId: primaryActivityEventId,
-    triageRecipients: next.stage === "triage" && target.stage !== "triage"
-      ? await getFeedbackTriageRecipients(database, teamId, listActiveMembers) : undefined,
-    dispatch: input.notificationDispatch?.({
-      assigneeUserId: nextAssigneeUserId,
-      verificationUserIds,
-      commentMessageId: input.comment?.messageId,
-      commentThreadId: input.comment?.threadId,
-      resolution: next.resolution,
-      stage: next.stage,
-    }) ?? null,
-  });
+  if (primaryActivityEventId) {
+    await insertFeedbackNotificationDispatch(database, {
+      activityEventId: primaryActivityEventId,
+      triageRecipients: transitionChanged && next.stage === "triage" && target.stage !== "triage"
+        ? await getFeedbackTriageRecipients(database, teamId, listActiveMembers) : undefined,
+      dispatch: input.notificationDispatch?.({
+        assigneeUserId: nextAssigneeUserId,
+        verificationUserIds,
+        commentMessageId: input.comment?.messageId,
+        commentThreadId: input.comment?.threadId,
+        lifecycleChanged: transitionChanged,
+        resolution: next.resolution,
+        stage: next.stage,
+      }) ?? null,
+    });
+  } else if (!relationInserted) {
+    throw new Error("Feedback follow-up committed without an activity event");
+  }
 
   return {
     status: "ok", changed: true, version, stage: next.stage,
-    ...(next.stage === "triage" && target.stage !== "triage" && { movedToTriage: true }),
-    ...(command && next.stage === "closed" && { subIssueStats: await subIssueStats(database, teamId, target.id) }),
+    ...(transitionChanged && next.stage === "triage" && target.stage !== "triage" && { movedToTriage: true }),
+    ...(transitionChanged && next.stage === "closed" && { subIssueStats: await subIssueStats(database, teamId, target.id) }),
   };
 }
 

@@ -60,20 +60,22 @@ export const feedbackChatSourceRefSchema = z.object({
 export type FeedbackChatSourceRef = Readonly<z.infer<typeof feedbackChatSourceRefSchema>>;
 
 const labelSchema = z.string().trim().min(1);
+const labelsSchema = z.array(labelSchema).readonly();
 
 export const createFeedbackBodySchema = z.object({
   milestoneId: feedbackIdSchema.nullable().optional(),
   parentId: feedbackIdSchema.nullable().optional(),
   requestId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   title: z.string().trim().min(1),
-  causeCategories: z.array(labelSchema).min(1).readonly(),
+  causeCategories: labelsSchema.default([]),
+  stage: feedbackStageSchema.optional(),
   createIntent: feedbackCreateIntentSchema.optional(),
   dueDate: z.iso.date().nullable().optional(),
   sourceRef: feedbackChatSourceRefSchema.optional(),
   postBackToChannel: z.boolean().optional(),
   impact: feedbackImpactSchema.nullable().optional(),
   priority: feedbackPrioritySchema.nullable().optional(),
-  description: z.string().trim().min(1),
+  description: z.string().trim().default(""),
   assigneeUserId: feedbackUserIdSchema.nullable().optional(),
   projectId: z.string().nullable().optional(),
 });
@@ -81,9 +83,10 @@ export const createFeedbackBodySchema = z.object({
 export type FeedbackCreateInput = Readonly<z.infer<typeof createFeedbackBodySchema>>;
 
 export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
-  .pick({ milestoneId: true, title: true, causeCategories: true, dueDate: true, priority: true })
+  .pick({ milestoneId: true, title: true, dueDate: true, priority: true })
   .partial()
   .extend({
+    causeCategories: labelsSchema.optional(),
     expectedVersion: feedbackVersionSchema,
     projectId: feedbackProjectIdSchema.nullable().optional(),
     clearMilestoneOnProjectChange: z.boolean().optional(),
@@ -119,11 +122,17 @@ export const feedbackOrderInputSchema = z.strictObject({
 });
 export type FeedbackOrderInput = z.infer<typeof feedbackOrderInputSchema>;
 
+const statusFields = {
+  stage: feedbackStageSchema,
+  resolution: feedbackResolutionSchema.nullable().optional(),
+};
+
 export const bulkLimit = 50;
 export const feedbackBulkInputSchema = z.object({
   items: z.array(z.object({ id: feedbackIdSchema, expectedVersion: feedbackVersionSchema }).strict())
     .min(1).max(bulkLimit).refine((items) => new Set(items.map(({ id }) => id)).size === items.length, "问题 ID 重复"),
   action: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("setStatus"), ...statusFields }).strict(),
     z.object({ type: z.literal("setPriority"), priority: feedbackPrioritySchema.nullable() }).strict(),
     z.object({ type: z.literal("setAssignee"), assigneeUserId: feedbackUserIdSchema.nullable() }).strict(),
     z.object({ type: z.literal("setProject"), clearMismatchedMilestone: z.boolean().optional(), projectId: feedbackProjectIdSchema.nullable() }).strict(),
@@ -171,11 +180,18 @@ export const administrativeTakeoverSchema = z.object({
 
 const feedbackTransitionBaseSchema = z.object({
   expectedVersion: feedbackVersionSchema,
+  assigneeUserId: feedbackUserIdSchema.nullable().optional(),
 });
 
 const feedbackTransitionNoteSchema = z.string().trim().min(1);
 
 export const feedbackFollowUpTransitionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("set_status"),
+    ...statusFields,
+    duplicateTargetFeedbackId: feedbackIdSchema.optional(),
+    note: feedbackTransitionNoteSchema.optional(),
+  }),
   z.object({
     type: z.literal("accept_triage"),
     startImmediately: z.boolean().optional(),
@@ -193,7 +209,7 @@ export const feedbackFollowUpTransitionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("submit_verification"),
     resolution: feedbackCommandResolutionSchema,
-    note: feedbackTransitionNoteSchema,
+    note: feedbackTransitionNoteSchema.optional(),
     duplicateTargetFeedbackId: feedbackIdSchema.optional(),
   }),
   z.object({
@@ -202,17 +218,17 @@ export const feedbackFollowUpTransitionSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("reject_verification"),
-    note: feedbackTransitionNoteSchema,
+    note: feedbackTransitionNoteSchema.optional(),
     administrativeTakeover: administrativeTakeoverSchema.optional(),
   }),
   z.object({
     type: z.literal("withdraw"),
-    note: feedbackTransitionNoteSchema,
+    note: feedbackTransitionNoteSchema.optional(),
     administrativeTakeover: administrativeTakeoverSchema.optional(),
   }),
   z.object({
     type: z.literal("reopen"),
-    note: feedbackTransitionNoteSchema,
+    note: feedbackTransitionNoteSchema.optional(),
     administrativeTakeover: administrativeTakeoverSchema.optional(),
   }),
 ]);
