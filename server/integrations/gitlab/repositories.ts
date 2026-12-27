@@ -485,7 +485,7 @@ export async function listDiscoverableGitLabRepositories(
         lastSyncError: row.lastSyncError,
       })),
       unboundCount: 0,
-      error: null,
+      error: instanceKey ? "未配置 GitLab 访问令牌（GITLAB_ORF_CHAT_ACCESS_TOKEN），无法读取群组仓库列表" : null,
     };
   }
 

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Dialog } from "../../components/primitives/Dialog";
 import { apiJson, type ApiEnvelope } from "../../state/apiClient";
 import type { ProjectWithStats } from "../../state/useProjects";
+import "./gitLabOnboardingDialog.css";
 
 export type DiscoverableGitLabRepo = {
   id: string;
@@ -189,7 +190,9 @@ export function GitLabBatchOnboardDialog({
           {loading ? (
             <div className="pj-gitlab-loading"><Loader2 size={15} className="spin" /> 正在读取 GitLab 仓库…</div>
           ) : filtered.length === 0 ? (
-            <div className="pj-gitlab-loading">没有匹配的仓库</div>
+            <div className="pj-gitlab-loading">
+              {!data?.instanceKey && !data?.error ? "尚未配置 GitLab 实例地址（GITLAB_URL）与访问令牌" : "没有匹配的仓库"}
+            </div>
           ) : (
             filtered.map((repo) => {
               const bound = Boolean(repo.boundProjectId);
@@ -398,6 +401,7 @@ export function ProjectGitLabReposDialog({
     <Dialog open={open} title={`管理 GitLab 仓库 · ${project.name}`} onClose={() => !busy && onClose()} size="md">
       <div className="pj-gitlab-modal">
         {error && <div className="pj-gitlab-error" role="alert">{error}</div>}
+        {data?.error && <div className="pj-gitlab-error" role="alert">读取群组仓库失败：{data.error}</div>}
         <div className="pj-gitlab-add-row">
           <select value={selectedRepoId} disabled={loading || busy} onChange={(event) => setSelectedRepoId(event.target.value)}>
             <option value="">{loading ? "正在加载仓库…" : available.length ? "选择要绑定到此项目的 GitLab 仓库…" : "暂无未纳管仓库"}</option>
