@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 import {
+  FeedbackWebApiError,
   getFeedbackAssignees,
   getFeedbackIssueDetailReadModel,
   getFeedbackIssueReadModel,
   getFeedbackReferences,
 } from "./api";
 import { mergeFeedbackAssigneeOptions, type FeedbackAssigneeOption } from "./model/assigneeOptions";
+import {
+  getCachedIssueDetail,
+  invalidateCachedIssue,
+  setCachedIssueDetail,
+} from "./model/issueDetailCache";
 import {
   feedbackIssueListPageQuery,
   mergeFeedbackIssueListReadModelPages,
@@ -17,6 +23,55 @@ import {
   type FeedbackReferenceSummary,
   type FeedbackWebUser,
 } from "./types";
+
+const ASSIGNEE_CACHE_TTL_MS = 60_000;
+
+let assigneeCache: { userId: string; users: FeedbackAssigneeOption[]; fetchedAt: number } | null = null;
+let assigneeInFlight: { userId: string; promise: Promise<FeedbackAssigneeOption[]> } | null = null;
+
+function readCachedAssignees(userId: string | null): FeedbackAssigneeOption[] | null {
+  if (!userId) {
+    assigneeCache = null;
+    assigneeInFlight = null;
+    return null;
+  }
+  if (assigneeCache && assigneeCache.userId !== userId) {
+    assigneeCache = null;
+    assigneeInFlight = null;
+    return null;
+  }
+  if (!assigneeCache) return null;
+  if (Date.now() - assigneeCache.fetchedAt >= ASSIGNEE_CACHE_TTL_MS) {
+    assigneeCache = null;
+    return null;
+  }
+  return assigneeCache.users;
+}
+
+function loadFeedbackAssignees(userId: string | null): Promise<FeedbackAssigneeOption[]> {
+  const cached = readCachedAssignees(userId);
+  if (cached) return Promise.resolve(cached);
+  if (!userId) {
+    return getFeedbackAssignees().then((response) => response.users);
+  }
+  if (assigneeInFlight && assigneeInFlight.userId === userId) {
+    return assigneeInFlight.promise;
+  }
+  const promise = getFeedbackAssignees()
+    .then((response) => {
+      if (assigneeInFlight?.promise === promise) {
+        assigneeCache = { userId, users: response.users, fetchedAt: Date.now() };
+      }
+      return response.users;
+    })
+    .finally(() => {
+      if (assigneeInFlight?.promise === promise) {
+        assigneeInFlight = null;
+      }
+    });
+  assigneeInFlight = { userId, promise };
+  return promise;
+}
 
 type FeedbackReadHookState<T> = {
   data: T;
@@ -100,32 +155,160 @@ export function useFeedbackIssueListReadModel(enabled = true, reloadKey = "", qu
   };
 }
 
-export function useFeedbackIssueDetailReadModel(feedbackId: string, enabled = true, reloadKey = ""): FeedbackIssueReadModelHookState {
-  const load = useCallback(() => getFeedbackIssueDetailReadModel(feedbackId), [feedbackId]);
-  return useFeedbackReadLoader(load, enabled && Boolean(feedbackId.trim()), reloadKey, emptyFeedbackIssueReadModelData, "反馈读取失败");
+export function useFeedbackIssueDetailReadModel(
+  feedbackId: string,
+  enabled = true,
+  reloadKey = "",
+  userId?: string | null,
+): FeedbackIssueReadModelHookState {
+  const normalizedId = feedbackId.trim();
+  const normalizedUserId = userId?.trim() || null;
+  const active = enabled && Boolean(normalizedId);
+  const scopeKey = active ? `${normalizedUserId ?? ""}\0${normalizedId}` : "";
+
+  const [state, setState] = useState<{
+    scopeKey: string;
+    data: FeedbackIssueReadModelData;
+    error: string | null;
+    loading: boolean;
+  }>(() => {
+    const cached = active && normalizedUserId
+      ? getCachedIssueDetail(normalizedUserId, normalizedId)
+      : undefined;
+    return {
+      scopeKey,
+      data: cached ?? emptyFeedbackIssueReadModelData,
+      error: null,
+      loading: active && !cached,
+    };
+  });
+
+  if (state.scopeKey !== scopeKey) {
+    const cached = active && normalizedUserId
+      ? getCachedIssueDetail(normalizedUserId, normalizedId)
+      : undefined;
+    setState({
+      scopeKey,
+      data: cached ?? emptyFeedbackIssueReadModelData,
+      error: null,
+      loading: active && !cached,
+    });
+  }
+
+  const requestIdRef = useRef(0);
+  const scopeKeyRef = useRef(scopeKey);
+  scopeKeyRef.current = scopeKey;
+
+  const reload = useCallback(async () => {
+    requestIdRef.current += 1;
+    const requestId = requestIdRef.current;
+    const requestScopeKey = scopeKey;
+    if (!active) {
+      setState({
+        scopeKey: "",
+        data: emptyFeedbackIssueReadModelData,
+        error: null,
+        loading: false,
+      });
+      return;
+    }
+
+    setState((current) => {
+      if (current.scopeKey !== requestScopeKey) return current;
+      const hasData = current.data.feedback.length > 0;
+      if (current.error === null && current.loading === !hasData) return current;
+      return {
+        ...current,
+        error: null,
+        loading: !hasData,
+      };
+    });
+
+    try {
+      const nextData = await getFeedbackIssueDetailReadModel(normalizedId);
+      if (requestId !== requestIdRef.current || scopeKeyRef.current !== requestScopeKey) return;
+      if (normalizedUserId) {
+        setCachedIssueDetail(normalizedUserId, normalizedId, nextData);
+      }
+      setState({
+        scopeKey: requestScopeKey,
+        data: nextData,
+        error: null,
+        loading: false,
+      });
+    } catch (loadError) {
+      if (requestId !== requestIdRef.current || scopeKeyRef.current !== requestScopeKey) return;
+      const message = loadError instanceof Error ? loadError.message : "反馈读取失败";
+      const revoked = loadError instanceof FeedbackWebApiError && (loadError.status === 403 || loadError.status === 404);
+      if (revoked && normalizedUserId) {
+        invalidateCachedIssue(normalizedUserId, normalizedId);
+      }
+      setState((current) => {
+        if (current.scopeKey !== requestScopeKey) return current;
+        return {
+          ...current,
+          data: revoked || current.data.feedback.length === 0 ? emptyFeedbackIssueReadModelData : current.data,
+          error: message,
+          loading: false,
+        };
+      });
+    }
+  }, [active, normalizedId, normalizedUserId, scopeKey]);
+
+  useEffect(() => {
+    void reload();
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, [reload, reloadKey]);
+
+  return {
+    data: state.data,
+    error: state.error,
+    loading: state.loading,
+    reload,
+  };
 }
 
 export function useFeedbackAssigneeOptions(users: readonly FeedbackWebUser[], currentUser: FeedbackWebUser | null): FeedbackAssigneeOption[] {
-  const [serverOptions, setServerOptions] = useState<FeedbackAssigneeOption[]>([]);
+  const userId = currentUser?.id?.trim() || null;
+  const [serverState, setServerState] = useState<{ userId: string | null; options: FeedbackAssigneeOption[] }>(() => ({
+    userId,
+    options: readCachedAssignees(userId) ?? [],
+  }));
+
+  if (serverState.userId !== userId) {
+    setServerState({
+      userId,
+      options: readCachedAssignees(userId) ?? [],
+    });
+  }
 
   useEffect(() => {
+    const cached = readCachedAssignees(userId);
+    if (cached) {
+      setServerState((current) =>
+        current.userId === userId && current.options === cached ? current : { userId, options: cached },
+      );
+      return;
+    }
     let cancelled = false;
-    getFeedbackAssignees()
-      .then((response) => {
-        if (!cancelled) setServerOptions(response.users);
+    loadFeedbackAssignees(userId)
+      .then((nextUsers) => {
+        if (!cancelled) setServerState({ userId, options: nextUsers });
       })
       .catch(() => {
-        if (!cancelled) setServerOptions([]);
+        if (!cancelled) setServerState({ userId, options: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userId]);
 
   return useMemo(() => {
     const localOptions = feedbackAssigneeOptionsFromUsers(currentUser ? [...users, currentUser] : users);
-    return mergeFeedbackAssigneeOptions(serverOptions, localOptions);
-  }, [currentUser, serverOptions, users]);
+    return mergeFeedbackAssigneeOptions(serverState.options, localOptions);
+  }, [currentUser, serverState.options, users]);
 }
 
 export function useFeedbackReferenceOptions(

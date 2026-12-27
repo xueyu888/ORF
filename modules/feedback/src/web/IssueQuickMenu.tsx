@@ -18,25 +18,30 @@ export type QuickTarget = { anchor: HTMLElement; issue: FeedbackWebIssue; point?
 const fields = {
   stage: CircleDashed, assignee: UserRound, priority: Flag, labels: Tag, project: Layers, milestone: Milestone, dueDate: CalendarDays,
 };
-export function IssueQuickMenu({ target, close, edit, select, selected }: {
-  target: QuickTarget; close: () => void; edit: (field: IssueField) => void; select: () => void; selected: boolean;
+export function IssueQuickMenu({ target, close, edit, select, selection }: {
+  target: QuickTarget; close: () => void; edit: (field: IssueField) => void; select: () => void; selection: FeedbackWebIssue[];
 }) {
   const { notify } = useFeedbackWebHost().useSession();
   const { issue, anchor, point } = target;
-  const options = (Object.keys(fields) as IssueField[]).filter(field => canEditIssueField(issue, field)).map(field => {
+  const selected = selection.length > 0;
+  const options = (Object.keys(fields) as IssueField[]).filter(field => selected
+    ? field !== "milestone" && selection.some(item => canEditIssueField(item, field))
+    : canEditIssueField(issue, field)).map(field => {
     const Icon = fields[field];
     const shortcut = fieldShortcuts.find(item => item.field === field);
     return { value: field, label: shortcut?.label ?? (field === "project" ? "设置项目" : field === "milestone" ? "设置里程碑" : "设置截止日期"),
       hint: shortcut?.key.toUpperCase(), icon: <Icon size={15} /> };
   });
-  return <IssuePicker title={issue.issueKey} anchor={anchor} point={point} onClose={close}>
+  return <IssuePicker title={selected ? `已选 ${selection.length} 项` : issue.issueKey} anchor={anchor} point={point} onClose={close}>
     <IssueChoices options={[
       ...options,
-      ...canAddChild(issue) ? [{ value: "child", label: "添加子问题", icon: <Plus size={15} /> }] : [],
+      ...!selected && canAddChild(issue) ? [{ value: "child", label: "添加子问题", icon: <Plus size={15} /> }] : [],
       { value: "select", label: selected ? "取消选择" : "多选", icon: <CheckSquare size={15} /> },
-      { value: "copy", label: "复制编号 " + issue.issueKey, icon: <Copy size={15} /> },
-      { value: "link", label: "复制链接", icon: <Link2 size={15} /> },
-      { value: "open", label: "新标签页打开", icon: <ExternalLink size={15} /> },
+      ...selected ? [] : [
+        { value: "copy", label: "复制编号 " + issue.issueKey, icon: <Copy size={15} /> },
+        { value: "link", label: "复制链接", icon: <Link2 size={15} /> },
+        { value: "open", label: "新标签页打开", icon: <ExternalLink size={15} /> },
+      ],
     ]} onPick={value => {
       close();
       if (value === "select") select();

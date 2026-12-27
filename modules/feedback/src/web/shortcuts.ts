@@ -10,12 +10,17 @@ const editable = 'input, textarea, select, [contenteditable]:not([contenteditabl
 const overlay = 'dialog[open], [aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"]';
 
 export function issueShortcut(event: KeyboardEvent): string | null {
-  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || (event.shiftKey && event.key !== "?")) return null;
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return null;
   const target = event.target as Element | null;
   if (target?.closest?.(editable) || target?.closest?.(overlay)) return null;
   if (target?.ownerDocument?.querySelector(overlay)) return null;
   const key = event.key.toLowerCase();
-  if (event.metaKey || event.ctrlKey) return key === "k" ? "mod+k" : null;
-  if ((event.repeat && key !== "j" && key !== "k") || (key === "enter" && target?.closest?.("a,button"))) return null;
+  const navigation = ["j", "k", "arrowup", "arrowdown"].includes(key);
+  if (event.shiftKey && key !== "?" && !navigation) return null;
+  if (event.metaKey || event.ctrlKey) {
+    if (event.shiftKey || event.repeat) return null;
+    return key === "k" || key === "a" ? "mod+" + key : null;
+  }
+  if ((event.repeat && !navigation) || ((key === "enter" || key === " ") && target?.closest?.("a,button"))) return null;
   return key;
 }

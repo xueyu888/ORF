@@ -1,56 +1,104 @@
 import {
-  ArrowLeft, ArrowUpRight, Ban, Bell, BellOff, Calendar, Check, ChevronRight, CircleUserRound, Copy,
-  Layers, Milestone, Link2, Play, SlidersHorizontal, Tag, Undo2, X,
+  ArrowLeft, ArrowUpRight, Ban, Bell, BellOff, Calendar, Check, ChevronLeft, ChevronRight, CircleUserRound, Copy,
+  Layers, Link2, Milestone, SlidersHorizontal, Tag, UserPlus, X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
-  feedbackImpactLabel, feedbackLifecycleLabel, feedbackResolutionLabel,
-  type FeedbackIssueReadModelData, type FeedbackSubscriptionMode, type FeedbackWebIssue,
+  feedbackImpactLabel,
+  type FeedbackIssueReadModelData,
+  type FeedbackResolution,
+  type FeedbackStage,
+  type FeedbackSubscriptionMode,
+  type FeedbackWebIssue,
 } from "../contracts";
 import {
-  feedbackMutationFailureMessage, FeedbackWebApiError, getFeedbackSubscription, markFeedbackViewed,
-  updateFeedbackMetadata, updateFeedbackSubscription,
+  feedbackMutationFailureMessage,
+  FeedbackWebApiError,
+  getFeedbackSubscription,
+  markFeedbackViewed,
+  submitFeedbackFollowUp,
+  updateFeedbackMetadata,
+  updateFeedbackSubscription,
 } from "./api";
 import { useFeedbackIssueDetailReadModel } from "./hooks";
-import { IssueDiscussion } from "./IssueDiscussion";
 import { IssueChildren } from "./IssueChildren";
-import { copyIssue } from "./IssueQuickMenu";
-import { IssuePriorityGlyph, IssueStageGlyph, IssueSkeleton, LabelDot } from "./IssueGlyphs";
+import { IssueDiscussion } from "./IssueDiscussion";
 import { IssueExternalLinks } from "./IssueExternalLinks";
 import { IssueGitLabNotesSection, IssueGitLabSyncHeader } from "./IssueGitLabSyncPanel";
+import { IssuePriorityGlyph, IssueSkeleton, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
+import {
+  canEditIssueField,
+  issueFieldLabels,
+  IssuePropertyMenu,
+  linearStatusLabel,
+  type IssueField,
+} from "./IssueProperties";
+import { copyIssue } from "./IssueQuickMenu";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
-import { canEditIssueField, IssuePropertyMenu, type IssueField } from "./IssueProperties";
+import { prefetchIssueDetail } from "./model/issueDetailCache";
 import { feedbackIssueAssignee, feedbackIssueAuthor, feedbackIssueParticipants } from "./model/issueMetadata";
-import { issueActions, type IssueAction } from "./model/issueActions";
-import { feedbackTransitionNote } from "./model/timeline";
+import { enqueueIssueWrite, isIssueContentDraftCompatible, runSerializedIssueWrite, useIssueWriteRevision, useOptimisticIssue } from "./model/issueWriteQueue";
 import { useFeedbackWebHost } from "./runtime";
 import { issueShortcut, shortcutField } from "./shortcuts";
 
-type PanelProps = { idOrKey?: string; onClose?: () => void };
+type PanelProps = {
+  idOrKey?: string;
+  onClose?: () => void;
+  navKeys?: readonly string[];
+  focusCommentId?: string | null;
+};
 
-export function IssueDetailPanel({ idOrKey, onClose }: PanelProps) {
+type DetailLocationState = {
+  issueReturn?: string;
+  issueListKeys?: readonly string[];
+} | null;
+
+export function IssueDetailPanel({ idOrKey, onClose, navKeys, focusCommentId }: PanelProps) {
   const { idOrKey: key, feedbackId } = useParams();
   const { currentUser } = useFeedbackWebHost().useSession();
   const target = idOrKey ?? key ?? feedbackId ?? "";
-  return <IssueDetail key={`${currentUser?.id}:${target}`} target={target} onClose={onClose} />;
+  return (
+    <IssueDetail
+      key={currentUser?.id ?? "anon"}
+      target={target}
+      onClose={onClose}
+      navKeys={navKeys}
+      focusCommentId={focusCommentId}
+    />
+  );
 }
 
-function IssueDetail({ target, onClose }: Pick<PanelProps, "onClose"> & { target: string }) {
+function IssueDetail({
+  target,
+  onClose,
+  navKeys,
+  focusCommentId,
+}: Pick<PanelProps, "onClose" | "navKeys" | "focusCommentId"> & { target: string }) {
   const { currentUser, feedbackInvalidationKey, notify } = useFeedbackWebHost().useSession();
-  const { data, error, reload } = useFeedbackIssueDetailReadModel(target, Boolean(currentUser), feedbackInvalidationKey);
+  const { data, error, reload } = useFeedbackIssueDetailReadModel(
+    target,
+    Boolean(currentUser),
+    feedbackInvalidationKey,
+    currentUser?.id,
+  );
   const issue = data.feedback[0];
   const location = useLocation();
   const navigate = useNavigate();
-  const back = () => {
+  const locationState = (location.state as DetailLocationState) ?? null;
+
+  const back = useCallback(() => {
     if (onClose) onClose();
-    else if (location.state?.issueReturn) navigate(-1);
+    else if (locationState?.issueReturn) navigate(-1);
     else navigate("/issues");
-  };
+  }, [locationState?.issueReturn, navigate, onClose]);
 
   useEffect(() => {
-    window.addEventListener("orf:issues-changed", reload);
-    return () => window.removeEventListener("orf:issues-changed", reload);
+    const onChanged = () => {
+      void reload();
+    };
+    window.addEventListener("orf:issues-changed", onChanged);
+    return () => window.removeEventListener("orf:issues-changed", onChanged);
   }, [reload]);
 
   useEffect(() => {
@@ -74,7 +122,7 @@ function IssueDetail({ target, onClose }: Pick<PanelProps, "onClose"> & { target
         .catch(() => notify("未能同步阅读进度"));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [issue?.id, issue?.lastActivitySequence, issue?.lastSeenSequence, onClose]);
+  }, [issue?.id, issue?.lastActivitySequence, issue?.lastSeenSequence, notify, onClose]);
 
   useEffect(() => {
     if (location.pathname.startsWith("/feedback/") && issue && !onClose) {
@@ -82,54 +130,147 @@ function IssueDetail({ target, onClose }: Pick<PanelProps, "onClose"> & { target
     }
   }, [issue, location, navigate, onClose]);
 
-  return <div className="issue-detail" data-preview={Boolean(onClose)}>
-    {!issue ? <div className="issue-blank-detail">
-      {error ? <><span role="alert">问题不可见，或加载失败</span><button className="issue-control" onClick={reload}>重试</button></> :
-        <IssueSkeleton />}
-      <button className="issue-control" onClick={back}>返回</button>
-    </div> : <IssueCanvas data={data} issue={issue} back={back} preview={Boolean(onClose)} />}
-  </div>;
+  return (
+    <div className="issue-detail" data-preview={Boolean(onClose)}>
+      {!issue ? (
+        <div className="issue-blank-detail">
+          {error ? (
+            <>
+              <span role="alert">问题不可见，或加载失败</span>
+              <button className="issue-control" onClick={() => void reload()}>重试</button>
+            </>
+          ) : (
+            <IssueSkeleton />
+          )}
+          <button className="issue-control" onClick={back}>返回</button>
+        </div>
+      ) : (
+        <IssueCanvas
+          key={issue.id}
+          data={data}
+          issue={issue}
+          back={back}
+          preview={Boolean(onClose)}
+          navKeys={navKeys}
+          focusCommentId={focusCommentId}
+        />
+      )}
+    </div>
+  );
 }
 
-type IssueCanvasProps = { data: FeedbackIssueReadModelData; issue: FeedbackWebIssue; back: () => void; preview: boolean };
-type EditTarget = { field: IssueField; anchor: HTMLElement; action?: IssueAction };
+type IssueCanvasProps = {
+  data: FeedbackIssueReadModelData;
+  issue: FeedbackWebIssue;
+  back: () => void;
+  preview: boolean;
+  navKeys?: readonly string[];
+  focusCommentId?: string | null;
+};
+type EditTarget = { field: IssueField; anchor: HTMLElement; duplicate?: boolean; triageAssign?: boolean };
 
-function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
+function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: IssueCanvasProps) {
   const host = useFeedbackWebHost();
   const { Sheet, UserAvatar, ProjectMark } = host.components;
   const { currentUser, notify } = host.useSession();
   const titleSave = useRef<Promise<number | null> | null>(null);
   useEffect(() => {
     const pending = titleSave.current;
-    void pending?.then(version => {
+    void pending?.then((version) => {
       if (pending === titleSave.current && (version == null || version <= issue.version)) titleSave.current = null;
     });
   }, [issue.version]);
+
   const location = useLocation();
+  const navigate = useNavigate();
+  const locationState = (location.state as DetailLocationState) ?? null;
+  const listKeys = navKeys ?? locationState?.issueListKeys;
+  const currentIndex = listKeys?.length
+    ? listKeys.findIndex((item) => item.toUpperCase() === issue.issueKey.toUpperCase())
+    : -1;
+  const prevKey = currentIndex > 0 ? listKeys![currentIndex - 1] : null;
+  const nextKey = currentIndex >= 0 && listKeys && currentIndex < listKeys.length - 1
+    ? listKeys[currentIndex + 1]
+    : null;
+  const canStep = !preview && currentIndex >= 0 && Boolean(prevKey || nextKey);
+
+  const stepTo = useCallback((targetKey: string | null) => {
+    if (!targetKey) return;
+    navigate(`/issues/${encodeURIComponent(targetKey)}`, { replace: true, state: location.state });
+  }, [location.state, navigate]);
+
+  useEffect(() => {
+    if (preview || !currentUser?.id || currentIndex < 0 || !listKeys) return;
+    if (prevKey) void prefetchIssueDetail(currentUser.id, prevKey);
+    if (nextKey) void prefetchIssueDetail(currentUser.id, nextKey);
+  }, [currentIndex, currentUser?.id, listKeys, nextKey, prevKey, preview]);
+
   const [edit, setEdit] = useState<EditTarget>();
   const [showInspector, setShowInspector] = useState(false);
-  const [optimistic, setOptimistic] = useState<FeedbackWebIssue>();
+  const [mobileField, setMobileField] = useState<IssueField>();
+  const canvasRef = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLDivElement>(null);
   const popupTrigger = useRef<HTMLButtonElement>(null);
   const relations = useIssueRelations(issue);
-  const value = optimistic?.version === issue.version ? optimistic : issue;
+  const value = useOptimisticIssue(currentUser?.id, issue);
   const project = data.projects.find((item) => item.id === value.projectId);
   const assignee = feedbackIssueAssignee(value, data.users);
   const author = feedbackIssueAuthor(issue, data.users);
   const participants = feedbackIssueParticipants({ feedback: issue, users: data.users, threads: data.comments });
-  const actions = issueActions(issue);
-  const pending = issue.stage === "pending_verification";
-  const stageLabel = feedbackLifecycleLabel(value);
+  const stageLabel = linearStatusLabel(value);
   const stageGlyph = <IssueStageGlyph stage={value.stage} resolution={value.resolution} />;
 
-  useEffect(() => setOptimistic(undefined), [issue]);
+  const scrolledFocusKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (preview) return;
+    const focused = focusCommentId?.trim();
+    if (!focused) {
+      scrolledFocusKeyRef.current = null;
+      return;
+    }
+    const focusKey = `${issue.id}:${focused}`;
+    const threads = data.comments.filter((thread) => thread.targetType === "feedback" && thread.targetId === issue.id);
+    const messages = threads.flatMap((thread) => thread.messages.map((message) => ({ message, thread })));
+    const matched =
+      messages.find((entry) => entry.message.id === focused) ??
+      messages.find((entry) => entry.thread.id === focused && !entry.message.parentMessageId) ??
+      messages.find((entry) => entry.thread.id === focused);
+    const targetMessageId = matched?.message.id ?? focused;
+
+    let highlighted: HTMLElement | null = null;
+    const frameId = window.requestAnimationFrame(() => {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(targetMessageId)
+        : targetMessageId.replace(/["\\]/g, "\\$&");
+      const element = canvasRef.current?.querySelector<HTMLElement>(`[data-comment-message-id="${escaped}"]`);
+      if (!element) return;
+      highlighted = element;
+      element.setAttribute("data-focused-comment", "true");
+      if (scrolledFocusKeyRef.current !== focusKey) {
+        scrolledFocusKeyRef.current = focusKey;
+        element.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(frameId);
+      highlighted?.removeAttribute("data-focused-comment");
+    };
+  }, [data.comments, focusCommentId, issue.id]);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = issueShortcut(event);
       if (!key) return;
+      if (canStep && (key === "j" || key === "k")) {
+        const destination = key === "j" ? nextKey : prevKey;
+        if (!destination) return;
+        event.preventDefault();
+        stepTo(destination);
+        return;
+      }
+      if (preview && document.querySelector(".issue-workbench")) return;
       const field = shortcutField(key);
-      if (!field) return;
+      if (!field || !canEditIssueField(value, field)) return;
       const row = inspector.current?.querySelector<HTMLElement>(`[data-property="${field}"]`);
       const anchor = row?.offsetWidth ? row : popupTrigger.current;
       if (!anchor) return;
@@ -138,148 +279,371 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [preview]);
+  }, [canStep, nextKey, prevKey, preview, stepTo, value]);
+
+  function quickSetStatus(stage: FeedbackStage, resolution: FeedbackResolution | null, message: string) {
+    const userId = currentUser?.id;
+    const targetIssue = value;
+    void enqueueIssueWrite({
+      userId,
+      issue: targetIssue,
+      patch: (item) => ({ ...item, stage, resolution, teamAdopted: stage !== "triage" }),
+      execute: (expectedVersion) => submitFeedbackFollowUp(targetIssue.id, {
+        expectedVersion,
+        transition: { type: "set_status", stage, resolution },
+      }),
+    })
+      .then((receipt) => {
+        notify(receipt.changed ? message : "无需修改");
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      })
+      .catch((reason) => {
+        notify(feedbackMutationFailureMessage(reason, "更新失败，请重试"));
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      });
+  }
 
   const row = (field: IssueField, name: string, icon: ReactNode, content: string) => (
-    <button type="button" className="issue-property" data-property={field} disabled={!canEditIssueField(issue, field)}
-      onClick={(e) => setEdit({ field, anchor: e.currentTarget })}>
+    <button
+      type="button"
+      className="issue-property"
+      data-property={field}
+      disabled={!canEditIssueField(value, field)}
+      onClick={(e) => {
+        if (showInspector) setMobileField(field);
+        else setEdit({ field, anchor: e.currentTarget });
+      }}
+    >
       <span>{name}</span>{icon}<span title={content}>{content}</span>
     </button>
   );
-  const properties = <div className="issue-properties">
-    {row("stage", "状态", stageGlyph, stageLabel)}
-    {row("priority", "优先级", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
-    {row("assignee", "负责人", assignee.id ? <UserAvatar className="issue-avatar" name={assignee.name} avatarUrl={assignee.avatarUrl} frame={false} /> :
-      <CircleUserRound size={16} />, assignee.name)}
-    {row("dueDate", "截止日期", <Calendar size={15} />, value.dueDate ?? "未设置")}
-    {row("project", "项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
-    {project && row("milestone", "里程碑", <Milestone size={15} />, project.milestones?.find(m => m.id === value.milestoneId)?.name ?? "无里程碑")}
-    {row("labels", "标签", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
-    <IssueNotifications issue={issue} />
-    <div className="issue-property-meta">
-      <span>创建人</span>
-      <div><UserAvatar className="issue-avatar" frame={false} name={author.name} avatarUrl={author.avatarUrl} />{author.name}</div>
-      <span>创建于</span><time dateTime={issue.createdAt}>{new Date(issue.createdAt).toLocaleDateString("zh-CN")}</time>
-      {participants.length > 1 && <><span>参与者</span><div>{participants.map((user) =>
-        <UserAvatar key={user.id ?? user.name} className="issue-avatar" name={user.name} avatarUrl={user.avatarUrl} frame={false} />)}</div></>}
-      {issue.impact && <><span>历史影响</span><span>{feedbackImpactLabel[issue.impact]}</span></>}
-    </div>
-  </div>;
-  const latestSubmission = pending && [...issue.activity].reverse()
-    .find((activity) => activity.activityType === "feedback.lifecycle.changed" && activity.payload.nextStage === "pending_verification");
-  const note = latestSubmission && feedbackTransitionNote(latestSubmission);
 
-  return <>
-    <header className="issue-detail-head">
-      <button type="button" className="issue-control" onClick={back} title={preview ? "收起详情" : "返回列表 (Esc)"} aria-label="返回">
-        <ArrowLeft size={16} />
-      </button>
-      <Link className="issue-breadcrumb" to={project ? `/projects/${encodeURIComponent(project.id)}` : "/issues"}>
-        {project && <ProjectMark id={project.id} size={12} />}<span>{project?.name ?? "全部问题"}</span>
-      </Link>
-      <ChevronRight size={13} />
-      {issue.parent && <><Link className="issue-parent" title={issue.parent.title} state={{ issueReturn: location.pathname }}
-        to={`/issues/${issue.parent.issueKey}`}>{issue.parent.issueKey}</Link><ChevronRight size={13} /></>}
-      <button type="button" className="issue-control issue-number" onClick={() => void copyIssue(issue, false, notify)} title="复制问题编号">{issue.issueKey}<Copy size={12} /></button>
-      <button className="issue-control" aria-label="复制链接" title="复制链接" onClick={() => void copyIssue(issue, true, notify)}><Link2 size={15} /></button>
-      {preview && <Link className="issue-control issue-full-link" aria-label="完整页面打开" title="完整页面打开"
-        state={{ issueReturn: location.pathname + location.search }} to={`/issues/${issue.issueKey}`}><span>完整页面打开</span><ArrowUpRight size={15} /></Link>}
-      <button type="button" className="issue-control issue-show-properties" ref={popupTrigger} aria-label="问题属性"
-        onClick={() => setShowInspector(true)}><SlidersHorizontal size={16} /><span>属性</span></button>
-    </header>
-    <div className="issue-detail-layout">
-      <div className="issue-detail-scroll">
-        <section className="issue-canvas">
-          <IssueTitle issue={issue} titleSave={titleSave} />
-          {(actions.length > 0 || pending || issue.stage === "triage") && <div className="issue-decision">
-            {pending && <div>
-              <strong>{stageGlyph}{assignee.name} 提交了验证{issue.resolution && ` · 建议结论：${feedbackResolutionLabel[issue.resolution]}`}</strong>
-              {note && <p>{note}</p>}
-              {currentUser?.id === issue.assigneeUserId && <span>等待提报人或管理员独立验收，当前负责人已冻结。</span>}
-              {issue.capabilities.verificationRole === "admin_takeover" && <span>管理员接管验收时需填写原因。</span>}
-            </div>}
-            {issue.stage === "triage" && !actions.length && <strong>{stageGlyph}等待管理员分诊</strong>}
-            {actions.map((action, index) => {
-              const Icon = actionIcon(action.id);
-              const primary = index === 0 && !["withdraw", "reject_verification", "reject_triage", "duplicate"].includes(action.id);
-              return <button type="button" key={action.id} className={primary ? "issue-control issue-primary" : "issue-control"}
-                onClick={(event) => setEdit({ field: "stage", action, anchor: event.currentTarget })}>
-                <Icon size={14} />{action.label}
-              </button>;
-            })}
-          </div>}
-          <button className="issue-inline-state issue-control" onClick={() => setShowInspector(true)}>{stageGlyph}{stageLabel}
-            <IssuePriorityGlyph priority={value.priority} /><span>{assignee.name}</span><ChevronRight size={13} /></button>
-          <IssueGitLabSyncHeader issue={issue} users={data.users} />
-          <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
-          <IssueChildren issue={issue} />
-          <IssueExternalLinks links={issue.externalLinks} />
-          <IssueLinks issue={issue} relations={relations} />
-          <IssueGitLabNotesSection issue={issue} />
-          <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
-        </section>
+  const properties = (
+    <div className="issue-properties">
+      {row("stage", "状态", stageGlyph, stageLabel)}
+      {row("priority", "优先级", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
+      {row(
+        "assignee",
+        "负责人",
+        assignee.id
+          ? <UserAvatar className="issue-avatar" name={assignee.name} avatarUrl={assignee.avatarUrl} frame={false} />
+          : <CircleUserRound size={16} />,
+        assignee.name,
+      )}
+      {row("dueDate", "截止日期", <Calendar size={15} />, value.dueDate ?? "未设置")}
+      {row("project", "项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
+      {project && row("milestone", "里程碑", <Milestone size={15} />, project.milestones?.find((m) => m.id === value.milestoneId)?.name ?? "无里程碑")}
+      {row("labels", "标签", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
+      <IssueNotifications issue={issue} />
+      <div className="issue-property-meta">
+        <span>创建人</span>
+        <div><UserAvatar className="issue-avatar" frame={false} name={author.name} avatarUrl={author.avatarUrl} />{author.name}</div>
+        <span>创建于</span><time dateTime={issue.createdAt}>{new Date(issue.createdAt).toLocaleDateString("zh-CN")}</time>
+        {participants.length > 1 && (
+          <>
+            <span>参与者</span>
+            <div>
+              {participants.map((user) => (
+                <UserAvatar key={user.id ?? user.name} className="issue-avatar" name={user.name} avatarUrl={user.avatarUrl} frame={false} />
+              ))}
+            </div>
+          </>
+        )}
+        {issue.impact && <><span>历史影响</span><span>{feedbackImpactLabel[issue.impact]}</span></>}
       </div>
-      <div ref={inspector} className="issue-inspector">{!showInspector && properties}</div>
     </div>
-    {showInspector && <Sheet open side="bottom" title="问题属性" ariaLabel="问题属性" closeLabel="关闭问题属性"
-      initialFocus="panel" headerActions={stageGlyph} onClose={() => setShowInspector(false)}>{properties}</Sheet>}
-    {edit && <IssuePropertyMenu projects={data.projects} key={edit.field} {...edit} issues={[issue]} onOptimistic={([item]) => setOptimistic(item)} onClose={(saved) => {
-      setEdit(undefined);
-      if (saved) setShowInspector(false);
-    }} />}
-  </>;
-}
+  );
 
-function actionIcon(id: IssueAction["id"]) {
-  if (id === "accept_and_start" || id === "start") return Play;
-  if (id === "duplicate") return Ban;
-  if (id === "reject_triage") return X;
-  if (id === "withdraw" || id === "reject_verification" || id === "reopen") return Undo2;
-  return Check;
+  return (
+    <>
+      <header className="issue-detail-head">
+        <button type="button" className="issue-control" onClick={back} title={preview ? "收起详情" : "返回列表 (Esc)"} aria-label="返回">
+          <ArrowLeft size={16} />
+        </button>
+        <Link className="issue-breadcrumb" to={project ? `/projects/${encodeURIComponent(project.id)}` : "/issues"}>
+          {project && <ProjectMark id={project.id} size={12} />}<span>{project?.name ?? "全部问题"}</span>
+        </Link>
+        <ChevronRight size={13} />
+        {issue.parent && (
+          <>
+            <Link
+              className="issue-parent"
+              title={issue.parent.title}
+              state={{ issueReturn: location.pathname }}
+              to={`/issues/${issue.parent.issueKey}`}
+            >{issue.parent.issueKey}</Link>
+            <ChevronRight size={13} />
+          </>
+        )}
+        <button type="button" className="issue-control issue-number" onClick={() => void copyIssue(issue, false, notify)} title="复制问题编号">
+          {issue.issueKey}<Copy size={12} />
+        </button>
+        {canStep && listKeys && (
+          <div className="issue-nav-group" role="group" aria-label="切换上下条问题">
+            <button
+              type="button"
+              className="issue-control"
+              disabled={!prevKey}
+              title="上一条 (K)"
+              aria-label="上一条"
+              onClick={() => stepTo(prevKey)}
+            >
+              <ChevronLeft size={15} />
+            </button>
+            <span className="issue-nav-pos" aria-hidden="true">{currentIndex + 1}/{listKeys.length}</span>
+            <button
+              type="button"
+              className="issue-control"
+              disabled={!nextKey}
+              title="下一条 (J)"
+              aria-label="下一条"
+              onClick={() => stepTo(nextKey)}
+            >
+              <ChevronRight size={15} />
+            </button>
+          </div>
+        )}
+        <button className="issue-control" aria-label="复制链接" title="复制链接" onClick={() => void copyIssue(issue, true, notify)}>
+          <Link2 size={15} />
+        </button>
+        {preview && (
+          <Link
+            className="issue-control issue-full-link"
+            aria-label="完整页面打开"
+            title="完整页面打开"
+            state={{
+              issueReturn: location.pathname + location.search,
+              ...(listKeys?.length ? { issueListKeys: [...listKeys] } : {}),
+            }}
+            to={`/issues/${issue.issueKey}`}
+          >
+            <span>完整页面打开</span><ArrowUpRight size={15} />
+          </Link>
+        )}
+        <button
+          type="button"
+          className="issue-control issue-show-properties"
+          ref={popupTrigger}
+          aria-label="问题属性"
+          onClick={() => { setMobileField(undefined); setShowInspector(true); }}
+        >
+          <SlidersHorizontal size={16} /><span>属性</span>
+        </button>
+      </header>
+      <div className="issue-detail-layout" ref={canvasRef}>
+        <div className="issue-detail-scroll">
+          <section className="issue-canvas">
+            <IssueTitle issue={issue} titleSave={titleSave} />
+            {value.stage === "triage" && value.capabilities.canView && (
+              <div className="issue-decision" role="group" aria-label="分诊快捷操作">
+                <button
+                  type="button"
+                  className="issue-control issue-primary"
+                  onClick={() => quickSetStatus("open", null, "已采纳进入待办")}
+                >
+                  <Check size={14} />采纳进入待办
+                </button>
+                <button
+                  type="button"
+                  className="issue-control"
+                  onClick={(event) => setEdit({ field: "assignee", anchor: event.currentTarget, triageAssign: true })}
+                >
+                  <UserPlus size={14} />采纳并指派
+                </button>
+                <button
+                  type="button"
+                  className="issue-control"
+                  onClick={(event) => setEdit({ field: "stage", anchor: event.currentTarget, duplicate: true })}
+                >
+                  <Ban size={14} />标记重复
+                </button>
+                <button
+                  type="button"
+                  className="issue-control"
+                  onClick={() => quickSetStatus("closed", "not_needed", "已取消问题")}
+                >
+                  <X size={14} />取消
+                </button>
+              </div>
+            )}
+            <button className="issue-inline-state issue-control" onClick={() => { setMobileField(undefined); setShowInspector(true); }}>
+              {stageGlyph}{stageLabel}
+              <IssuePriorityGlyph priority={value.priority} /><span>{assignee.name}</span><ChevronRight size={13} />
+            </button>
+            <IssueGitLabSyncHeader issue={issue} users={data.users} />
+            <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
+            <IssueChildren issue={issue} />
+            <IssueExternalLinks links={issue.externalLinks} />
+            <IssueLinks issue={issue} relations={relations} />
+            <IssueGitLabNotesSection issue={issue} />
+            <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
+          </section>
+        </div>
+        <div ref={inspector} className="issue-inspector">{!showInspector && properties}</div>
+      </div>
+      {showInspector && (
+        <Sheet
+          open
+          side="bottom"
+          title={mobileField ? issueFieldLabels[mobileField] : "问题属性"}
+          ariaLabel={mobileField ? issueFieldLabels[mobileField] : "问题属性"}
+          closeLabel="关闭问题属性"
+          initialFocus="panel"
+          headerActions={mobileField ? (
+            <button type="button" className="issue-control issue-sheet-back" onClick={() => setMobileField(undefined)}>
+              <ChevronLeft size={15} />返回属性
+            </button>
+          ) : stageGlyph}
+          onClose={() => { setMobileField(undefined); setShowInspector(false); }}
+        >
+          {mobileField ? (
+            <IssuePropertyMenu
+              inline
+              key={mobileField}
+              field={mobileField}
+              projects={data.projects}
+              issues={[value]}
+              onClose={(saved) => {
+                setMobileField(undefined);
+                if (saved) setShowInspector(false);
+              }}
+            />
+          ) : properties}
+        </Sheet>
+      )}
+      {edit && (
+        <IssuePropertyMenu
+          projects={data.projects}
+          key={`${edit.field}:${Boolean(edit.duplicate)}:${Boolean(edit.triageAssign)}`}
+          {...edit}
+          issues={[value]}
+          onClose={(saved) => {
+            setEdit(undefined);
+            if (saved) setShowInspector(false);
+          }}
+        />
+      )}
+    </>
+  );
 }
 
 function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: RefObject<Promise<number | null> | null> }) {
-  const { notify } = useFeedbackWebHost().useSession();
-  const [draft, setDraft] = useState<{ value: string; version: number }>();
+  const { currentUser, notify } = useFeedbackWebHost().useSession();
+  useIssueWriteRevision();
+  const [draft, setDraft] = useState<{ value: string; version: number; conflicted?: boolean }>();
   const [saving, setSaving] = useState(false);
   const cancelled = useRef(false);
-  async function save() {
-    if (cancelled.current || !draft || saving || !draft.value.trim() || draft.value.trim() === issue.title) {
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const draftCompatible = draft
+    ? isIssueContentDraftCompatible(currentUser?.id, issue.id, draft.version, issue.version)
+    : true;
+  const hasConflict = Boolean(draft && (draft.conflicted || !draftCompatible));
+
+  async function save(overrideVersion?: number) {
+    if (saving) return;
+    if (cancelled.current || !draft) {
+      cancelled.current = false;
       setDraft(undefined);
       return;
     }
+    const nextTitle = draft.value.trim();
+    if (!nextTitle || nextTitle === issue.title) {
+      setDraft(undefined);
+      return;
+    }
+    if (overrideVersion === undefined && hasConflict) {
+      return;
+    }
+    const expectedVersion = overrideVersion ?? draft.version;
     setSaving(true);
     try {
-      const request = updateFeedbackMetadata(issue.id, { title: draft.value.trim(), expectedVersion: draft.version });
-      titleSave.current = request.then(receipt => receipt.version, () => null);
+      const request = runSerializedIssueWrite({
+        userId: currentUser?.id,
+        issueId: issue.id,
+        issueKey: issue.issueKey,
+        baseVersion: expectedVersion,
+        kind: "content",
+        patch: (item) => ({ ...item, title: nextTitle }),
+        execute: (version) => updateFeedbackMetadata(issue.id, { title: nextTitle, expectedVersion: version }),
+      });
+      titleSave.current = request.then((receipt) => receipt.version, () => null);
       await request;
       setDraft(undefined);
       window.dispatchEvent(new Event("orf:issues-changed"));
     } catch (error) {
       notify(feedbackMutationFailureMessage(error, "标题保存失败，已保留输入"));
-      if (error instanceof FeedbackWebApiError && error.status === 409) window.dispatchEvent(new Event("orf:issues-changed"));
+      if (error instanceof FeedbackWebApiError && error.status === 409) {
+        setDraft((current) => (current ? { ...current, conflicted: true } : current));
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      }
     } finally {
       setSaving(false);
     }
   }
-  return <>
-    <textarea rows={1} aria-label="问题标题" className="issue-title" value={draft?.value ?? issue.title}
-      readOnly={!issue.capabilities.canEditReport || saving} onFocus={() => { cancelled.current = false; }}
-      onChange={(event) => setDraft({ value: event.target.value.replace(/\n/g, " "), version: draft?.version ?? issue.version })}
-      onBlur={save} onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-        if (e.key === "Escape") cancelled.current = true;
-        if (e.key === "Enter" || e.key === "Escape") {
-          e.preventDefault();
-          e.currentTarget.blur();
-        }
-      }} />
-    {draft && draft.version !== issue.version && <div className="issue-conflict" role="alert">
-      最新标题为「{issue.title}」，你的输入已保留。
-      <button className="issue-control" onClick={() => setDraft(undefined)}>使用最新标题</button>
-      <button className="issue-control" onClick={() => setDraft({ ...draft, version: issue.version })}>继续编辑</button>
-    </div>}
-  </>;
+
+  return (
+    <>
+      <textarea
+        ref={inputRef}
+        rows={1}
+        aria-label="问题标题"
+        className="issue-title"
+        value={draft?.value ?? issue.title}
+        readOnly={!issue.capabilities.canEditReport || saving}
+        onFocus={() => { cancelled.current = false; }}
+        onChange={(event) => setDraft((current) => ({
+          value: event.target.value.replace(/\n/g, " "),
+          version: current?.version ?? issue.version,
+          conflicted: current?.conflicted,
+        }))}
+        onBlur={() => void save()}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Escape") cancelled.current = true;
+          if (e.key === "Enter" || e.key === "Escape") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      {draft && hasConflict && (
+        <div className="issue-conflict" role="alert">
+          {!draftCompatible ? (
+            <>
+              最新标题为「{issue.title}」，你的输入已保留。
+              <button type="button" className="issue-control" disabled={saving} onClick={() => setDraft(undefined)}>使用最新标题</button>
+              <button
+                type="button"
+                className="issue-control"
+                disabled={saving || !draft.value.trim()}
+                onClick={() => void save(issue.version)}
+              >以我的标题覆盖保存</button>
+              <button
+                type="button"
+                className="issue-control"
+                disabled={saving}
+                onClick={() => {
+                  setDraft({ value: draft.value, version: issue.version });
+                  inputRef.current?.focus();
+                }}
+              >基于最新继续编辑</button>
+            </>
+          ) : (
+            <>
+              问题已被其他人更新，正在获取最新标题，你的输入已保留。
+              <button type="button" className="issue-control" disabled={saving} onClick={() => setDraft(undefined)}>使用当前标题</button>
+              <button
+                type="button"
+                className="issue-control"
+                disabled={saving}
+                onClick={() => window.dispatchEvent(new Event("orf:issues-changed"))}
+              >刷新最新标题</button>
+            </>
+          )}
+        </div>
+      )}
+    </>
+  );
 }
 
 function IssueNotifications({ issue }: { issue: FeedbackWebIssue }) {
@@ -310,13 +674,27 @@ function IssueNotifications({ issue }: { issue: FeedbackWebIssue }) {
       setBusy(false);
     }
   }
-  return <div className="issue-notifications">
-    <span>通知</span>
-    {error ? <span>读取失败</span> : <>
-      <button type="button" className="issue-control" disabled={!mode || busy} aria-pressed={mode === "subscribed"}
-        onClick={() => toggle("subscribed")}><Bell size={14} />{mode === "subscribed" ? "已关注" : "关注"}</button>
-      <button type="button" className="issue-control" disabled={!mode || busy} aria-pressed={mode === "muted"}
-        onClick={() => toggle("muted")}><BellOff size={14} />{mode === "muted" ? "已静音" : "静音"}</button>
-    </>}
-  </div>;
+  return (
+    <div className="issue-notifications">
+      <span>通知</span>
+      {error ? <span>读取失败</span> : (
+        <>
+          <button
+            type="button"
+            className="issue-control"
+            disabled={!mode || busy}
+            aria-pressed={mode === "subscribed"}
+            onClick={() => toggle("subscribed")}
+          ><Bell size={14} />{mode === "subscribed" ? "已关注" : "关注"}</button>
+          <button
+            type="button"
+            className="issue-control"
+            disabled={!mode || busy}
+            aria-pressed={mode === "muted"}
+            onClick={() => toggle("muted")}
+          ><BellOff size={14} />{mode === "muted" ? "已静音" : "静音"}</button>
+        </>
+      )}
+    </div>
+  );
 }

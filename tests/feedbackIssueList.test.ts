@@ -9,7 +9,7 @@ import {
   createFeedbackWebContribution, createFeedbackMultipartFieldsSchema,
   assignRanks, insertionIndex, rangeSelection, manualOrderInput, milestonesToClear, metadataPatch,
   inboxSelection, issueViewSummary,
-  issueShortcut, activeFilters, changeFilter, clearFilters, workbenchLocation, withChanges, undoInput, undoMetadata,
+  issueViewUrl, issueShortcut, activeFilters, changeFilter, clearFilters, workbenchLocation, withChanges, undoInput, undoMetadata,
   deriveFeedbackCapabilities,
   feedbackActorFixture,
   feedbackEntityFixture,
@@ -35,6 +35,7 @@ import {
   feedbackIssueListDefaultPageLimit,
   feedbackIssueListPaginationFromInput,
   feedbackIssueListFiltersFromInput,
+  gitLabIssueSearch, resolveIssueTerms, parseFeedbackIssueListQuery, updateFeedbackMetadataBodySchema,
   feedbackIssueKey,
   issueLocalDate,
   issueDueWindow,
@@ -93,12 +94,26 @@ function issueQueryApp(t: TestContext) {
   const queries: Array<{ text: string; params: unknown[] }> = [];
   const statements: Array<{ text: string; params: unknown[] }> = [];
   const postBacks: string[] = [];
+  let duplicateLinked = false;
   const source = { kind: "chat_message", channelId: "private-room", messageId: "msg-1" };
   const viewer = { canReadSource: false, user: { ...users[0], authLinked: true } };
   const reminder: { at: string | null; until: string | null } = { at: null, until: null };
   const marked: string[][] = [];
   const now = Date.now();
   const hoursAgo = (hours: number) => now - hours * 3_600_000;
+  let customReceipts: Array<{
+    eventId: string;
+    actorUserId: string | null;
+    targetId: string;
+    kind: string;
+    activityId: string | null;
+    commentId: string | null;
+    deliveryClass: string;
+    attentionLevel: string;
+    deliveredAt: Date;
+    readAt: string | null;
+    reasons: string[];
+  }> | null = null;
   const client = new pg.Client();
   t.mock.method(client, "query", async ({ text }: { text: string }, params: unknown[]) => {
     statements.push({ text, params });
@@ -107,6 +122,11 @@ function issueQueryApp(t: TestContext) {
     }
     if (text.includes('left join "feedback_subscriptions"') && text.includes('= any(')) {
       return { rows: [["fb-1", "project-1", "标题", "open", null, 123, 8, "muted", reminder.at, reminder.until]] };
+    }
+    if (text.startsWith('insert into "feedback_relations"')) {
+      if (duplicateLinked) return { rows: [] };
+      duplicateLinked = true;
+      return { rows: [["relation-1"]] };
     }
     if (text.startsWith('insert into "feedback" ')) return { rows: [[124]] };
     if (text.includes('"feedback_saved_views"') || text.includes('"feedback_extended_views"')) {
@@ -139,10 +159,14 @@ function issueQueryApp(t: TestContext) {
     if (text.includes("over ()") && text.includes('"parent_id" =')) {
       return { rows: [
         ["sub-1", 124, "子项", "closed", "resolved", 2, 1, 1],
-        ["sub-2", 125, "待验", "pending_verification", "resolved", 3, 1, 1],
+        ["sub-2", 125, "待验", "pending_verification", "unspecified", 3, 1, 1],
       ] };
     }
+    if (text.startsWith('select "stage", case when') && text.includes('from "feedback" where')) {
+      return { rows: [["open", null, null, "user-creator", null, "team-1", "标题"]] };
+    }
     if (text.includes('from "feedback" where') && text.includes("for update")) {
+      if (params.includes("dup") && text.includes("collate")) return { rows: [issueRow("fb-1", 0), issueRow("dup", 0)] };
       if (params.includes("stale")) return { rows: [issueRow("stale", 2)] };
       if (params.includes("unchanged")) return { rows: [issueRow("unchanged", 4, "p0")] };
       if (params.includes("other-team")) return { rows: [issueRow("other-team", 0, null, "team-2")] };
@@ -164,11 +188,13 @@ function issueQueryApp(t: TestContext) {
   const ports: { [K in keyof Ports]?: Partial<Ports[K]> } = {
     database: drizzle(client),
     backgroundJobs: { enabled: false },
+    log: { warn(error) { assert.fail(JSON.stringify(error)); } },
     receipts: {
       async list(teamId, userId, issueId) {
         assert.equal(teamId, "team-1");
         assert.equal(userId, "user-creator");
         if (issueId) assert.equal(issueId, "fb-1");
+        if (customReceipts) return customReceipts;
         const base = {
           actorUserId: "user-owner", targetId: "fb-1", kind: "comment.mention.created", activityId: null, commentId: "c1",
           deliveryClass: "direct", attentionLevel: "normal", deliveredAt: new Date(now), readAt: null,
@@ -242,7 +268,10 @@ function issueQueryApp(t: TestContext) {
     assert.equal(response.statusCode, 200, response.body);
     return response.json();
   };
-  return { reminder, get, app, queries, statements, source, viewer, now, postBacks, marked };
+  return {
+    reminder, get, app, queries, statements, source, viewer, now, postBacks, marked,
+    setReceipts(next: typeof customReceipts) { customReceipts = next; },
+  };
 }
 
 test("批量接口只挂在 issues，先整批校验，再逐项提交并隔离不可见项", async (t) => {
@@ -274,7 +303,7 @@ test("批量接口只挂在 issues，先整批校验，再逐项提交并隔离�
   assert.deepEqual(denied.json().failed.map(({ code }: { code: string }) => code), items.map(() => "forbidden"));
 });
 
-test("批量标签从获锁后的当前集合计算，重复添加不升版，最后一个不能移除", async (t) => {
+test("批量标签从获锁后的当前集合计算，重复添加不升版，允许移除最后一个", async (t) => {
   const { app, statements } = issueQueryApp(t);
   const edit = async (type: string, label: string) => {
     const response = await app.inject({
@@ -284,7 +313,7 @@ test("批量标签从获锁后的当前集合计算，重复添加不升版，�
     return response.json().results[0];
   };
   assert.equal((await edit("addLabel", "体验")).changed, false);
-  assert.equal((await edit("removeLabel", "体验")).code, "invalid");
+  assert.equal((await edit("removeLabel", "体验")).version, 1);
   assert.equal((await edit("addLabel", "技术")).version, 1);
   const inserts = statements.filter(({ text }) => text.startsWith('insert into "feedback_cause_categories"'));
   assert.equal(inserts.length, 1);
@@ -302,8 +331,10 @@ test("收件箱按问题合并直接通知，过滤本人和静音动态，已�
   assert.equal(unread.items[0].actor.name, "处理人");
   assert.equal(unread.items[0].resolution, null);
   assert.equal(unread.items[0].projectId, "project-1");
+  assert.equal(unread.items[0].focusCommentId, "c1");
   assert.deepEqual(unread.items[0].reasons, ["mention", "assignee"]);
   assert.equal((await get("/api/inbox?filter=all")).items[0].count, 3);
+  assert.equal((await get("/api/inbox?filter=all")).items[0].focusCommentId, "c1");
   for (const url of ["/api/inbox/ORF-123/read", "/api/inbox/read-all"]) {
     const response = await app.inject({ method: "POST", url });
     assert.equal(response.statusCode, 200, response.body);
@@ -313,12 +344,139 @@ test("收件箱按问题合并直接通知，过滤本人和静音动态，已�
   }
 });
 
-test("新旧创建入口均校验分诊权和来源，回发失败只返回告警且不重复建单", async (t) => {
+test("收件箱 focusCommentId 优先最新未读评论，其次回退最新已读评论或活动关联评论", async (t) => {
+  const { get, now, setReceipts } = issueQueryApp(t);
+  const base = {
+    actorUserId: "user-owner", targetId: "fb-1", kind: "comment.mention.created",
+    activityId: null, commentId: null as string | null,
+    deliveryClass: "direct", attentionLevel: "normal", deliveredAt: new Date(now), readAt: null as string | null,
+    reasons: ["mention"],
+  };
+
+  // Newer read comment + older unread comment -> unread wins
+  setReceipts([
+    { ...base, eventId: "r-new-read", commentId: "c-read", readAt: new Date(now).toISOString() },
+    { ...base, eventId: "r-unread", commentId: "c1", readAt: null },
+  ]);
+  assert.equal((await get("/api/inbox?filter=all")).items[0].focusCommentId, "c1");
+
+  // All read -> latest read comment wins
+  setReceipts([
+    { ...base, eventId: "r-read-latest", commentId: "c-latest", readAt: new Date(now).toISOString() },
+    { ...base, eventId: "r-read-old", commentId: "c0", readAt: new Date(now).toISOString() },
+  ]);
+  assert.equal((await get("/api/inbox?filter=all")).items[0].focusCommentId, "c-latest");
+
+  // Receipt without commentId falls back to grouped event commentId
+  setReceipts([
+    { ...base, eventId: "r-activity", kind: "feedback.follow_up.created", activityId: "primary", commentId: null, readAt: null },
+  ]);
+  assert.equal((await get("/api/inbox?filter=all")).items[0].focusCommentId, "c1");
+
+  // Non-comment receipts -> null
+  setReceipts([
+    { ...base, eventId: "r-assign-only", kind: "feedback.assignee.changed", activityId: null, commentId: null, readAt: null },
+  ]);
+  assert.equal((await get("/api/inbox?filter=all")).items[0].focusCommentId, null);
+});
+
+test("只填标题即可新建，空标签不会污染其他元数据补丁，允许清空正文", async t => {
+  const { app, statements } = issueQueryApp(t);
+  assert.deepEqual(updateFeedbackMetadataBodySchema.parse({ expectedVersion: 0 }), { expectedVersion: 0 });
+  assert.deepEqual(updateFeedbackMetadataBodySchema.parse({ expectedVersion: 0, causeCategories: [] }),
+    { expectedVersion: 0, causeCategories: [] });
+  assert.deepEqual(createFeedbackMultipartFieldsSchema.parse({ title: "问题" }),
+    { title: "问题", description: "", causeCategories: [], priority: null });
+  for (const [extra, stage] of [
+    [{}, "open"], [{ createIntent: "team" }, "triage"], [{ createIntent: "triage_direct" }, "open"],
+    [{ createIntent: "team", stage: "in_progress" }, "in_progress"], [{ stage: "closed" }, "closed"],
+    [{ stage: "pending_verification" }, "pending_verification"],
+  ] as const) {
+    const response = await app.inject({ method: "POST", url: "/api/issues", payload: { title: "问题", ...extra } });
+    assert.equal(response.statusCode, 200, response.body);
+    const insert = statements.filter(s => s.text.startsWith('insert into "feedback" ')).at(-1);
+    assert.ok(insert);
+    assert.ok(insert.params.includes(stage));
+    assert.ok(insert.params.includes(""));
+    const match = insert.text.match(/"feedback" \((.*?)\) values \((.*?)\)/);
+    assert.ok(match);
+    const field = (name: string) => {
+      const index = match[1].split(", ").indexOf('"' + name + '"');
+      const placeholder = match[2].split(", ")[index];
+      return insert.params[Number(placeholder.slice(1)) - 1];
+    };
+    assert.equal(field("resolution"), stage === "closed" ? "resolved" : stage === "pending_verification" ? "unspecified" : null);
+    assert.equal(field("closed_at"), stage === "closed" ? field("created_at") : null);
+    assert.equal(field("closed_by_user_id"), stage === "closed" ? users[0].id : null);
+  }
+  assert.ok(!statements.some(s => s.text.startsWith('insert into "feedback_cause_categories"')));
+  const result = await app.inject({ method: "PATCH", url: "/api/issues/fb-1/report", payload: { expectedVersion: 0, description: "" } });
+  assert.equal(result.statusCode, 200, result.body);
+  assert.ok(statements.some(s => s.text.startsWith('update "feedback" set "description"') && s.params.includes("")));
+});
+
+test("单条状态接口可直接带负责人，生命周期和指派事件共用一次版本写入", async t => {
+  const { app, statements } = issueQueryApp(t);
+  const result = await app.inject({ method: "POST", url: "/api/issues/fb-1/transitions",
+    payload: { type: "set_status", stage: "in_progress", expectedVersion: 0, assigneeUserId: "user-creator" } });
+  assert.equal(result.statusCode, 200, result.body);
+  const updates = statements.filter(s => s.text.startsWith('update "feedback"'));
+  assert.equal(updates.length, 1);
+  assert.match(updates[0].text, /"assignee_user_id" =/);
+  assert.ok(updates[0].params.includes("in_progress"));
+  assert.ok(statements.some(s => s.params.includes("feedback.assignee.changed")));
+  assert.ok(statements.some(s => s.params.includes("feedback.lifecycle.changed")));
+});
+
+test("批量状态走单条事务，保留版本冲突和生命周期事件", async t => {
+  const { app, statements } = issueQueryApp(t);
+  const items = ["fb-1", "stale"].map(id => ({ id, expectedVersion: 0 }));
+  const response = await app.inject({ method: "POST", url: "/api/issues/bulk",
+    payload: { items, action: { type: "setStatus", stage: "in_progress" } } });
+  assert.equal(response.statusCode, 200, response.body);
+  const { succeeded, failed } = response.json();
+  assert.deepEqual(succeeded, [{ id: "fb-1", ok: true, changed: true, stage: "in_progress", version: 1 }]);
+  assert.equal(failed[0].code, "conflict");
+  assert.equal(statements.filter(s => s.params.includes("feedback.lifecycle.changed")).length, 1);
+  assert.equal(statements.filter(s => s.text === "commit").length, 2);
+
+  statements.length = 0;
+  const noopResponse = await app.inject({ method: "POST", url: "/api/issues/bulk",
+    payload: { items: [{ id: "fb-1", expectedVersion: 0 }], action: { type: "setStatus", stage: "open" } } });
+  assert.equal(noopResponse.statusCode, 200, noopResponse.body);
+  assert.deepEqual(noopResponse.json().succeeded, [{ id: "fb-1", ok: true, changed: false, stage: "open", version: 0 }]);
+  assert.equal(statements.filter(s => s.text.startsWith('update "feedback"')).length, 0);
+  assert.equal(statements.filter(s => s.params.includes("feedback.lifecycle.changed")).length, 0);
+});
+
+test("重复目标同事务加锁，新增关系和活动只消耗一次版本，拒绝自身和不可见目标", async t => {
+  const { app, statements } = issueQueryApp(t);
+  const close = (duplicateTargetFeedbackId: string) => app.inject({ method: "POST", url: "/api/issues/fb-1/transitions",
+    payload: { type: "set_status", stage: "closed", expectedVersion: 0, resolution: "duplicate", duplicateTargetFeedbackId } });
+  assert.equal((await close("fb-1")).statusCode, 400);
+  assert.equal((await close("missing")).statusCode, 404);
+  assert.ok(!statements.some(s => /^(insert|update)/.test(s.text)));
+  statements.length = 0;
+  const result = await close("dup");
+  assert.equal(result.statusCode, 200, result.body);
+  const writes = statements.map(s => s.text);
+  const lock = writes.findIndex(text => text.includes('collate "C"') && text.includes("for update"));
+  assert.ok(writes.indexOf("begin") < lock && lock < writes.findIndex(text => text.startsWith('insert into "feedback_relations"')));
+  assert.equal(writes.filter(text => text.startsWith('update "feedback"')).length, 1);
+  assert.equal(writes.filter(text => text === "commit").length, 1);
+  for (const type of ["feedback.relation.added", "feedback.lifecycle.changed"]) {
+    assert.equal(statements.filter(s => s.text.startsWith("insert") && s.params.includes(type)).length, 1);
+  }
+  statements.length = 0;
+  assert.equal((await close("dup")).statusCode, 200);
+  assert.ok(!statements.some(s => s.params.includes("feedback.relation.added")));
+  assert.ok(statements.some(s => s.params.includes("feedback.lifecycle.changed")));
+});
+
+test("新旧创建入口均校验来源，回发失败只返回告警且不重复建单", async (t) => {
   const { app, statements, source, viewer, postBacks } = issueQueryApp(t);
   const payload = { title: "排查连接", description: "用户确认的内容", causeCategories: ["技术"] };
   for (const url of ["/api/issues", "/api/feedback"]) {
-    const direct = await app.inject({ method: "POST", url, payload: { ...payload, createIntent: "triage_direct" } });
-    assert.equal(direct.statusCode, 403);
     const denied = await app.inject({ method: "POST", url, payload: { ...payload, sourceRef: source } });
     assert.equal(denied.statusCode, 403);
   }
@@ -335,7 +493,7 @@ test("新旧创建入口均校验分诊权和来源，回发失败只返回告�
   assert.deepEqual(postBacks, ["ORF-124"]);
   const writes = statements.filter(({ text }) => text.startsWith('insert into "feedback" '));
   assert.equal(writes.length, 1);
-  assert.ok(writes[0].params.includes("triage"));
+  assert.ok(writes[0].params.includes("open"));
   assert.ok(writes[0].params.includes("2027-01-02"));
   assert.ok(writes[0].params.includes(JSON.stringify(source)));
   assert.equal(statements.filter(({ text }) => text === "commit").length, 1);
@@ -357,6 +515,8 @@ test("issues 查询沿用反馈鉴权和团队范围，按短编号定位评论�
   assert.deepEqual(byKey.feedback[0].subIssueStats, { total: 2, open: 1, resolved: 1 });
   assert.equal(byKey.feedback[0].subIssues[1].issueKey, "ORF-125");
   assert.equal(byKey.feedback[0].subIssues[1].version, 3);
+  assert.equal(byKey.feedback[0].subIssues[1].resolution, null);
+  assert.equal(byKey.feedback[0].subIssues[0].resolution, "resolved");
   assert.equal(byKey.feedback[0].impact, null);
   assert.equal(byKey.feedback[0].dueDate, "2026-07-09");
   assert.deepEqual(byKey.feedback[0].sourceRef, { accessible: false });
@@ -439,9 +599,9 @@ test("个人视图只有同团队的创建者可以读写", async (t) => {
   viewer.user.id = "user-owner";
   assert.deepEqual((await get(url)).views, []);
   assert.equal((await modify()).statusCode, 404);
-  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params.slice(-4), ["team-1", "personal", "user-owner", id]);
+  assert.deepEqual(statements.filter(statement => statement.text.includes('"feedback_saved_views"')).at(-1)?.params.slice(-4), ["team-1", "personal", "user-owner", id]);
   assert.equal((await remove()).statusCode, 404);
-  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params, ["team-1", "personal", "user-owner", id]);
+  assert.deepEqual(statements.filter(statement => statement.text.includes('"feedback_saved_views"')).at(-1)?.params, ["team-1", "personal", "user-owner", id]);
 
   viewer.user.id = "user-creator";
   assert.equal((await modify()).statusCode, 200);
@@ -563,7 +723,7 @@ test("feedback list exposes user work queues from viewer projections", () => {
     all: 4,
     assigned: 1,
     closed: 0,
-    open: 4,
+    open: 3,
     triage: 1,
     my_created: 0,
     my_subscribed: 0,
@@ -613,6 +773,8 @@ test("分诊、存量复核、个人切片与精确编号互不借用优先级�
   assert.deepEqual(ids("my_subscribed"), ["f4"]);
   assert.deepEqual(ids("legacy_review"), ["f1"]);
   assert.deepEqual(ids("triage"), ["f4"]);
+  assert.deepEqual(ids("open").sort(), ["f1", "f10", "f2", "f5", "f6"]);
+  assert.equal(ids("all").length, 7);
   assert.deepEqual(ids("all", "is:unassigned stage:triage priority:p0"), ["f4"]);
   assert.deepEqual(ids("all", "ORF-1 assignee:me project:客户端项目 label:技术"), ["f1"]);
   assert.deepEqual(ids("all", "ORF-1 assignee:处理人 project:project-client"), ["f1"]);
@@ -1209,7 +1371,7 @@ test("团队视图全员可读，成员不能新建、改写、降为私有、�
   assert.equal((await create()).statusCode, 403);
   assert.equal((await edit()).statusCode, 404);
   assert.equal((await remove()).statusCode, 404);
-  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params, ["team-1", "personal", "user-owner", "team-view"]);
+  assert.deepEqual(statements.filter(statement => statement.text.includes('"feedback_saved_views"')).at(-1)?.params, ["team-1", "personal", "user-owner", "team-view"]);
   assert.equal((await app.inject({ method: "PATCH", url, payload: { scope: "personal" } })).statusCode, 404);
   assert.equal((await app.inject({ method: "PATCH", url: base + "/view-1", payload: { scope: "team" } })).statusCode, 404);
   viewer.user.role = "admin";
@@ -1218,7 +1380,7 @@ test("团队视图全员可读，成员不能新建、改写、降为私有、�
   assert.equal((await create()).statusCode, 200);
   assert.deepEqual(statements.at(-1)?.params.slice(1, 5), ["team-1", "user-owner", "team", "近期"]);
   assert.equal((await edit()).statusCode, 200);
-  assert.deepEqual(statements.findLast(statement => statement.text.includes('"feedback_saved_views"'))?.params.slice(-5), ["team-1", "personal", "user-owner", "team", "team-view"]);
+  assert.deepEqual(statements.filter(statement => statement.text.includes('"feedback_saved_views"')).at(-1)?.params.slice(-5), ["team-1", "personal", "user-owner", "team", "team-view"]);
   assert.equal((await remove()).statusCode, 200);
   assert.equal(createIssueViewSchema.safeParse({ name: "公开", scope: "public" }).success, false);
 });
@@ -1227,12 +1389,12 @@ test("due:soon 按北京日历从今天到第七天，排除逾期、未设日�
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T16:00:00Z") });
   const items = buildFeedbackIssueListItems({
     users, projects, feedback: [
-      feedback({ id: "yesterday", dueDate: "2026-12-30" }),
-      feedback({ id: "today", dueDate: "2026-12-31" }),
-      feedback({ id: "last", stage: "pending_verification", dueDate: "2027-01-07" }),
-      feedback({ id: "later", dueDate: "2027-01-08" }),
-      feedback({ id: "none", dueDate: null }),
-      feedback({ id: "resolved", stage: "closed", dueDate: "2027-01-02" }),
+      feedback({ id: "yesterday", title: "yesterday", dueDate: "2026-12-30" }),
+      feedback({ id: "today", title: "today", dueDate: "2026-12-31" }),
+      feedback({ id: "last", title: "last", stage: "pending_verification", dueDate: "2027-01-07" }),
+      feedback({ id: "later", title: "later", dueDate: "2027-01-08" }),
+      feedback({ id: "none", title: "none", dueDate: null }),
+      feedback({ id: "resolved", title: "resolved", stage: "closed", dueDate: "2027-01-02" }),
     ],
   });
   assert.deepEqual(filterFeedbackIssueListItems(items, filters({ query: "due:soon", listState: "all" }))
@@ -1275,6 +1437,19 @@ test("全局快捷键避开输入、富文本、弹层和输入法组合态，�
   assert.equal(shortcut("c", { ctrlKey: true }), null);
   assert.equal(shortcut("c", { repeat: true }), null);
   assert.equal(shortcut("j", { repeat: true }), "j");
+  for (const key of ["ArrowUp", "ArrowDown", "J", "K"]) {
+    assert.equal(shortcut(key, { shiftKey: true, repeat: true }), key.toLowerCase());
+  }
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    assert.equal(shortcut("a", modifier), "mod+a");
+    assert.equal(shortcut("a", modifier, "textarea"), null);
+  }
+  for (const key of [" ", "x", "1", "2", "3", "/"]) {
+    assert.equal(shortcut(key), key);
+    assert.equal(shortcut(key, { repeat: true }), null);
+    assert.equal(shortcut(key, { isComposing: true }), null);
+  }
+  assert.equal(shortcut(" ", {}, "button"), null);
 });
 
 test("普通子问题表单不要求聊天来源，传入时仍校验来源字段", () => {
@@ -1296,7 +1471,11 @@ test("筛选胶囊替换同维度查询语句，保留限定项目、其他条�
   const next = replace(changeFilter(state, "assignee", "user-b"));
   assert.equal(next.save.filtersJson.assignee, "user-b");
   assert.equal(next.save.queryText, 'due:soon label:"Mobile UI" 体验 sort:updated-desc');
-  assert.equal(changeFilter(next, "q", "owner:me").assignee, null);
+  assert.equal(changeFilter(next, "q", "owner:me").assignee, undefined);
+  const searched = replace(changeFilter(state, "q", "aio#476"));
+  assert.equal(searched.filters.query, 'assignee:me due:soon label:"Mobile UI" sort:updated-desc aio#476');
+  assert.equal(searched.filters.priority, "p1");
+  assert.equal(changeFilter(searched, "q", null).q, 'assignee:me due:soon label:"Mobile UI" sort:updated-desc');
   assert.equal(replace(changeFilter(state, "due", null)).query.includes("due"), false);
   const cleared = replace(clearFilters(state));
   assert.deepEqual(activeFilters(cleared), []);
@@ -1319,7 +1498,9 @@ test("只允许回执版本撤销，冲突后不再发起写入", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => new Response("{}", { status: 409 }));
   assert.equal(await undoMetadata(issue.id, reverse!), "问题已被更新，无法撤销，已刷新最新内容");
   assert.equal(request.mock.callCount(), 1);
-  assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), reverse);
+  const body = request.mock.calls[0].arguments[1]?.body;
+  assert.ok(typeof body === "string");
+  assert.deepEqual(JSON.parse(body), reverse);
 });
 
 test("G 导航只消费窗口内的已定义目标，命令面板保留服务端正文命中", async t => {
@@ -1360,10 +1541,10 @@ test("负向条件用同一组成员和标签生成 SQL 与内存过滤，保留
     ["-assignee:none", ["2", "3"], /"assignee_user_id" is null\) is not true/i],
     ["-project:none", ["3"], /"project_id" is null\) is not true/i],
     ["label:甲 -label:乙", ["1"], /not exists/i],
-    ["-label:乙 -label:丙", ["1"], /not exists[\s\S]*not exists/i],
+    ["-label:乙 -label:丙", ["1"], /not \(exists[\s\S]*or exists/i],
     ["-milestone:none", [], /"milestone_id" is null\) is not true/i],
     ["-project:不存在", [], /false/],
-    ["stage:open -stage:open", [], /false/],
+    ["stage:open -stage:open", [], /"stage".*is not true/i],
   ];
   for (const [query, expected, pattern] of cases) {
     const actual = filterFeedbackIssueListItems(items, filters({ query }), viewer, { users, projects });
@@ -1372,6 +1553,37 @@ test("负向条件用同一组成员和标签生成 SQL 与内存过滤，保留
     await get("/api/issues?" + new URLSearchParams({ view: "all", q: query }));
     const statement = statements.find(s => s.text.includes('from "feedback" where') && s.text.includes("order by case"));
     assert.match(statement!.text, pattern, query);
+  }
+});
+
+test("resolution SQL 过滤按待验证占位值归一化，与领域语义保持一致", async t => {
+  const { get, statements } = issueQueryApp(t);
+  const items = buildFeedbackIssueListItems({ users, projects, feedback: [
+    feedback({ id: "open-none", title: "待办无结论", stage: "open", resolution: null }),
+    feedback({ id: "pending-placeholder", title: "待验占位", stage: "pending_verification", resolution: null }),
+    feedback({ id: "pending-resolved", title: "待验已解决", stage: "pending_verification", resolution: "resolved" }),
+    feedback({ id: "closed-unspecified", title: "关闭未指定", stage: "closed", resolution: "unspecified" }),
+    feedback({ id: "closed-resolved", title: "关闭已解决", stage: "closed", resolution: "resolved" }),
+  ] });
+  const normalizedCase = /\(case when "feedback"\."stage" = 'pending_verification' and "feedback"\."resolution" = 'unspecified' then null else "feedback"\."resolution" end\)/;
+  const cases: [string, string[], RegExp, unknown[]][] = [
+    ["resolution:none", ["open-none", "pending-placeholder"], new RegExp(normalizedCase.source + " is null"), []],
+    ["-resolution:none", ["closed-resolved", "closed-unspecified", "pending-resolved"], new RegExp("\\(" + normalizedCase.source + " is null\\) is not true"), []],
+    ["resolution:unspecified", ["closed-unspecified"], new RegExp(normalizedCase.source + " in \\(\\$\\d+\\)"), ["unspecified"]],
+    ["-resolution:resolved", ["closed-unspecified", "open-none", "pending-placeholder"], new RegExp("\\(" + normalizedCase.source + " in \\(\\$\\d+\\)\\) is not true"), ["resolved"]],
+    ["-resolution:unspecified", ["closed-resolved", "open-none", "pending-placeholder", "pending-resolved"], new RegExp("\\(" + normalizedCase.source + " in \\(\\$\\d+\\)\\) is not true"), ["unspecified"]],
+  ];
+  for (const [query, expected, pattern, expectedParams] of cases) {
+    const actual = filterFeedbackIssueListItems(items, filters({ query }), undefined, { users, projects });
+    assert.deepEqual(actual.map(item => item.feedback.id).sort(), expected, query);
+    statements.length = 0;
+    await get("/api/issues?" + new URLSearchParams({ view: "all", q: query }));
+    const statement = statements.find(s => s.text.includes('from "feedback" where') && s.text.includes("order by case"));
+    assert.ok(statement, query);
+    assert.match(statement.text, pattern, query);
+    for (const param of expectedParams) {
+      assert.ok(statement.params.includes(param), `${query} params should include ${String(param)}`);
+    }
   }
 });
 
@@ -1404,11 +1616,13 @@ test("手动排序保留 bigint 精度，校验同间隙和筛选锚点，重排
   assert.ok(ranks.every((r, i) => !i || r.sortOrder === ranks[i - 1].sortOrder + 1024n));
 });
 
-test("Shift 闭区间选择超限整次拒绝，筛选拖排使用可见锚点", () => {
-  const rows = buildFeedbackIssueListItems({ users, feedback: Array.from({ length: 51 }, (_, n) =>
+test("Shift 闭区间可跨批次选择或缩减范围，筛选拖排使用可见锚点", () => {
+  const rows = buildFeedbackIssueListItems({ users, feedback: Array.from({ length: 72 }, (_, n) =>
     feedback({ id: String(n), title: String(n), sortOrder: String(n) })) });
   const selected = new Set(["0"]);
-  assert.equal(rangeSelection(rows, selected, "50", "0"), null);
+  assert.equal(rangeSelection(rows, selected, "71", "0").size, 72);
+  assert.deepEqual([...rangeSelection(rows, selected, "0", "2", true)], ["0", "1", "2"]);
+  assert.deepEqual([...rangeSelection(rows, selected, "1", "2", true)], ["0", "1", "2"]);
   assert.deepEqual([...selected], ["0"]);
   const fifty = rangeSelection(rows, selected, "49", "0")!;
   assert.equal(fifty.size, 50);
@@ -1457,6 +1671,9 @@ test("收件箱首条按 ID 选中，置顶与重排不打断编辑，离开列�
   assert.equal(inboxSelection(c.id, previous, [due, a, b]), b.id);
   assert.equal(inboxSelection(a.id, previous, []), undefined);
   assert.equal(inboxSelection(null, previous, [due, ...previous]), null);
+  const queue = Array.from({ length: 72 }, (_, i) => ({ id: String(i + 1) }));
+  assert.equal(inboxSelection("30", queue, [due, ...queue.filter(row => row.id !== "30")]), "31");
+  assert.equal(inboxSelection("72", queue, queue.slice(0, -1)), "71");
 });
 
 test("保存视图摘要复用查询解析，保留原查询、里程碑 ID 与手动排序存储方式", () => {
@@ -1475,4 +1692,66 @@ test("保存视图摘要复用查询解析，保留原查询、里程碑 ID 与�
   const mixed = { ...view, filtersJson: { project: project.id }, queryText: "-milestone:none -label:体验" };
   assert.equal(issueViewSummary(mixed, directory), "全部 · 项目为客户端项目 · 有里程碑 · 不含标签体验");
   assert.deepEqual(view, original);
+});
+
+test("同字段取并集，跨字段取交集，只警告明确冲突且保留未排除的候选项", async t => {
+  const { get, statements } = issueQueryApp(t);
+  const items = buildFeedbackIssueListItems({ users, projects, feedback: [
+    feedback({ id: "0", title: "零", priority: "p0", causeCategories: ["甲"] }),
+    feedback({ id: "1", title: "一", priority: "p1", causeCategories: ["乙"] }),
+    feedback({ id: "2", title: "二", priority: "p2", causeCategories: ["乙"] }),
+  ] });
+  const query = "priority:p0 priority:p1";
+  const ids = (q: string) => filterFeedbackIssueListItems(items, filters({ query: q })).map(i => i.feedback.id).sort();
+  const warning = (q: string) => resolveIssueTerms(filters({}), parseFeedbackIssueListQuery(q), { users, projects }).warning;
+  assert.deepEqual(ids(query), ["0", "1"]);
+  assert.deepEqual(ids(query + " label:甲 label:乙"), ["0", "1"]);
+  assert.deepEqual(ids(query + " label:乙"), ["1"]);
+  assert.equal(warning(query), null);
+  assert.equal(warning(query + " -priority:p0"), "筛选条件冲突");
+  assert.deepEqual(ids(query + " -priority:p0"), ["1"]);
+  await get("/api/issues?" + new URLSearchParams({ view: "open", q: query }));
+  const select = statements.find(s => s.text.includes("order by case") && s.params.includes("p0"));
+  assert.match(select!.text, /"priority" in \(\$\d+, \$\d+\)/);
+  assert.ok(["p0", "p1", "open", "in_progress", "pending_verification"].every(v => select!.params.includes(v)));
+});
+
+test("GitLab 编号支持路径片段且列表与引用均按本团队匹配", async t => {
+  const { get, statements } = issueQueryApp(t);
+  for (const path of ["", "aio", "develop/aio"]) {
+    const q = path + "#476";
+    assert.deepEqual(gitLabIssueSearch(q), { path, iid: 476 });
+    for (const base of ["/api/issues", "/api/issues/references"]) {
+      statements.length = 0;
+      await get(base + "?" + new URLSearchParams({ q }));
+      const match = statements.find(s => s.text.includes('from "feedback_gitlab_issues"') && s.params.includes(476));
+      assert.ok(match?.params.includes("%" + path + "%"), base + " " + q);
+      assert.match(match!.text, /"feedback_gitlab_issues"."team_id" = "feedback"."team_id"/);
+    }
+  }
+  for (const invalid of ["#0", "#2147483648", "ORF-476", "aio#476x"]) assert.equal(gitLabIssueSearch(invalid), null);
+});
+
+test("保存视图还原入口与展示偏好，展示参数不进入列表查询", () => {
+  for (const project of [undefined, "project-client"]) {
+    assert.equal(workbenchLocation("/issues", new URLSearchParams(), project).view, "open");
+  }
+  for (const [route, params] of [
+    ["/triage", "group=assignee&hiddenColumns=key,time"],
+    ["/triage", "split=0&group=none&hiddenColumns=none"],
+    ["/issues", "view=all&layout=board&group=priority&triageColumn=hide"],
+    ["/issues", "layout=board&split=1&group=project"],
+    ["/my-issues", "view=my_created&group=project"],
+  ]) {
+    const state = workbenchLocation(route, new URLSearchParams(params));
+    const saved = createIssueViewSchema.parse({ ...state.save, name: "我的视图" });
+    const url = new URL(issueViewUrl({ ...saved, id: "view", teamId: "t", ownerUserId: "u", createdAt: "", updatedAt: "" }), "https://orf.local");
+    assert.equal(url.pathname, route);
+    const restored = workbenchLocation(url.pathname, url.searchParams);
+    assert.deepEqual(restored.save, state.save);
+    assert.equal(restored.query, state.query);
+    assert.doesNotMatch(restored.query, /split|group|layout|triageColumn|hiddenColumns|display/);
+    if (route === "/triage") assert.equal(restored.split, !params.includes("split=0"));
+    if (params.includes("split=1")) assert.equal(restored.split, true);
+  }
 });

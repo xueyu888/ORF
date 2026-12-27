@@ -13,7 +13,12 @@ export function canAddChild(issue: FeedbackWebIssue) {
 }
 
 export function newChild(issue: FeedbackWebIssue) {
-  openIssueComposer({ parent: { id: issue.id, issueKey: issue.issueKey }, projectId: issue.projectId });
+  openIssueComposer({
+    parent: { id: issue.id, issueKey: issue.issueKey },
+    projectId: issue.projectId ?? null,
+    priority: issue.priority ?? null,
+    assigneeUserId: issue.assigneeUserId ?? null,
+  });
 }
 
 function FindChild({ parent, pick, disabled }: {

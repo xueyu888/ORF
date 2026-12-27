@@ -8,7 +8,7 @@ import {
 } from "../contracts";
 import { IssueChoices, priorityNames, type Choice } from "./IssueProperties";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { type activeFilters, editFilter, clearFilters, filterNames, type Dimension, type FilterChip } from "./model/filters";
+import { type activeFilters, freeQuery, editFilter, clearFilters, filterNames, type Dimension, type FilterChip } from "./model/filters";
 import type { QueryChanges, WorkbenchLocation } from "./model/workbench";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 
@@ -107,20 +107,23 @@ export function FilterStrip(props: Props & {
 const icons = { stage: CircleDashed, priority: Flag, project: Layers, milestone: Milestone, author: UserRound, assignee: UserRound,
   resolution: CircleDashed, label: Tag, due: CalendarDays, impact: Flag, q: Search };
 
-export function IssueFilters(props: Props & { initial?: FilterChip; close: () => void }) {
+export function IssueFilters(props: Props & { initial?: FilterChip; search?: boolean; close: () => void }) {
   const { state, update, close } = props;
   const navigate = useNavigate();
   const location = useLocation();
-  const [key, setKey] = useState(props.initial?.key);
+  const [key, setKey] = useState<Dimension | undefined>(props.search ? "q" : props.initial?.key);
   const [negated, setNegated] = useState(props.initial?.negated ?? false);
-  const [query, setQuery] = useState(state.filters.query);
+  const [query, setQuery] = useState(() => freeQuery(state.filters.query));
   const options = useOptions(props);
   const pick = (key: Dimension, value: string) => {
-    update(editFilter(state, key, value, negated, props.initial?.key === key ? props.initial : undefined));
-    close();
+    const selected = props.chips.find(item => item.key === key && item.negated === negated && item.value === value);
+    if (key === "q") {
+      update(editFilter(state, key, value, false));
+      close();
+    } else {
+      update(editFilter(state, key, selected ? null : value, negated, selected));
+    }
   };
-  const exact = feedbackNumberFromKey(query);
-  const openExact = () => navigate(feedbackIssueHref(query.trim()), { state: { issueReturn: location.pathname + location.search } });
 
   return <div className="issue-picker">
     {key && <button type="button" onClick={() => { setKey(undefined); setNegated(false); }}><ChevronLeft size={14} />{filterNames[key]}</button>}
@@ -131,14 +134,13 @@ export function IssueFilters(props: Props & { initial?: FilterChip; close: () =>
       })} onPick={name => setKey(name as Dimension)}
       freeSearch={text => feedbackNumberFromKey(text) ? navigate(feedbackIssueHref(text), { state: { issueReturn: location.pathname + location.search } }) : pick("q", text)} />
       : key === "q" ? <>
-        <input aria-label="搜索问题" autoFocus data-autofocus="true" placeholder="标题、编号或 assignee:me" value={query}
+        <input aria-label="搜索问题" autoFocus data-autofocus="true" placeholder="标题、ORF-123 或 aio#476" value={query}
           onChange={event => setQuery(event.target.value)} onKeyDown={event => {
             if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
-            if (exact) openExact();
-            else pick("q", query);
+            pick("q", query);
           }} />
-        <button type="button" onClick={() => exact ? openExact() : pick("q", query)}>{exact ? "打开 " + query : "搜索问题"} ↵</button>
+        <button type="button" onClick={() => pick("q", query)}>搜索问题 ↵</button>
       </> : <>
         {canNegateIssueFilter(key) && <div className="iw-operator-options" role="group" aria-label="筛选方式">
           <button type="button" className="iw-control" aria-pressed={!negated} onClick={() => setNegated(false)}>是</button>

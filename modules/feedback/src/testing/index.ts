@@ -27,7 +27,13 @@ export { feedbackVerificationRecipients } from "../domain/verification";
 export { getFeedbackOrdinaryNotificationDispatchRecipients, getFeedbackTriageRecipients } from "../server/outbox/recipients";
 export { feedbackNotificationPublisher } from "../server/outbox/dispatchCoordinator";
 export { mapFeedbackIssueListRows } from "../server/queries/rowMappers";
-export { feedbackFollowUpLifecycleOptions } from "../web/model/followUp";
+export {
+  LINEAR_STATUS_OPTIONS,
+  isLinearStatusActive,
+  linearStatusLabel,
+  linearStatusOptionsForIssue,
+  type LinearStatusOption,
+} from "../web/model/linearStatus";
 export {
   feedbackDailyDigestListHref,
   feedbackDailyDigestTargetId,
@@ -64,10 +70,6 @@ export {
 export {
   submitFeedbackFollowUp as submitFeedbackFollowUpForTesting,
 } from "../web/api";
-export {
-  emptyFeedbackFollowUpDraft,
-  feedbackFollowUpDraftHasCommand,
-} from "../web/model/followUp";
 
 export function feedbackEntityFixture(
   overrides: Partial<FeedbackEntitySnapshot> = {},

@@ -3,12 +3,11 @@ import { IssueMergeRequestBadge } from "./IssueExternalLinks";
 import { IssueGitLabSourceBadge } from "./IssueGitLabSyncPanel";
 import { GripVertical, CalendarDays, Check, ChevronDown, ChevronRight, CircleDashed, Layers, Ellipsis, CornerDownRight, Plus, Tag, UserRound, X } from "lucide-react";
 import { memo, useState, type DragEvent } from "react";
-import type { FeedbackIssueListItem, FeedbackStage, FeedbackWebIssue } from "../contracts";
-import { feedbackLifecycleLabel, feedbackStageLabel } from "../contracts/labels";
+import type { FeedbackIssueListItem, FeedbackWebIssue } from "../contracts";
+import { feedbackLifecycleLabel } from "../contracts/labels";
 import { feedbackIssueHref } from "../contracts/links";
-import { issueActions, type IssueAction } from "./model/issueActions";
 import { issueTime } from "./model/issue";
-import type { IssueGroup } from "./model/workbench";
+import { groupAction, type MoveAction, type IssueGroup } from "./model/workbench";
 import type { IssueField } from "./IssueProperties";
 import type { Column } from "./model/columns";
 import type { QuickTarget } from "./IssueQuickMenu";
@@ -20,13 +19,14 @@ export type EditSelection = {
   anchor: HTMLElement;
   field: IssueField;
   issues: FeedbackWebIssue[];
-  action?: IssueAction;
+  duplicate?: boolean;
   bulk?: boolean;
   point?: QuickTarget["point"];
 };
 
 type RowProps = {
   hidden: Set<Column>;
+  hover: (id?: string) => void;
   quick: (target: QuickTarget) => void;
   item: FeedbackIssueListItem;
   selected: boolean;
@@ -40,7 +40,7 @@ type RowProps = {
   edit: (selection: EditSelection) => void;
 };
 
-const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active, board, now, due, order, toggle, open, edit }: RowProps) {
+const IssueRow = memo(function IssueRow({ item, hidden, hover, quick, selected, active, board, now, due, order, toggle, open, edit }: RowProps) {
   const { UserAvatar, ProjectMark } = useFeedbackWebHost().components;
   const { feedback: issue, assigneeName, assigneeAvatarUrl, labels, projectName, lastActivityAt } = item;
   const { id, stage, priority, dueDate, resolution, issueKey } = issue;
@@ -106,6 +106,14 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
   return (
     <article className="iw-row" data-issue={id} data-selected={selected} data-active={active}
       tabIndex={-1} draggable={board} data-unread={issue.unread}
+      onMouseEnter={() => hover(id)} onMouseLeave={() => hover()}
+      onClickCapture={event => {
+        if (!(event.shiftKey || event.ctrlKey || event.metaKey)) return;
+        if ((event.target as Element).closest("button, a:not(.iw-title), input, label")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        toggle(id, event.shiftKey);
+      }}
       onContextMenu={event => {
         event.preventDefault();
         quick({ issue, anchor: event.currentTarget, point: { x: event.clientX, y: event.clientY } });
@@ -140,33 +148,26 @@ type GroupsProps = Omit<RowProps, "item" | "active" | "selected"> & {
   collapse: (key: string) => void;
   selectedIds: Set<string>;
   projectId?: string;
-  notify: (text: string) => void;
+  move: (issue: FeedbackWebIssue, action: MoveAction) => void;
 };
 
-export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, projectId, notify, ...row }: GroupsProps) {
-  const [dropStage, setDropStage] = useState<FeedbackStage>();
-  function drop(event: DragEvent<HTMLElement>, stage: FeedbackStage) {
+export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, projectId, move, ...row }: GroupsProps) {
+  const [dropKey, setDropKey] = useState<string>();
+  function drop(event: DragEvent<HTMLElement>, destination: IssueGroup) {
     event.preventDefault();
-    setDropStage(undefined);
+    setDropKey(undefined);
     const id = event.dataTransfer.getData("application/x-orf-issue");
-    const issue = groups.flatMap((group) => group.items).find((item) => item.feedback.id === id)?.feedback;
-    if (!issue || issue.stage === stage) return;
-    const actions = issueActions(issue).filter((option) => option.stage === stage);
-    if (!actions.length) {
-      notify(`${issue.issueKey} 当前不能直接移至「${feedbackStageLabel[stage]}」，请点状态图标查看可用操作`);
-      return;
+    for (const group of groups) {
+      if (group.key === destination.key) continue;
+      const item = group.items.find(item => item.feedback.id === id);
+      if (item) return move(item.feedback, groupAction(destination));
     }
-    // Never silently pick a rejection/withdrawal when more than one legal action closes a card.
-    row.edit({
-      field: "stage", anchor: event.currentTarget.querySelector("header") ?? event.currentTarget,
-      issues: [issue], action: actions.length === 1 ? actions[0] : undefined,
-    });
-    if (actions.length > 1) notify("有多种处理方式，请选择本次操作");
   }
   return (
     <>
-      {groups.map(({ name, key, stage, priority, projectId: groupProject, assigneeUserId, items, folded }) => {
-        const content = !folded && <div key={key} className="iw-items" data-column={stage}>
+      {groups.map(group => {
+        const { name, key, stage, priority, projectId: groupProject, assigneeUserId, items, folded } = group;
+        const content = !folded && <div key={key} className="iw-items" data-column={key}>
           {items.map((item) => (
             <IssueRow key={item.feedback.id} {...row} item={item}
               active={activeId === item.feedback.id} selected={selectedIds.has(item.feedback.id)} />
@@ -175,16 +176,16 @@ export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, 
         </div>;
         if (ungrouped) return content;
         return (
-          <section key={key} className="iw-group" data-drop={Boolean(stage && dropStage === stage)}
-            onDragOver={row.board && stage ? (event) => {
+          <section key={key} className="iw-group" data-drop={dropKey === key}
+            onDragOver={row.board ? (event) => {
               if (!event.dataTransfer.types.includes("application/x-orf-issue")) return;
               event.preventDefault();
-              setDropStage(stage);
+              setDropKey(key);
             } : undefined}
             onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropStage(undefined);
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropKey(undefined);
             }}
-            onDrop={row.board && stage ? (event) => drop(event, stage) : undefined}>
+            onDrop={row.board ? (event) => drop(event, group) : undefined}>
             <header>
               <button type="button" disabled={row.board} aria-expanded={!folded} onClick={() => collapse(key)}>
                 {!row.board && (folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />)}
@@ -193,7 +194,7 @@ export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, 
                 <strong>{name}</strong><span>{items.length}</span>
               </button>
               <button type="button" className="iw-control" title="新建问题" aria-label={`新建问题 · ${name}`}
-                onClick={() => openIssueComposer({ projectId: projectId ?? groupProject, priority, assigneeUserId })}><Plus size={15} /></button>
+                onClick={() => openIssueComposer({ stage, projectId: projectId ?? groupProject, priority, assigneeUserId })}><Plus size={15} /></button>
             </header>
             {content}
           </section>
@@ -210,9 +211,9 @@ export function IssueSelection({ issues, clear, edit }: {
 }) {
   return (
     <div className="iw-selection" role="toolbar" aria-label="批量操作">
-      <strong>{issues.length}<span> 项</span></strong>
+      <strong>已选 {issues.length} 项</strong>
       {([
-        ["assignee", "指派", "A", UserRound], ["priority", "优先级", "P", ChevronDown],
+        ["stage", "状态", "S", CircleDashed], ["assignee", "指派", "A", UserRound], ["priority", "优先级", "P", ChevronDown],
         ["labels", "标签", "L", Tag], ["project", "项目", "", Layers], ["dueDate", "截止日", "", CalendarDays],
       ] as const).map(([field, label, key, Icon]) => (
         <button type="button" key={field} data-field={field} className="iw-control" aria-label={label}

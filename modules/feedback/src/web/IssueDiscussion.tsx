@@ -1,23 +1,21 @@
-import { ChevronRight, Pencil, Reply } from "lucide-react";
+import { ChevronRight, Pencil, Reply, X } from "lucide-react";
 import type { FormEvent, MutableRefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { feedbackStageLabel, feedbackTransitionAllowsReassignment } from "../contracts";
+import { feedbackStageLabel } from "../contracts";
 import type { FeedbackIssueReadModelData, FeedbackWebActivityItem, FeedbackWebCommentMessage, FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebUser } from "./types";
 import { feedbackMutationFailureMessage, submitFeedbackFollowUp } from "./api";
 import { FeedbackButton } from "./components/controls";
-import { FeedbackFollowUpControls } from "./components/FeedbackFollowUpControls";
-import { feedbackIssueThreads, issueTime } from "./model/issue";
-import { claimOnly } from "./model/issueActions";
-import { useFeedbackAssigneeOptions } from "./hooks";
-import type { FeedbackIssueRelationSummary } from "./model/issueMetadata";
 import {
-  emptyFeedbackFollowUpDraft,
-  feedbackFollowUpDraftHasCommand,
-  feedbackFollowUpLifecycleOptions,
-  feedbackFollowUpTransition,
-  requiresFeedbackTakeover,
-} from "./model/followUp";
+  clearIssueCommentDraftIfMatches,
+  issueCommentDraftKey,
+  readIssueCommentDraft,
+  writeIssueCommentDraft,
+  type IssueCommentDraftScope,
+} from "./model/commentDraftStorage";
+import { runSerializedIssueWrite } from "./model/issueWriteQueue";
+import { feedbackIssueThreads, issueTime } from "./model/issue";
+import type { FeedbackIssueRelationSummary } from "./model/issueMetadata";
 import {
   feedbackIssueTimelineEntries,
   feedbackTimelineRows,
@@ -29,16 +27,16 @@ import { useFeedbackWebHost, type FeedbackCommentDraft, type FeedbackCommentDraf
 
 type FeedbackCommentEntry = FeedbackTimelineCommentEntry;
 
-export function IssueDiscussion({ feedback, feedbackData, relations }: {
+export function IssueDiscussion({ feedback, feedbackData }: {
   feedback: FeedbackWebIssue;
   feedbackData: FeedbackIssueReadModelData;
-  relations: readonly FeedbackIssueRelationSummary[];
+  relations?: readonly FeedbackIssueRelationSummary[];
 }) {
   const [searchParams] = useSearchParams();
   const host = useFeedbackWebHost();
   const {
     CommentBodyText,
-    CommentComposer,
+    CommentDraftFields,
     CommentInlineEditor,
     ImagePreviewDialog,
     UserAvatar,
@@ -52,10 +50,20 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
     uploadCommentAttachment,
   } = host.useSession();
   const users = feedbackData.users;
-  const [draft, setDraft] = useState<FeedbackCommentDraft>(() => host.commentDraft.empty());
+  const usersById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
+  const draftScope = useMemo<IssueCommentDraftScope>(() => ({
+    teamId: feedbackData.teamId,
+    userId: currentUser?.id,
+    feedbackId: feedback.id,
+    channel: "internal",
+  }), [currentUser?.id, feedback.id, feedbackData.teamId]);
+  const draftKey = issueCommentDraftKey(draftScope) ?? `internal:${currentUser?.id ?? "anon"}:${feedback.id}`;
+  const [draft, setDraft] = useState<FeedbackCommentDraft>(() => {
+    const stored = readIssueCommentDraft(draftScope);
+    return stored ? host.commentDraft.fromStoredBody(stored, usersById) : host.commentDraft.empty();
+  });
   const [draftMode, setDraftMode] = useState<FeedbackCommentDraftMode>({ type: "default" });
-  const [followUpDraft, setFollowUpDraft] = useState(emptyFeedbackFollowUpDraft);
-  const [followUpSubmitting, setFollowUpSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [editState, setEditState] = useState<{ draft: FeedbackCommentDraft; messageId: string; threadId: string } | null>(null);
   const [imagePreview, setImagePreview] = useState<FeedbackImagePreview | null>(null);
   const [mentionableUsers, setMentionableUsers] = useState<FeedbackCommentMentionUser[]>([]);
@@ -63,9 +71,16 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   const commentElementRefs = useRef(new Map<string, HTMLElement>());
   const loadMentionableUsersRef = useRef(loadCommentMentionableUsers);
   loadMentionableUsersRef.current = loadCommentMentionableUsers;
-  const assigneeOptions = useFeedbackAssigneeOptions(users, currentUser);
-  const usersById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
-  const lifecycleOptions = useMemo(() => feedbackFollowUpLifecycleOptions(feedback), [feedback]);
+  const submittingRef = useRef(false);
+  const activeDraftKeyRef = useRef(draftKey);
+  const commentDraftRef = useRef(host.commentDraft);
+  commentDraftRef.current = host.commentDraft;
+  const usersByIdRef = useRef(usersById);
+  usersByIdRef.current = usersById;
+  const latestSerializedDraftRef = useRef<string | null>(null);
+  if (latestSerializedDraftRef.current === null) {
+    latestSerializedDraftRef.current = host.commentDraft.serialize(draft);
+  }
   const threads = useMemo(() => feedbackIssueThreads(feedbackData.comments, feedback.id), [feedback.id, feedbackData.comments]);
   const entries = useMemo(() => feedbackCommentEntries(threads), [threads]);
   const timelineRows = useMemo(
@@ -79,11 +94,7 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   );
   const linkedCommentMessageId = linkedCommentEntry?.message.id ?? null;
   const mentionUsersById = useMemo(() => new Map(mentionableUsers.map((user) => [user.id, user])), [mentionableUsers]);
-  const { canChangeAssignee } = feedback.capabilities;
-  const duplicateTargets = relations.filter((r) => r.type === "duplicates" && r.direction === "outgoing")
-    .map(({ id, issueKey, title }) => ({ id, title: issueKey ? `${issueKey} ${title}` : title }));
   const feedbackTargetId = feedback.id;
-  const claim = claimOnly([feedback], currentUser?.role);
   const refreshFeedbackIssueData = () => window.dispatchEvent(new Event("orf:issues-changed"));
 
   const uploadFeedbackCommentAttachment = async (file: File) => {
@@ -92,16 +103,24 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   };
 
   useEffect(() => {
+    if (activeDraftKeyRef.current === draftKey) return;
+    activeDraftKeyRef.current = draftKey;
+    const stored = readIssueCommentDraft(draftScope);
+    const nextDraft = stored
+      ? commentDraftRef.current.fromStoredBody(stored, usersByIdRef.current)
+      : commentDraftRef.current.empty();
+    latestSerializedDraftRef.current = commentDraftRef.current.serialize(nextDraft);
+    setDraft(nextDraft);
+    setDraftMode({ type: "default" });
+    setEditState(null);
+    setImagePreview(null);
+  }, [draftKey, draftScope]);
+
+  useEffect(() => {
     if (editState && !entries.some((entry) => entry.message.id === editState.messageId)) {
       setEditState(null);
     }
   }, [editState, entries]);
-
-  useEffect(() => {
-    if (!lifecycleOptions.some((option) => option.value === followUpDraft.lifecycle)) {
-      setFollowUpDraft((current) => ({ ...current, lifecycle: "unchanged" }));
-    }
-  }, [followUpDraft.lifecycle, lifecycleOptions]);
 
   useEffect(() => {
     if (!linkedCommentMessageId) return;
@@ -130,60 +149,63 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   }, [feedbackTargetId]);
 
   const readOnly = !feedback.capabilities.canView;
-  const selectedAssigneeUserId = followUpDraft.assignee === "unassigned" ? null : followUpDraft.assignee;
-  const hasAssigneeChange = canChangeAssignee &&
-    followUpDraft.assignee !== "unchanged" &&
-    selectedAssigneeUserId !== (feedback.assigneeUserId ?? null);
-  const hasFollowUpCommand = feedbackFollowUpDraftHasCommand({
-    draft: followUpDraft,
-    hasAssigneeChange,
-  });
-  const allowEmptyFollowUp = hasAssigneeChange || ["start", "accept_verification"].includes(followUpDraft.lifecycle);
+
+  const handleDraftChange = (nextDraft: FeedbackCommentDraft) => {
+    const serialized = host.commentDraft.serialize(nextDraft);
+    latestSerializedDraftRef.current = serialized;
+    setDraft(nextDraft);
+    writeIssueCommentDraft(draftScope, serialized);
+  };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (followUpSubmitting) return;
-    const body = host.commentDraft.serialize(draft).trim();
-    const transitionResult = feedbackFollowUpTransition({
-      body,
-      currentUser,
-      draft: followUpDraft,
-      feedback,
-    });
-    if (transitionResult.error) {
-      notify(transitionResult.error);
-      return;
-    }
-    if (!body && !transitionResult.transition && !hasAssigneeChange) {
-      notify("请填写跟进内容，或选择要更新的状态和负责人");
+    if (submittingRef.current) return;
+    const submittedSerialized = host.commentDraft.serialize(draft);
+    const submittedTrimmed = submittedSerialized.trim();
+    if (!submittedTrimmed) {
+      notify("请填写评论内容");
       return;
     }
 
-    setFollowUpSubmitting(true);
+    const submittedFeedbackId = feedback.id;
+    const submittedDraftKey = draftKey;
+    const submittedDraftScope = draftScope;
+    submittingRef.current = true;
+    setSubmitting(true);
     try {
-      await submitFeedbackFollowUp(feedback.id, {
-        expectedVersion: feedback.version,
-        ...(body ? {
+      await runSerializedIssueWrite({
+        userId: currentUser?.id,
+        issueId: submittedFeedbackId,
+        issueKey: feedback.issueKey,
+        baseVersion: feedback.version,
+        kind: "latest",
+        execute: (expectedVersion) => submitFeedbackFollowUp(submittedFeedbackId, {
+          expectedVersion,
           comment: {
-            body,
+            body: submittedTrimmed,
             ...(draftMode.type === "reply" ? {
               parentMessageId: draftMode.rootMessageId,
               ...(draftMode.targetMessageId !== draftMode.rootMessageId ? { replyToMessageId: draftMode.targetMessageId } : {}),
             } : {}),
           },
-        } : {}),
-        ...(hasAssigneeChange ? { assigneeUserId: selectedAssigneeUserId } : {}),
-        ...(transitionResult.transition ? { transition: transitionResult.transition } : {}),
+        }),
       });
       refreshFeedbackIssueData();
-      setDraft(host.commentDraft.empty());
-      setDraftMode({ type: "default" });
-      setFollowUpDraft(emptyFeedbackFollowUpDraft());
-      notify("跟进已发布");
+      clearIssueCommentDraftIfMatches(submittedDraftScope, submittedSerialized);
+      if (
+        activeDraftKeyRef.current === submittedDraftKey
+        && (latestSerializedDraftRef.current ?? "").trim() === submittedTrimmed
+      ) {
+        latestSerializedDraftRef.current = "";
+        setDraft(host.commentDraft.empty());
+        setDraftMode({ type: "default" });
+      }
+      notify("评论已发布");
     } catch (error) {
-      notify(feedbackMutationFailureMessage(error, "跟进发布失败"));
+      notify(feedbackMutationFailureMessage(error, "评论发布失败"));
     } finally {
-      setFollowUpSubmitting(false);
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -194,7 +216,6 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
 
   const startReply = (message: FeedbackWebCommentMessage) => {
     setEditState(null);
-    setDraft(host.commentDraft.empty());
     setDraftMode({
       type: "reply",
       rootMessageId: message.parentMessageId ?? message.id,
@@ -204,8 +225,6 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
     focusComposer();
   };
   const startEdit = (entry: FeedbackCommentEntry) => {
-    setDraft(host.commentDraft.empty());
-    setDraftMode({ type: "default" });
     setEditState({
       draft: host.commentDraft.fromStoredBody(entry.message.body, mentionUsersById),
       messageId: entry.message.id,
@@ -299,44 +318,40 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
         })}
       </div>
 
-      {!readOnly && <div ref={composerRef} className="feedback-issue-composer" data-follow-up-command-active={hasFollowUpCommand ? "true" : "false"}>
-        <CommentComposer
-          allowEmptySubmit={allowEmptyFollowUp}
-          currentMember={currentUser?.name ?? "User"}
-          currentUserAvatarUrl={currentUser?.avatarUrl}
-          currentUserId={currentUser?.id ?? ""}
-          draft={draft}
-          footerActions={(
-            <FeedbackFollowUpControls
-              adminReason={followUpDraft.adminReason}
-              administrativeTakeoverRequired={requiresFeedbackTakeover(feedback, currentUser)}
-              claimOnly={claim}
-              assigneeOptions={claim ? assigneeOptions.filter((user) => user.id === currentUser?.id) : assigneeOptions}
-              assigneeValue={followUpDraft.assignee}
-              canChangeAssignee={canChangeAssignee && (followUpDraft.lifecycle === "unchanged" || feedbackTransitionAllowsReassignment(followUpDraft.lifecycle))}
-              duplicateTargetFeedbackId={followUpDraft.duplicateTargetFeedbackId}
-              duplicateTargets={duplicateTargets}
-              lifecycleChoice={followUpDraft.lifecycle}
-              lifecycleOptions={hasAssigneeChange ? lifecycleOptions.filter(({ value }) => value === "unchanged" || feedbackTransitionAllowsReassignment(value)) : lifecycleOptions}
-              onAdminReasonChange={(adminReason) => setFollowUpDraft((current) => ({ ...current, adminReason }))}
-              onAssigneeChange={(assignee) => setFollowUpDraft((current) => ({ ...current, assignee }))}
-              onDuplicateTargetChange={(duplicateTargetFeedbackId) => setFollowUpDraft((current) => ({ ...current, duplicateTargetFeedbackId }))}
-              onLifecycleChange={(lifecycle) => setFollowUpDraft((current) => ({ ...current, lifecycle }))}
-              onResolutionChange={(resolution) => setFollowUpDraft((current) => ({ ...current, resolution }))}
-              resolution={followUpDraft.resolution}
-            />
-          )}
-          mentionableUsers={mentionableUsers}
-          mode={draftMode}
-          onCancelMode={() => {
-            setDraft(host.commentDraft.empty());
-            setDraftMode({ type: "default" });
-          }}
-          onDraftChange={setDraft}
-          onSubmit={handleSubmit}
-          onUploadAttachment={uploadFeedbackCommentAttachment}
-          submitLabel={followUpSubmitting ? "正在发布" : "发布跟进"}
-        />
+      {!readOnly && <div ref={composerRef} className="feedback-issue-composer">
+        <form className="orf-comment-composer" onSubmit={handleSubmit}>
+          <UserAvatar
+            avatarUrl={currentUser?.avatarUrl}
+            className="orf-comment-avatar"
+            frame={false}
+            name={currentUser?.name ?? "User"}
+          />
+          <div className="orf-comment-composer-main">
+            <span className="orf-comment-author-name">{currentUser?.name ?? "User"}</span>
+            {draftMode.type === "reply" && (
+              <button
+                type="button"
+                className="orf-comment-draft-target"
+                aria-label={`取消回复 ${draftMode.targetAuthor}`}
+                onClick={() => setDraftMode({ type: "default" })}
+              >
+                <span>{`回复 ${draftMode.targetAuthor}`}</span>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <CommentDraftFields
+            currentUserId={currentUser?.id ?? ""}
+            draft={draft}
+            idleHint="Ctrl/⌘ + Enter 发送"
+            mentionableUsers={mentionableUsers}
+            onDraftChange={handleDraftChange}
+            onUploadAttachment={uploadFeedbackCommentAttachment}
+            placeholder={draftMode.type === "reply" ? `回复 ${draftMode.targetAuthor}…` : feedback.gitlabSync ? "添加 ORF 内部评论（Ctrl/⌘ + Enter 发送）…" : "添加评论（Ctrl/⌘ + Enter 发送）…"}
+            submitLabel={submitting ? "正在发布" : draftMode.type === "reply" ? "发送回复" : "发布评论"}
+            submitOnEnter={false}
+          />
+        </form>
       </div>}
       {imagePreview && <ImagePreviewDialog preview={imagePreview} onClose={() => setImagePreview(null)} />}
     </section>

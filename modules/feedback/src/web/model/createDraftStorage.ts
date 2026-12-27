@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
-import { createFeedbackBodySchema, feedbackCreateIntentSchema, feedbackPrioritySchema } from "../../contracts";
+import {
+  createFeedbackBodySchema,
+  feedbackCreateIntentSchema,
+  feedbackPrioritySchema,
+  feedbackStageSchema,
+} from "../../contracts";
 import type { IssueComposerInput } from "../compose";
 
 const storedDraft = z.object({
@@ -8,15 +13,19 @@ const storedDraft = z.object({
   requestId: createFeedbackBodySchema.shape.requestId.catch(undefined),
   title: z.string(),
   body: z.string(),
+  stage: feedbackStageSchema.optional().catch(undefined),
   assigneeUserId: z.string(),
   projectId: z.string(),
+  milestoneId: z.string().nullable().optional().catch(undefined),
   causes: z.array(z.string()).optional(),
   cause: z.string().optional(),
   priority: feedbackPrioritySchema.nullable().default(null),
   dueDate: z.string().default(""),
-  createIntent: feedbackCreateIntentSchema.default("team"),
+  createIntent: feedbackCreateIntentSchema.optional().catch(undefined),
   droppedAttachmentCount: z.number().default(0),
 });
+
+export type StoredFeedbackCreateDraft = Omit<z.output<typeof storedDraft>, "schemaVersion">;
 
 export function newRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -35,7 +44,7 @@ export function readStoredFeedbackCreateDraft(key: string) {
   }
 }
 
-export function writeStoredFeedbackCreateDraft(key: string, input: Omit<z.output<typeof storedDraft>, "schemaVersion">) {
+export function writeStoredFeedbackCreateDraft(key: string, input: StoredFeedbackCreateDraft) {
   // Only the user's own text is saved. Source previews, consent and chat files never enter local storage.
   const body = replaceOrfAttachmentMarkdownTokens(input.body, (ref, token) => ref.kind === "pending" ? "" : token);
   const draft = { ...input, schemaVersion: 1, body };

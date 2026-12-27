@@ -27,6 +27,10 @@ function without(query: string, exclude: (term: Qualifier) => boolean) {
   return query.trim();
 }
 
+export function freeQuery(query: string) {
+  return without(query, () => true);
+}
+
 export function activeFilters(state: WorkbenchLocation) {
   const params = new URLSearchParams(state.query);
   const text = state.filters.query;
@@ -42,7 +46,13 @@ export function activeFilters(state: WorkbenchLocation) {
     }
     for (const item of terms) if (item?.key === key) chips.set(item.id, item);
   }
-  const rest = without(text, term => term.qualifier === "sort" || Boolean(termChip(term)));
+  for (const term of issueQueryQualifiers(text)) {
+    if (!termChip(term) && term.qualifier !== "sort") {
+      const item = chip("q", term.raw);
+      chips.set(item.id, item);
+    }
+  }
+  const rest = freeQuery(text);
   if (rest) {
     const item = chip("q", rest);
     chips.set(item.id, item);
@@ -61,7 +71,12 @@ function qualifierText(key: Dimension, value: string, negated: boolean) {
 export function editFilter(
   state: WorkbenchLocation, key: Dimension, value: string | null, negated: boolean, original?: FilterChip,
 ): QueryChanges {
-  if (key === "q") return changeFilter(state, key, value);
+  if (key === "q") {
+    if (original && value === null && original.value !== freeQuery(state.filters.query)) {
+      return { q: without(state.filters.query, term => term.raw === original.value) };
+    }
+    return changeFilter(state, key, value);
+  }
   const changes: QueryChanges = {};
   const structured = key !== "project" || !state.projectId ? new URLSearchParams(state.query).get(key) : null;
   let rest = state.filters.query;
@@ -79,15 +94,8 @@ export function editFilter(
 export function changeFilter(state: WorkbenchLocation, key: Dimension | "sort", value: string | null): QueryChanges {
   const query = state.filters.query;
   if (key === "q") {
-    if (value === null) return { q: issueQueryQualifiers(query).filter(term =>
-      term.qualifier === "sort" || termChip(term)
-    ).map(term => term.raw).join(" ") };
-    const changes: QueryChanges = { q: value.trim() };
-    for (const term of issueQueryQualifiers(value)) {
-      const item = termChip(term);
-      if (item && !item.negated && !(item.key === "project" && state.projectId)) changes[item.key] = null;
-    }
-    return changes;
+    const terms = issueQueryQualifiers(query).map(term => term.raw);
+    return { q: [...terms, value?.trim()].filter(Boolean).join(" ") };
   }
   const rest = without(query, term => key === "sort" ? term.qualifier === "sort" : termChip(term)?.key === key && !term.negated);
   if (key === "due" || key === "milestone") return { q: value ? (rest + " " + qualifierText(key, value, false)).trim() : rest };

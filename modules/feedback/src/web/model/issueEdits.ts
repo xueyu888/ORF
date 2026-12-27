@@ -1,7 +1,8 @@
-import type { FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackUpdateMetadataInput, FeedbackWebIssue } from "../../contracts";
-import { FeedbackWebApiError, feedbackMutationFailureMessage, updateFeedbackMetadata } from "../api";
+import type { FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackLabelChange, FeedbackUpdateMetadataInput, FeedbackWebIssue } from "../../contracts";
+import { bulkEditIssues, FeedbackWebApiError, feedbackMutationFailureMessage, updateFeedbackMetadata } from "../api";
+import { runSerializedIssueWrite } from "./issueWriteQueue";
 
-export type IssueEdit = FeedbackBulkInput["action"];
+export type IssueEdit = Exclude<FeedbackBulkInput["action"], { type: "setStatus" }>;
 
 export function milestonesToClear(issues: readonly FeedbackWebIssue[], projectId: string | null) {
   return issues.filter(issue => issue.milestoneId && issue.projectId !== projectId).length;
@@ -30,9 +31,86 @@ export function undoInput(issue: FeedbackWebIssue, action: IssueEdit, receipt: F
   }
 }
 
-export async function undoMetadata(id: string, input: FeedbackUpdateMetadataInput) {
+export function bulkActionPatch(action: FeedbackBulkInput["action"]): (issue: FeedbackWebIssue) => FeedbackWebIssue {
+  switch (action.type) {
+    case "setStatus":
+      return (item) => ({
+        ...item,
+        stage: action.stage,
+        resolution: action.stage === "closed" ? action.resolution ?? "resolved" : null,
+        teamAdopted: action.stage !== "triage",
+      });
+    case "setPriority":
+      return (item) => ({ ...item, priority: action.priority });
+    case "setAssignee":
+      return (item) => ({ ...item, assigneeUserId: action.assigneeUserId });
+    case "setProject":
+      return (item) => ({
+        ...item,
+        projectId: action.projectId,
+        milestoneId: action.clearMismatchedMilestone && item.projectId !== action.projectId ? null : item.milestoneId,
+      });
+    case "setDueDate":
+      return (item) => ({ ...item, dueDate: action.dueDate });
+    case "addLabel":
+      return (item) => ({ ...item, causeCategories: [...new Set([...item.causeCategories, action.label])] });
+    case "removeLabel":
+      return (item) => ({ ...item, causeCategories: item.causeCategories.filter((name) => name !== action.label) });
+  }
+}
+
+export async function undoMetadata(id: string, input: FeedbackUpdateMetadataInput, userId?: string) {
+  const { expectedVersion: _expected, clearMilestoneOnProjectChange: _clear, ...fields } = input;
   try {
-    await updateFeedbackMetadata(id, input);
+    await runSerializedIssueWrite({
+      userId,
+      issueId: id,
+      baseVersion: input.expectedVersion,
+      kind: "exact",
+      patch: (item) => ({
+        ...item,
+        ...(fields.priority !== undefined ? { priority: fields.priority } : {}),
+        ...(fields.dueDate !== undefined ? { dueDate: fields.dueDate } : {}),
+        ...(fields.causeCategories !== undefined ? { causeCategories: [...fields.causeCategories] } : {}),
+        ...(fields.projectId !== undefined ? { projectId: fields.projectId } : {}),
+        ...(fields.milestoneId !== undefined ? { milestoneId: fields.milestoneId } : {}),
+        ...(fields.title !== undefined ? { title: fields.title } : {}),
+      }),
+      execute: (expectedVersion) => updateFeedbackMetadata(id, { ...input, expectedVersion }),
+    });
+    return "已撤销";
+  } catch (error) {
+    if (error instanceof FeedbackWebApiError && error.status === 409) return "问题已被更新，无法撤销，已刷新最新内容";
+    return feedbackMutationFailureMessage(error, "撤销失败，请检查网络后重试");
+  }
+}
+
+export async function undoLabelChange(
+  id: string,
+  action: FeedbackLabelChange,
+  expectedVersion: number,
+  userId?: string,
+) {
+  const inverse: FeedbackLabelChange = action.type === "addLabel"
+    ? { type: "removeLabel", label: action.label }
+    : { type: "addLabel", label: action.label };
+  try {
+    await runSerializedIssueWrite({
+      userId,
+      issueId: id,
+      baseVersion: expectedVersion,
+      kind: "exact",
+      patch: bulkActionPatch(inverse),
+      execute: async (version) => {
+        const result = await bulkEditIssues({ items: [{ id, expectedVersion: version }], action: inverse });
+        const receipt = result.results[0];
+        if (!receipt?.ok) {
+          if (receipt?.code === "conflict") throw new FeedbackWebApiError(409, "/api/issues/bulk", receipt.message);
+          throw new Error(receipt?.message ?? "撤销失败，请检查网络后重试");
+        }
+        return receipt;
+      },
+    });
     return "已撤销";
   } catch (error) {
     if (error instanceof FeedbackWebApiError && error.status === 409) return "问题已被更新，无法撤销，已刷新最新内容";

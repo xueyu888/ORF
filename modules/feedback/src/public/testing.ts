@@ -28,9 +28,34 @@ export {
   feedbackTimelineRows,
 } from "../web/model/timeline";
 
-export { workbenchLocation, withChanges } from "../web/model/workbench";
+export { issueViewUrl, workbenchLocation, withChanges } from "../web/model/workbench";
 export { activeFilters, changeFilter, clearFilters } from "../web/model/filters";
-export { undoInput, undoMetadata } from "../web/model/issueEdits";
+export { bulkActionPatch, undoInput, undoLabelChange, undoMetadata } from "../web/model/issueEdits";
 export { createFeedbackMultipartFieldsSchema } from "../server/http/schemas";
 export { issueShortcut } from "../web/shortcuts";
-export { issueActions } from "../web/model/issueActions";
+export {
+  applyIssueOptimisticWrites,
+  clearIssueWriteQueue,
+  enqueueIssueWrite,
+  isIssueContentDraftCompatible,
+  runSerializedBulkWrite,
+  runSerializedIssueWrite,
+} from "../web/model/issueWriteQueue";
+export {
+  getCachedIssueDetail,
+  invalidateCachedIssue,
+  patchCachedIssueAtVersion,
+  setCachedIssueDetail,
+} from "../web/model/issueDetailCache";
+export {
+  beginIssueCommentRequest,
+  clearIssueCommentDraftIfMatches,
+  clearIssueCommentRequestId,
+  completeIssueCommentRequest,
+  finishIssueCommentRequest,
+  getOrCreateIssueCommentRequestId,
+  isIssueCommentRequestInFlight,
+  readIssueCommentDraft,
+  subscribeIssueCommentDraft,
+  writeIssueCommentDraft,
+} from "../web/model/commentDraftStorage";

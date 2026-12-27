@@ -1,26 +1,74 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Search } from "lucide-react";
+import { Ban, Check, ChevronLeft, Search } from "lucide-react";
 import {
-  isPersonalHandoff, type FeedbackBulkResult, type FeedbackEditReceipt, feedbackPrioritySchema,
-  feedbackCommandResolutionValues, feedbackPriorityValues, feedbackResolutionLabel, teamFeedbackCauseOptions,
-  type FeedbackCommandResolution, type FeedbackFollowUpTransition, type FeedbackWebIssue, type FeedbackWebProject,
+  feedbackPrioritySchema,
+  feedbackPriorityValues,
+  teamFeedbackCauseOptions,
+  type FeedbackBulkInput,
+  type FeedbackEditReceipt,
+  type FeedbackWebIssue,
+  type FeedbackWebProject,
 } from "../contracts";
 import {
-  addFeedbackRelation, feedbackMutationFailureMessage, getFeedbackIssueDetailReadModel, submitFeedbackFollowUp,
-  bulkEditIssues, updateFeedbackMetadata,
+  bulkEditIssues,
+  feedbackMutationFailureMessage,
+  submitFeedbackFollowUp,
+  updateFeedbackMetadata,
 } from "./api";
-import { useFeedbackWebHost } from "./runtime";
 import { useFeedbackAssigneeOptions, useFeedbackReferenceOptions } from "./hooks";
-import { bulkSummary, metadataPatch, milestonesToClear, undoInput, undoMetadata, type IssueEdit } from "./model/issueEdits";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { claimOnly, issueActions, type IssueAction } from "./model/issueActions";
-import { emptyFeedbackFollowUpDraft, feedbackFollowUpTransition, requiresFeedbackTakeover } from "./model/followUp";
+import { invalidateCachedIssue } from "./model/issueDetailCache";
+import { bulkActionPatch, bulkSummary, metadataPatch, milestonesToClear, undoInput, undoLabelChange, undoMetadata, type IssueEdit } from "./model/issueEdits";
+import { enqueueIssueWrite, runSerializedBulkWrite } from "./model/issueWriteQueue";
+import {
+  isLinearStatusActive,
+  LINEAR_STATUS_OPTIONS,
+  linearStatusLabel,
+  linearStatusOptionsForIssue,
+  type LinearStatusOption,
+} from "./model/linearStatus";
+import { useFeedbackWebHost } from "./runtime";
 
-const fieldLabels = {
-  stage: "状态", priority: "优先级", assignee: "负责人", dueDate: "截止日期", project: "项目", milestone: "里程碑", labels: "标签",
-};
-export type IssueField = keyof typeof fieldLabels;
+export { LINEAR_STATUS_OPTIONS, linearStatusLabel, type LinearStatusOption };
+
+export const issueFieldLabels = {
+  stage: "状态",
+  priority: "优先级",
+  assignee: "负责人",
+  dueDate: "截止日期",
+  project: "项目",
+  milestone: "里程碑",
+  labels: "标签",
+} as const;
+export type IssueField = keyof typeof issueFieldLabels;
 export const priorityNames = { p0: "紧急", p1: "高", p2: "中", p3: "低" };
+
+function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function addDays(base: Date, days: number): Date {
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
+}
+
+function dueDatePresets(now = new Date()): Array<{ label: string; value: string; hint: string }> {
+  const dayOfWeek = now.getDay();
+  const daysToFriday = (5 - dayOfWeek + 7) % 7;
+  const daysToNextMonday = 8 - (dayOfWeek || 7);
+  return [
+    { label: "今天", date: addDays(now, 0) },
+    { label: "明天", date: addDays(now, 1) },
+    { label: "本周五", date: addDays(now, daysToFriday) },
+    { label: "下周一", date: addDays(now, daysToNextMonday) },
+    { label: "一周后", date: addDays(now, 7) },
+  ].map(({ label, date }) => {
+    const value = formatLocalDate(date);
+    return { label, value, hint: value.slice(5).replace("-", "/") };
+  });
+}
 
 export function useIssueMobile() {
   const query = "(max-width: 960px)";
@@ -38,14 +86,19 @@ export function useIssueMobile() {
 export function IssuePicker({ title, anchor, point, align, onClose, children }: {
   point?: { x: number; y: number };
   align?: "start" | "end";
-  title: string; anchor: HTMLElement; onClose: () => void; children: ReactNode;
+  title: string;
+  anchor: HTMLElement;
+  onClose: () => void;
+  children: ReactNode;
 }) {
   const { Popover, Sheet } = useFeedbackWebHost().components;
   const mobile = useIssueMobile();
-  const content = <div className="issue-picker" onClick={(event) => event.stopPropagation()} aria-label={title}>
-    {!mobile && <strong>{title}</strong>}
-    {children}
-  </div>;
+  const content = (
+    <div className="issue-picker" onClick={(event) => event.stopPropagation()} aria-label={title}>
+      {!mobile && <strong>{title}</strong>}
+      {children}
+    </div>
+  );
   return mobile ? (
     <Sheet open side="bottom" title={title} ariaLabel={title} closeLabel="关闭" headerActions={null} initialFocus="panel" onClose={onClose}>
       {content}
@@ -61,58 +114,98 @@ export type Choice = { value: string; label: string; icon?: ReactNode; selected?
 
 export function IssueChoices({ options, searchable, onPick, freeSearch }: {
   freeSearch?: (text: string) => void;
-  options: readonly Choice[]; searchable?: boolean; onPick: (value: string) => void;
+  options: readonly Choice[];
+  searchable?: boolean;
+  onPick: (value: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const choices = options.filter((item) => item.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  return <div className="issue-choices" onKeyDown={(event) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
-    if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+  return (
+    <div className="issue-choices" onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+      if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+        event.preventDefault();
+        buttons[0]?.click();
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
-      buttons[0]?.click();
-    }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    const index = buttons.findIndex((el) => el === event.target);
-    const offset = event.key === "ArrowDown" ? 1 : -1;
-    buttons[index < 0 ? (offset > 0 ? 0 : buttons.length - 1) : (index + offset + buttons.length) % buttons.length]?.focus();
-  }}>
-    {searchable && <label><Search size={14} />
-      <input autoFocus data-autofocus="true" aria-label={freeSearch ? "搜索维度或问题" : "搜索选项"} placeholder={freeSearch ? "搜索筛选条件、问题或输入 DSL…" : "搜索…"} value={query} onChange={(e) => setQuery(e.target.value)} />
-    </label>}
-    {choices.map(({ value, label, icon, selected, hint }, i) => <button type="button" key={value}
-      aria-label={label} aria-pressed={selected} data-autofocus={!searchable && i === 0} onClick={() => onPick(value)}>
-      {icon}<span>{label}</span>{hint && <kbd>{hint}</kbd>}{selected && <Check size={14} />}
-    </button>)}
-    {freeSearch && query.trim() && <button type="button" onClick={() => freeSearch(query.trim())}><Search size={14} /><span>搜索「{query.trim()}」</span></button>}
-    {!choices.length && !freeSearch && <small>没有匹配项</small>}
-  </div>;
+      const index = buttons.findIndex((el) => el === event.target);
+      const offset = event.key === "ArrowDown" ? 1 : -1;
+      buttons[index < 0 ? (offset > 0 ? 0 : buttons.length - 1) : (index + offset + buttons.length) % buttons.length]?.focus();
+    }}>
+      {searchable && (
+        <label>
+          <Search size={14} />
+          <input
+            autoFocus
+            data-autofocus="true"
+            aria-label={freeSearch ? "搜索维度或问题" : "搜索选项"}
+            placeholder={freeSearch ? "搜索筛选条件、问题或输入 DSL…" : "搜索…"}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+      )}
+      {choices.map(({ value, label, icon, selected, hint }, i) => (
+        <button
+          type="button"
+          key={`${value}:${label}`}
+          aria-label={label}
+          aria-pressed={selected}
+          data-autofocus={!searchable && i === 0}
+          onClick={() => onPick(value)}
+        >
+          {icon}<span>{label}</span>{hint && <kbd>{hint}</kbd>}{selected && <Check size={14} />}
+        </button>
+      ))}
+      {freeSearch && query.trim() && (
+        <button type="button" onClick={() => freeSearch(query.trim())}>
+          <Search size={14} /><span>搜索「{query.trim()}」</span>
+        </button>
+      )}
+      {!choices.length && !freeSearch && <small>没有匹配项</small>}
+    </div>
+  );
 }
 
 type MenuProps = {
   issues: FeedbackWebIssue[];
   field: IssueField;
-  anchor: HTMLElement;
+  anchor?: HTMLElement | null;
   onClose: (saved?: boolean) => void;
-  onOptimistic?: (issues: FeedbackWebIssue[]) => void;
   point?: { x: number; y: number };
   bulk?: boolean;
   onBulkSaved?: (failed: string[]) => void;
-  action?: IssueAction;
+  duplicate?: boolean;
   labels?: readonly string[];
   projects?: readonly FeedbackWebProject[];
+  inline?: boolean;
+  triageAssign?: boolean;
 };
 
 export function canEditIssueField(issue: FeedbackWebIssue, field: IssueField) {
   if (field === "milestone") return !!issue.projectId && issue.capabilities.canEditReport;
   if (field === "assignee") return issue.capabilities.canChangeAssignee;
-  if (field === "stage") return issueActions(issue).length > 0;
+  if (field === "stage") return linearStatusOptionsForIssue(issue).length > 0;
   if (field === "priority") return issue.capabilities.canSetPriority;
   return issue.capabilities.canEditReport;
 }
 
-export function IssuePropertyMenu({ issues, field, anchor, action, labels, projects: directory, onClose, onOptimistic, bulk, point, onBulkSaved }: MenuProps) {
+export function IssuePropertyMenu({
+  issues,
+  field,
+  anchor,
+  duplicate,
+  labels,
+  projects: directory,
+  onClose,
+  bulk,
+  point,
+  onBulkSaved,
+  inline,
+  triageAssign,
+}: MenuProps) {
   const host = useFeedbackWebHost();
   const { currentUser, notify, projects } = host.useSession();
   const [issue] = issues;
@@ -120,42 +213,84 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, proje
   const busy = useRef(false);
   const [error, setError] = useState("");
   const multiple = Boolean(bulk);
-  const editableCount = issues.filter(item => canEditIssueField(item, field)).length;
-  const [handoff, setHandoff] = useState<{ id: string; count: number }>();
+  const editableCount = issues.filter((item) => canEditIssueField(item, field)).length;
   const [move, setMove] = useState<{ projectId: string | null; count: number }>();
-  if (!issue) return null;
-  const milestones = (directory ?? projects).find(project => project.id === issue.projectId)?.milestones ?? [];
+  const [duplicateStep, setDuplicateStep] = useState(() => !multiple && field === "stage" && Boolean(duplicate));
 
-  async function apply(
-    operation: (item: FeedbackWebIssue) => Promise<void | FeedbackEditReceipt | FeedbackBulkResult>,
-    optimistic?: (item: FeedbackWebIssue) => FeedbackWebIssue,
-    message = fieldLabels[field] + "已更新",
+  function applyOptimistic(
+    execute: (expectedVersion: number) => Promise<FeedbackEditReceipt>,
+    patch: (item: FeedbackWebIssue) => FeedbackWebIssue,
+    message = issueFieldLabels[field] + "已更新",
     edit?: IssueEdit,
   ) {
+    if (!issue || busy.current) return;
+    busy.current = true;
+    const userId = currentUser?.id;
+    const targetIssue = issue;
+    let confirmedBefore: FeedbackWebIssue | null = null;
+    onClose(true);
+
+    void enqueueIssueWrite({
+      userId,
+      issue: targetIssue,
+      patch,
+      execute: (expectedVersion, previousIssue) => {
+        confirmedBefore = previousIssue;
+        return execute(expectedVersion);
+      },
+    })
+      .then((result) => {
+        const undoAction = !result.changed || !edit
+          ? undefined
+          : edit.type === "addLabel" || edit.type === "removeLabel"
+            ? {
+                label: "撤销",
+                run: async () => {
+                  const outcome = await undoLabelChange(targetIssue.id, edit, result.version, userId);
+                  invalidateCachedIssue(userId, targetIssue.id);
+                  window.dispatchEvent(new Event("orf:issues-changed"));
+                  notify(outcome);
+                },
+              }
+            : (() => {
+                const reverse = confirmedBefore ? undoInput(confirmedBefore, edit, result) : undefined;
+                return reverse ? {
+                  label: "撤销",
+                  run: async () => {
+                    const outcome = await undoMetadata(targetIssue.id, reverse, userId);
+                    invalidateCachedIssue(userId, targetIssue.id);
+                    window.dispatchEvent(new Event("orf:issues-changed"));
+                    notify(outcome);
+                  },
+                } : undefined;
+              })();
+        notify(result.changed ? message : "无需修改", undoAction);
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      })
+      .catch((reason) => {
+        notify(feedbackMutationFailureMessage(reason, "更新失败，请重试"));
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      });
+  }
+
+  async function applyBulk(bulkAction: FeedbackBulkInput["action"]) {
     if (busy.current) return;
     busy.current = true;
     setPending(true);
     setError("");
-    if (optimistic) onOptimistic?.([optimistic(issue)]);
+    const userId = currentUser?.id;
     try {
-      const result = await operation(issue);
-      if (result && "results" in result) {
-        onBulkSaved?.(result.failed.map(item => item.id));
-        notify(bulkSummary(result));
-      } else {
-        const reverse = result && edit && undoInput(issue, edit, result);
-        notify(result && !result.changed ? "无需修改" : message, reverse ? {
-          label: "撤销",
-          run: async () => {
-            const outcome = await undoMetadata(issue.id, reverse);
-            window.dispatchEvent(new Event("orf:issues-changed"));
-            notify(outcome);
-          },
-        } : undefined);
-      }
+      const result = await runSerializedBulkWrite({
+        userId,
+        items: issues.map(({ id, version }) => ({ id, version })),
+        patch: bulkActionPatch(bulkAction),
+        execute: (resolvedItems) => bulkEditIssues({ items: resolvedItems, action: bulkAction }),
+      });
+      for (const item of issues) invalidateCachedIssue(userId, item.id);
+      onBulkSaved?.(result.failed.map((item) => item.id));
+      notify(bulkSummary(result));
       onClose(true);
     } catch (reason) {
-      if (optimistic) onOptimistic?.([]);
       setError(feedbackMutationFailureMessage(reason, "更新失败，请重试"));
     } finally {
       busy.current = false;
@@ -164,43 +299,106 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, proje
     }
   }
 
+  function applyStatus(option: LinearStatusOption, duplicateTargetFeedbackId?: string) {
+    if (!issue) return;
+    if (multiple) {
+      return void applyBulk({ type: "setStatus", stage: option.stage, resolution: option.resolution });
+    }
+    if (option.resolution === "duplicate" && !duplicateStep && duplicateTargetFeedbackId === undefined) {
+      setDuplicateStep(true);
+      return;
+    }
+    if (!duplicateTargetFeedbackId && isLinearStatusActive(issue, option)) {
+      onClose(false);
+      return;
+    }
+    const { stage, resolution } = option;
+    const transition = {
+      type: "set_status" as const,
+      stage,
+      resolution,
+      ...(duplicateTargetFeedbackId ? { duplicateTargetFeedbackId } : {}),
+    };
+    applyOptimistic(
+      (expectedVersion) => submitFeedbackFollowUp(issue.id, { expectedVersion, transition }),
+      (item) => ({ ...item, stage, resolution, teamAdopted: stage !== "triage" }),
+      `状态已更新为${option.label}`,
+    );
+  }
+
+  if (!issue) return null;
+  const availableProjects = directory ?? projects;
+  const milestones = availableProjects.find((project) => project.id === issue.projectId)?.milestones ?? [];
+
   function change(edit: IssueEdit) {
     if (edit.type === "setProject" && !edit.clearMismatchedMilestone) {
       const count = milestonesToClear(issues, edit.projectId);
       if (count) return setMove({ projectId: edit.projectId, count });
     }
     if (multiple) {
-      const items = issues.map(({ id, version }) => ({ id, expectedVersion: version }));
-      return void apply(() => bulkEditIssues({ items, action: edit }));
+      return void applyBulk(edit);
     }
-    const expectedVersion = issue.version;
     if (edit.type === "setAssignee") {
       const { assigneeUserId } = edit;
-      return void apply(item => submitFeedbackFollowUp(item.id, { expectedVersion, assigneeUserId }),
-        item => ({ ...item, assigneeUserId }), assigneeUserId === currentUser?.id ? "已接手" : "负责人已更新");
+      if (triageAssign) {
+        return applyOptimistic(
+          (expectedVersion) => submitFeedbackFollowUp(issue.id, {
+            expectedVersion,
+            transition: { type: "accept_triage", assigneeUserId },
+          }),
+          (item) => ({ ...item, stage: "open", resolution: null, teamAdopted: true, assigneeUserId }),
+          assigneeUserId ? "已采纳并指派" : "已采纳进入待办",
+        );
+      }
+      if (issue.assigneeUserId === assigneeUserId) {
+        onClose(false);
+        return;
+      }
+      return applyOptimistic(
+        (expectedVersion) => submitFeedbackFollowUp(issue.id, { expectedVersion, assigneeUserId }),
+        (item) => ({ ...item, assigneeUserId }),
+        assigneeUserId === currentUser?.id ? "已接手" : "负责人已更新",
+      );
+    }
+    if (edit.type === "addLabel" || edit.type === "removeLabel") {
+      return applyOptimistic(
+        async (expectedVersion) => {
+          const result = await bulkEditIssues({ items: [{ id: issue.id, expectedVersion }], action: edit });
+          const receipt = result.results[0];
+          if (!receipt?.ok) throw new Error(receipt?.message ?? "标签更新失败，请重试");
+          return receipt;
+        },
+        (item) => ({
+          ...item,
+          causeCategories: edit.type === "addLabel"
+            ? [...new Set([...item.causeCategories, edit.label])]
+            : item.causeCategories.filter((name) => name !== edit.label),
+        }),
+        undefined,
+        edit,
+      );
     }
     const patch = metadataPatch(issue, edit);
-    if (patch.causeCategories?.length === 0) return setError("每个问题至少保留一个标签");
-    void apply(item => updateFeedbackMetadata(item.id, { expectedVersion, ...patch }),
-      item => edit.type === "setProject"
+    applyOptimistic(
+      (expectedVersion) => updateFeedbackMetadata(issue.id, { expectedVersion, ...patch }),
+      (item) => edit.type === "setProject"
         ? { ...item, projectId: edit.projectId, milestoneId: edit.clearMismatchedMilestone ? null : item.milestoneId }
-        : { ...item, ...patch }, undefined, edit);
-  }
-
-  function assign(id: string) {
-    const count = multiple && currentUser?.role === "member" && id ? issues.filter(item =>
-      item.capabilities.canChangeAssignee && item.assigneeUserId !== id && (item.assigneeUserId || id === currentUser.id) &&
-      isPersonalHandoff(item.teamAdopted, item.createdBy, currentUser.id, id)).length : 0;
-    if (count) return setHandoff({ id, count });
-    change({ type: "setAssignee", assigneeUserId: id || null });
+        : { ...item, ...patch },
+      undefined,
+      edit,
+    );
   }
 
   const { ProjectMark } = host.components;
-  const title = fieldLabels[field] + (multiple ? ` · ${editableCount}/${issues.length} 项可编辑` : "");
-  const blocked = field === "assignee" && issue.stage === "pending_verification" ? "待验证期间负责人已冻结" : "当前没有可用操作";
-  const labelsAvailable = [...new Set([...teamFeedbackCauseOptions(), ...(labels ?? []), ...issues.flatMap(item => item.causeCategories)])];
-  const labelChoices = labelsAvailable.flatMap(label => {
-    const present = issues.filter(item => item.causeCategories.includes(label)).length;
+  const title = triageAssign
+    ? "采纳并指派"
+    : duplicateStep
+      ? "标记重复"
+      : issueFieldLabels[field] + (multiple ? ` · ${editableCount}/${issues.length} 项可编辑` : "");
+  const blocked = "当前没有可用操作";
+  const labelsAvailable = [...new Set([...teamFeedbackCauseOptions(), ...(labels ?? []), ...issues.flatMap((item) => item.causeCategories)])];
+  const labelChoices = labelsAvailable.flatMap((label) => {
+    const present = issues.filter((item) => item.causeCategories.includes(label)).length;
     const icon = <LabelDot name={label} />;
     if (!multiple) return [{ value: label, label, icon, selected: Boolean(present) }];
     return [
@@ -208,182 +406,238 @@ export function IssuePropertyMenu({ issues, field, anchor, action, labels, proje
       ...(present ? [{ value: "-" + label, label: "移除 · " + label, icon }] : []),
     ];
   });
-  return <IssuePicker title={title} anchor={anchor} point={point} onClose={() => !pending && onClose()}>
-    {!multiple && !editableCount ? <small>{blocked}</small> :
-      <fieldset disabled={pending}>
-        {field === "stage" && <IssueTransitions issue={issue} action={action} apply={apply} />}
-        {field === "priority" && <IssueChoices options={[...feedbackPriorityValues, null].map((priority) => ({
-          value: priority ?? "", selected: !multiple && issue.priority === priority,
-          label: priority ? `${priority.toUpperCase()} · ${priorityNames[priority]}` : "无优先级",
-          icon: <IssuePriorityGlyph priority={priority} />,
-        }))} onPick={(value) => change({ type: "setPriority", priority: value ? feedbackPrioritySchema.parse(value) : null })} />}
-        {field === "project" && (move ? <>
-          <small>切换项目将同时清空原项目里程碑{multiple ? `，涉及 ${move.count} 个问题。同项目的问题保留原里程碑。` : "。"}</small>
-          <button type="button" className="issue-primary"
-            onClick={() => change({ type: "setProject", projectId: move.projectId, clearMismatchedMilestone: true })}>确认切换</button>
-          <button type="button" onClick={() => setMove(undefined)}>取消</button>
-        </> : <IssueChoices searchable options={[
-          { value: "", label: "无项目", selected: !multiple && !issue.projectId },
-          ...projects.map(({ id, name }) => ({ value: id, label: name, icon: <ProjectMark id={id} size={12} />, selected: !multiple && issue.projectId === id })),
-        ]} onPick={(value) => change({ type: "setProject", projectId: value || null })} />)}
-        {field === "milestone" && !multiple && <IssueChoices searchable options={[
-          { value: "", label: "无里程碑", selected: !issue.milestoneId },
-          ...milestones.filter(item => !item.archivedAt).map(({ id, name }) => ({
-            value: id, label: name, selected: issue.milestoneId === id,
-          })),
-        ]} onPick={value => {
-          const milestoneId = value || null;
-          void apply(item => updateFeedbackMetadata(item.id, { expectedVersion: item.version, milestoneId }),
-            item => ({ ...item, milestoneId }));
-        }} />}
-        {field === "assignee" && (handoff ? <>
-          <small>将指派 {issues.length} 个问题，其中 {handoff.count} 个个人问题将进入待分诊</small>
-          <button type="button" className="issue-primary" onClick={() => change({ type: "setAssignee", assigneeUserId: handoff.id })}>确认指派</button>
-          <button type="button" onClick={() => setHandoff(undefined)}>返回</button>
-        </> : <AssigneeChoices issues={issues} onPick={assign} bulk={multiple} />)}
-        {field === "dueDate" && <>
-          <input aria-label="截止日期" type="date" defaultValue={multiple ? "" : issue.dueDate ?? ""}
-            onChange={(event) => change({ type: "setDueDate", dueDate: event.target.value || null })} />
-          <button type="button" onClick={() => change({ type: "setDueDate", dueDate: null })}>清除日期</button>
-        </>}
-        {field === "labels" && <IssueChoices searchable options={labelChoices} onPick={value => {
-          const remove = multiple ? value.startsWith("-") : issue.causeCategories.includes(value);
-          change({ type: remove ? "removeLabel" : "addLabel", label: multiple ? value.slice(1) : value });
-        }} />}
-      </fieldset>}
-    {pending && <small role="status">正在保存…</small>}
-    {error && <small role="alert">{error}</small>}
-  </IssuePicker>;
+  const presets = field === "dueDate" ? dueDatePresets() : [];
+  const statusOptions = multiple ? LINEAR_STATUS_OPTIONS : linearStatusOptionsForIssue(issue);
+  const duplicateStatus = statusOptions[statusOptions.length - 1] ?? LINEAR_STATUS_OPTIONS[LINEAR_STATUS_OPTIONS.length - 1];
+
+  const body = (
+    <>
+      {!multiple && !editableCount ? <small>{blocked}</small> : (
+        <fieldset disabled={pending}>
+          {field === "stage" && (duplicateStep ? (
+            <DuplicateTargetPicker
+              issue={issue}
+              canGoBack={!duplicate}
+              onBack={() => setDuplicateStep(false)}
+              onConfirm={(targetId) => applyStatus(duplicateStatus, targetId)}
+            />
+          ) : (
+            <IssueChoices
+              options={statusOptions.map((option) => ({
+                value: option.value,
+                label: option.label,
+                icon: <IssueStageGlyph stage={option.stage} resolution={option.resolution} />,
+                selected: !multiple && isLinearStatusActive(issue, option),
+              }))}
+              onPick={(value) => {
+                const picked = statusOptions.find((option) => option.value === value);
+                if (picked) applyStatus(picked);
+              }}
+            />
+          ))}
+          {field === "priority" && (
+            <IssueChoices
+              options={[...feedbackPriorityValues, null].map((priority) => ({
+                value: priority ?? "",
+                selected: !multiple && issue.priority === priority,
+                label: priority ? `${priority.toUpperCase()} · ${priorityNames[priority]}` : "无优先级",
+                icon: <IssuePriorityGlyph priority={priority} />,
+              }))}
+              onPick={(value) => change({ type: "setPriority", priority: value ? feedbackPrioritySchema.parse(value) : null })}
+            />
+          )}
+          {field === "project" && (move ? (
+            <>
+              <small>切换项目将同时清空原项目里程碑{multiple ? `，涉及 ${move.count} 个问题。同项目的问题保留原里程碑。` : "。"}</small>
+              <button
+                type="button"
+                className="issue-primary"
+                onClick={() => change({ type: "setProject", projectId: move.projectId, clearMismatchedMilestone: true })}
+              >确认切换</button>
+              <button type="button" onClick={() => setMove(undefined)}>取消</button>
+            </>
+          ) : (
+            <IssueChoices
+              searchable
+              options={[
+                { value: "", label: "无项目", selected: !multiple && !issue.projectId },
+                ...availableProjects.map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                  icon: <ProjectMark id={id} size={12} />,
+                  selected: !multiple && issue.projectId === id,
+                })),
+              ]}
+              onPick={(value) => change({ type: "setProject", projectId: value || null })}
+            />
+          ))}
+          {field === "milestone" && !multiple && (
+            <IssueChoices
+              searchable
+              options={[
+                { value: "", label: "无里程碑", selected: !issue.milestoneId },
+                ...milestones.filter((item) => !item.archivedAt).map(({ id, name }) => ({
+                  value: id,
+                  label: name,
+                  selected: issue.milestoneId === id,
+                })),
+              ]}
+              onPick={(value) => {
+                const milestoneId = value || null;
+                if (issue.milestoneId === milestoneId) {
+                  onClose(false);
+                  return;
+                }
+                applyOptimistic(
+                  (expectedVersion) => updateFeedbackMetadata(issue.id, { expectedVersion, milestoneId }),
+                  (item) => ({ ...item, milestoneId }),
+                );
+              }}
+            />
+          )}
+          {field === "assignee" && (
+            <AssigneeChoices
+              issues={issues}
+              onPick={(id) => change({ type: "setAssignee", assigneeUserId: id || null })}
+            />
+          )}
+          {field === "dueDate" && (
+            <>
+              <IssueChoices
+                options={presets.map((preset) => ({
+                  value: preset.value,
+                  label: preset.label,
+                  hint: preset.hint,
+                  selected: !multiple && issue.dueDate === preset.value,
+                }))}
+                onPick={(value) => change({ type: "setDueDate", dueDate: value })}
+              />
+              <div className="issue-date-custom">
+                <input
+                  aria-label="截止日期"
+                  type="date"
+                  defaultValue={multiple ? "" : issue.dueDate ?? ""}
+                  onChange={(event) => change({ type: "setDueDate", dueDate: event.target.value || null })}
+                />
+                <button type="button" onClick={() => change({ type: "setDueDate", dueDate: null })}>清除日期</button>
+              </div>
+            </>
+          )}
+          {field === "labels" && (
+            <IssueChoices
+              searchable
+              options={labelChoices}
+              onPick={(value) => {
+                const remove = multiple ? value.startsWith("-") : issue.causeCategories.includes(value);
+                change({ type: remove ? "removeLabel" : "addLabel", label: multiple ? value.slice(1) : value });
+              }}
+            />
+          )}
+        </fieldset>
+      )}
+      {pending && <small role="status">正在保存…</small>}
+      {error && <small role="alert">{error}</small>}
+    </>
+  );
+
+  if (inline) {
+    return (
+      <div className="issue-picker issue-picker-inline" onClick={(event) => event.stopPropagation()} aria-label={title}>
+        {body}
+      </div>
+    );
+  }
+  if (!anchor) return null;
+
+  return (
+    <IssuePicker title={title} anchor={anchor} point={point} onClose={() => !pending && onClose()}>
+      {body}
+    </IssuePicker>
+  );
 }
 
-function AssigneeChoices({ issues, onPick, bulk }: { bulk: boolean; issues: FeedbackWebIssue[]; onPick: (id: string) => void }) {
+function AssigneeChoices({ issues, onPick }: { issues: FeedbackWebIssue[]; onPick: (id: string) => void }) {
   const host = useFeedbackWebHost();
   const { currentUser } = host.useSession();
   const users = useFeedbackAssigneeOptions([], currentUser);
   const { UserAvatar } = host.components;
-  const claim = !bulk && claimOnly(issues, currentUser?.role);
-  const options = users.filter((user) => !claim || user.id === currentUser?.id).map((user) => ({
-    value: user.id, label: claim ? `我来认领 · ${user.name}` : user.name,
+  const options = users.map((user) => ({
+    value: user.id,
+    label: user.name,
     icon: <UserAvatar avatarUrl={user.avatarUrl} name={user.name} frame={false} className="issue-avatar" />,
     selected: issues.every((item) => item.assigneeUserId === user.id),
   }));
-  return <IssueChoices searchable={!claim} options={claim ? options : [
-    { value: "", label: "未指派", selected: issues.every((item) => !item.assigneeUserId) }, ...options,
-  ]} onPick={onPick} />;
+  return (
+    <IssueChoices
+      searchable
+      options={[
+        { value: "", label: "未指派", selected: issues.every((item) => !item.assigneeUserId) },
+        ...options,
+      ]}
+      onPick={onPick}
+    />
+  );
 }
 
-type TransitionProps = {
+function DuplicateTargetPicker({
+  issue,
+  canGoBack,
+  onBack,
+  onConfirm,
+}: {
   issue: FeedbackWebIssue;
-  action?: IssueAction;
-  apply: (operation: (item: FeedbackWebIssue) => Promise<void>, optimistic?: undefined, message?: string) => Promise<void>;
-};
-
-function IssueTransitions({ issue, action, apply }: TransitionProps) {
-  const { currentUser } = useFeedbackWebHost().useSession();
-  const actions = issueActions(issue);
-  const [selected, setSelected] = useState(action);
-  const [version, setVersion] = useState(issue.version);
-  const [draft, setDraft] = useState(emptyFeedbackFollowUpDraft);
-  const [body, setBody] = useState("");
-  const [warning, setWarning] = useState("");
-  const started = useRef(false);
-  const legal = actions.find((option) => option.id === selected?.id);
-  const takeover = requiresFeedbackTakeover(issue, currentUser) && legal &&
-    ["reopen", "withdraw", "accept_verification", "reject_verification"].includes(legal.id);
-  const needsNote = legal && ["submit_verification", "withdraw", "reopen", "reject_verification"].includes(legal.id);
-  const duplicate = legal?.id === "duplicate" || (legal?.id === "submit_verification" && draft.resolution === "duplicate");
-  const openChildren = issue.subIssueStats?.open ?? 0;
-  const closing = legal?.stage === "closed" && openChildren > 0;
-  const confirm = closing || needsNote || takeover || duplicate || legal?.id === "reject_triage";
-  const duplicateId = duplicate ? draft.duplicateTargetFeedbackId : "";
-  const linked = issue.relations.some((r) => r.type === "duplicates" && r.sourceFeedbackId === issue.id && r.targetFeedbackId === duplicateId);
-
-  function run(option: IssueAction) {
-    const id = option.id;
-    let transition: FeedbackFollowUpTransition | undefined;
-    if (id === "accept_triage" || id === "accept_and_start") transition = { type: "accept_triage", startImmediately: id === "accept_and_start" };
-    else if (id === "reject_triage" || id === "duplicate") transition = {
-      type: "reject_triage", resolution: id === "duplicate" ? "duplicate" : "not_needed",
-      ...(duplicateId ? { duplicateTargetFeedbackId: duplicateId } : {}), ...(body.trim() ? { note: body.trim() } : {}),
-    };
-    else if (id === "complete_self") transition = { type: "complete_self", resolution: "resolved" };
-    else if (id === "pause") transition = { type: "pause" };
-    else {
-      const result = feedbackFollowUpTransition({ body, currentUser, feedback: issue, draft: { ...draft, lifecycle: id } });
-      if (!result.transition) {
-        setWarning(result.error ?? "请选择状态动作");
-        return;
-      }
-      transition = result.transition;
-    }
-    void apply(async (item) => {
-      let expectedVersion = item.version;
-      if (duplicateId && !linked) {
-        await addFeedbackRelation(item.id, { expectedVersion, type: "duplicates", targetFeedbackId: duplicateId });
-        const latest = (await getFeedbackIssueDetailReadModel(item.id)).feedback[0];
-        if (!latest || latest.version !== expectedVersion + 1 || latest.stage !== item.stage) {
-          throw new Error("问题已有变更，请确认最新状态后重试");
-        }
-        expectedVersion = latest.version;
-      }
-      await submitFeedbackFollowUp(item.id, { expectedVersion, transition });
-    }, undefined, `已${option.label}`);
-  }
-
-  useEffect(() => {
-    if (!legal || confirm || started.current || version !== issue.version) return;
-    started.current = true;
-    run(legal);
-  }, [legal, confirm, version, issue.version]);
-
-  if (!selected) return <IssueChoices options={actions.map((item) => ({
-    value: item.id, label: item.label,
-    icon: <IssueStageGlyph stage={item.stage} resolution={item.id === "complete_self" ? "resolved" : item.id === "accept_verification" ? issue.resolution : null} />,
-  }))} onPick={(value) => {
-    setVersion(issue.version);
-    setSelected(actions.find((option) => option.id === value));
-  }} />;
-  if (!legal) return <small>问题状态已变更，请重新选择操作</small>;
-  if (version !== issue.version) return <><small>问题已有变更，请先确认最新内容。</small>
-    <button type="button" onClick={() => setSelected(undefined)}>重新选择操作</button></>;
-  if (!confirm) return <button type="button" onClick={() => run(legal)}>{legal.label}</button>;
-  return <>
-    {closing && <small role="status">还有 {openChildren} 个子问题未关闭。关闭当前问题不会同时关闭子问题。</small>}
-    {legal.id === "submit_verification" && <>
-      <small>建议结论</small>
-      <IssueChoices options={feedbackCommandResolutionValues.map(value => ({
-        value, label: feedbackResolutionLabel[value], selected: draft.resolution === value,
-        icon: <IssueStageGlyph stage="closed" resolution={value} />,
-      }))} onPick={value => setDraft({ ...draft, resolution: value as FeedbackCommandResolution })} />
-    </>}
-    {duplicate && <DuplicateTarget issue={issue} value={duplicateId} onChange={(id) => setDraft({ ...draft, duplicateTargetFeedbackId: id })} />}
-    {duplicateId && !linked && <small>先添加重复关系，再提交状态。</small>}
-    {(needsNote || legal.id === "reject_triage") && <textarea autoFocus aria-label="处理说明" rows={3} placeholder={needsNote ? "填写处理说明…" : "拒绝原因（选填）"}
-      value={body} onChange={(e) => setBody(e.target.value)} />}
-    {takeover && <input placeholder="请填写管理员接管原因" aria-label="管理员接管原因" value={draft.adminReason}
-      onChange={(e) => setDraft({ ...draft, adminReason: e.target.value })} />}
-    {warning && <small role="alert">{warning}</small>}
-    <button type="button" className="issue-primary" disabled={Boolean(duplicate && !duplicateId)}
-      onClick={() => run(legal)}>{legal.label}</button>
-  </>;
-}
-
-function DuplicateTarget({ issue, value, onChange }: { issue: FeedbackWebIssue; value: string; onChange: (id: string) => void }) {
+  canGoBack: boolean;
+  onBack: () => void;
+  onConfirm: (targetFeedbackId?: string) => void;
+}) {
   const [query, setQuery] = useState("");
-  const { references, loading, error } = useFeedbackReferenceOptions(true, "", [
-    ...issue.relations.filter((r) => r.type === "duplicates").map((r) => r.targetFeedbackId), value,
-  ], 30, query);
-  const selected = references.find(item => item.id === value);
-  if (selected) return <button type="button" onClick={() => onChange("")}>
-    <Check size={14} /><span>{selected.issueKey} {selected.title}</span>更换
-  </button>;
-  return <>
-    <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索重复问题…" aria-label="搜索重复问题" />
-    {loading ? <small>搜索中…</small> : <div className="issue-duplicate-targets" aria-label="重复问题">
-      <IssueChoices options={references.filter(item => item.id !== issue.id).map(item => ({
-        value: item.id, label: item.issueKey + " " + item.title, selected: item.id === value,
-      }))} onPick={onChange} />
-    </div>}
-    {error && <small role="alert">无法读取问题列表</small>}
-  </>;
+  const existingDuplicateIds = issue.relations
+    .filter((relation) => relation.type === "duplicates")
+    .map((relation) => relation.targetFeedbackId);
+  const { references, loading, error } = useFeedbackReferenceOptions(true, "", existingDuplicateIds, 30, query);
+  const candidates = references.filter((item) => item.id !== issue.id);
+
+  return (
+    <div className="issue-duplicate-picker">
+      {canGoBack && (
+        <button type="button" className="issue-picker-back" onClick={onBack}>
+          <ChevronLeft size={14} /><span>返回状态</span>
+        </button>
+      )}
+      <button type="button" className="issue-primary" onClick={() => onConfirm()}>
+        <Ban size={14} /><span>直接标记为重复（不关联目标）</span>
+      </button>
+      <label className="issue-duplicate-search">
+        <Search size={14} />
+        <input
+          autoFocus
+          data-autofocus="true"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索重复目标问题（选填）"
+          aria-label="搜索重复问题"
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Enter" && query.trim() && candidates[0]) {
+              event.preventDefault();
+              onConfirm(candidates[0].id);
+            }
+          }}
+        />
+      </label>
+      {loading ? <small>搜索中…</small> : (
+        <div className="issue-duplicate-targets" aria-label="重复问题">
+          <IssueChoices
+            options={candidates.map((item) => ({
+              value: item.id,
+              label: `${item.issueKey} ${item.title}`,
+              icon: item.stage ? <IssueStageGlyph stage={item.stage} resolution={item.resolution} size={14} /> : undefined,
+            }))}
+            onPick={(targetId) => onConfirm(targetId)}
+          />
+        </div>
+      )}
+      {error && <small role="alert">无法读取问题列表</small>}
+    </div>
+  );
 }

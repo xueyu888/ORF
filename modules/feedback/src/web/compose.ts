@@ -1,11 +1,13 @@
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
-import type { FeedbackChatSourceRef, FeedbackPriority } from "../contracts";
+import type { FeedbackChatSourceRef, FeedbackPriority, FeedbackStage } from "../contracts";
 import { apiJson, apiRequest, createFeedback, type CreateFeedbackInput } from "./api";
 
 export type IssueComposerInput = {
   openTemplates?: boolean;
   parent?: { id: string; issueKey: string };
   projectId?: string | null;
+  milestoneId?: string | null;
+  stage?: FeedbackStage;
   priority?: FeedbackPriority | null;
   assigneeUserId?: string | null;
   chatMessageId?: string;
@@ -56,20 +58,34 @@ type ChatCopyOptions = {
   postBack: boolean;
 };
 
+export type ComposedIssueInput = Omit<
+  CreateFeedbackInput,
+  "sourceRef" | "postBackToChannel" | "description" | "causeCategories"
+> & {
+  description?: string;
+  causeCategories?: readonly string[];
+};
+
 export async function createComposedIssue(
-  input: Omit<CreateFeedbackInput, "sourceRef" | "postBackToChannel">,
+  input: ComposedIssueInput,
   signal: AbortSignal,
   chat?: ChatCopyOptions,
 ) {
-  if (!chat) return createFeedback(input, signal);
+  const normalized: CreateFeedbackInput = {
+    ...input,
+    description: input.description ?? "",
+    causeCategories: input.causeCategories ?? [],
+    milestoneId: input.milestoneId === undefined ? undefined : input.milestoneId || null,
+  };
+  if (!chat) return createFeedback(normalized, signal);
   const { source, copyText, copyFiles, postBack } = chat;
   const files = copyFiles ? await copyChatFiles(source, signal) : [];
-  const description = [input.description, copyText && source.draft.description].filter(Boolean).join("\n\n");
+  const description = [normalized.description, copyText && source.draft.description].filter(Boolean).join("\n\n");
   return createFeedback({
-    ...input,
+    ...normalized,
     sourceRef: source.sourceRef,
     postBackToChannel: postBack,
     description: description || files.map(({ id }) => `![附件](orf-pending-attachment:${id})`).join("\n"),
-    attachments: [...input.attachments ?? [], ...files],
+    attachments: [...normalized.attachments ?? [], ...files],
   }, signal);
 }

@@ -14,8 +14,10 @@ import {
 } from "./api";
 import { useFeedbackReferenceOptions } from "./hooks";
 import { feedbackIssueRelationSummaries } from "./model/issueMetadata";
+import { isIssueContentDraftCompatible, runSerializedIssueWrite, useIssueWriteRevision } from "./model/issueWriteQueue";
 import { useFeedbackWebHost, type FeedbackImagePreview } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
+import { IssueStageGlyph } from "./IssueGlyphs";
 import { IssueChoices, IssuePicker } from "./IssueProperties";
 
 const interactive = 'a, img, button, input, textarea, select, summary, video, audio, [role="button"], [role="link"], .orf-comment-attachment, [data-attachment-placement]';
@@ -70,7 +72,7 @@ export function IssueDescription({ teamId, titleSave, issue, users }: Descriptio
       <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
         mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
     ) : (
-      <p className="issue-description-empty">暂无正文，点击补充描述…</p>
+      <p className="issue-description-empty">{editable ? "暂无正文，点击补充描述…" : "暂无正文"}</p>
     )}
     {image && <ImagePreviewDialog preview={image} onClose={() => setImage(undefined)} />}
   </div>;
@@ -83,6 +85,7 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
 }) {
   const host = useFeedbackWebHost();
   const { notify } = host.useSession();
+  useIssueWriteRevision();
   const { CommentDraftFields } = host.components;
   const editor = useIssueDraft(input.draft.body);
   const editorRef = useRef<HTMLFieldSetElement>(null);
@@ -100,8 +103,9 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
   const changed = body !== base.initial || pendingIds.size > 0;
   const saving = state.phase === "saving";
   const pause = saving ? undefined : state.pause;
-  const conflict = !saving && (pause === "conflict" || issue.version > base.version);
-  const allowed = issue.capabilities.canEditReport && !conflict && !missing && Boolean(body.trim() || issue.gitlabSync);
+  const versionCompatible = isIssueContentDraftCompatible(userId, issue.id, base.version, issue.version);
+  const conflict = !saving && (pause === "conflict" || !versionCompatible);
+  const allowed = issue.capabilities.canEditReport && !conflict && !missing;
 
   useLayoutEffect(() => {
     editorRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });
@@ -137,7 +141,14 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
     submitting.current = true;
     setState({ phase: "saving" });
     try {
-      const receipt = await updateFeedbackReport(issue.id, { description: body, expectedVersion: base.version, attachments });
+      const receipt = await runSerializedIssueWrite({
+        userId,
+        issueId: issue.id,
+        issueKey: issue.issueKey,
+        baseVersion: base.version,
+        kind: "content",
+        execute: (expectedVersion) => updateFeedbackReport(issue.id, { description: body, expectedVersion, attachments }),
+      });
       finish(receipt.version);
       window.dispatchEvent(new Event("orf:issues-changed"));
     } catch (error) {
@@ -207,7 +218,7 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
     </div>}
     <footer>
       <small role="status">{cacheError ? "本机存储不可用，请勿刷新" : !issue.capabilities.canEditReport ? "当前已无编辑权限" :
-        !body.trim() ? "描述不能为空" : conflict ? "请先对照最新描述" :
+        conflict ? "请先对照最新描述" :
         pause === "rebased" ? "已切换到最新版本，修改后自动保存或点击保存" :
         pause === "restored" ? "已恢复草稿，修改后自动保存" :
         pause === "error" ? "保存失败，请点击保存重试" :
@@ -263,8 +274,9 @@ export function IssueLinks({ issue, relations }: { issue: FeedbackWebIssue; rela
         <MessagesSquare size={16} />来源聊天<span>查看原消息</span><ArrowUpRight size={14} />
       </Link> :
       <span className="issue-source"><LockKeyhole size={15} />私有聊天来源（无访问权限）</span>)}
-    <h3><Link2 size={14} />关联问题{items.length > 0 && <span>{items.length}</span>}
-      {editable && <button type="button" aria-label="添加关联" className="issue-control" onClick={(e) => setAnchor(e.currentTarget)}>
+    <h3><Link2 size={14} />关联问题<span>{items.length}</span>
+      {editable && <button type="button" aria-label="添加关联" aria-expanded={Boolean(anchor)} className="issue-control"
+        onClick={(e) => setAnchor((current) => current ? undefined : e.currentTarget)}>
         <Plus size={15} />添加
       </button>}
     </h3>
@@ -286,6 +298,7 @@ export function IssueLinks({ issue, relations }: { issue: FeedbackWebIssue; rela
         {options.error ? <small role="alert">问题加载失败</small> : options.loading ? <small>查询中…</small> :
           candidates.length ? candidates.map((item) => <button type="button" key={item.id} title={item.title}
             onClick={() => mutate(() => addFeedbackRelation(issue.id, { expectedVersion: issue.version, type, targetFeedbackId: item.id }))}>
+            {item.stage && <IssueStageGlyph stage={item.stage} resolution={item.resolution} size={14} />}
             <span>{item.issueKey} {item.title}</span>
           </button>) : <small>没有匹配的问题</small>}
       </fieldset>

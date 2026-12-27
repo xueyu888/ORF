@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import fastify from "fastify";
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { gitLabIssueEvents, parseGitLabWebhookEvent } from "../server/integrations/gitlab-orf-chat/model";
 
 import {
   feedbackIssueIdsFromText, feedbackIssueIdsFromBranch, feedbackTemplateInputSchema,
-  feedbackBulkInputSchema,
+  feedbackBulkInputSchema, feedbackStageValues,
   feedbackParentInputSchema,
   canPreviewFeedbackReportAttachment,
   feedbackNotificationCardReferenceFromPayload,
@@ -39,13 +40,16 @@ import {
   canonicalizeFeedbackRelation,
   commitFeedbackFollowUp,
   deriveFeedbackCapabilities,
-  issueActions,
+  LINEAR_STATUS_OPTIONS,
+  isLinearStatusActive,
+  linearStatusLabel,
+  linearStatusOptionsForIssue,
   feedbackActorFixture,
   feedbackEntityFixture,
   feedbackNotificationPublisher,
   feedbackVerificationRecipients,
-  feedbackFollowUpLifecycleOptions,
   mapFeedbackIssueListRows,
+  registerFeedbackServerModule,
   validateFeedbackLifecycle,
 } from "@orf/feedback-module/testing";
 
@@ -61,6 +65,8 @@ type FeedbackFollowUpRow = {
   readonly verificationSubmittedBy: string | null;
   readonly teamAdopted: boolean;
   readonly issueNumber: number;
+  readonly milestoneId: string | null;
+  readonly sortOrder: bigint | null;
   readonly parentId: string | null;
   readonly dueDate: string | null;
   readonly sourceRef: null;
@@ -91,6 +97,8 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
     verificationSubmittedBy: entity.verificationSubmittedBy,
     teamAdopted: entity.teamAdopted,
     issueNumber: 1,
+    milestoneId: null,
+    sortOrder: null,
     parentId: null,
     dueDate: null,
     sourceRef: null,
@@ -113,22 +121,21 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
   };
 }
 
-function fakeFeedbackFollowUpDatabase(target: FeedbackFollowUpRow) {
+function fakeFeedbackFollowUpDatabase(
+  target: FeedbackFollowUpRow,
+  options: {
+    readonly lockedRows?: readonly FeedbackFollowUpRow[];
+    readonly relationInsertSucceeds?: boolean;
+  } = {},
+) {
   const updates: Array<Record<string, unknown>> = [];
-  const insertConflictChain = {
-    onConflictDoNothing: async () => undefined,
-    onConflictDoUpdate: async () => undefined,
-  };
+  const inserts: Array<Record<string, unknown>> = [];
 
   return {
     database: {
       select(selection?: Record<string, unknown>) {
-        if (selection && "targetFeedbackId" in selection) {
-          return {
-            from: () => ({
-              where: async () => [],
-            }),
-          };
+        if (selection && "total" in selection) {
+          return { from: () => ({ where: async () => [{ total: 0, resolved: 0, open: 0 }] }) };
         }
 
         return {
@@ -136,6 +143,9 @@ function fakeFeedbackFollowUpDatabase(target: FeedbackFollowUpRow) {
             where: () => ({
               limit: () => ({
                 for: async () => [target],
+              }),
+              orderBy: () => ({
+                for: async () => [...(options.lockedRows ?? [target])],
               }),
             }),
           }),
@@ -153,41 +163,63 @@ function fakeFeedbackFollowUpDatabase(target: FeedbackFollowUpRow) {
       },
       insert() {
         return {
-          values() {
-            return insertConflictChain;
+          values(value: Record<string, unknown>) {
+            const isRelationInsert = "sourceFeedbackId" in value && "targetFeedbackId" in value;
+            if (!isRelationInsert || options.relationInsertSucceeds !== false) {
+              inserts.push(value);
+            }
+            return {
+              onConflictDoNothing: () => Object.assign(Promise.resolve(undefined), {
+                returning: async () => (
+                  isRelationInsert && options.relationInsertSucceeds === false
+                    ? []
+                    : [{ id: String(value.id ?? "inserted-id") }]
+                ),
+              }),
+              onConflictDoUpdate: async () => undefined,
+            };
           },
         };
       },
     } as never,
+    inserts,
     updates,
   };
 }
 
 describe("feedback module domain", () => {
-  it("shows the same server-authorized actions in issue rows, boards and details", () => {
-    function actions(actor: typeof owner, data: Partial<FeedbackEntitySnapshot>) {
+  it("shows the same Linear status options and active state for authorized actors across views", () => {
+    function optionsFor(actor: typeof owner, data: Partial<FeedbackEntitySnapshot>) {
       const feedback = feedbackEntityFixture(data);
-      return issueActions({ ...feedback, capabilities: deriveFeedbackCapabilities({ feedback, actor }) });
+      return linearStatusOptionsForIssue({ capabilities: deriveFeedbackCapabilities({ feedback, actor }) });
     }
     const triage = { stage: "triage", teamAdopted: false } as const;
-    assert.deepEqual(actions(admin, triage).map(({ id, stage }) => [id, stage]), [
-      ["accept_triage", "open"], ["accept_and_start", "in_progress"], ["duplicate", "closed"], ["reject_triage", "closed"],
-    ]);
-    assert.deepEqual(actions(reporter, triage).map(({ id }) => id), ["withdraw"]);
-    assert.deepEqual(actions(owner, triage), []);
-    assert.deepEqual(actions({ ...admin, authLinked: false }, triage), []);
-    assert.deepEqual(actions(owner, {}).map(({ id }) => id), ["start", "submit_verification"]);
-    assert.deepEqual(actions(owner, { stage: "in_progress" }).map(({ id }) => id), ["submit_verification", "pause"]);
-    const personal = { assigneeUserId: reporter.id, selfCloseEligible: true };
-    assert.equal(actions(reporter, personal)[0].id, "complete_self");
-    assert.equal(actions(reporter, { ...personal, selfCloseEligible: false }).some(({ id }) => id === "complete_self"), false);
-    assert.deepEqual(actions(owner, pending), []);
-    assert.deepEqual(actions(reporter, pending).map(({ id }) => id), ["accept_verification", "reject_verification"]);
-    assert.deepEqual(actions(admin, { ...pending, assigneeUserId: admin.id }), []);
-    for (const teamAdopted of [true, false]) {
-      const closed = { stage: "closed", teamAdopted, closedAt: occurredAt, closedByUserId: reporter.id, resolution: "not_needed" } as const;
-      assert.deepEqual(actions(reporter, closed).map(({ id, stage }) => [id, stage]), [["reopen", teamAdopted ? "open" : "triage"]]);
+    const closed = {
+      stage: "closed", teamAdopted: true, closedAt: occurredAt, closedByUserId: reporter.id, resolution: "not_needed",
+    } as const;
+    for (const actor of [admin, owner, reporter]) {
+      for (const data of [triage, {}, { stage: "in_progress" as const }, pending, closed]) {
+        assert.deepEqual(optionsFor(actor, data), LINEAR_STATUS_OPTIONS);
+      }
     }
+    assert.deepEqual(optionsFor({ ...admin, authLinked: false }, triage), []);
+    assert.deepEqual(optionsFor({ ...owner, status: "inactive" }, {}), []);
+    assert.deepEqual(
+      LINEAR_STATUS_OPTIONS.filter((option) => isLinearStatusActive({ stage: "pending_verification", resolution: "resolved" }, option)).map((option) => option.value),
+      ["pending_verification"],
+    );
+    assert.deepEqual(
+      LINEAR_STATUS_OPTIONS.filter((option) => isLinearStatusActive({ stage: "closed", resolution: "not_needed" }, option)).map((option) => option.value),
+      ["closed:not_needed"],
+    );
+    assert.deepEqual(
+      LINEAR_STATUS_OPTIONS.filter((option) => isLinearStatusActive({ stage: "closed", resolution: null }, option)).map((option) => option.value),
+      ["closed:resolved"],
+    );
+    assert.equal(linearStatusLabel({ stage: "pending_verification", resolution: null }), "待验证");
+    assert.equal(linearStatusLabel({ stage: "closed", resolution: "resolved" }), "已完成");
+    assert.equal(linearStatusLabel({ stage: "closed", resolution: "cannot_resolve" }), "无法解决");
+    assert.equal(linearStatusLabel({ stage: "closed", resolution: "unspecified" }), "已关闭");
   });
 
   it("enforces lifecycle invariants as the single stage/resolution source", () => {
@@ -272,7 +304,7 @@ describe("feedback module domain", () => {
     assert.equal(submitted.value.feedback.version, 2);
   });
 
-  it("keeps reporter-only verification closure out of assignee authority", () => {
+  it("lets the assignee close a historical verification", () => {
     const feedback = feedbackEntityFixture({
       stage: "pending_verification",
       resolution: "resolved",
@@ -286,8 +318,8 @@ describe("feedback module domain", () => {
       command: { type: "accept_verification", expectedVersion: 2 },
     });
 
-    assert.equal(accepted.ok, false);
-    assert.equal(accepted.error.code, "forbidden");
+    assert.equal(accepted.ok, true);
+    assert.equal(accepted.value.feedback.closedByUserId, owner.id);
   });
 
   it("lets the reporter close verified feedback and records close facts", () => {
@@ -311,94 +343,376 @@ describe("feedback module domain", () => {
     assert.equal(accepted.value.feedback.closedByUserId, "reporter-1");
   });
 
-  it("requires a takeover reason when an admin performs reporter-only transitions", () => {
-    const feedback = feedbackEntityFixture({
-      stage: "pending_verification",
-      resolution: "resolved",
-      version: 2,
-    });
-    const admin = feedbackActorFixture({ id: "admin-1", role: "admin" });
-
-    const withoutReason = applyFeedbackTransition({
-      feedback,
-      actor: admin,
-      occurredAt,
-      command: { type: "accept_verification", expectedVersion: 2 },
-    });
-
-    assert.equal(withoutReason.ok, false);
-    assert.equal(withoutReason.error.code, "administrative_takeover_reason_required");
-
-    const withReason = applyFeedbackTransition({
-      feedback,
-      actor: admin,
-      occurredAt,
-      command: {
-        type: "accept_verification",
-        expectedVersion: 2,
-        administrativeTakeover: { reason: "reporter unavailable" },
-      },
-    });
-
-    assert.equal(withReason.ok, true);
-    assert.equal(withReason.value.feedback.closedByUserId, "admin-1");
+  it("直接切换全部阶段并清理旧结论、关闭事实和提验人，改派不改变阶段", () => {
+    const actor = feedbackActorFixture();
+    for (const from of feedbackStageValues) {
+      const feedback = feedbackEntityFixture({
+        stage: from, teamAdopted: from !== "triage", selfCloseEligible: false,
+        ...(from === "closed" && { resolution: "duplicate", closedAt: occurredAt, closedByUserId: owner.id }),
+        ...(from === "pending_verification" && { verificationSubmittedBy: owner.id }),
+      });
+      for (const stage of feedbackStageValues) {
+        const command = feedbackTransitionInputSchema.parse({
+          type: "set_status", expectedVersion: 0, stage, resolution: stage === "closed" ? null : "duplicate",
+        });
+        const result = applyFeedbackTransition({ actor, feedback, command, occurredAt });
+        assert.equal(result.ok, true, from + " -> " + stage);
+        const sameState = from === stage && stage !== "closed";
+        assert.equal(result.value.changed, sameState ? false : undefined);
+        const next = result.value.feedback;
+        assert.equal(next.stage, stage);
+        assert.equal(next.teamAdopted, stage !== "triage");
+        assert.equal(next.resolution, stage === "closed" ? "resolved" : null);
+        assert.equal(next.closedAt, stage === "closed" ? occurredAt : null);
+        assert.equal(next.closedByUserId, stage === "closed" ? feedback.closedByUserId ?? actor.id : null);
+        assert.equal(next.verificationSubmittedBy, stage === "pending_verification" ? (sameState ? owner.id : actor.id) : null);
+        assert.equal(next.version, sameState ? 0 : 1);
+        assert.equal(next.selfCloseEligible, false);
+      }
+      for (const assignee of [null, admin.id]) {
+        const result = applyFeedbackAssignment(feedback, actor, assignee);
+        assert.equal(result.ok, true);
+        assert.equal(result.value.stage, from);
+        assert.equal(result.value.assigneeUserId, assignee);
+      }
+    }
   });
 
-  it("requires a duplicate relation before duplicate verification can enter the lifecycle", () => {
-    const feedback = feedbackEntityFixture();
-    const actor = feedbackActorFixture({ id: "assignee-1" });
-
-    const missingRelation = applyFeedbackTransition({
-      feedback,
+  it("set_status 同状态短路不升版、不覆盖提验人/历史结论/关闭事实，组合改派仅写入指派事件", async () => {
+    const actor = feedbackActorFixture();
+    const pendingLegacy = feedbackEntityFixture({
+      stage: "pending_verification",
+      resolution: "resolved",
+      verificationSubmittedBy: owner.id,
+      version: 3,
+    });
+    const samePending = applyFeedbackTransition({
       actor,
+      feedback: pendingLegacy,
       occurredAt,
-      verificationMembers: [reporter],
+      command: { type: "set_status", stage: "pending_verification", expectedVersion: 3 },
+    });
+    assert.equal(samePending.ok, true);
+    assert.equal(samePending.value.changed, false);
+    assert.equal(samePending.value.feedback, pendingLegacy);
+    assert.equal(samePending.value.feedback.version, 3);
+    assert.equal(samePending.value.feedback.verificationSubmittedBy, owner.id);
+    assert.equal(samePending.value.feedback.resolution, "resolved");
+
+    const closedResolved = feedbackEntityFixture({
+      stage: "closed",
+      resolution: "resolved",
+      closedAt: "2026-08-01T00:00:00.000Z",
+      closedByUserId: reporter.id,
+      version: 4,
+    });
+    const sameClosed = applyFeedbackTransition({
+      actor,
+      feedback: closedResolved,
+      occurredAt,
+      command: { type: "set_status", stage: "closed", resolution: "resolved", expectedVersion: 4 },
+    });
+    assert.equal(sameClosed.ok, true);
+    assert.equal(sameClosed.value.changed, false);
+    assert.equal(sameClosed.value.feedback, closedResolved);
+    assert.equal(sameClosed.value.feedback.version, 4);
+    assert.equal(sameClosed.value.feedback.closedAt, "2026-08-01T00:00:00.000Z");
+    assert.equal(sameClosed.value.feedback.closedByUserId, reporter.id);
+
+    const noopRow = feedbackFollowUpRowFixture(pendingLegacy);
+    const noopDb = fakeFeedbackFollowUpDatabase(noopRow);
+    let noopDispatched = false;
+    const noopResult = await commitFeedbackFollowUp(noopDb.database, {
+      feedbackId: noopRow.id,
+      expectedVersion: 3,
+      transition: { type: "set_status", stage: "pending_verification", expectedVersion: 3 },
+      notificationDispatch() {
+        noopDispatched = true;
+        return null;
+      },
+    }, actor, async () => [actor, owner, admin, reporter]);
+    assert.deepEqual(noopResult, { status: "ok", changed: false, stage: "pending_verification", version: 3 });
+    assert.equal(noopDb.updates.length, 0);
+    assert.equal(noopDb.inserts.length, 0);
+    assert.equal(noopDispatched, false);
+
+    const compoundDb = fakeFeedbackFollowUpDatabase(noopRow);
+    let dispatchedLifecycleChanged: boolean | undefined;
+    const compoundResult = await commitFeedbackFollowUp(compoundDb.database, {
+      feedbackId: noopRow.id,
+      expectedVersion: 3,
+      assigneeUserId: admin.id,
+      transition: { type: "set_status", stage: "pending_verification", expectedVersion: 3 },
+      notificationDispatch(context) {
+        dispatchedLifecycleChanged = context.lifecycleChanged;
+        return null;
+      },
+    }, actor, async () => [actor, owner, admin, reporter]);
+    assert.deepEqual(compoundResult, { status: "ok", changed: true, stage: "pending_verification", version: 4 });
+    assert.equal(compoundDb.updates.length, 1);
+    assert.equal(compoundDb.updates[0]?.assigneeUserId, admin.id);
+    assert.equal(compoundDb.updates[0]?.resolution, "resolved");
+    assert.equal(compoundDb.updates[0]?.version, 4);
+    assert.deepEqual(
+      compoundDb.inserts.map((row) => row.activityType).filter(Boolean),
+      ["feedback.assignee.changed"],
+    );
+    assert.equal(dispatchedLifecycleChanged, false);
+  });
+
+  it("已关闭重复问题再次标记重复目标时按关系是否新增决定是否升版，且不伪造生命周期变更事件", async () => {
+    const actor = feedbackActorFixture();
+    const closedDuplicate = feedbackEntityFixture({
+      stage: "closed",
+      resolution: "duplicate",
+      closedAt: "2026-08-01T00:00:00.000Z",
+      closedByUserId: reporter.id,
+      version: 4,
+    });
+    const sourceRow = feedbackFollowUpRowFixture(closedDuplicate);
+    const duplicateTargetRow = feedbackFollowUpRowFixture({ id: "feedback-target-2" });
+
+    const domainOutcome = applyFeedbackTransition({
+      actor,
+      feedback: closedDuplicate,
+      occurredAt,
       command: {
-        type: "submit_verification",
-        expectedVersion: 0,
+        type: "set_status",
+        stage: "closed",
         resolution: "duplicate",
-        duplicateTargetFeedbackId: "feedback-2",
-        note: "same as feedback-2",
+        duplicateTargetFeedbackId: duplicateTargetRow.id,
+        expectedVersion: 4,
       },
     });
+    assert.equal(domainOutcome.ok, true);
+    assert.equal(domainOutcome.value.changed, false);
+    assert.equal(domainOutcome.value.feedback, closedDuplicate);
 
-    assert.equal(missingRelation.ok, false);
-    assert.equal(missingRelation.error.code, "duplicate_relation_required");
-
-    const withRelation = applyFeedbackTransition({
-      feedback,
-      actor,
-      occurredAt,
-      duplicateRelations: { duplicateTargetFeedbackIds: ["feedback-2"] },
-      verificationMembers: [reporter],
-      command: {
-        type: "submit_verification",
-        expectedVersion: 0,
-        resolution: "duplicate",
-        duplicateTargetFeedbackId: "feedback-2",
-        note: "same as feedback-2",
-      },
+    const sameTargetDb = fakeFeedbackFollowUpDatabase(sourceRow, {
+      lockedRows: [sourceRow, duplicateTargetRow],
+      relationInsertSucceeds: false,
     });
-
-    assert.equal(withRelation.ok, true);
-    assert.equal(withRelation.value.feedback.resolution, "duplicate");
-
-    const missingTarget = applyFeedbackTransition({
-      feedback,
-      actor,
-      occurredAt,
-      duplicateRelations: { duplicateTargetFeedbackIds: ["feedback-2"] },
-      verificationMembers: [reporter],
-      command: {
-        type: "submit_verification",
-        expectedVersion: 0,
+    let sameTargetDispatched = false;
+    const sameTargetResult = await commitFeedbackFollowUp(sameTargetDb.database, {
+      feedbackId: sourceRow.id,
+      expectedVersion: 4,
+      transition: {
+        type: "set_status",
+        stage: "closed",
         resolution: "duplicate",
-        note: "same as another feedback",
+        duplicateTargetFeedbackId: duplicateTargetRow.id,
+        expectedVersion: 4,
       },
-    });
+      notificationDispatch() {
+        sameTargetDispatched = true;
+        return null;
+      },
+    }, actor, async () => [actor, owner, admin, reporter]);
+    assert.deepEqual(sameTargetResult, { status: "ok", changed: false, stage: "closed", version: 4 });
+    assert.equal(sameTargetDb.updates.length, 0);
+    assert.deepEqual(sameTargetDb.inserts.map((row) => row.activityType).filter(Boolean), []);
+    assert.equal(sameTargetDispatched, false);
 
-    assert.equal(missingTarget.ok, false);
-    assert.equal(missingTarget.error.code, "duplicate_relation_required");
+    const newTargetDb = fakeFeedbackFollowUpDatabase(sourceRow, {
+      lockedRows: [sourceRow, duplicateTargetRow],
+      relationInsertSucceeds: true,
+    });
+    let newTargetDispatched = false;
+    const newTargetResult = await commitFeedbackFollowUp(newTargetDb.database, {
+      feedbackId: sourceRow.id,
+      expectedVersion: 4,
+      transition: {
+        type: "set_status",
+        stage: "closed",
+        resolution: "duplicate",
+        duplicateTargetFeedbackId: duplicateTargetRow.id,
+        expectedVersion: 4,
+      },
+      notificationDispatch() {
+        newTargetDispatched = true;
+        return null;
+      },
+    }, actor, async () => [actor, owner, admin, reporter]);
+    assert.deepEqual(newTargetResult, { status: "ok", changed: true, stage: "closed", version: 5 });
+    assert.equal(newTargetDb.updates.length, 1);
+    assert.equal(newTargetDb.updates[0]?.version, 5);
+    assert.deepEqual(
+      newTargetDb.inserts.map((row) => row.activityType).filter(Boolean),
+      ["feedback.relation.added"],
+    );
+    assert.equal(newTargetDispatched, false);
+  });
+
+  it("跟进提交评论附加同阶段 set_status 不会将负责人升级为 action_required，实际变更阶段时才升级", async (t) => {
+    type Ports = Parameters<typeof registerFeedbackServerModule>[0]["ports"];
+    type InsertedRecipientRow = {
+      readonly attentionLevel: string;
+      readonly deliveryClass: string;
+      readonly muted: boolean;
+      readonly reasons: string[];
+      readonly recipientUserId: string;
+    };
+
+    async function runFollowUpScenario(initialStage: "in_progress" | "open") {
+      const targetRow = feedbackFollowUpRowFixture({
+        id: "feedback-1",
+        assigneeUserId: owner.id,
+        createdByUserId: reporter.id,
+        stage: initialStage,
+        version: 2,
+      });
+      const insertedRecipientBatches: InsertedRecipientRow[][] = [];
+      const fakeDb = {
+        select(selection?: Record<string, unknown>) {
+          if (selection && ("mode" in selection || ("userId" in selection && !("stage" in selection)))) {
+            return { from: () => ({ where: async () => [] }) };
+          }
+          const limitResult = Object.assign(Promise.resolve([targetRow]), {
+            for: async () => [targetRow],
+          });
+          return {
+            from: () => ({
+              unionAll: () => ({ as: () => ({}) }),
+              where: () => ({
+                limit: () => limitResult,
+                orderBy: () => ({ limit: () => limitResult }),
+              }),
+            }),
+          };
+        },
+        update() {
+          return {
+            set() {
+              return { where: async () => undefined };
+            },
+          };
+        },
+        insert() {
+          return {
+            values(value: Record<string, unknown> | InsertedRecipientRow[]) {
+              if (Array.isArray(value) && value.length > 0 && "recipientUserId" in value[0]) {
+                insertedRecipientBatches.push(value);
+              }
+              return Object.assign(Promise.resolve(undefined), {
+                onConflictDoNothing: () => Object.assign(Promise.resolve(undefined), {
+                  returning: async () => [{ id: "dispatch-1" }],
+                }),
+                onConflictDoUpdate: async () => undefined,
+              });
+            },
+          };
+        },
+      };
+
+      const app = fastify();
+      const providers = { registerProvider() {} };
+      const ports: { [K in keyof Ports]?: Partial<Ports[K]> } = {
+        database: fakeDb as never,
+        backgroundJobs: { enabled: false },
+        log: { warn(error) { assert.fail(JSON.stringify(error)); } },
+        actor: {
+          requireUserScopeContext: async () => ({
+            scope: { storageScopeId: targetRow.teamId },
+            user: { ...reporter, name: "报告人" },
+          }),
+        },
+        projectDirectory: { getById: async () => null },
+        limits: { readReportAttachmentMaxBytes: async () => 1024, uploadMaxBytes: 1024 },
+        realtime: { publishFeedbackChanged() {} },
+        userDirectory: {
+          getActiveAdminUserIds: async () => [],
+          getActiveMemberById: async (_scope, userId) => (
+            userId === owner.id
+              ? { ...owner, name: "处理人" }
+              : userId === reporter.id
+                ? { ...reporter, name: "报告人" }
+                : null
+          ),
+          getActiveMemberUserIdsByIds: async (_scope, ids) => ids,
+          listActiveMembers: async () => [reporter, owner, admin],
+        },
+        notificationContent: {
+          buildCommentContent: ({ summary, commentBody }) => ({
+            body: `${summary}${commentBody}`,
+            metadata: {},
+          }),
+        },
+        unitOfWork: {
+          use: async (_token, operation) => operation(fakeDb as never),
+        },
+        discussion: {
+          commitFollowUp: async (input, finish) => finish({
+            comment: {
+              attachments: [],
+              body: input.body ?? "",
+              commentMessageId: "comment-1",
+              commentThreadId: "thread-1",
+              mentionedUserIds: [],
+              replyRecipientUserId: null,
+            },
+            unitOfWork: {} as never,
+          }),
+        },
+      };
+
+      const handle = registerFeedbackServerModule({
+        protocolVersion: 1,
+        http: { registerRoutes: ({ register }) => register(app) },
+        references: providers,
+        notificationKinds: providers,
+        driveContexts: providers,
+        commentTargets: { registerTarget() {} },
+        lifecycle: { registerTask() { throw new Error("unexpected background task"); } },
+        ports: ports as Ports,
+      });
+      t.after(() => handle.stop());
+
+      const response = await app.inject({
+        method: "POST",
+        url: "/api/issues/feedback-1/follow-ups",
+        payload: {
+          expectedVersion: 2,
+          comment: { body: "补充一条进展说明" },
+          transition: { type: "set_status", stage: "in_progress" },
+        },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      return {
+        body: response.json(),
+        recipients: insertedRecipientBatches.flat(),
+      };
+    }
+
+    const noopStage = await runFollowUpScenario("in_progress");
+    assert.equal(noopStage.body.changed, true);
+    assert.equal(noopStage.body.version, 2);
+    const noopOwnerRecipient = noopStage.recipients.find((row) => row.recipientUserId === owner.id);
+    assert.ok(noopOwnerRecipient);
+    assert.equal(noopOwnerRecipient.attentionLevel, "normal");
+    assert.equal(noopOwnerRecipient.deliveryClass, "ordinary");
+    assert.deepEqual(noopOwnerRecipient.reasons, ["assignee"]);
+
+    const realStageChange = await runFollowUpScenario("open");
+    assert.equal(realStageChange.body.changed, true);
+    assert.equal(realStageChange.body.version, 3);
+    const changedOwnerRecipient = realStageChange.recipients.find((row) => row.recipientUserId === owner.id);
+    assert.ok(changedOwnerRecipient);
+    assert.equal(changedOwnerRecipient.attentionLevel, "action_required");
+    assert.equal(changedOwnerRecipient.deliveryClass, "direct");
+    assert.deepEqual(changedOwnerRecipient.reasons, ["action_required", "assignee"]);
+  });
+
+  it("兼容命令不要求接管理由或处理说明，重复目标可省略", () => {
+    for (const [feedback, action] of [
+      [pending, { type: "accept_verification" }], [pending, { type: "reject_verification" }],
+      [feedbackEntityFixture(), { type: "withdraw" }],
+      [feedbackEntityFixture(), { type: "submit_verification", resolution: "duplicate" }],
+      [feedbackEntityFixture({ stage: "triage" }), { type: "reject_triage", resolution: "duplicate" }],
+      [feedbackEntityFixture(), { type: "set_status", stage: "closed", resolution: "duplicate" }],
+    ] as const) {
+      const command = feedbackTransitionInputSchema.parse({ ...action, expectedVersion: 0 });
+      assert.ok(applyFeedbackTransition({ feedback, actor: admin, command, occurredAt }).ok);
+    }
   });
 
   it("withdraws and reopens feedback through explicit lifecycle transitions", () => {
@@ -430,6 +744,24 @@ describe("feedback module domain", () => {
     assert.equal(reopened.value.feedback.closedByUserId, null);
   });
 
+  it("待验证的占位结论只在数据库中使用，通知与后续改派保留领域语义", async () => {
+    for (const resolution of [null, "unspecified", "resolved"] as const) {
+      const row = feedbackFollowUpRowFixture(resolution ? { ...pending, resolution } : {});
+      const { database, updates } = fakeFeedbackFollowUpDatabase(row);
+      let dispatched: unknown;
+      const result = await commitFeedbackFollowUp(database, {
+        feedbackId: row.id, expectedVersion: row.version,
+        ...(resolution ? { assigneeUserId: admin.id } : {
+          transition: { type: "set_status" as const, stage: "pending_verification" as const, expectedVersion: row.version },
+        }),
+        notificationDispatch(context) { dispatched = context.resolution; return null; },
+      }, owner, async () => [owner, admin, reporter]);
+      assert.equal(result.status, "ok");
+      assert.equal(updates[0]?.resolution, resolution ?? "unspecified");
+      assert.equal(dispatched, resolution === "resolved" ? "resolved" : null);
+    }
+  });
+
   it("persists follow-up lifecycle snapshots without restoring superseded nullable facts", async () => {
     const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture({
       stage: "pending_verification",
@@ -457,32 +789,19 @@ describe("feedback module domain", () => {
     assert.equal(updates[0]?.version, 3);
   });
 
-  it("requires an explicit takeover before an administrator can submit for verification", () => {
-    const feedback = feedbackEntityFixture();
-    const context = { actor: admin, command: submit, occurredAt, verificationMembers: [reporter] };
-    assert.equal(deriveFeedbackCapabilities({ feedback, actor: admin }).canSubmitVerification, false);
-    assert.equal(applyFeedbackTransition({ feedback, ...context }).ok, false);
-    assert.equal(applyFeedbackTransition({ feedback: { ...feedback, assigneeUserId: admin.id }, ...context }).ok, true);
-  });
-
-  it("never authorizes the current assignee, a bystander or an unavailable reporter to verify", () => {
+  it("未绑定、停用、不可见和跨团队成员不能流转或改派", () => {
+    const feedback = { ...pending, visibleUserIds: [] };
     for (const actor of [
-      owner, feedbackActorFixture(), { ...reporter, authLinked: false }, { ...reporter, teamId: "other" },
-      feedbackActorFixture({ id: reporter.id, status: "inactive" }),
-      { ...admin, id: owner.id }, { ...admin, authLinked: false },
+      { ...owner, authLinked: false }, { ...reporter, status: "inactive" as const },
+      { ...admin, teamId: "other" }, { ...reporter, id: "invisible" },
     ]) {
-      const capabilities = deriveFeedbackCapabilities({ feedback: pending, actor });
-      assert.equal(capabilities.canAcceptVerification, false);
-      assert.equal(capabilities.canRejectVerification, false);
-      assert.equal(capabilities.canChangeAssignee, false);
-      for (const type of ["accept_verification", "reject_verification"] as const) {
-        const command = { type, expectedVersion: 0, note: "重做", administrativeTakeover: { reason: "临时代办" } };
-        assert.equal(applyFeedbackTransition({ feedback: pending, actor, command, occurredAt }).ok, false);
+      assert.equal(deriveFeedbackCapabilities({ actor, feedback }).canView, false);
+      assert.equal(applyFeedbackAssignment(feedback, actor, reporter.id).ok, false);
+      for (const type of ["accept_verification", "reject_verification", "set_status"] as const) {
+        const command = { type, stage: "closed" as const, expectedVersion: 0 };
+        assert.equal(applyFeedbackTransition({ feedback, actor, command, occurredAt }).ok, false);
       }
     }
-    const selfReported = { ...pending, assigneeUserId: reporter.id };
-    assert.equal(deriveFeedbackCapabilities({ feedback: selfReported, actor: reporter }).canAcceptVerification, false);
-    assert.deepEqual(feedbackVerificationRecipients(selfReported, [reporter, admin]), [admin.id]);
   });
 
   it("derives the queue, takeover hint, actions and delivery from independent verification, even after read", () => {
@@ -501,11 +820,14 @@ describe("feedback module domain", () => {
         });
         assert.equal(issue.unread, false);
         assert.equal(issue.requiresAction, viewer.id === expectedId);
-        assert.equal(issue.capabilities.canChangeAssignee, false);
+        assert.equal(issue.capabilities.canChangeAssignee, issue.capabilities.canView);
+        assert.deepEqual(linearStatusOptionsForIssue(issue), issue.capabilities.canView ? LINEAR_STATUS_OPTIONS : []);
         if (issue.requiresAction) {
           assert.equal(issue.capabilities.verificationRole, available ? "reporter" : "admin_takeover");
-          assert.deepEqual(feedbackFollowUpLifecycleOptions(issue).map(({ value }) => value),
-            ["unchanged", "accept_verification", "reject_verification"]);
+          assert.equal(
+            LINEAR_STATUS_OPTIONS.find((option) => isLinearStatusActive(issue, option))?.value,
+            "pending_verification",
+          );
         }
       }
     }
@@ -517,20 +839,20 @@ describe("feedback module domain", () => {
     assert.deepEqual(feedbackVerificationRecipients(reassigned, [reporter, owner, admin, otherAdmin]), [otherAdmin.id]);
     for (const actor of [admin, reporter]) {
       const capabilities = deriveFeedbackCapabilities({ feedback: reassigned, actor });
-      assert.equal(capabilities.canAcceptVerification, false);
-      assert.equal(capabilities.canRejectVerification, false);
+      assert.equal(capabilities.canAcceptVerification, true);
+      assert.equal(capabilities.canRejectVerification, true);
       assert.equal(applyFeedbackTransition({
         feedback: reassigned, actor, occurredAt,
         command: { type: "accept_verification", expectedVersion: 0, administrativeTakeover: { reason: "接管" } },
-      }).ok, false);
+      }).ok, true);
     }
     const reporterSubmitted = { ...pending, verificationSubmittedBy: reporter.id };
     assert.deepEqual(feedbackVerificationRecipients(reporterSubmitted, [reporter, owner, admin]), [admin.id]);
     const missing = { ...pending, verificationSubmittedBy: null };
-    assert.equal(deriveFeedbackCapabilities({ feedback: missing, actor: reporter }).canAcceptVerification, false);
+    assert.equal(deriveFeedbackCapabilities({ feedback: missing, actor: reporter }).canAcceptVerification, true);
     assert.equal(applyFeedbackTransition({
       feedback: missing, actor: reporter, occurredAt, command: { type: "accept_verification", expectedVersion: 0 },
-    }).ok, false);
+    }).ok, true);
     assert.equal(applyFeedbackTransition({
       feedback: missing, actor: reporter, occurredAt, command: { type: "reject_verification", expectedVersion: 0, note: "请重新提验" },
     }).ok, true);
@@ -565,7 +887,7 @@ describe("feedback module domain", () => {
     assert.equal(sent.length, 2);
   });
 
-  it("rejects mixed and frozen assignments, including clearing the owner and assigning a bot", async () => {
+  it("allows combined transitions and assignments but rejects bots", async () => {
     const commands: FeedbackTransitionInput[] = [
       submit, { type: "withdraw", note: "撤回", expectedVersion: 0 },
       { type: "accept_verification", expectedVersion: 0 }, { type: "reject_verification", expectedVersion: 0, note: "重做" },
@@ -576,27 +898,27 @@ describe("feedback module domain", () => {
       const result = await commitFeedbackFollowUp(database, {
         feedbackId: pending.id, expectedVersion: 0, transition, assigneeUserId: admin.id,
       }, transition === submit ? owner : reporter, async () => [reporter, owner, admin]);
-      assert.equal(result.status, "invalid");
-      assert.equal(updates.length, 0);
+      assert.equal(result.status, "ok");
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].assigneeUserId, admin.id);
     }
     for (const assigneeUserId of [admin.id, null, "bot"]) {
       const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture(assigneeUserId === "bot" ? {} : pending));
       const result = await commitFeedbackFollowUp(database, {
         feedbackId: pending.id, expectedVersion: 0, assigneeUserId, comment: { messageId: "m", threadId: "t" },
       }, admin, async () => [admin, { ...owner, id: "bot", authLinked: false }]);
-      assert.equal(result.status, assigneeUserId === "bot" ? "invalidAssignee" : "forbidden");
-      assert.equal(updates.length, 0);
+      assert.equal(result.status, assigneeUserId === "bot" ? "invalidAssignee" : "ok");
+      assert.equal(updates.length, assigneeUserId === "bot" ? 0 : 1);
     }
   });
 
-  it("refuses a dead end before writing and uses only transaction-verified recipients", async () => {
+  it("allows verification with no independent reviewer and uses only transaction-verified recipients", async () => {
     const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture());
     const input = { feedbackId: pending.id, expectedVersion: 0, transition: submit };
     const members = [owner, { ...admin, id: owner.id }, { ...admin, id: "bot", authLinked: false }, { ...reporter, teamId: "other" }];
-    const denied = await commitFeedbackFollowUp(database, input, owner, async () => members);
-    assert.equal(denied.status, "invalid");
-    assert.match(denied.message ?? "", /独立验收人/);
-    assert.equal(updates.length, 0);
+    const noReviewer = await commitFeedbackFollowUp(database, input, owner, async () => members);
+    assert.equal(noReviewer.status, "ok");
+    assert.equal(updates.length, 1);
     let notified: readonly string[] = [];
     const accepted = await commitFeedbackFollowUp(database, {
       ...input, notificationDispatch: (context) => { notified = context.verificationUserIds ?? []; return null; },
@@ -610,7 +932,7 @@ describe("feedback module domain", () => {
     assert.equal("assigneeUserId" in updates[0], false);
   });
 
-  it("allows discussion and metadata in triage but blocks reassignment and verification until adoption", async () => {
+  it("allows discussion, metadata and assignment in triage without implicit adoption", async () => {
     const feedback = feedbackEntitySnapshotSchema.parse(feedbackEntityFixture({ stage: "triage", impact: null }));
     assert.equal(feedbackLifecycleLabel(feedback), "待分诊");
     const capabilities = deriveFeedbackCapabilities({ feedback, actor: admin });
@@ -618,7 +940,7 @@ describe("feedback module domain", () => {
     assert.equal(capabilities.canEditReport, true);
     assert.equal(capabilities.canAcceptTriage, true);
     assert.equal(capabilities.canRejectTriage, true);
-    assert.equal(capabilities.canChangeAssignee, false);
+    assert.equal(capabilities.canChangeAssignee, true);
     assert.equal(capabilities.canSetPriority, true);
     assert.equal(capabilities.canSubmitVerification, false);
     assert.equal(applyFeedbackTransition({ feedback, actor: admin, occurredAt, command: submit }).ok, false);
@@ -648,111 +970,37 @@ describe("feedback module domain", () => {
     }
   });
 
-  it("separates personal eligibility from team adoption on all creation paths", () => {
-    assert.deepEqual(initialIssueState(reporter, "personal", null), {
-      stage: "open", assigneeUserId: reporter.id, teamAdopted: false, selfCloseEligible: true,
-    });
-    assert.equal(initialIssueState(reporter, "personal", owner.id), null);
-    assert.equal(initialIssueState(reporter, "triage_direct", null), null);
-    for (const assigneeUserId of [null, reporter.id, owner.id]) {
-      assert.deepEqual(initialIssueState(reporter, "team", assigneeUserId), {
-        stage: "triage", teamAdopted: false, assigneeUserId, selfCloseEligible: assigneeUserId !== owner.id,
-      });
-    }
-    assert.deepEqual(initialIssueState(admin, "triage_direct", admin.id), {
-      stage: "open", teamAdopted: true, assigneeUserId: admin.id, selfCloseEligible: true,
-    });
-  });
-
-  it("adopts without revoking eligibility unless another person takes over and starts handling", () => {
-    const feedback = feedbackEntityFixture({ stage: "triage", assigneeUserId: reporter.id, selfCloseEligible: true, teamAdopted: false });
-    const command = { type: "accept_triage", expectedVersion: 0 } as const;
-    const complete = { type: "complete_self", resolution: "resolved", expectedVersion: 1 } as const;
-    assert.equal(applyFeedbackTransition({ feedback, actor: reporter, command, occurredAt }).ok, false);
-    const result = applyFeedbackTransition({ feedback, actor: admin, command, occurredAt });
-    assert.equal(result.ok, true);
-    const adopted = result.value.feedback;
-    assert.equal(adopted.teamAdopted, true);
-    assert.equal(adopted.selfCloseEligible, true);
-    assert.equal(adopted.stage, "open");
-    assert.equal(applyFeedbackTransition({ feedback: adopted, actor: admin, command: complete, occurredAt }).ok, false);
-    assert.equal(feedbackTransitionInputSchema.safeParse({ ...complete, resolution: "cannot_resolve" }).success, false);
-    const done = applyFeedbackTransition({ feedback: adopted, actor: reporter, command: complete, occurredAt });
-    assert.equal(done.ok, true);
-    assert.equal(done.value.feedback.stage, "closed");
-    assert.equal(done.value.feedback.closedByUserId, reporter.id);
-    assert.equal(done.value.feedback.closedAt, occurredAt);
-    const takeover = applyFeedbackTransition({ feedback, actor: admin, command: { ...command, startImmediately: true }, occurredAt });
-    assert.equal(takeover.ok, true);
-    assert.equal(takeover.value.feedback.stage, "in_progress");
-    assert.equal(takeover.value.feedback.assigneeUserId, admin.id);
-    assert.equal(takeover.value.feedback.selfCloseEligible, false);
-    assert.equal(applyFeedbackTransition({
-      feedback, actor: admin, command: { ...command, startImmediately: true, assigneeUserId: reporter.id }, occurredAt,
-    }).ok, false);
-  });
-
-  it("requires duplicate facts on rejection, restricts withdrawal and reopens unadopted work in triage", () => {
-    const feedback = feedbackEntityFixture({ stage: "triage", teamAdopted: false });
-    const duplicate = { type: "reject_triage", resolution: "duplicate", duplicateTargetFeedbackId: "dup", expectedVersion: 0 } as const;
-    const withdraw = { type: "withdraw", note: "已过期", expectedVersion: 0 } as const;
-    const duplicateRelations = { duplicateTargetFeedbackIds: ["dup"] };
-    assert.equal(applyFeedbackTransition({ feedback, actor: admin, command: duplicate, occurredAt }).ok, false);
-    assert.equal(applyFeedbackTransition({ feedback, actor: reporter, command: duplicate, occurredAt, duplicateRelations }).ok, false);
-    assert.equal(applyFeedbackTransition({ feedback, actor: admin, command: withdraw, occurredAt }).ok, false);
-    for (const result of [
-      applyFeedbackTransition({ feedback, actor: admin, command: duplicate, occurredAt, duplicateRelations }),
-      applyFeedbackTransition({ feedback, actor: reporter, command: withdraw, occurredAt }),
-    ]) {
-      assert.equal(result.ok, true);
-      const closed = result.value.feedback;
-      assert.equal(closed.stage, "closed");
-      for (const [teamAdopted, lastClosedFromTriage] of [[false, false], [true, true]]) {
-        const reopened = applyFeedbackTransition({
-          feedback: { ...closed, teamAdopted }, actor: reporter, command: { type: "reopen", expectedVersion: 1, note: "复核" },
-          occurredAt, duplicateRelations, lastClosedFromTriage,
-        });
-        assert.equal(reopened.ok, true);
-        assert.equal(reopened.value.feedback.stage, "triage");
-        assert.equal(reopened.value.feedback.teamAdopted, false);
-        assert.equal(reopened.value.feedback.resolution, null);
-        assert.equal(reopened.value.feedback.closedAt, null);
-        assert.equal(reopened.value.feedback.closedByUserId, null);
-      }
+  it("只在显式 team 且未指定阶段时默认待分诊，普通成员可以直排", () => {
+    assert.equal(initialIssueState(reporter, undefined, null).stage, "open");
+    assert.equal(initialIssueState(reporter, "personal", null).assigneeUserId, reporter.id);
+    assert.equal(initialIssueState(reporter, "team", owner.id).stage, "triage");
+    assert.equal(initialIssueState(reporter, "triage_direct", null).teamAdopted, true);
+    for (const stage of feedbackStageValues) {
+      const state = initialIssueState(reporter, "team", owner.id, stage);
+      assert.equal(state.stage, stage);
+      assert.equal(state.teamAdopted, stage !== "triage");
+      assert.equal(state.selfCloseEligible, false);
     }
   });
 
-  it("enforces personal handoff, including clear then claim and combined follow-ups", async () => {
-    const feedback = feedbackEntityFixture({ assigneeUserId: reporter.id, teamAdopted: false, selfCloseEligible: true });
-    assert.equal(applyFeedbackAssignment(feedback, owner, owner.id).ok, false);
-    const released = applyFeedbackAssignment(feedback, reporter, null);
-    assert.equal(released.ok, true);
-    assert.equal(applyFeedbackAssignment(released.value, owner, admin.id).ok, false);
-    const claimed = applyFeedbackAssignment(released.value, owner, owner.id);
-    assert.equal(claimed.ok, true);
-    assert.equal(claimed.value.stage, "triage");
-    const direct = applyFeedbackAssignment(feedback, admin, owner.id);
-    assert.equal(direct.ok, true);
-    assert.equal(direct.value.stage, "open");
-    assert.equal(direct.value.teamAdopted, true);
-    const returned = applyFeedbackAssignment(direct.value, owner, reporter.id);
-    assert.equal(returned.ok, true);
-    assert.equal(returned.value.selfCloseEligible, false);
-    assert.equal(returned.value.stage, "open");
-
-    const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture(feedback));
-    const input = { feedbackId: feedback.id, expectedVersion: 0, assigneeUserId: owner.id, comment: { messageId: "c", threadId: "t" } };
-    const members = async () => [reporter, owner, admin];
-    assert.equal((await commitFeedbackFollowUp(database, input, owner, members)).status, "forbidden");
-    assert.equal((await commitFeedbackFollowUp(database, {
-      ...input, transition: { type: "start", expectedVersion: 0 },
-    }, reporter, members)).status, "invalid");
-    assert.equal(updates.length, 0);
-    assert.equal((await commitFeedbackFollowUp(database, input, reporter, members)).status, "ok");
-    assert.equal(updates[0].stage, "triage");
-    assert.equal(updates[0].selfCloseEligible, false);
-    assert.equal(updates[0].teamAdopted, false);
-    assert.equal(updates[0].version, 1);
+  it("改派旧个人问题不回分诊，可与采纳或直接流转共用一个版本", async () => {
+    const actor = feedbackActorFixture();
+    for (const transition of [undefined, { type: "accept_triage", expectedVersion: 0 },
+      { type: "set_status", stage: "in_progress", expectedVersion: 0 }] as const) {
+      const stage = transition ? "triage" : "open";
+      const row = feedbackFollowUpRowFixture({ stage, assigneeUserId: null, teamAdopted: false, selfCloseEligible: true });
+      const { database, updates } = fakeFeedbackFollowUpDatabase(row);
+      const result = await commitFeedbackFollowUp(database, {
+        feedbackId: row.id, expectedVersion: 0, assigneeUserId: owner.id, transition,
+      }, actor, async () => [actor, owner]);
+      assert.equal(result.status, "ok");
+      assert.equal(updates.length, 1);
+      assert.equal(updates[0].assigneeUserId, owner.id);
+      assert.equal(updates[0].version, 1);
+      assert.equal(updates[0].teamAdopted, true);
+      assert.equal(updates[0].selfCloseEligible, false);
+      assert.equal(updates[0].stage, transition?.type === "set_status" ? "in_progress" : "open");
+    }
   });
 
   it("never restores eligibility after verification rejection or administrator pause", () => {
@@ -768,10 +1016,10 @@ describe("feedback module domain", () => {
     assert.equal(applyFeedbackTransition({
       feedback: rejected.value.feedback, actor: reporter, occurredAt,
       command: { type: "complete_self", resolution: "resolved", expectedVersion: 2 },
-    }).ok, false);
+    }).ok, true);
     const started = { ...feedback, stage: "in_progress" as const };
     const pause = { type: "pause", expectedVersion: 0 } as const;
-    assert.equal(applyFeedbackTransition({ feedback: started, actor: owner, command: pause, occurredAt }).ok, false);
+    assert.equal(applyFeedbackTransition({ feedback: started, actor: owner, command: pause, occurredAt }).ok, true);
     for (const actor of [reporter, admin]) {
       const paused = applyFeedbackTransition({ feedback: started, actor, command: pause, occurredAt });
       assert.equal(paused.ok, true);
@@ -805,9 +1053,9 @@ describe("feedback module domain", () => {
     assert.equal(memberCapabilities.canView, true);
     assert.equal(memberCapabilities.canSetPriority, true);
     assert.equal(memberCapabilities.canEditReport, true);
-    assert.equal(memberCapabilities.canChangeAssignee, false);
+    assert.equal(memberCapabilities.canChangeAssignee, true);
     assert.equal(memberCapabilities.canImportExport, true);
-    assert.equal(memberCapabilities.canStart, false);
+    assert.equal(memberCapabilities.canStart, true);
 
     const assigneeCapabilities = deriveFeedbackCapabilities({
       feedback,

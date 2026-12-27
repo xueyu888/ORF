@@ -1,3 +1,4 @@
+import { bulkLimit } from "../contracts";
 import type {
   FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackParentInput,
   FeedbackCreateInput,
@@ -148,6 +149,7 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   if (input.sourceRef) formData.set("sourceRef", JSON.stringify(input.sourceRef));
   if (input.postBackToChannel) formData.set("postBackToChannel", "true");
   formData.set("causeCategories", JSON.stringify(input.causeCategories));
+  if (input.stage) formData.set("stage", input.stage);
   if (input.createIntent) formData.set("createIntent", input.createIntent);
   if (input.dueDate) formData.set("dueDate", input.dueDate);
   if (input.impact) formData.set("impact", input.impact);
@@ -167,8 +169,8 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   });
 }
 
-export async function submitFeedbackFollowUp(feedbackId: string, input: FeedbackFollowUpInput): Promise<void> {
-  await apiRequest(`/api/feedback/${encodeURIComponent(feedbackId)}/follow-ups`, {
+export async function submitFeedbackFollowUp(feedbackId: string, input: FeedbackFollowUpInput): Promise<FeedbackEditReceipt> {
+  return apiJson<FeedbackEditReceipt>(`/api/feedback/${encodeURIComponent(feedbackId)}/follow-ups`, {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -180,8 +182,27 @@ export function updateIssueParent(feedbackId: string, input: FeedbackParentInput
   });
 }
 
-export function bulkEditIssues(input: FeedbackBulkInput) {
-  return apiJson<FeedbackBulkResult>("/api/issues/bulk", { method: "POST", body: JSON.stringify(input) });
+export async function bulkEditIssues(input: FeedbackBulkInput) {
+  const request = (items: FeedbackBulkInput["items"]) =>
+    apiJson<FeedbackBulkResult>("/api/issues/bulk", { method: "POST", body: JSON.stringify({ items, action: input.action }) });
+  if (input.items.length <= bulkLimit) return request(input.items);
+  const combined: FeedbackBulkResult = { results: [], succeeded: [], failed: [] };
+  for (let offset = 0; offset < input.items.length; offset += bulkLimit) {
+    const items = input.items.slice(offset, offset + bulkLimit);
+    try {
+      const batch = await request(items);
+      combined.results.push(...batch.results);
+      combined.succeeded.push(...batch.succeeded);
+      combined.failed.push(...batch.failed);
+    } catch (error) {
+      // Earlier batches may already have committed. Keep their receipts and avoid blind retries.
+      const message = error instanceof Error ? error.message : "批量请求未确认，请刷新后重试";
+      const failed = items.map(({ id }) => ({ id, ok: false, code: "internalError", message } as const));
+      combined.failed.push(...failed);
+      combined.results.push(...failed);
+    }
+  }
+  return combined;
 }
 
 export function updateFeedbackMetadata(feedbackId: string, input: UpdateFeedbackMetadataInput) {

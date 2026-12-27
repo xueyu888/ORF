@@ -1,6 +1,7 @@
 import { ArrowRight, Bookmark, CircleAlert, LockKeyhole, Plus, UsersRound } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
+import type { Column } from "./model/columns";
 import type { IssueSavedView, IssueViewInput } from "../contracts/issueViews";
 import type { FeedbackWebProject, FeedbackWebUser } from "./types";
 import { apiJson, apiRequest } from "./api";
@@ -70,7 +71,8 @@ export function SavedViews({ data, savedId }: {
   );
 }
 
-export function SaveIssueView({ state, user, saved, onClose, notify }: {
+export function SaveIssueView({ state, hiddenColumns, user, saved, onClose, notify }: {
+  hiddenColumns: Column[];
   state: WorkbenchLocation;
   user: FeedbackWebUser;
   saved?: IssueSavedView;
@@ -95,7 +97,11 @@ export function SaveIssueView({ state, user, saved, onClose, notify }: {
         await apiRequest(target, { method });
         navigate("/issues?saved=1", { replace: true });
       } else {
-        const input: IssueViewInput = { ...state.save, name: name.trim(), scope };
+        const { filtersJson } = state.save;
+        const input: IssueViewInput = {
+          ...state.save, name: name.trim(), scope,
+          filtersJson: { ...filtersJson, display: { ...filtersJson.display, hiddenColumns } },
+        };
         const { view } = await apiJson<{ view: IssueSavedView }>(target, { method, body: JSON.stringify(input) });
         navigate(issueViewUrl(view), { replace: method === "PATCH" });
       }
