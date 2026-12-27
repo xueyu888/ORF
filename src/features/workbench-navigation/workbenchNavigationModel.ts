@@ -18,7 +18,7 @@ export type WorkbenchRouteKey =
 
 export type WorkbenchViewportPosition = {
   anchorId?: string;
-  containerId: "window";
+  containerId: "page";
   offsetTop?: number;
   scrollTop: number;
 };
@@ -247,7 +247,7 @@ export function mergeWorkbenchLocation(
   return {
     ...previous,
     ...next,
-    viewport: next.viewport ?? previous.viewport,
+    viewport: next.viewport ?? (previous.href.split(/[?#]/, 1)[0] === next.href.split(/[?#]/, 1)[0] ? previous.viewport : undefined),
   };
 }
 

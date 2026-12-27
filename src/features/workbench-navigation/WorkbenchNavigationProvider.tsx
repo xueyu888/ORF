@@ -28,6 +28,8 @@ import {
   writeWorkbenchNavigationStack,
 } from "./workbenchNavigationStore";
 
+type PageViewport = { target: Window | HTMLElement; content: Element };
+
 type WorkbenchNavigationContextValue = {
   canGoBack: boolean;
   canGoForward: boolean;
@@ -37,7 +39,8 @@ type WorkbenchNavigationContextValue = {
   open: (href: string, options?: { replace?: boolean; source?: WorkbenchNavigationSource }) => void;
   replace: (href: string, options?: { source?: WorkbenchNavigationSource }) => void;
   stack: WorkbenchNavigationStack;
-  updateCurrentViewport: (viewport: WorkbenchViewportPosition) => void;
+  registerPageViewport: (viewport: PageViewport | null) => void;
+  updateCurrentViewport: (viewport: Pick<WorkbenchViewportPosition, "anchorId">) => void;
 };
 
 const WorkbenchNavigationContext = createContext<WorkbenchNavigationContextValue | null>(null);
@@ -58,10 +61,15 @@ export function WorkbenchNavigationProvider({
   const hrefRef = useRef(href);
   const currentUserIdRef = useRef(currentUserId);
   const pendingSourceRef = useRef<WorkbenchNavigationSource | null>(null);
-  const viewportCaptureTimerRef = useRef<number | null>(null);
-  const viewportRestoreRef = useRef<{ href: string; viewport?: WorkbenchViewportPosition } | null>(stack.current ? { href: stack.current.href, viewport: stack.current.viewport } : null);
-  const [viewportRestoreSignal, setViewportRestoreSignal] = useState(0);
-  hrefRef.current = href;
+  const viewportRef = useRef<PageViewport | null>(null);
+  const restoringRef = useRef(false);
+  const [viewportVersion, setViewportVersion] = useState(0);
+
+  const registerPageViewport = useCallback((viewport: PageViewport | null) => {
+    if (viewportRef.current?.target === viewport?.target) return;
+    viewportRef.current = viewport;
+    setViewportVersion(version => version + 1);
+  }, []);
 
   const commitStack = useCallback((nextStack: WorkbenchNavigationStack) => {
     stackRef.current = nextStack;
@@ -69,82 +77,77 @@ export function WorkbenchNavigationProvider({
     writeWorkbenchNavigationStack(currentUserIdRef.current, nextStack);
   }, []);
 
-  const updateCurrentViewport = useCallback((viewport: WorkbenchViewportPosition) => {
-    commitStack(updateCurrentWorkbenchViewport(stackRef.current, viewport));
-  }, [commitStack]);
-
-  const captureWindowScroll = useCallback(() => {
+  // Retain the last sample before a POP or a breakpoint change can collapse the old scroll box.
+  const sampleViewport = useCallback(() => {
+    const target = viewportRef.current?.target;
     const current = stackRef.current.current;
-    if (!current || current.href !== hrefRef.current || viewportRestoreRef.current?.href === current.href) return;
-    const position = readWindowViewportPosition();
-    if ((current.viewport?.scrollTop ?? 0) !== position.scrollTop) updateCurrentViewport({ ...current.viewport, ...position });
-  }, [updateCurrentViewport]);
+    if (!target || !current || current.href !== hrefRef.current || restoringRef.current) return;
+    const scrollTop = readPageTop(target);
+    if ((current.viewport?.scrollTop ?? 0) !== scrollTop) {
+      stackRef.current = updateCurrentWorkbenchViewport(stackRef.current, {
+        ...current.viewport, containerId: "page", scrollTop,
+      });
+    }
+  }, []);
 
   const flushViewportCapture = useCallback(() => {
-    if (viewportCaptureTimerRef.current !== null) {
-      window.clearTimeout(viewportCaptureTimerRef.current);
-      viewportCaptureTimerRef.current = null;
+    sampleViewport();
+    commitStack(stackRef.current);
+  }, [commitStack, sampleViewport]);
+
+  const updateCurrentViewport = useCallback(({ anchorId }: Pick<WorkbenchViewportPosition, "anchorId">) => {
+    sampleViewport();
+    commitStack(updateCurrentWorkbenchViewport(stackRef.current, {
+      containerId: "page", scrollTop: stackRef.current.current?.viewport?.scrollTop ?? 0, anchorId,
+    }));
+  }, [commitStack, sampleViewport]);
+
+  useLayoutEffect(() => {
+    hrefRef.current = href;
+    if (currentUserIdRef.current !== currentUserId) {
+      currentUserIdRef.current = currentUserId;
+      commitStack(initialWorkbenchStack(currentUserId, href));
+      return;
     }
-    captureWindowScroll();
-  }, [captureWindowScroll]);
-
-  useEffect(() => {
-    currentUserIdRef.current = currentUserId;
-    const nextStack = initialWorkbenchStack(currentUserId, hrefRef.current);
-    stackRef.current = nextStack;
-    setStack(nextStack);
-    writeWorkbenchNavigationStack(currentUserId, nextStack);
-    viewportRestoreRef.current = nextStack.current ? { href: nextStack.current.href, viewport: nextStack.current.viewport } : null;
-    setViewportRestoreSignal((value) => value + 1);
-  }, [currentUserId]);
-
-  useEffect(() => {
     if (!currentUserId) return;
     const locationRecord = createWorkbenchLocation({
       href,
       source: pendingSourceRef.current ?? sourceFromNavigationType(navigationType),
-      title: typeof document === "undefined" ? undefined : document.title,
+      title: document.title,
     });
     pendingSourceRef.current = null;
-    if (!locationRecord) return;
-
-    const nextStack = syncWorkbenchStackWithRouter(stackRef.current, locationRecord, navigationType);
-    commitStack(nextStack);
-    if (navigationType === "POP") {
-      viewportRestoreRef.current = nextStack.current ? { href: nextStack.current.href, viewport: nextStack.current.viewport } : null;
-      setViewportRestoreSignal((value) => value + 1);
-    }
+    if (locationRecord) commitStack(syncWorkbenchStackWithRouter(stackRef.current, locationRecord, navigationType));
   }, [commitStack, currentUserId, href, navigationType]);
 
   useLayoutEffect(() => {
-    const request = viewportRestoreRef.current;
-    if (!request || request.href !== href) return;
-    const top = request.viewport?.scrollTop ?? 0;
-    // A lazy route can first render a short placeholder. Keep the original target
-    // until it fits, the user takes over or we leave the history entry.
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const { target, content } = viewport;
+    const top = stackRef.current.current?.viewport?.scrollTop ?? 0;
     const controller = new AbortController();
     const observer = new ResizeObserver(restore);
     function finish() {
       observer.disconnect();
       controller.abort();
-      if (viewportRestoreRef.current === request) viewportRestoreRef.current = null;
+      restoringRef.current = false;
     }
     function restore() {
-      if (viewportRestoreRef.current !== request) return;
-      window.scrollTo({ behavior: "instant", top });
-      if (Math.abs(window.scrollY - top) < 1) finish();
+      target.scrollTo({ behavior: "instant", top });
+      if (Math.abs(readPageTop(target) - top) < 1) finish();
     }
+    function interrupt() {
+      finish();
+      flushViewportCapture();
+    }
+    restoringRef.current = true;
     for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) {
-      window.addEventListener(event, finish, { passive: true, signal: controller.signal });
+      window.addEventListener(event, interrupt, { passive: true, signal: controller.signal });
     }
-    observer.observe(document.body);
-    const frame = window.requestAnimationFrame(restore);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      observer.disconnect();
-      controller.abort();
-    };
-  }, [href, viewportRestoreSignal]);
+    // A lazy page grows inside a fixed viewport. Observe the flow, not the scroll box.
+    observer.observe(content);
+    restore();
+    return finish;
+  }, [currentUserId, flushViewportCapture, href, viewportVersion]);
 
   useEffect(() => {
     const previous = window.history.scrollRestoration;
@@ -154,26 +157,23 @@ export function WorkbenchNavigationProvider({
     };
   }, []);
 
-  useEffect(() => {
-    const scheduleViewportCapture = () => {
-      if (viewportRestoreRef.current?.href === hrefRef.current) return;
-      if (viewportCaptureTimerRef.current !== null) return;
-      viewportCaptureTimerRef.current = window.setTimeout(() => {
-        viewportCaptureTimerRef.current = null;
-        captureWindowScroll();
-      }, 250);
+  useLayoutEffect(() => {
+    const target = viewportRef.current?.target;
+    if (!target) return;
+    let timer: number | undefined;
+    const capture = () => {
+      sampleViewport();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => commitStack(stackRef.current), 250);
     };
-    window.addEventListener("scroll", scheduleViewportCapture, { passive: true });
-    window.addEventListener("click", flushViewportCapture, true);
+    target.addEventListener("scroll", capture, { passive: true });
+    window.addEventListener("pagehide", flushViewportCapture);
     return () => {
-      window.removeEventListener("scroll", scheduleViewportCapture);
-      window.removeEventListener("click", flushViewportCapture, true);
-      if (viewportCaptureTimerRef.current !== null) {
-        window.clearTimeout(viewportCaptureTimerRef.current);
-        viewportCaptureTimerRef.current = null;
-      }
+      target.removeEventListener("scroll", capture);
+      window.removeEventListener("pagehide", flushViewportCapture);
+      window.clearTimeout(timer);
     };
-  }, [captureWindowScroll, flushViewportCapture]);
+  }, [commitStack, flushViewportCapture, sampleViewport, viewportVersion]);
 
   const open = useCallback((targetHref: string, options: { replace?: boolean; source?: WorkbenchNavigationSource } = {}) => {
     const target = createWorkbenchLocation({ href: targetHref, source: options.source ?? "user" });
@@ -192,8 +192,6 @@ export function WorkbenchNavigationProvider({
     const result = goBackInWorkbenchStack(stackRef.current);
     if (!result.target) return;
     commitStack(result.stack);
-    viewportRestoreRef.current = { href: result.target.href, viewport: result.target.viewport };
-    setViewportRestoreSignal((value) => value + 1);
     navigate(result.target.href, { replace: true });
   }, [commitStack, flushViewportCapture, navigate]);
 
@@ -202,8 +200,6 @@ export function WorkbenchNavigationProvider({
     const result = goForwardInWorkbenchStack(stackRef.current);
     if (!result.target) return;
     commitStack(result.stack);
-    viewportRestoreRef.current = { href: result.target.href, viewport: result.target.viewport };
-    setViewportRestoreSignal((value) => value + 1);
     navigate(result.target.href, { replace: true });
   }, [commitStack, flushViewportCapture, navigate]);
 
@@ -231,8 +227,9 @@ export function WorkbenchNavigationProvider({
     open,
     replace,
     stack,
+    registerPageViewport,
     updateCurrentViewport,
-  }), [goBack, goForward, open, replace, stack, updateCurrentViewport]);
+  }), [goBack, goForward, open, registerPageViewport, replace, stack, updateCurrentViewport]);
 
   return (
     <WorkbenchNavigationContext.Provider value={value}>
@@ -283,11 +280,8 @@ function initialWorkbenchStack(userId: string | null | undefined, href: string) 
   return current ? syncWorkbenchStackWithRouter(stored, current, "POP") : stored;
 }
 
-function readWindowViewportPosition(): WorkbenchViewportPosition {
-  return {
-    containerId: "window",
-    scrollTop: Math.max(0, Math.round(window.scrollY)),
-  };
+function readPageTop(target: PageViewport["target"]) {
+  return Math.max(0, Math.round("scrollY" in target ? target.scrollY : target.scrollTop));
 }
 
 function sourceFromNavigationType(navigationType: string): WorkbenchNavigationSource {

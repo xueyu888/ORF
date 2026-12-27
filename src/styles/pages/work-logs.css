@@ -26,6 +26,11 @@
   flex-wrap: wrap;
 }
 
+.work-logs-toolbar {
+  width: 100%;
+  gap: var(--orf-space-1) var(--orf-space-3);
+}
+
 .work-logs-date-control,
 .work-logs-report-controls,
 .work-logs-report-month-control,
@@ -38,17 +43,21 @@
   gap: var(--orf-space-2);
 }
 
+.work-logs-entry-date-control .orf-date-trigger,
+.work-logs-report-month-label {
+  min-height: 36px;
+  border-radius: var(--orf-radius-pill);
+}
+
 .work-logs-date-control .orf-date-trigger,
 .work-logs-entry-date-control .orf-date-trigger,
 .work-logs-report-month-label {
   display: inline-flex;
-  min-height: 36px;
   align-items: center;
   justify-content: center;
   gap: var(--orf-space-2);
   padding-inline: var(--orf-space-3);
   border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-pill);
   background: var(--orf-surface-control);
   color: var(--orf-text-primary);
   font-size: var(--orf-text-sm);
@@ -57,11 +66,24 @@
   transition: background var(--orf-duration-fast) var(--orf-ease-standard);
 }
 
+.work-logs-date-control {
+  gap: var(--orf-space-1);
+}
+
+.work-logs-date-control .orf-date-trigger {
+  gap: 6px;
+  padding-inline: 8px;
+}
+
 .work-logs-date-control .orf-date-trigger:hover,
 .work-logs-entry-date-control .orf-date-trigger:hover,
 .work-logs-report-month-label:hover {
   border-color: var(--orf-border-strong);
   background: var(--orf-surface-control-hover);
+}
+
+.orf-page-content:has(> :is(.work-logs-today-view, .work-logs-report-panel)) {
+  container: work-logs / inline-size;
 }
 
 .work-logs-today-view {
@@ -339,6 +361,10 @@
   gap: var(--orf-space-2);
 }
 
+.work-logs-editor-actions .orf-action-button {
+  flex: none;
+}
+
 .work-logs-editor-actions kbd {
   margin-inline-start: var(--orf-space-3);
   font-family: var(--orf-font-sans);
@@ -348,7 +374,9 @@
 }
 
 .work-logs-editor-save-hint {
+  min-width: 0;
   margin-right: auto;
+  overflow-wrap: anywhere;
 }
 
 .work-logs-activity-footer {
@@ -376,7 +404,7 @@
   min-width: 0;
   gap: var(--orf-space-2);
   padding-block: var(--orf-space-3);
-  scroll-margin-top: var(--orf-topbar-height);
+  scroll-margin-top: var(--orf-scroll-inset-top);
   overflow-wrap: anywhere;
 }
 
@@ -933,7 +961,7 @@ button.work-logs-team-cell:hover {
   font-size: var(--orf-text-xs);
 }
 
-@media (max-width: 960px) {
+@container work-logs (max-width: 960px) {
   .work-logs-today-view,
   .work-logs-personal-report {
     grid-template-columns: minmax(0, 1fr);
@@ -951,7 +979,14 @@ button.work-logs-team-cell:hover {
     display: none;
   }
 
-  .work-logs-date-control .orf-date-trigger,
+  .work-logs-calendar-detail {
+    padding: var(--orf-space-2) 0 0;
+    border: 0;
+    border-top: 1px solid var(--orf-border);
+  }
+}
+
+@media (max-width: 960px) {
   .work-logs-entry-date-control .orf-date-trigger,
   .work-logs-report-month-label,
   .work-logs-category-create-row input {
@@ -968,35 +1003,38 @@ button.work-logs-team-cell:hover {
     min-width: var(--orf-touch-target-size);
     min-height: var(--orf-touch-target-size);
   }
-
-  .work-logs-calendar-detail {
-    padding: var(--orf-space-2) 0 0;
-    border: 0;
-    border-top: 1px solid var(--orf-border);
-  }
 }
 
-@media (max-width: 640px) {
+@container page-actions (max-width: 420px) {
+  .work-logs-toolbar .orf-primitive-tabs {
+    width: 100%;
+  }
+
+  .work-logs-toolbar .orf-primitive-tab {
+    flex: 1;
+  }
+
   .work-logs-date-control {
-    flex: 1 0 292px;
-    max-width: 100%;
-    gap: var(--orf-space-1);
+    width: 100%;
   }
 
   .work-logs-date-control .orf-date-picker,
   .work-logs-date-control .orf-date-trigger {
     flex: 1;
   }
+}
 
+@media (max-width: 640px) {
   .work-logs-category-create-row input {
     font-size: 16px;
   }
 
   /* Preserve seven 44px columns down to 320px, reducing outer space before cell width. */
-  .orf-main-content:has(.work-logs-report-panel) {
+  .orf-page-content:has(> .work-logs-report-panel) {
     --calendar-width: calc(7 * var(--orf-touch-target-size));
     --calendar-inset: calc((100vw - var(--calendar-width) - 2px) / 2);
-    padding-inline: clamp(0px, var(--calendar-inset) - 18px, var(--orf-page-padding-x));
+    margin-inline: clamp(calc(-1 * var(--orf-page-padding-x)), var(--calendar-inset) - var(--orf-page-padding-x) - var(--orf-space-3), 0px);
+    max-width: none;
   }
 
   .work-logs-report-panel {

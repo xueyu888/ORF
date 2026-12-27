@@ -17,9 +17,13 @@
   min-width: 0;
 }
 .points-toolbar, .points-line { flex-wrap: wrap; }
-.points-toolbar { gap: var(--orf-space-3); }
+.points-toolbar {
+  width: 100%;
+  gap: var(--orf-space-1) var(--orf-space-3);
+  font-variant-numeric: tabular-nums;
+}
 .points-controls { gap: 2px; }
-.points-actions { margin-left: auto; }
+.points-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .points-controls strong { min-width: 8em; text-align: center; }
 :is(.points-page, .points-editor) .orf-input {
   min-width: 0;
@@ -28,13 +32,16 @@
   font-size: var(--orf-text-sm);
   border-radius: var(--orf-radius-md);
 }
-.points-controls input.orf-input { width: 160px; }
+.points-controls input.orf-input {
+  width: 138px;
+  min-width: 0;
+  padding: 2px 6px;
+  font-size: var(--orf-text-sm);
+}
 .points-overview {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: var(--orf-space-4) 0 0;
-  padding-top: var(--orf-space-4);
-  border-top: 1px solid var(--orf-border-subtle);
+  margin: 0;
 }
 .points-overview > div {
   display: grid;
@@ -143,7 +150,6 @@
 
 @container (max-width: 760px) {
   .points-header { padding: var(--orf-space-3); }
-  .points-toolbar { justify-content: space-between; }
   .points-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 6px; }
   .points-overview > div { border: 0; padding: 0; }
   .points-overview dd, .points-overview > :first-child dd { font-size: var(--orf-text-lg); }
@@ -175,19 +181,27 @@
     margin-block-start: calc(-1 * var(--orf-space-3));
     padding-block-start: var(--orf-space-3);
   }
-  .points-toolbar .orf-primitive-tabs { flex: 1; }
-  .points-toolbar .orf-primitive-tab { flex: 1; padding-inline: 6px; }
   .points-form { gap: 12px; }
   .points-category { grid-column: 1 / -1; }
   .points-category + .orf-field { grid-column: 1 / -1; }
 }
+@container page-actions (max-width: 580px) {
+  .points-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 6px;
+  }
+  .points-toolbar .orf-primitive-tabs,
+  .points-actions, .points-controls { grid-column: 1 / -1; }
+  .points-toolbar:has(.points-actions > :only-child) .orf-primitive-tabs { grid-column: 1; }
+  .points-actions:has(> :only-child) { grid-area: 1 / 2; }
+  .points-actions { gap: 6px; margin-left: 0; }
+  .points-actions .orf-action-button:not(.orf-action-icon-button) { flex: 1 0 auto; }
+  .orf-page-actions .points-toolbar .orf-primitive-tab { flex: 1; padding-inline: 4px; }
+  .points-controls { justify-content: center; }
+  .points-controls input.orf-input, .points-controls strong { flex: 1; min-width: 0; }
+  .orf-page-actions .points-controls .orf-action-button:not(.orf-action-icon-button) { padding-inline: 6px; }
+}
 @container (max-width: 580px) {
-  .points-toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .points-controls, .points-actions { justify-content: space-between; margin: 0; }
-  .points-actions:has(> :only-child) { position: absolute; right: 12px; top: 14px; }
-  .points-toolbar:has(.points-actions > :only-child) .orf-primitive-tabs { margin-right: 50px; }
-  .points-controls input.orf-input { width: 50%; }
-  .points-controls .orf-action-button { padding-inline: 6px; }
-  .points-controls:has(> :only-child) { justify-content: center; }
   .points-views .orf-primitive-tab { padding-inline: 2px; font-size: var(--orf-text-xs); }
 }

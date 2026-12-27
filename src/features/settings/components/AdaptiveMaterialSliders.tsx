@@ -127,7 +127,7 @@ export function AdaptiveMaterialSliders({
               onChange={(value) => onMaterialChange({ tone: value })}
             />}
             <SkinSlider
-              label={shell ? "背景生命力（色彩保留）" : "背景生命力"}
+              label={shell ? "色彩保留" : "背景生命力"}
               max={visualMaterialExposureLimits.max}
               min={visualMaterialExposureLimits.min}
               step={0.01}
@@ -136,7 +136,7 @@ export function AdaptiveMaterialSliders({
               onChange={(value) => onMaterialChange({ exposure: value })}
             />
             <SkinSlider
-              label={shell ? "遮罩（蒙层浓度）" : "遮罩"}
+              label={shell ? "蒙层浓度" : "遮罩"}
               max={visualMaterialStrengthLimits.max}
               min={visualMaterialStrengthLimits.min}
               step={0.01}

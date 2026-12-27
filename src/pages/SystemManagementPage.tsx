@@ -11,8 +11,8 @@ export function SystemManagementPage() {
   const visiblePages = systemManagementPages.filter((item) => canShowFrontendPath(currentUser, item.path));
 
   return (
-    <PageScaffold title="系统管理">
-      <nav className="orf-system-management-tabs orf-primitive-tabs orf-primitive-tabs-underline" aria-label="系统管理导航">
+    <PageScaffold title="系统管理" action={
+      <nav className="orf-system-management-tabs orf-primitive-tabs orf-primitive-tabs-pill" aria-label="系统管理导航">
         {visiblePages.map((item) => (
           <NavLink
             key={item.path}
@@ -27,6 +27,7 @@ export function SystemManagementPage() {
           </NavLink>
         ))}
       </nav>
+    }>
       <Outlet />
     </PageScaffold>
   );

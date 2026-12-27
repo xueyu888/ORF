@@ -69,6 +69,7 @@ export function lockBodyScroll() {
   if (activeBodyScrollLocks === 0) {
     previousRootOverflow = document.documentElement.style.overflow;
     previousBodyOverflow = document.body.style.overflow;
+    document.documentElement.setAttribute("data-orf-scroll-locked", "");
     document.documentElement.style.overflow = "hidden";
     document.body.style.overflow = "hidden";
   }
@@ -80,6 +81,7 @@ export function lockBodyScroll() {
     released = true;
     activeBodyScrollLocks = Math.max(0, activeBodyScrollLocks - 1);
     if (activeBodyScrollLocks === 0) {
+      document.documentElement.removeAttribute("data-orf-scroll-locked");
       document.documentElement.style.overflow = previousRootOverflow;
       document.body.style.overflow = previousBodyOverflow;
     }

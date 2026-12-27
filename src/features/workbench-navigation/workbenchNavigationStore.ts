@@ -89,11 +89,11 @@ function normalizeWorkbenchLocation(raw: unknown): WorkbenchLocation | null {
 
 function normalizeViewport(raw: unknown): WorkbenchViewportPosition | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const input = raw as Partial<WorkbenchViewportPosition>;
-  if (input.containerId !== "window" || typeof input.scrollTop !== "number") return undefined;
+  const input = raw as Partial<Omit<WorkbenchViewportPosition, "containerId">> & { containerId?: string };
+  if ((input.containerId !== "page" && input.containerId !== "window") || typeof input.scrollTop !== "number") return undefined;
   return {
     anchorId: typeof input.anchorId === "string" ? input.anchorId : undefined,
-    containerId: "window" as const,
+    containerId: "page",
     offsetTop: typeof input.offsetTop === "number" ? Math.max(-1000, Math.min(1000, input.offsetTop)) : undefined,
     scrollTop: Math.max(0, Math.round(input.scrollTop)),
   };

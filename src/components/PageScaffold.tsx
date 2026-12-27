@@ -62,7 +62,7 @@ export function PageScaffold({
         <header className="orf-page-context">
           {(showContextTitle || subtitle) && (
             <div className="orf-page-context-copy">
-              {showContextTitle && <h1 className="orf-page-context-title">{titledByShell ? shellTitle : title}</h1>}
+              {showContextTitle && <h1 className="orf-page-context-title">{titledByShell && !action ? shellTitle : title}</h1>}
               {subtitle && <p className="orf-page-subtitle">{subtitle}</p>}
             </div>
           )}

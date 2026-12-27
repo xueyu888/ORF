@@ -600,7 +600,7 @@ export function PersonalSettingsPage() {
                   </label>
                 </section>
               </div>
-              <section className="orf-personal-settings-section">
+              <section className="orf-personal-settings-section orf-personal-settings-appearance">
                 <div className="orf-personal-settings-section-heading">
                   <span>外观与配色</span>
                   <small>亮暗模式与主题配色可自由组合，壁纸可单独开关。</small>
@@ -632,7 +632,7 @@ export function PersonalSettingsPage() {
                     })}
                   </div>
                 </div>
-                {knownDisplay && <ColorThemePicker display={displayPreferences}
+                {knownDisplay && <ColorThemePicker key={currentUser?.id} display={displayPreferences}
                   disabled={!preferences || busy} save={handleDisplayPreferenceChange} />}
               </section>
             </div>

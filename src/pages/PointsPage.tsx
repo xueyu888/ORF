@@ -76,34 +76,35 @@ export function PointsPage() {
   const reload = () => setRefresh(value => value + 1);
 
   return (
-    <PageScaffold title="积分统计">
+    <PageScaffold title="积分统计" action={
+      <div className="points-toolbar">
+        <Tabs ariaLabel="统计周期" items={periods} value={range} onChange={setRange} />
+        <div className="points-controls">
+          {range !== "all" && <>
+            <IconButton icon={ChevronLeft} label="上一期" onClick={() => shift(-1)} />
+            {range === "month"
+              ? <input aria-label="统计月份" type="month" value={month} className="orf-input"
+                  onChange={e => { if (POINT_MONTH_PATTERN.test(e.target.value)) setMonth(e.target.value); }} />
+              : <strong>{result?.periodLabel}</strong>}
+            <IconButton icon={ChevronRight} label="下一期" onClick={() => shift(1)} />
+          </>}
+          <Button variant="ghost" size="sm" onClick={() => { setRange("month"); setMonth(currentYearMonth()); }}>回到本月</Button>
+        </div>
+        <div className="points-actions">
+          <IconButton label="刷新" icon={RefreshCw} loading={loading} onClick={reload} />
+          {manage && result && <>
+            <Button variant="secondary" disabled={!result.rows.length || !!error || loading} onClick={() => downloadReport(result)}>
+              <Download size={15} />导出 CSV
+            </Button>
+            <Button onClick={() => setEditor({ kind: "special" })}>
+              <Plus size={16} />{view === "special" ? "新增特殊分" : "记特殊分"}
+            </Button>
+          </>}
+        </div>
+      </div>
+    }>
       <div className="points-page">
         <Card className="points-header">
-          <div className="points-toolbar">
-            <Tabs ariaLabel="统计周期" items={periods} value={range} onChange={setRange} />
-            <div className="points-controls">
-              {range !== "all" && <>
-                <IconButton icon={ChevronLeft} label="上一期" onClick={() => shift(-1)} />
-                {range === "month"
-                  ? <input aria-label="统计月份" type="month" value={month} className="orf-input"
-                      onChange={e => { if (POINT_MONTH_PATTERN.test(e.target.value)) setMonth(e.target.value); }} />
-                  : <strong>{result?.periodLabel}</strong>}
-                <IconButton icon={ChevronRight} label="下一期" onClick={() => shift(1)} />
-              </>}
-              <Button variant="ghost" size="sm" onClick={() => { setRange("month"); setMonth(currentYearMonth()); }}>回到本月</Button>
-            </div>
-            <div className="points-actions">
-              <IconButton label="刷新" icon={RefreshCw} loading={loading} onClick={reload} />
-              {manage && result && <>
-                <Button variant="secondary" disabled={!result.rows.length || !!error || loading} onClick={() => downloadReport(result)}>
-                  <Download size={15} />导出 CSV
-                </Button>
-                <Button onClick={() => setEditor({ kind: "special" })}>
-                  <Plus size={16} />{view === "special" ? "新增特殊分" : "记特殊分"}
-                </Button>
-              </>}
-            </div>
-          </div>
           {result && <Overview summary={result.summary} />}
           {manage
             ? <Tabs className="points-views" ariaLabel="积分视图" variant="underline" items={views} value={view} onChange={setTab} />

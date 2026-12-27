@@ -109,18 +109,16 @@ function useShellViewports(shellRef: RefObject<HTMLDivElement | null>, desktopCh
       pendingFrame = null;
       const frame = { width: document.documentElement.clientWidth, height: window.innerHeight };
       const top = topbar ? measureMaterialViewport(topbar) : { width: 0, height: 0 };
-      const body = getComputedStyle(workspace.parentElement!);
-      // A long document can be taller than its fixed wallpaper.
-      const gutters = parseFloat(body.marginTop) + parseFloat(body.marginBottom);
+      const sheet = measureMaterialViewport(workspace);
       const next = {
         frame,
         window: { width: window.innerWidth, height: window.innerHeight },
         sidebar: measureMaterialViewport(sidebar),
         topbar: top,
-        workspace: {
-          width: measureMaterialViewport(workspace).width,
-          height: Math.max(1, Math.round(frame.height - top.height - gutters - (bottom?.getBoundingClientRect().height ?? 0))),
-        },
+        workspace: mobileWeb ? {
+          width: sheet.width,
+          height: Math.max(1, Math.round(frame.height - top.height - (bottom?.getBoundingClientRect().height ?? 0))),
+        } : sheet,
       };
       setViewports((current) => (
         sameViewportSize(current.window, next.window)
@@ -172,7 +170,9 @@ function AppShellFrame() {
   const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
   const projectId = location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
   const createIssue = useCallback(() => openIssueComposer({ projectId }), [projectId]);
-  const { open: navigate } = useWorkbenchNavigation();
+  const { open: navigate, registerPageViewport } = useWorkbenchNavigation();
+  const pageScrollRef = useRef<HTMLDivElement>(null);
+  const pageFlowRef = useRef<HTMLDivElement>(null);
   const [help, setHelp] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileAttentionOpen, setMobileAttentionOpen] = useState(false);
@@ -470,6 +470,16 @@ function AppShellFrame() {
   const isFeedbackPage = webModuleMatchesPath("feedback", shellDisplayPath);
   const isWorkspace = !/^\/(issues|feedback)\/labels\/?$/.test(shellDisplayPath)
     && (/^\/(inbox|my-issues|triage|projects|issues)(\/|$)/.test(shellDisplayPath) || /^\/feedback\/.+/.test(shellDisplayPath));
+  const scrollMode = isWorkspace || isChatPage ? "workspace" : mobileWeb ? "document" : "canvas";
+  useLayoutEffect(() => {
+    const scroll = pageScrollRef.current;
+    const content = pageFlowRef.current;
+    registerPageViewport(scroll && content && {
+      target: scrollMode === "document" ? window : scroll,
+      content,
+    });
+  }, [registerPageViewport, scrollMode]);
+
   const savedIndex = shellDisplayPath === "/issues" && new URLSearchParams(location.search).get("saved") === "1";
   const titleParts = (savedIndex ? "已保存视图" : breadcrumb(shellDisplayPath)).split(" / ");
   const contentOpacity = pageSelection && pageBackgroundScene === "page_feedback_background"
@@ -489,6 +499,7 @@ function AppShellFrame() {
           data-chat-page={isChatPage ? "true" : "false"}
           data-feedback-page={isFeedbackPage ? "true" : "false"}
           data-page-scene={pageBackgroundScene ?? "none"}
+          data-scroll-mode={scrollMode}
           data-issue-workspace={isWorkspace}
           data-orf-appearance={appearanceMode}
           data-desktop-chrome={desktopChromeEnabled ? "true" : "false"}
@@ -601,7 +612,11 @@ function AppShellFrame() {
                   <VisualMaterialLayer className="orf-workspace-material" material={workspaceMaterial} role="workspace" />
                 </>}
                 <ShellMaterialContext.Provider value={{ viewports, mobileWeb, highContrast, colors, wallpaperEnabled, unfocused: !windowFocused }}>
-                  <Outlet />
+                  {scrollMode === "workspace" ? <Outlet /> : (
+                    <div className="orf-main-scroll" ref={pageScrollRef}>
+                      <div className="orf-main-flow" ref={pageFlowRef}><Outlet /></div>
+                    </div>
+                  )}
                 </ShellMaterialContext.Provider>
               </main>
             </div>

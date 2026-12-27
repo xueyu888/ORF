@@ -2,6 +2,7 @@ import {
   type MutableRefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -179,7 +180,9 @@ export function useWorkLogDailyEditor({
     };
   }, [flushDraftRef, persistEditorSessionDraft]);
 
-  useEffect(() => {
+  // In the single-column layout the editor precedes the linked activity.
+  // Resolve the local draft before scrollIntoView measures that activity.
+  useLayoutEffect(() => {
     const userId = currentUser?.id;
     if (!userId) {
       if (editorSessionRef.current) commitEditorSession(null);

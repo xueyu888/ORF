@@ -1,10 +1,8 @@
-/* Shell geometry also positions the fixed wallpaper and its material. */
 .orf-app-shell {
   --orf-chrome-height: var(--orf-topbar-height);
   --orf-workspace-height: calc(100dvh - var(--orf-chrome-height) - var(--orf-sheet-gutter-y) - var(--orf-mobile-bottom-nav-height));
-  --orf-content-bg-bottom: calc(var(--orf-mobile-bottom-nav-height) + var(--orf-sheet-gutter));
-  --orf-content-bg-left: var(--orf-sidebar-width);
-  --orf-content-bg-top: calc(var(--orf-chrome-height) + var(--orf-sheet-gutter-top));
+  --orf-scroll-inset-top: 0px;
+  --orf-visible-sidebar-width: var(--orf-sidebar-width);
   position: relative;
   isolation: isolate;
   display: flex;
@@ -19,7 +17,7 @@
 }
 
 .orf-app-shell[data-sidebar-collapsed="true"] {
-  --orf-content-bg-left: var(--orf-sidebar-collapsed-width);
+  --orf-visible-sidebar-width: var(--orf-sidebar-collapsed-width);
 }
 
 svg.lucide {
@@ -50,11 +48,36 @@ svg.lucide {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
-  min-height: var(--orf-workspace-height);
-  overflow-x: clip;
+  height: var(--orf-workspace-height);
+  overflow: clip;
   background: var(--orf-surface-panel-solid);
   border-radius: var(--orf-radius-md);
   box-shadow: var(--orf-shadow-xs);
+}
+
+.orf-app-shell[data-scroll-mode="document"] .orf-main-content {
+  height: auto;
+  min-height: var(--orf-workspace-height);
+  overflow: clip visible;
+}
+
+.orf-main-scroll {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+:root[data-orf-scroll-locked] .orf-main-scroll {
+  overflow-y: hidden;
+}
+
+.orf-app-shell[data-scroll-mode="document"] .orf-main-scroll {
+  display: contents;
+}
+
+.orf-main-flow {
+  position: relative;
+  z-index: 2;
   padding: var(--orf-page-padding-y) var(--orf-page-padding-x);
 }
 
@@ -68,9 +91,15 @@ svg.lucide {
   pointer-events: none;
 }
 
+@media (forced-colors: none) {
+  .orf-app-shell[data-orf-appearance="dark"]:not([data-orf-display-contrast="high"]) .orf-main-content::after {
+    border-top-color: color-mix(in srgb, var(--orf-border), white 6%);
+  }
+}
+
 .orf-main-content > :is(.orf-main-content-skin-frame, .orf-workspace-material) {
-  position: fixed;
-  inset: var(--orf-content-bg-top) var(--orf-sheet-gutter) var(--orf-content-bg-bottom) var(--orf-content-bg-left);
+  position: absolute;
+  inset: 0;
   border-radius: inherit;
 }
 
@@ -80,12 +109,12 @@ svg.lucide {
   z-index: 2;
 }
 
-.orf-main-content:has(> .orf-page > .orf-page-context) {
+.orf-main-flow:has(> .orf-page > .orf-page-context) {
   padding-top: 0;
 }
 
-.orf-main-content > .orf-page:has(> .orf-page-context) {
-  row-gap: 0;
+.orf-main-flow > .orf-page:has(> .orf-page-context) {
+  row-gap: var(--orf-space-3);
 }
 
 .orf-page > .orf-page-context {
@@ -96,7 +125,7 @@ svg.lucide {
 }
 
 .orf-main-content[data-page-skin="true"] .orf-page-context {
-  background: var(--orf-surface-subtle);
+  background: var(--orf-surface-panel);
 }
 
 .orf-shell-sidebar-resize-handle {
@@ -155,7 +184,7 @@ svg.lucide {
   display: flex;
   flex-shrink: 0;
   flex-direction: column;
-  width: var(--orf-content-bg-left);
+  width: var(--orf-visible-sidebar-width);
   height: calc(100dvh - var(--orf-chrome-height));
   background: transparent;
   color: var(--orf-sidebar-text);
@@ -411,8 +440,17 @@ svg.lucide {
   gap: 6px;
 }
 
+.orf-sidebar-collapsed .orf-sidebar-nav {
+  scrollbar-gutter: stable both-edges;
+}
+
 .orf-sidebar-collapsed .orf-sidebar-link {
+  flex-direction: column;
+  width: 36px;
+  min-height: 36px;
+  margin-inline: auto;
   padding-inline: 0;
+  gap: 2px;
 }
 
 .orf-sidebar-collapsed .orf-sidebar-brand,
@@ -421,16 +459,18 @@ svg.lucide {
   justify-content: center;
 }
 
-.orf-sidebar-collapsed .orf-sidebar-link:has(.orf-sidebar-chat-badge) {
-  margin-inline: 3px;
-  gap: 2px;
+.orf-sidebar-collapsed .orf-sidebar-link-icon {
+  width: 16px;
+  height: 16px;
 }
 
 .orf-sidebar-collapsed .orf-sidebar-chat-badge {
+  order: -1;
   margin-left: 0;
   min-width: 14px;
   height: 14px;
   padding-inline: 2px;
+  font-size: min(var(--orf-text-2xs), 12px);
   pointer-events: none;
 }
 
@@ -1657,7 +1697,7 @@ svg.lucide {
 
 @media (max-width: 960px) {
   .orf-app-shell[data-desktop-chrome="false"] {
-    --orf-content-bg-left: 0px;
+    --orf-scroll-inset-top: var(--orf-chrome-height);
     --orf-chrome-height: var(--orf-mobile-topbar-height);
   }
 
@@ -1668,6 +1708,11 @@ svg.lucide {
   .orf-app-shell[data-desktop-chrome="false"] .orf-main-content {
     border-radius: 0;
     box-shadow: none;
+  }
+
+  .orf-app-shell[data-desktop-chrome="false"] .orf-main-content > :is(.orf-main-content-skin-frame, .orf-workspace-material) {
+    position: fixed;
+    inset: var(--orf-chrome-height) 0 var(--orf-mobile-bottom-nav-height);
   }
 
   .orf-app-shell[data-desktop-chrome="false"] .orf-main-content::after {
@@ -1893,9 +1938,6 @@ svg.lucide {
 }
 
 .orf-app-shell[data-issue-workspace="true"] .orf-main-content {
-  height: var(--orf-workspace-height);
-  overflow: hidden;
-  padding: 0;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1918,8 +1960,13 @@ svg.lucide {
 .orf-sidebar :is(.orf-sidebar-brand-title, .orf-sidebar-link-active, .orf-nav-slices [aria-current]) {
   color: var(--orf-text-primary);
 }
-.orf-nav-entry { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); }
-.orf-nav-entry:has(.orf-nav-expand) .orf-sidebar-link { padding-right: 36px; }
+.orf-nav-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.orf-nav-entry:has(.orf-nav-expand) .orf-sidebar-link { margin-right: 0; }
+.orf-nav-entry:has(.orf-nav-expand) .orf-sidebar-link-label { text-wrap: balance; }
 .orf-nav-expand, .orf-sidebar-group-title a {
   display: grid;
   width: 24px;
@@ -1927,10 +1974,10 @@ svg.lucide {
   place-items: center;
   border-radius: var(--orf-radius-xs);
 }
-.orf-nav-expand { position: absolute; grid-row: 1; align-self: center; right: 14px; }
+.orf-nav-expand { margin-right: 14px; }
 .orf-nav-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
 .orf-nav-expand:hover, .orf-sidebar-group-title a:hover, .orf-nav-slices a:hover { background: var(--orf-sidebar-hover-bg); }
-.orf-nav-slices { margin: 4px 12px 0 28px; border-left: 1px solid var(--orf-sidebar-divider); padding-left: 8px; }
+.orf-nav-slices { grid-column: 1 / -1; margin: 4px 12px 0 28px; border-left: 1px solid var(--orf-sidebar-divider); padding-left: 8px; }
 .orf-nav-slices a {
   display: flex;
   align-items: center;

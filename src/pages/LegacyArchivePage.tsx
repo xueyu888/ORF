@@ -19,8 +19,6 @@ export function LegacyArchivePage() {
       <details open={expanded} onToggle={(event) => {
         const open = event.currentTarget.open;
         if (open !== expanded) updateCurrentViewport({
-          containerId: "window",
-          scrollTop: window.scrollY,
           anchorId: open ? "legacy-ledger" : undefined,
         });
       }}>

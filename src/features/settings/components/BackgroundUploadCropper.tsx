@@ -50,7 +50,7 @@ export function BackgroundUploadCropper({
     if (previewShape === "login") return viewports.window;
     if (previewShape === "topbar") return mobileWeb ? viewports.topbar : { width: 390, height: 56 };
     // Document scrollbars disappear on internally scrolling target pages.
-    const gutter = internalScroll ? viewports.window.width - viewports.frame.width : 0;
+    const gutter = mobileWeb && internalScroll ? viewports.window.width - viewports.frame.width : 0;
     return { ...viewports.workspace, width: viewports.workspace.width + gutter };
   })();
   const frameRatio = viewport.width / Math.max(1, viewport.height);

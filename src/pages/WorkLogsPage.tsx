@@ -231,7 +231,7 @@ export function WorkLogsPage() {
   }, [linkedCommentEntry, linkedCommentId]);
 
   return (
-    <PageScaffold title="工作日志">
+    <PageScaffold title="工作日志" action={
       <div className="work-logs-toolbar">
         <Tabs
           ariaLabel="工作日志视图"
@@ -243,7 +243,7 @@ export function WorkLogsPage() {
           <WorkLogDateControl date={viewDate} onChange={changeDate} />
         )}
       </div>
-
+    }>
       {viewMode === "today" && (
         <div className="work-logs-today-view">
           <WorkLogActivityFeed

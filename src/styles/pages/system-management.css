@@ -1,13 +1,26 @@
-.orf-system-management-tabs {
-  width: 100%;
-  gap: var(--orf-space-4);
-}
-
 .orf-system-management-tabs a {
   text-decoration: none;
 }
 
+@container page-actions (max-width: 500px) {
+  .orf-system-management-tabs {
+    width: 100%;
+  }
+
+  .orf-page-actions .orf-system-management-tabs .orf-primitive-tab {
+    flex: 1;
+    padding-inline: 2px;
+  }
+}
+
+@container page-actions (max-width: 300px) {
+  .orf-system-management-tabs svg {
+    display: none;
+  }
+}
+
 .orf-user-management-page {
+  container: user-management / inline-size;
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -387,16 +400,7 @@
   color: var(--orf-accent-text);
 }
 
-@media (max-width: 960px) {
-  .orf-system-management-tabs {
-    gap: 6px;
-  }
-
-  .orf-system-management-tabs .orf-primitive-tab {
-    flex: 1;
-    padding-inline: 2px;
-  }
-
+@container user-management (max-width: 960px) {
   .orf-user-toolbar,
   .orf-role-action-bar,
   .orf-role-permission-footer {
@@ -537,7 +541,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@container user-management (max-width: 640px) {
   .orf-user-toolbar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -559,9 +563,8 @@
   }
 }
 
-@media (max-width: 360px) {
-  .orf-user-actions .orf-action-button svg,
-  .orf-system-management-tabs svg {
+@container user-management (max-width: 360px) {
+  .orf-user-actions .orf-action-button svg {
     display: none;
   }
 }
