@@ -1,8 +1,9 @@
 import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronRight, Download, File, FolderKanban, GitBranch, Layers, Milestone, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
 import { Dialog } from "../components/primitives/Dialog";
+import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { RelatedResourcesPanel } from "../features/drive/RelatedResourcesPanel";
@@ -197,8 +198,12 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const { isAdmin, currentUser } = useAuthSession();
   const { members, refreshProjects, projects } = useDirectory();
   const { notify } = useUiFeedbackActions();
+  const location = useLocation();
   const [params, setParams] = useSearchParams();
   const [modal, setModal] = useState<"edit" | "progress" | "archive" | "gitlab" | null>(null);
+  const [editStatus, setEditStatus] = useState<ProjectWithStats["status"]>(project.status);
+  const [editLead, setEditLead] = useState("");
+  const [progressHealth, setProgressHealth] = useState<ProjectUpdate["health"]>(projectUpdateHealthValues[0]);
   const [importingGitLab, setImportingGitLab] = useState(false);
   const [activeGitLabInstanceKey, setActiveGitLabInstanceKey] = useState<string | null>(null);
   const [updates, setUpdates] = useState<ProjectUpdate[]>([]);
@@ -209,6 +214,23 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const canMaintain = isAdmin || currentUser?.id === project.leadUserId;
   const endpoint = `/api/projects/${encodeURIComponent(project.id)}`;
   const latest = updates[0];
+  const authLinkedMembers = members.filter((member) => member.authLinked);
+  const leadOptions = [
+    { value: "", label: "未指定", alwaysVisible: true },
+    ...authLinkedMembers.map((member) => ({ value: member.id, label: member.name })),
+  ];
+  const statusOptions = projectStatusValues.map((value) => ({ value, label: projectStatusLabel[value] }));
+  const healthOptions = projectUpdateHealthValues.map((value) => ({ value, label: projectHealthLabel[value] }));
+
+  function openModal(next: "edit" | "progress" | "archive" | "gitlab") {
+    if (next === "edit") {
+      setEditStatus(project.status);
+      setEditLead(authLinkedMembers.some((member) => member.id === project.leadUserId) ? (project.leadUserId ?? "") : "");
+    } else if (next === "progress") {
+      setProgressHealth(latest?.health ?? projectUpdateHealthValues[0]);
+    }
+    setModal(next);
+  }
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -231,14 +253,14 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
     const data = new FormData(event.currentTarget);
     const value = (key: string) => String(data.get(key) ?? "").trim();
     const patch: ProjectPatch = modal === "archive" ? { archived: !project.archivedAt } : {
-      summary: value("summary"), targetDate: value("date") || null, status: value("status") as ProjectWithStats["status"],
-      ...(isAdmin ? { leadUserId: value("lead") || null, name: value("name") } : {}),
+      summary: value("summary"), targetDate: value("date") || null, status: editStatus,
+      ...(isAdmin ? { leadUserId: editLead || null, name: value("name") } : {}),
     };
     setSaving(true);
     try {
       if (modal === "progress") {
         const { update } = await apiJson<{ update: ProjectUpdate }>(endpoint + "/updates", {
-          method: "POST", body: JSON.stringify({ health: value("health"), bodyMarkdown: value("progress") }),
+          method: "POST", body: JSON.stringify({ health: progressHealth, bodyMarkdown: value("progress") }),
         });
         setUpdates((previous) => [update, ...previous.filter((item) => item.id !== update.id)]);
       } else {
@@ -312,11 +334,18 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
   return <section className="pj-root">
     <header className="pj-overview">
-      <div className="pj-title"><ProjectMark id={project.id} size={22} /><h1 title={project.name}>{project.name}</h1><Status project={project} />
-        {canMaintain && <button onClick={() => setModal("edit")} aria-label="编辑项目"><Pencil size={15} /></button>}
-        {isAdmin && <button onClick={() => setModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
-        {isAdmin && <button onClick={() => setModal("archive")} aria-label={archiveAction} title={archiveAction}>
-          {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
+      <div className="pj-title">
+        <ProjectMark id={project.id} size={22} />
+        <h1 title={project.name}>{project.name}</h1>
+        <Status project={project} />
+        {(canMaintain || isAdmin) && (
+          <div className="pj-title-actions">
+            {canMaintain && <button type="button" onClick={() => openModal("edit")} aria-label="编辑项目" title="编辑项目"><Pencil size={15} /></button>}
+            {isAdmin && <button type="button" onClick={() => openModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
+            {isAdmin && <button type="button" onClick={() => openModal("archive")} aria-label={archiveAction} title={archiveAction}>
+              {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
+          </div>
+        )}
       </div>
       <p>{project.summary || "尚未填写交付说明"}</p>
       <div className="pj-meta">
@@ -345,14 +374,14 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
             <span className="pj-repo-tag" title="当前已切换 GitLab 实例，历史实例仓库暂不可导入">历史实例仓库</span>
           )}
           {isAdmin && boundRepos.length === 0 && (
-            <button type="button" className="pj-repo-action" onClick={() => setModal("gitlab")}>
+            <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
               <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
             </button>
           )}
         </div>
       )}
       <section className="pj-latest">
-        <div><span>最新项目进展</span>{canMaintain && <button onClick={() => setModal("progress")}><Plus size={14} />发布进展</button>}</div>
+        <div><span>最新项目进展</span>{canMaintain && <button type="button" onClick={() => openModal("progress")}><Plus size={14} />发布进展</button>}</div>
         {latest ? progress(latest) : <p>{error || "还没有发布进展"}</p>}
       </section>
     </header>
@@ -372,30 +401,63 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       {updates.map(progress)}
       {!updates.length && <p>暂无更新</p>}
       <h3>最近更新的问题</h3>
-      {issues.map((issue) => <Link key={issue.id} to={`/issues/${issue.issueKey}`} className="pj-node">
-        <IssueStageGlyph stage={issue.stage} resolution={issue.resolution} /><code>{issue.issueKey}</code>
-        <span>{issue.title}</span><time>{issue.updatedAt.slice(0, 10)}</time>
-      </Link>)}
+      {issues.map((issue) => (
+        <Link
+          key={issue.id}
+          to={`/issues/${encodeURIComponent(issue.issueKey)}`}
+          state={{ issueReturn: location.pathname + location.search }}
+          className="pj-node"
+        >
+          <IssueStageGlyph stage={issue.stage} resolution={issue.resolution} /><code>{issue.issueKey}</code>
+          <span>{issue.title}</span><time>{issue.updatedAt.slice(0, 10)}</time>
+        </Link>
+      ))}
     </div> : <div className="pj-issues"><ProjectIssues projectId={project.id} /></div>}
     <Dialog open={!!modal && modal !== "gitlab"} title={modal === "edit" ? "编辑交付信息" : modal === "progress" ? "发布项目进展" : archiveAction}
       onClose={() => setModal(null)} size="sm">
       <form onSubmit={save} className="pj-form">
         {modal === "archive" ? <p>{project.archivedAt ? "恢复后，项目将重新出现在项目目录中。" : "归档后，保留全部问题、资源和进展记录。"}</p> :
           modal === "progress" ? <>
-            <label>健康度<select name="health" defaultValue={latest?.health}>
-              {projectUpdateHealthValues.map((value) => <option key={value} value={value}>{projectHealthLabel[value]}</option>)}
-            </select></label>
+            <div className="pj-field">
+              <span>健康度</span>
+              <SelectMenu
+                ariaLabel="健康度"
+                value={progressHealth}
+                leadingIcon={<ProjectHealthDot health={progressHealth} />}
+                options={healthOptions}
+                disabled={saving}
+                onChange={setProgressHealth}
+              />
+            </div>
             <label>进展、风险或下一步<textarea name="progress" required autoFocus rows={4} /></label>
           </> : <>
             {isAdmin && <label>项目名称<input name="name" defaultValue={project.name} required /></label>}
             <label>交付说明<textarea autoFocus rows={3} name="summary" defaultValue={project.summary} /></label>
-            <label>状态<select name="status" defaultValue={project.status}>
-              {projectStatusValues.map((value) => <option key={value} value={value}>{projectStatusLabel[value]}</option>)}
-            </select></label>
-            {isAdmin && <label>负责人<select name="lead" defaultValue={project.leadUserId ?? ""}>
-              <option value="">未指定</option>
-              {members.filter((m) => m.authLinked).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-            </select></label>}
+            <div className="pj-field">
+              <span>状态</span>
+              <SelectMenu
+                ariaLabel="状态"
+                value={editStatus}
+                leadingIcon={<ProjectStatusGlyph status={editStatus} />}
+                options={statusOptions}
+                disabled={saving}
+                onChange={setEditStatus}
+              />
+            </div>
+            {isAdmin && (
+              <div className="pj-field">
+                <span>负责人</span>
+                <SelectMenu
+                  ariaLabel="负责人"
+                  value={editLead}
+                  searchable={authLinkedMembers.length >= 8}
+                  searchPlaceholder="搜索负责人"
+                  options={leadOptions}
+                  disabled={saving}
+                  onChange={setEditLead}
+                />
+              </div>
+            )}
             <label>目标日期<input type="date" name="date" defaultValue={project.targetDate ?? ""} /></label>
           </>}
         <button className="pj-action" type="submit" disabled={saving}>{modal === "progress" ? "发布进展" : modal === "archive" ? archiveAction : "保存"}</button>

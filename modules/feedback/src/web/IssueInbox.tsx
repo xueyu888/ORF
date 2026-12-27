@@ -1,5 +1,5 @@
-import { AlarmClock, BellOff, CheckCheck, Inbox, MailOpen, MoveDown, MoveUp } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlarmClock, BellOff, CheckCheck, Inbox, MailOpen, MoveDown, MoveUp, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { FeedbackInboxCounts, FeedbackInboxFilter, FeedbackInboxItem } from "../contracts";
 import { apiJson, apiRequest, feedbackMutationFailureMessage, updateFeedbackSubscription } from "./api";
@@ -28,6 +28,21 @@ type InboxState = { data?: InboxData; selection?: string | null; ascending: bool
 
 function reverseOrder(items: FeedbackInboxItem[]) {
   return [...items].reverse().sort((a, b) => Number(b.snoozeDue) - Number(a.snoozeDue));
+}
+
+function tokenizeInboxSearch(search: string): string[] {
+  return search.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function matchesInboxSearch(item: FeedbackInboxItem, tokens: readonly string[]) {
+  if (!tokens.length) return true;
+  const haystack = [item.issueKey, item.title, item.actor?.name ?? ""].join("\n").toLocaleLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function filterInboxItems(items: FeedbackInboxItem[], search: string): FeedbackInboxItem[] {
+  const tokens = tokenizeInboxSearch(search);
+  return tokens.length ? items.filter((item) => matchesInboxSearch(item, tokens)) : items;
 }
 
 function SnoozePicker({ menu, onClose, onSave, busy }: {
@@ -85,15 +100,52 @@ export function IssueInbox() {
   const filter = requested === "all" || requested === "snoozed" ? requested : "unread";
   const [menu, setMenu] = useState<ReminderMenu>();
   const [{ data, selection, ascending }, setInbox] = useState<InboxState>({ ascending: false });
+  const [search, setSearch] = useState("");
   const [error, setError] = useState(false);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const mobileActions = useRef<HTMLDivElement>(null);
+  const searchRef = useRef(search);
+  searchRef.current = search;
+  const previousVisibleRef = useRef<FeedbackInboxItem[]>([]);
   const items = data?.items ?? [];
+  const searchTokens = useMemo(() => tokenizeInboxSearch(search), [search]);
+  const hasSearch = searchTokens.length > 0;
+  const visibleItems = useMemo(
+    () => (hasSearch ? items.filter((item) => matchesInboxSearch(item, searchTokens)) : items),
+    [hasSearch, items, searchTokens],
+  );
   const mobileId = mobile ? params.get("issue") : null;
-  const selected = items.find(item => item.id === (mobileId ?? selection));
-  const openId = mobile ? mobileId : selected?.id;
+  const isInboxListNavigation = Boolean((location.state as { inboxList?: boolean } | null)?.inboxList);
+  const resolvedSelection = mobile
+    ? mobileId
+    : visibleItems.length
+      ? inboxSelection(selection, previousVisibleRef.current, visibleItems)
+      : undefined;
+  const selectedId = mobile ? mobileId : resolvedSelection;
+  const selected = selectedId ? visibleItems.find((item) => item.id === selectedId) : undefined;
+  const openId = mobile && mobileId && !hasSearch && !isInboxListNavigation ? mobileId : selected?.id;
+  const showMobileActions = Boolean(mobile && openId && selected);
   const refresh = () => setRevision((value) => value + 1);
+
+  useEffect(() => {
+    if (!mobile || !mobileId || !data || selected) return;
+    if (!hasSearch && !isInboxListNavigation) return;
+    const next = new URLSearchParams(params);
+    next.delete("issue");
+    setParams(next, { replace: true });
+  }, [data, hasSearch, isInboxListNavigation, mobile, mobileId, params, selected, setParams]);
+
+  useEffect(() => {
+    if (visibleItems.length) {
+      previousVisibleRef.current = visibleItems;
+    }
+    if (!mobile && visibleItems.length && resolvedSelection !== selection) {
+      setInbox((current) => (current.selection === resolvedSelection ? current : { ...current, selection: resolvedSelection }));
+    }
+  }, [mobile, resolvedSelection, selection, visibleItems]);
 
   useEffect(() => {
     window.addEventListener("orf:issues-changed", refresh);
@@ -105,8 +157,13 @@ export function IssueInbox() {
   }, []);
 
   useEffect(() => {
+    setSearch("");
+  }, [currentUser?.id]);
+
+  useEffect(() => {
     setInbox(current => ({ ascending: current.ascending }));
     setMenu(undefined);
+    previousVisibleRef.current = [];
     if (list.current) list.current.scrollTop = 0;
   }, [filter, currentUser?.id]);
 
@@ -117,10 +174,18 @@ export function IssueInbox() {
       .then(result => {
         if (controller.signal.aborted) return;
         setInbox(current => {
-          const items = current.ascending ? reverseOrder(result.items) : result.items;
+          const nextItems = current.ascending ? reverseOrder(result.items) : result.items;
+          const prevVisible = filterInboxItems(current.data?.items ?? [], searchRef.current);
+          const nextVisible = filterInboxItems(nextItems, searchRef.current);
+          const nextSelection = nextVisible.length
+            ? inboxSelection(current.selection, prevVisible, nextVisible)
+            : (current.selection === null
+              ? null
+              : (current.selection && nextItems.some((item) => item.id === current.selection) ? current.selection : undefined));
           return {
-            ascending: current.ascending, data: { ...result, items },
-            selection: inboxSelection(current.selection, current.data?.items ?? [], items),
+            ascending: current.ascending,
+            data: { ...result, items: nextItems },
+            selection: nextSelection,
           };
         });
       })
@@ -143,6 +208,7 @@ export function IssueInbox() {
         window.dispatchEvent(new Event("orf:issues-changed"));
       } else {
         await apiRequest(item ? `/api/inbox/${encodeURIComponent(item.id)}/read` : "/api/inbox/read-all", { method: "POST" });
+        if (mobile && item) notify("已标为已读");
         window.dispatchEvent(new Event("orf:inbox-changed"));
       }
     } catch (error) {
@@ -176,16 +242,23 @@ export function IssueInbox() {
     const onKey = (event: KeyboardEvent) => {
       const key = issueShortcut(event);
       if (!key) return;
-      if (key === "escape" && openId) close();
-      else if (key === "h" && selected && !busy) {
-        const anchor = list.current?.querySelector<HTMLElement>('article[aria-current="true"] [data-snooze]');
-        if (anchor) setMenu({ item: selected, anchor });
-      } else if (key === "e" && selected && (selected.unread || selected.snoozedUntil)) void update("read", selected);
+      if (key === "escape") {
+        if (openId) close();
+        else if (search) setSearch("");
+        else return;
+      } else if (key === "h" && selected && !busy) {
+        const anchor = (showMobileActions ? mobileActions.current : list.current?.querySelector<HTMLElement>('article[aria-current="true"]'))
+          ?.querySelector<HTMLElement>("[data-snooze]");
+        if (!anchor) return;
+        setMenu({ item: selected, anchor });
+      } else if (key === "e" && selected && !busy && (selected.unread || selected.snoozedUntil)) void update("read", selected);
+      else if (key === "m" && selected && !busy) void update("mute", selected);
       else if (key === "enter" && selected) navigate(`/issues/${selected.issueKey}`, { state: { issueReturn: location.pathname + location.search } });
-      else if (items.length && (key === "j" || key === "k")) {
-        const index = selected ? items.indexOf(selected) : -1;
-        const next = Math.min(items.length - 1, Math.max(0, index < 0 ? 0 : index + (key === "j" ? 1 : -1)));
-        open(items[next]);
+      else if (visibleItems.length && (key === "j" || key === "k" || key === "arrowdown" || key === "arrowup")) {
+        const down = key === "j" || key === "arrowdown";
+        const index = selected ? visibleItems.indexOf(selected) : -1;
+        const next = index < 0 ? (down ? 0 : visibleItems.length - 1) : Math.min(visibleItems.length - 1, Math.max(0, index + (down ? 1 : -1)));
+        open(visibleItems[next]);
         list.current?.children[next]?.scrollIntoView({ block: "nearest" });
       } else return;
       event.preventDefault();
@@ -195,7 +268,7 @@ export function IssueInbox() {
   });
 
   const Sort = ascending ? MoveUp : MoveDown;
-  return <div className="issue-inbox" data-detail={Boolean(openId)}>
+  return <div className="issue-inbox" data-detail={Boolean(openId)} data-mobile-actions={showMobileActions}>
     <section className="issue-inbox-left" aria-label="收件箱">
       <header>
         <strong>收件箱</strong>
@@ -213,11 +286,55 @@ export function IssueInbox() {
         <button type="button" title="全部标为已读" aria-label="全部已读" disabled={busy || !data || (!data.activeCount && !data.snoozedCount)}
           onClick={() => void update("all")}><CheckCheck size={16} /></button>
       </header>
+      <div className="issue-inbox-search">
+        <Search size={14} aria-hidden="true" />
+        <input
+          ref={searchInput}
+          type="search"
+          value={search}
+          placeholder="搜索编号、标题或成员…"
+          aria-label="筛选收件箱动态"
+          onChange={(event) => setSearch(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.key === "Escape") {
+              if (search) {
+                event.preventDefault();
+                setSearch("");
+              } else {
+                event.currentTarget.blur();
+              }
+            } else if (event.key === "Enter" && visibleItems.length) {
+              event.preventDefault();
+              open(visibleItems[0]);
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        {search && (
+          <button
+            type="button"
+            className="issue-inbox-search-clear"
+            aria-label="清除搜索"
+            title="清除搜索 (Esc)"
+            onClick={() => {
+              setSearch("");
+              searchInput.current?.focus();
+            }}
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
       <div className="issue-inbox-stream" ref={list}>
         {error ? <button className="issue-retry" onClick={refresh}>收件箱加载失败，点击重试</button> :
           !data ? <span className="issue-retry">正在读取动态…</span> :
           !items.length ? (mobile ? <InboxZero filter={filter} /> : <span className="issue-retry">{filter === "snoozed" ? "暂无稍后提醒" : filter === "unread" ? "暂无待处理动态" : "收件箱为空"}</span>) :
-          items.map((item) => {
+          !visibleItems.length ? <div className="issue-inbox-empty-search">
+            <span>没有匹配「{search.trim()}」的动态</span>
+            <button type="button" className="issue-control" onClick={() => setSearch("")}>清除搜索</button>
+          </div> :
+          visibleItems.map((item) => {
             const actor = item.actor?.name ?? (item.actorUserId ? "团队成员" : "系统");
             return <article key={item.id} aria-current={openId === item.id} data-unread={item.unread}>
               <button className="issue-inbox-target" type="button" onClick={() => open(item)}>
@@ -240,7 +357,7 @@ export function IssueInbox() {
                   onClick={event => setMenu({ item, anchor: event.currentTarget })}><AlarmClock size={15} /></button>
                 {(item.unread || item.snoozedUntil) && <button type="button" disabled={busy} title="标为已读 (E)" aria-label="标为已读"
                   onClick={() => void update("read", item)}><MailOpen size={15} /></button>}
-                <button type="button" disabled={busy} aria-label="静音" title="静音" onClick={() => void update("mute", item)}><BellOff size={15} /></button>
+                <button type="button" disabled={busy} aria-label="静音" title="静音 (M)" onClick={() => void update("mute", item)}><BellOff size={15} /></button>
               </div>
             </article>;
           })}
@@ -248,9 +365,34 @@ export function IssueInbox() {
     </section>
     {menu && <SnoozePicker menu={menu} busy={busy} onClose={() => setMenu(undefined)}
       onSave={until => void update("snooze", menu.item, until)} />}
-    {openId ? <IssueDetailPanel idOrKey={openId} onClose={close} /> :
-      !mobile && (items.length
-        ? <div className="issue-blank-detail"><Inbox size={24} /><span>选择一条动态</span></div>
-        : <div className="issue-blank-detail"><InboxZero filter={filter} /></div>)}
+    {showMobileActions && selected && (
+      <div className="issue-inbox-mobile-bar" ref={mobileActions} role="toolbar" aria-label="收件箱快捷操作">
+        {(selected.unread || selected.snoozedUntil) && (
+          <button type="button" className="issue-control" disabled={busy}
+            onClick={() => void update("read", selected)}>
+            <MailOpen size={15} /><span>标为已读</span>
+          </button>
+        )}
+        <button type="button" className="issue-control" data-snooze disabled={busy}
+          aria-pressed={Boolean(selected.snoozedUntil)}
+          onClick={(event) => setMenu({ item: selected, anchor: event.currentTarget })}>
+          <AlarmClock size={15} /><span>{selected.snoozedUntil ? "调整提醒" : "稍后提醒"}</span>
+        </button>
+        <button type="button" className="issue-control" disabled={busy}
+          onClick={() => void update("mute", selected)}>
+          <BellOff size={15} /><span>静音</span>
+        </button>
+      </div>
+    )}
+    {openId ? <IssueDetailPanel idOrKey={openId} focusCommentId={selected?.focusCommentId} onClose={close} /> :
+      !mobile && (!items.length
+        ? <div className="issue-blank-detail"><InboxZero filter={filter} /></div>
+        : !visibleItems.length
+          ? <div className="issue-blank-detail">
+              <Search size={24} />
+              <span>没有匹配的动态</span>
+              <button type="button" className="issue-control" onClick={() => setSearch("")}>清除搜索</button>
+            </div>
+          : <div className="issue-blank-detail"><Inbox size={24} /><span>选择一条动态</span></div>)}
   </div>;
 }

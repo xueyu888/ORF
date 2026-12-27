@@ -147,11 +147,17 @@ export function Sidebar({
                 if (!item || !canShowFrontendPath(currentUser, path.split("?")[0])) return null;
                 const mine = path === "/my-issues";
                 const saved = path.includes("?");
+                const verifyTarget = mine && !showPersonalViews && counts.verification > 0;
                 return (
                   <div className="orf-nav-entry" key={path}>
-                    <SidebarLink item={item} count={mine && !showPersonalViews ? counts.verification : badges.get(path)}
+                    <SidebarLink
+                      item={item}
+                      to={verifyTarget ? "/my-issues?view=verification" : item.path}
+                      count={verifyTarget ? counts.verification : badges.get(path)}
+                      countLabel={verifyTarget ? `待我验证 ${counts.verification} 条` : undefined}
                       active={saved ? params.has("saved") : path === "/issues" && params.has("saved") ? false : undefined}
-                      onIntent={() => void preloadRouteExperience(path, { userId: currentUser?.id })} />
+                      onIntent={() => void preloadRouteExperience(path, { userId: currentUser?.id })}
+                    />
                     {mine && !collapsed && <>
                       <button type="button" className="orf-nav-expand" aria-label="我的工作子视图"
                         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><ChevronRight size={14} /></button>
@@ -159,7 +165,7 @@ export function Sidebar({
                         {feedbackWebContribution.personalViews.map(({ key, label }) => (
                           <Link key={key} to={`/my-issues?view=${key}`}
                             aria-current={personalView === key ? "page" : undefined}
-                            aria-label={key === "verification" && counts.verification > 0 ? `${label}，待验证 ${counts.verification} 条` : undefined}>
+                            aria-label={key === "verification" && counts.verification > 0 ? `${label}，${counts.verification} 条` : undefined}>
                             {label}
                             {key === "verification" && counts.verification > 0 &&
                               <SidebarBadge count={counts.verification} />}
@@ -265,22 +271,25 @@ function SidebarBadge({ count }: { count: number }) {
 
 function SidebarLink({
   item,
+  to = item.path,
   active,
   onIntent,
   count = 0,
+  countLabel,
 }: {
   item: (typeof navItems)[number];
+  to?: string;
   active?: boolean;
   onIntent?: () => void;
   count?: number;
+  countLabel?: string;
 }) {
   const { label } = item;
-  const countLabel = item.path === "/my-issues" ? `待验证 ${count} 条` : `${count} 条`;
-  const ariaLabel = count > 0 ? `${label}，${countLabel}` : label;
+  const ariaLabel = count > 0 ? `${label}，${countLabel ?? `${count} 条`}` : label;
   return (
     <NavLink
       end={item.path === "/projects"}
-      to={item.path}
+      to={to}
       title={ariaLabel}
       aria-label={ariaLabel}
       onMouseEnter={onIntent}

@@ -9,8 +9,63 @@
   font-weight: var(--orf-weight-medium);
 }
 .issue-snooze-custom { display: grid; gap: 5px; padding: 6px; }
+.issue-inbox .issue-inbox-left { grid-template-rows: auto auto minmax(0, 1fr); }
 .issue-inbox .issue-inbox-left header { padding-inline: 10px; gap: 4px; flex-wrap: wrap; }
 .issue-inbox .issue-inbox-left header button { padding-inline: 5px; }
+.issue-inbox-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--orf-border-subtle);
+  color: var(--orf-text-muted);
+}
+.issue-inbox-search > svg { flex: none; }
+.issue-inbox-search input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--orf-text-primary);
+  font-size: var(--orf-text-sm);
+}
+.issue-inbox-search input::placeholder { color: var(--orf-text-muted); }
+.issue-inbox-search input:focus-visible { outline: none; }
+.issue-inbox-search:focus-within {
+  box-shadow: inset 0 -1px 0 var(--orf-accent);
+  color: var(--orf-text-secondary);
+}
+.issue-inbox-search input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.issue-inbox-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: var(--orf-radius-xs);
+  color: var(--orf-text-muted);
+  transition: background-color var(--orf-duration-fast), color var(--orf-duration-fast);
+}
+.issue-inbox-search-clear:hover {
+  background: var(--orf-bg-row-hover);
+  color: var(--orf-text-primary);
+}
+.issue-inbox-empty-search {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--orf-text-muted);
+  font-size: var(--orf-text-sm);
+}
 @media (max-width: 960px), (hover: none) {
   .issue-inbox .issue-inbox-copy > span:first-child { padding-right: calc(3 * var(--orf-touch-target-size)); }
 }
@@ -18,6 +73,46 @@
   [data-desktop-chrome="true"] .issue-inbox-copy > span:first-child { padding-right: calc(3 * 28px); }
   [data-desktop-chrome="false"] .issue-inbox-left header > strong { display: none; }
   [data-desktop-chrome="false"] .issue-inbox-left header > div { margin-right: auto; }
+  [data-desktop-chrome="false"] .issue-inbox-search {
+    min-height: var(--orf-touch-target-size);
+    padding: 0 12px;
+  }
+  [data-desktop-chrome="false"] .issue-inbox-search input {
+    height: var(--orf-touch-target-size);
+    font-size: 16px;
+  }
+  [data-desktop-chrome="false"] .issue-inbox-search-clear {
+    min-width: var(--orf-touch-target-size);
+    min-height: var(--orf-touch-target-size);
+    margin-right: -10px;
+  }
+  .issue-inbox[data-mobile-actions="true"] {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .issue-inbox[data-mobile-actions="true"] > .issue-inbox-left,
+  .issue-inbox[data-mobile-actions="true"] > .issue-detail {
+    grid-area: 2 / 1;
+  }
+  .issue-inbox > .issue-inbox-mobile-bar {
+    grid-area: 1 / 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--orf-border-subtle);
+    background: transparent;
+    z-index: 1;
+  }
+  .issue-inbox > .issue-inbox-mobile-bar button[aria-pressed="true"] {
+    color: var(--orf-accent-text);
+    background: var(--orf-accent-soft);
+  }
+  [data-desktop-chrome="false"] .issue-inbox > .issue-inbox-mobile-bar {
+    padding: 4px 8px;
+  }
+  [data-desktop-chrome="false"] .issue-inbox > .issue-inbox-mobile-bar button {
+    flex: 1 1 0;
+  }
 }
 @media (max-width: 360px) {
   .issue-inbox .issue-inbox-copy time { display: none; }

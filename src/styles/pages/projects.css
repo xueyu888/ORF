@@ -1,14 +1,16 @@
 .pj-root {
   container: projects / inline-size;
   height: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
   background: var(--orf-workspace-content-bg);
   color: var(--orf-text-primary);
   font-size: var(--orf-text-sm);
 }
-.pj-scroll, .pj-issues { min-height: 0; flex: 1; overflow: auto; }
-.pj-issues { overflow: hidden; }
+.pj-scroll, .pj-issues { min-height: 0; min-width: 0; flex: 1; overflow: auto; }
+.pj-issues { display: flex; flex-direction: column; overflow: hidden; }
 :is(.pj-row, .pj-overview, .pj-content) :is(p, h1, h3) { margin: 0; }
 :is(.pj-row, .pj-overview, .pj-content) :is(small, time, p, code), .pj-empty { color: var(--orf-text-muted); }
 :is(.pj-row, .pj-overview, .pj-content) :is(small, time, code) { font-size: var(--orf-text-xs); }
@@ -27,7 +29,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:is(.pj-filter, .pj-tabs, .pj-overview) button, .pj-form button {
+:is(.pj-filter, .pj-tabs, .pj-overview) button, .pj-form > button {
   min-height: 30px;
   padding: 0 10px;
   border-radius: var(--orf-radius-sm);
@@ -35,7 +37,16 @@
   color: var(--orf-text-secondary);
   white-space: nowrap;
 }
-.pj-filter, .pj-tabs { padding-inline: 20px; flex: none; height: var(--orf-page-header-height); border-bottom: 1px solid var(--orf-border-subtle); }
+.pj-filter, .pj-tabs {
+  padding-inline: 20px;
+  flex: none;
+  height: var(--orf-page-header-height);
+  border-bottom: 1px solid var(--orf-border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.pj-filter::-webkit-scrollbar, .pj-tabs::-webkit-scrollbar { display: none; }
 .pj-filter h1 {
   flex: none;
   margin: 0 9px 0 0;
@@ -43,9 +54,9 @@
   font-weight: var(--orf-weight-semibold);
   letter-spacing: -.015em;
 }
-.pj-filter > button { border-radius: var(--orf-radius-pill); }
+.pj-filter > button { flex: none; border-radius: var(--orf-radius-pill); }
 .pj-filter small { color: var(--orf-text-muted); font-variant-numeric: tabular-nums; }
-:is(.pj-filter, .pj-tabs, .pj-overview) button:hover, .pj-row:is(:hover, :focus-visible), .pj-node:hover { background: var(--orf-bg-row-hover); }
+:is(.pj-filter, .pj-tabs, .pj-overview) button:hover, .pj-row:is(:hover, :focus-visible), .pj-node:is(:hover, :focus-visible) { background: var(--orf-bg-row-hover); }
 .pj-filter [aria-pressed="true"] { color: var(--orf-text-primary); background: var(--orf-surface-subtle); }
 .pj-root .pj-action {
   margin-left: auto;
@@ -118,14 +129,17 @@
   grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
   padding: 16px 20px 12px;
   gap: 8px 24px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   max-height: 36%;
   flex: none;
 }
 .pj-title h1 { font-size: var(--orf-text-lg); }
 .pj-title .pj-status { margin-left: 8px; flex: none; font-size: var(--orf-text-xs); }
+.pj-title-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .pj-title button { padding: 0 6px; flex: none; justify-content: center; }
 .pj-overview > p, .pj-progress p { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pj-meta { flex-wrap: wrap; }
 .pj-meta, .pj-progress > div { font-size: var(--orf-text-xs); color: var(--orf-text-secondary); }
 .pj-meta .pj-date { border-left: 1px solid var(--orf-border); padding-left: 12px; margin-left: 6px; }
 .pj-latest {
@@ -148,12 +162,31 @@
 .pj-content h3 { font-size: var(--orf-text-base); margin-block: 12px; }
 .pj-node { min-height: var(--orf-touch-target-size); padding-block: 10px; border-bottom: 1px solid var(--orf-border-subtle); }
 .pj-node :is(code, time, svg) { white-space: nowrap; flex: none; }
-.pj-form, .pj-form label { display: grid; gap: 14px; font-size: var(--orf-text-sm); }
-.pj-form label { gap: 6px; }
-.pj-form :is(input, textarea, select) {
+.pj-form, .pj-form :is(label, .pj-field) { display: grid; gap: 14px; font-size: var(--orf-text-sm); }
+.pj-form :is(label, .pj-field) { gap: 6px; color: var(--orf-text-secondary); font-weight: var(--orf-weight-medium); }
+.pj-form :is(input, textarea) {
   width: 100%; min-width: 0; padding: 9px;
   background: var(--orf-surface-panel-solid); color: var(--orf-text-primary);
+  font-weight: var(--orf-weight-regular);
   border: 1px solid var(--orf-border); border-radius: var(--orf-radius-sm);
+  transition: border-color var(--orf-duration-fast) var(--orf-ease-standard),
+    box-shadow var(--orf-duration-fast) var(--orf-ease-standard);
+}
+.pj-form :is(input, textarea):focus-visible {
+  outline: none;
+  border-color: var(--orf-accent-border);
+  box-shadow: var(--orf-focus-ring);
+}
+.pj-form .orf-select-menu { width: 100%; }
+.pj-form .orf-select-trigger {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--orf-radius-sm);
+  background: var(--orf-surface-panel-solid);
+  color: var(--orf-text-primary);
+  font-weight: var(--orf-weight-regular);
+  justify-content: flex-start;
 }
 .pj-milestones :is(header, [role="group"], button, a strong) {
   display: flex;
@@ -296,15 +329,23 @@
   .pj-row .pj-rate > span:first-child { display: inline; }
   .pj-lead { max-width: 32%; }
 }
+@container projects (max-width: 560px) {
+  .pj-overview .pj-title { flex-wrap: wrap; gap: 4px 6px; }
+  .pj-title h1 { flex: 1 1 140px; margin-inline: 2px auto; }
+  .pj-title .pj-status { margin-left: 0; }
+  .pj-title-actions { margin-left: auto; }
+}
 @container projects (max-width: 340px) {
   .pj-root .pj-tabs svg { display: none; }
 }
 
 @media (max-width: 960px) {
   [data-desktop-chrome="false"] .pj-filter h1 { display: none; }
-  [data-desktop-chrome="false"] .pj-root :is(.pj-filter, .pj-tabs) { height: 52px; }
-  [data-desktop-chrome="false"] .pj-root :is(.pj-filter, .pj-tabs, .pj-overview, .pj-milestones, .pj-discovery-bar) button,
-  .pj-repo-link, .pj-form :is(button, input, select) {
+  .pj-root :is(.pj-filter, .pj-tabs) { min-height: 48px; height: auto; }
+  [data-desktop-chrome="false"] .pj-root :is(.pj-filter, .pj-tabs) { min-height: 52px; }
+  .pj-root :is(.pj-filter, .pj-tabs, .pj-overview, .pj-milestones, .pj-discovery-bar) button,
+  .pj-repo-link,
+  .pj-form :is(button, input, .orf-select-trigger) {
     min-width: var(--orf-touch-target-size);
     min-height: var(--orf-touch-target-size);
   }
