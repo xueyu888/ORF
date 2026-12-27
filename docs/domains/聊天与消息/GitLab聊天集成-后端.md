@@ -1,6 +1,6 @@
 # GitLab 聊天集成-后端
 
-> 状态：生效 | 权威范围：GitLab 共享集成底座、Webhook 收敛、频道订阅、项目仓库纳管、成员身份映射、Issue 双向同步与双评论区契约 | 代码入口：`server/integrations/gitlab/`、`server/integrations/gitlab-orf-chat/`、`server/routes/gitLabOrfChatRoutes.ts`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-26
+> 状态：生效 | 权威范围：GitLab 共享集成底座、Webhook 收敛、频道订阅、项目仓库纳管、成员身份映射、Issue 双向同步与评论渠道契约 | 代码入口：`server/integrations/gitlab/`、`server/integrations/gitlab-orf-chat/`、`server/routes/gitLabOrfChatRoutes.ts`、`server/routes/gitlabSyncRoutes.ts`、`server/integrations/git-push-chat-message.ts` | 最后核验：2026-12-28
 
 ## 目标
 
@@ -38,7 +38,7 @@ Push 展示契约：
 
 ## 边界
 
-GitLab push、tag、merge request、issue、pipeline 是频道消息，不写入 `notification_events` / `notification_receipts`。
+频道订阅把 push、tag、merge request、issue、pipeline 投递成聊天消息。投递本身不写个人通知表。问题同步产生的活动和通知由反馈模块独立处理。
 
 订阅读取要求用户能看到目标频道。订阅创建、启用、停用、删除和事件类型更新要求用户具备频道管理能力：全局频道管理权限、全局成员管理权限，或当前频道成员角色为 `owner` / `admin`。
 
@@ -49,11 +49,12 @@ GitLab push、tag、merge request、issue、pipeline 是频道消息，不写入
 | 表 | 职责 |
 | --- | --- |
 | `gitlab_orf_channel_subscriptions` | 频道订阅事实源；一条记录表示某个频道订阅整个 group 或单个 project 的一组事件类型。 |
-| `gitlab_orf_event_deliveries` | 记录 GitLab 事件在某个频道内的 reserve、delivered、failed、ignored 状态。唯一去重边界是 `(team_id, chat_channel_id, external_event_key)`。 |
+| `gitlab_webhook_deliveries` | 保存 Webhook 请求体和允许保留的事件头。优先按 `webhook-id` 去重，其次按 `X-Gitlab-Event-UUID`，两者都缺失时独立入队。 |
+| `gitlab_orf_event_deliveries` | 记录 GitLab 事件在某个频道内的 `reserved`、`delivered`、`failed` 状态。唯一去重边界是 `(team_id, chat_channel_id, external_event_key)`。 |
 | `chat_channels` | ORF 原生聊天频道事实源；`integration_provider` 表示专属集成频道归属。 |
 | `chat_messages` | ORF 原生聊天消息事实源。 |
 
-事件 key 优先使用 GitLab `X-Gitlab-Event-UUID`。没有该 header 时，由 project id、事件类型、ref、对象属性和 SHA 生成稳定摘要。
+频道投递的事件 key 优先使用 GitLab `X-Gitlab-Event-UUID`。没有该 header 时，由 project id、事件类型、ref、对象属性和 SHA 生成稳定摘要。
 
 ## 配置
 
@@ -109,7 +110,11 @@ flowchart LR
     B -->|"合法 GitLab 目标"| S["gitlab_orf_channel_subscriptions（订阅事实源）"]
     B -->|"无管理权限"| F403["403"]
     B -->|"GitHub 专属频道"| F409["409 provider conflict"]
-    W["GitLab webhook（解析外部事件）"] --> M["订阅匹配"]
+    W["GitLab Webhook 验签及机密性检查"] --> Q["gitlab_webhook_deliveries"]
+    Q -->|"启用聊天投递"| M["订阅匹配"]
+    Q -->|"校验来源与仓库纳管关系"| F["反馈模块"]
+    F --> L["代码关联与 MR 阶段流转"]
+    F --> I["Issue 与评论同步"]
     S --> M
     C --> M
     M -->|"合法目标"| D["gitlab_orf_event_deliveries（投递幂等）"]
@@ -119,13 +124,25 @@ flowchart LR
 
 ## 项目仓库纳管与问题双向同步
 
-通过校验的 Webhook 分别进入频道订阅、代码关联与 Issue 双向同步流程。共享 GitLab API、Webhook 签名校验、Hook 自动收敛（包含 `issues_events` 与 `note_events`）与成员身份映射归属 `server/integrations/gitlab/`，聊天频道订阅与消息投递归属 `server/integrations/gitlab-orf-chat/`。
+`gitlab-orf-chat` 负责入口验签、频道订阅和消息投递。机密事件返回 `202` 并跳过入队。普通事件持久化后返回 `202`，重复请求不新增任务。`gitlab` 负责队列、共享 API、Hook 配置、成员映射和问题同步。消费者并行处理聊天与问题，租约到期后可以重新领取，最多尝试 10 次。只有当前领取者能回写结果。
 
-- **仓库纳管唯一事实源（`project_gitlab_repositories`）**：同团队内一个 ORF 项目可纳管 `0..N` 个 GitLab 仓库，单个 GitLab 仓库 `(team_id, instance_key, gitlab_project_id)` 最多归属一个 ORF 项目。纳管关系同时生效 **GitLab Issue 双向同步** 与 **MR/Commit 代码关联**；未纳管的新发现仓库在项目管理与设置页提示按需确认纳管。仓库绑定仅决定新同步问题的默认项目归属，不覆盖人工修改后的 `feedback.project_id`。
-- **成员身份映射（`gitlab_user_mappings`）**：同团队内按「手动绑定 → 已有映射 → 唯一邮箱 → 唯一姓名」解析 GitLab 用户与 ORF 成员，支持反向定位以回写负责人。未匹配的作者/关闭人由共享 GitLab Bot 代理身份满足外键并展示原始作者名；多负责人取首位匹配成员作为 ORF 主负责人，改派回写时保留其余协作者。
+- **仓库纳管**由 `project_gitlab_repositories` 记录。一个 ORF 项目可纳管多个仓库，同团队、同实例的一个仓库最多绑定一个项目。绑定决定新同步问题的默认项目，后续同步保留人工调整的项目归属。接口与计数见[仓库管理](../项目管理/项目里程碑-规范.md#仓库管理)和[仓库同步健康](../项目管理/项目里程碑-规范.md#仓库同步健康)。
+- [成员身份映射](../系统与个人设置/设置页面-后端.md#gitlab-集成)由 `gitlab_user_mappings` 记录。按手动选择、已有有效映射、唯一邮箱、唯一姓名的顺序匹配，反向查询用于回写负责人。未匹配的作者/关闭人由共享 GitLab Bot 代理身份满足外键并展示原始作者名；多负责人取首位匹配成员作为 ORF 主负责人，改派回写时保留其余协作者。
 - **Issue 双向同步（双向更新、单向创建）**：
-  - GitLab 新建或批量导入（默认导入当前 `opened` 历史问题）生成 ORF 原生问题，绑定 `feedback_gitlab_issues`（1:1 唯一），`selfCloseEligible = false`。有匹配负责人直接进入 `open`（`teamAdopted = true`），立即出现在「我负责的」；无负责人或未匹配进入 `triage`。
+  - **机密问题严格隔离**：GitLab 机密 Issue（`confidential_issue` 或 `confidential = true`）及机密评论（`confidential_note` 或所属问题机密）在 Webhook 解析与拉取边界直接拒绝，严禁进入 ORF 团队可见问题流。
+  - GitLab 新建或导入的 Issue 与 ORF 问题一一对应。首次同步开放 Issue 时，有匹配负责人则进入 `open`，否则进入 `triage`。首次同步已关闭 Issue 时记为 `closed`、`resolved`。
   - ORF 侧修改标题、正文、负责人、关闭/重开在同事务记录 `dirty_fields` 与 `local_revision`，由后台同步器执行三方比对（Base / Local / Remote）异步写回 GitLab；同字段并发冲突进入 `conflict` 状态并支持一键选择保留 ORF 版本或采用 GitLab 版本。ORF 手建本地问题不反向创建 GitLab Issue。
   - 状态仅交换 `opened` / `closed`：GitLab 关闭直接将未关闭 ORF 问题转为 `closed + resolved`；GitLab 重开恢复 `open`（未采纳且无负责人回 `triage`）；GitLab `opened` 编辑不回退 ORF 的 `in_progress` / `pending_verification`；ORF 侧关闭回声不覆盖 ORF 原有 `resolution`（如 `duplicate`）。
-- **双评论区隔离（`feedback_gitlab_notes`）**：详情页独立展示「GitLab 同步评论」（走统一 Token 回写并附作者署名及隐藏请求标记防重复，转义首行 `/` 快捷指令）与「ORF 内部跟进」（复用评论模块，永不回写 GitLab）。
-- **代码关联（`feedback_external_links`）**：已纳管仓库的 MR 标题/描述、分支和提交按问题编号词边界解析并挂接至对应 ORF 问题，不触发阶段变化；历史 `gitlab_issue_sync_rules` 与 `minimal/full` 脱敏链路已退出运行时（数据库旧表与列在 Expand 阶段物理保留以保证回滚兼容）。
+  - **私有附件代理**：`GET /api/issues/:feedbackId/gitlab-uploads?path=/uploads/...` 校验活跃团队成员与当前团队的 GitLab Issue 关联后，使用服务端 Token 代取 GitLab 私有附件，只跟随同源跳转。可预览媒体与 PDF 流式展示，其余作为文件下载。出站附件按团队、实例、仓库和附件 ID 缓存。正文同步和回流比对共用已上传的 Markdown。
+- 详情时间线合并活动、内部评论与 GitLab 评论。草稿按团队、用户、问题和渠道隔离，内部评论永不回写 GitLab。公开回复存入 `feedback_gitlab_notes`，使用统一 Token、作者署名和隐藏请求标记投递，并转义首行 `/` 快捷指令。新入站评论记录问题活动并通知相关成员，历史导入不补发通知。
+
+### 代码关联与流水线顺序
+
+已纳管仓库的 MR 标题、描述、分支和提交按词边界匹配 `ORF-123` 及同仓库已同步 Issue 的 `#iid` 或 `<iid>-slug` 分支。MR 后续编辑即使省略编号也保留已有目标。每条 `feedback_external_links` 由团队、问题、提供方、实例、仓库、对象类型和外部编号唯一确定。MR 用 IID，提交用完整 SHA。
+
+- **人工解除**通过[反馈中心写入接口](../反馈中心/反馈中心-规范.md#72-写入跟进与导入)在同一事务标记 `dismissed_at`、更新 `updated_at` 并写一条 `feedback.metadata.changed` 活动（`externalLink / unlinked`）。活动失败时整笔回滚。后续 MR、Push 和 Pipeline 事件跳过该关联，也不会借它更新其他目标或触发阶段变化。同一 MR 的其他问题、同一问题的其他 MR 或新提交各自独立。
+- **流水线状态**与 MR 标题、审批、可合并状态独立计时。Pipeline Hook 只匹配同团队、实例、仓库和源分支下仍打开的有效 MR。时间依次取 `finished_at`、`updated_at`、`created_at`，均无效时跳过。MR 携带 CI 状态时优先取对应 `head_pipeline` 的时间，缺省用 MR 的 `updated_at`。不带状态时保留原有 CI 信息。
+- **写入条件**为 `pipeline_updated_at` 为空，或传入时间不早于已存时间。状态和时间一起写入。同状态的新事件推进时间，时间和状态均相同的重放不重复写。旧 CI 不阻止更新有效的 MR 属性。
+- **自动流转**只由有效 MR 触发。打开时把 `triage` 或 `open` 推进至 `in_progress`。合并到默认分支时，已关闭问题保持原状。对其余问题，逐项匹配 `Closes`、`Fixes`、`Resolves`、`Implements` 等关闭关键词。未命中则进入 `pending_verification`。命中时，若同一问题仍有其他带关闭关键词的有效 MR 处于打开状态，阶段不变。否则以 `resolved` 关闭并为已同步问题安排状态回写。提交、仅更新 CI 和未合并直接关闭 MR 均不改变问题阶段。
+
+`0113` 仅新增 `pipeline_updated_at` 和 `dismissed_at` 两个可空时间列，存量行初值为空。回滚到 `v0.1.53` 时保留两列。旧程序不识别解除标记，会重新展示这些关联。

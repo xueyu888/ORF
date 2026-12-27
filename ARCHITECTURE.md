@@ -1,6 +1,6 @@
 # ORF 架构总览
 
-> 状态：生效 | 权威范围：ORF 系统分层、核心状态链、唯一事实源不变量与工作区包结构入口 | 最后核验：2026-12-26
+> 状态：生效 | 权威范围：ORF 系统分层、核心状态链、唯一事实源不变量与工作区包结构入口 | 最后核验：2026-12-28
 
 ORF（Objective–Results–Feedback）是以问题（Issue）为协作单元的**函数式纵向切片模块化单体（Modular Monolith）**，以同一套服务端业务事实源支撑 Web（React 19 + Vite 8）、Windows 11 桌面端（Electron）和 Android 移动端（Capacitor）。
 
@@ -36,7 +36,7 @@ Web / Win11 Electron / Android Capacitor
     同事务写入通知 outbox  →  个人系统通知  →  收件箱
 ```
 
-- 问题模块负责分诊、指派、处理、提验、退回和关闭，按 `version` 拒绝过期修改。自办直关资格、独立验收和重开路径见[问题规范](./docs/domains/反馈中心/反馈中心-规范.md)。
+- 问题模块负责分诊、指派、处理、提验、退回和关闭，按 `version` 拒绝过期修改。阶段流转、独立验收提醒、重开路径与 GitLab 双向同步见[问题规范](./docs/domains/反馈中心/反馈中心-规范.md)。
 - 原始报告和报告附件归问题模块，后续讨论归评论模块。两者通过 `CommentTargetAdapter` 和事务令牌组合，跟进时一并提交或回滚。
 - 问题可以关联项目、聊天来源和工作日志。读取原消息、日志和文件时分别由所属模块核验权限。
 
@@ -86,14 +86,14 @@ Web / Win11 Electron / Android Capacitor
 
 | 路径 / 命令 | 职责与边界 |
 | --- | --- |
-| `modules/feedback/` | 自我完备纵向工作区包 `@orf/feedback-module`，仅公开 `contracts` / `server` / `web` / `testing` 四个子路径（见 [modules/feedback/README.md](./modules/feedback/README.md)） |
+| `modules/feedback/` | 自我完备纵向工作区包 `@orf/feedback-module`，通过公开子路径与宿主解耦（出口与消费边界见 [modules/feedback/README.md](./modules/feedback/README.md)） |
 | `packages/module-protocol/` | 无业务语义的基础协议包 `@orf/module-protocol`，定义宿主与纵向模块间的中立注册与事务令牌接口 |
 | `packages/contracts/` | 前后端共享类型、权限和领域规则，按公开子路径使用 |
 | `src/` · `server/` | Web 前端、功能切片（`src/features/`）与 Fastify 服务端（见 [src/README.md](./src/README.md)） |
 | `clients/desktop/` · `android/` | Windows 11 Electron 桌面壳与 Android Capacitor 移动壳 |
 | `deploy/` | 不可变编译 release 运行时（`current-host`）与本机数据库迁移工具（`local-wsl-postgres`） |
-| `docs/` | 六大支柱文档体系（`architecture` / `domains` / `design` / `decisions` / `operations` / `archive`） |
-| `npm run check:docs` | 校验断链、未转义伪链接、孤儿文档、`.artifacts/` 链接、活动文档误引用归档、归档状态与无空格命名 |
+| `docs/` | 五大支柱文档体系（`architecture` / `domains` / `design` / `decisions` / `operations`） |
+| `npm run check:docs` | 校验断链、未转义伪链接、孤儿文档、`.artifacts/` 链接与无空格命名 |
 | `npm run check:boundaries` | 校验工作区导出、路径别名、包依赖方向与宿主依赖 |
 | `npm run check:feedback-boundaries` | 校验 `@orf/feedback-module` 公开出口、宿主适配器边界、Drizzle 组合与零遗留深层导入 |
 
