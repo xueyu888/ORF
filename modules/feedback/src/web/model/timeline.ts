@@ -69,6 +69,39 @@ function feedbackActivityFollowUpId(activity: FeedbackWebActivityItem) {
   return typeof followUpId === "string" ? followUpId.trim() : "";
 }
 
+export type FeedbackTimelineRow = FeedbackTimelineEntry | {
+  readonly kind: "reportChanges";
+  readonly activities: readonly FeedbackWebActivityItem[];
+};
+
+function standaloneReportChange(entry: FeedbackTimelineEntry) {
+  if (entry.kind !== "activity" || entry.activities.length !== 1) return;
+  const [activity] = entry.activities;
+  if (activity.activityType === "feedback.report.changed" && !feedbackActivityFollowUpId(activity)) return activity;
+}
+
+export function feedbackTimelineRows(entries: readonly FeedbackTimelineEntry[]): FeedbackTimelineRow[] {
+  const rows: FeedbackTimelineRow[] = [];
+  let index = 0;
+  while (index < entries.length) {
+    const entry = entries[index++];
+    const first = standaloneReportChange(entry);
+    if (!first) {
+      rows.push(entry);
+      continue;
+    }
+    const changes = [first];
+    while (index < entries.length) {
+      const next = standaloneReportChange(entries[index]);
+      if (!next || next.actorUserId !== first.actorUserId || next.payload.source !== first.payload.source) break;
+      changes.push(next);
+      index++;
+    }
+    rows.push(changes.length === 1 ? entry : { kind: "reportChanges", activities: changes });
+  }
+  return rows;
+}
+
 export function feedbackTransitionNote(activity: FeedbackWebActivityItem) {
   const command = activity.payload.command;
   return command && typeof command === "object" && "note" in command && typeof command.note === "string" ? command.note : "";

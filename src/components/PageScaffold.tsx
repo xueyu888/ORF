@@ -1,6 +1,7 @@
 import { useLocation } from "react-router-dom";
 import { SkeletonBlock } from "./ui";
 import { breadcrumb } from "./appShellBreadcrumb";
+import { useShellMaterialEnvironment } from "../features/appearance/material/ShellMaterialContext";
 import { usePageReady } from "../hooks/usePageReady";
 
 export function PageScaffold({
@@ -18,11 +19,14 @@ export function PageScaffold({
 }) {
   const ready = usePageReady();
   const location = useLocation();
-  const shellTitleParts = breadcrumb(location.pathname)
+  const { mobileWeb } = useShellMaterialEnvironment();
+  const shellTitle = breadcrumb(location.pathname);
+  const shellTitleParts = shellTitle
     .split(" / ")
     .map((item) => item.trim())
     .filter(Boolean);
-  const showContextTitle = !hideHeader && !shellTitleParts.includes(title.trim());
+  const titledByShell = shellTitleParts.includes(title.trim());
+  const showContextTitle = !hideHeader && !(mobileWeb && titledByShell);
   const hasContextHeader = !hideHeader && Boolean(showContextTitle || subtitle || action);
 
   if (!ready) {
@@ -58,7 +62,7 @@ export function PageScaffold({
         <header className="orf-page-context">
           {(showContextTitle || subtitle) && (
             <div className="orf-page-context-copy">
-              {showContextTitle && <h2 className="orf-page-context-title">{title}</h2>}
+              {showContextTitle && <h1 className="orf-page-context-title">{titledByShell ? shellTitle : title}</h1>}
               {subtitle && <p className="orf-page-subtitle">{subtitle}</p>}
             </div>
           )}

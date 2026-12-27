@@ -54,6 +54,55 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
     onClick: (event: React.MouseEvent<HTMLElement>) => edit({ field, anchor: event.currentTarget, issues: [issue] }),
   });
 
+  const check = <button className="iw-check" type="button" role="checkbox" aria-label={`选择 ${issueKey}`}
+    aria-checked={selected} onClick={event => toggle(id, event.shiftKey)}>
+    <span>{selected && <Check size={12} strokeWidth={2.5} />}</span>
+  </button>;
+  const priorityButton = !hidden.has("priority") && <button {...trigger("priority", `优先级 · ${priority?.toUpperCase() ?? "无"} (P)`)}>
+    <IssuePriorityGlyph priority={priority} />
+  </button>;
+  const keyLabel = !hidden.has("key") && <span className="iw-key">{issueKey}</span>;
+  const stageButton = <button {...trigger("stage", `状态 · ${feedbackLifecycleLabel(issue)} (S)`)}>
+    <IssueStageGlyph stage={stage} resolution={resolution} />
+  </button>;
+  const badges = <>
+    <IssueGitLabSourceBadge sync={issue.gitlabSync} />
+    <IssueMergeRequestBadge links={issue.externalLinks} />
+    {Boolean(issue.subIssueStats?.total) && <a className="iw-progress" title="查看子问题"
+      href={feedbackIssueHref(issueKey) + "#sub-issues"} onClick={event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        open(issue, true, "#sub-issues");
+      }}><CornerDownRight size={13} />{issue.subIssueStats?.resolved}/{issue.subIssueStats?.total}</a>}
+  </>;
+  const more = <button className="iw-more iw-control" aria-label={issueKey + " 更多操作"} type="button"
+    onClick={event => quick({ issue, anchor: event.currentTarget })}><Ellipsis size={17} /></button>;
+  const labelButton = !hidden.has("labels") && <button {...trigger("labels", `标签 · ${labels.map((label) => label.name).join("、") || "添加"} (L)`)}>
+    {labels.length ? labels.slice(0, 2).map((label) => <span key={label.key}><LabelDot name={label.name} />{label.name}</span>) : <Tag size={13} className="iw-hint" />}
+  </button>;
+  const projectButton = !hidden.has("project") && <button {...trigger("project", `项目 · ${projectName ?? "无"}`)}>
+    {projectName ? <span><ProjectMark id={issue.projectId!} size={12} /><span>{projectName}</span></span> : <Layers size={13} className="iw-hint" />}
+  </button>;
+  const dueButton = !hidden.has("dueDate") && <button {...trigger("dueDate", `截止日期 · ${dueDate ?? "无"}`)} data-due={urgency}>
+    <CalendarDays size={13} className={dueDate ? "" : "iw-hint"} />
+    {dueDate && (dueDate === due.today ? "今天" : dueDate.slice(5).replace("-", "/"))}
+  </button>;
+  const assigneeButton = !hidden.has("assignee") && <button {...trigger("assignee", `负责人 · ${assigneeName} (A)`)}>
+    {issue.assigneeUserId
+      ? <UserAvatar name={assigneeName} avatarUrl={assigneeAvatarUrl} frame={false} className="iw-avatar" />
+      : <UserRound size={15} />}
+  </button>;
+  const time = !hidden.has("time") && <time dateTime={lastActivityAt} title={new Date(lastActivityAt).toLocaleString("zh-CN")}>{issueTime(lastActivityAt, now)}</time>;
+  const heading = <div className="iw-heading">
+    <a className="iw-title" draggable={false} title={issue.title} href={feedbackIssueHref(issueKey)}
+      onClick={(event) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        open(issue);
+      }}><span>{issue.title}</span></a>
+    {!board && badges}
+  </div>;
+
   return (
     <article className="iw-row" data-issue={id} data-selected={selected} data-active={active}
       tabIndex={-1} draggable={board} data-unread={issue.unread}
@@ -69,67 +118,32 @@ const IssueRow = memo(function IssueRow({ item, hidden, quick, selected, active,
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, a, label, input")) open(issue);
       }}>
-      {order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>}
-      <button className="iw-check" type="button" role="checkbox" aria-label={`选择 ${issueKey}`}
-        aria-checked={selected} onClick={event => toggle(id, event.shiftKey)}>
-        <span>{selected && <Check size={12} strokeWidth={2.5} />}</span>
-      </button>
-      {!hidden.has("priority") && <button {...trigger("priority", `优先级 · ${priority?.toUpperCase() ?? "无"} (P)`)}>
-        <IssuePriorityGlyph priority={priority} />
-      </button>}
-      {!hidden.has("key") && <span className="iw-key">{issueKey}</span>}
-      <button {...trigger("stage", `状态 · ${feedbackLifecycleLabel(issue)} (S)`)}>
-        <IssueStageGlyph stage={stage} resolution={resolution} />
-      </button>
-      <div className="iw-heading">
-      <a className="iw-title" draggable={false} title={issue.title} href={feedbackIssueHref(issueKey)}
-        onClick={(event) => {
-          if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-          event.preventDefault();
-          open(issue);
-        }}><span>{issue.title}</span></a>
-      <IssueGitLabSourceBadge sync={issue.gitlabSync} />
-      <IssueMergeRequestBadge links={issue.externalLinks} />
-      {Boolean(issue.subIssueStats?.total) && <a className="iw-progress" title="查看子问题"
-        href={feedbackIssueHref(issueKey) + "#sub-issues"} onClick={event => {
-          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-          event.preventDefault();
-          open(issue, true, "#sub-issues");
-        }}><CornerDownRight size={13} />{issue.subIssueStats?.resolved}/{issue.subIssueStats?.total}</a>}
-      </div>
-      <button className="iw-more iw-control" aria-label={issueKey + " 更多操作"} type="button"
-        onClick={event => quick({ issue, anchor: event.currentTarget })}><Ellipsis size={17} /></button>
-      {!hidden.has("labels") && <button {...trigger("labels", `标签 · ${labels.map((label) => label.name).join("、") || "添加"} (L)`)}>
-        {labels.length ? labels.slice(0, 2).map((label) => <span key={label.key}><LabelDot name={label.name} />{label.name}</span>) : <Tag size={13} className="iw-hint" />}
-      </button>}
-      {!hidden.has("project") && <button {...trigger("project", `项目 · ${projectName ?? "无"}`)}>
-        {projectName ? <span><ProjectMark id={issue.projectId!} size={12} /><span>{projectName}</span></span> : <Layers size={13} className="iw-hint" />}
-      </button>}
-      {!hidden.has("dueDate") && <button {...trigger("dueDate", `截止日期 · ${dueDate ?? "无"}`)} data-due={urgency}>
-        <CalendarDays size={13} className={dueDate ? "" : "iw-hint"} />
-        {dueDate && (dueDate === due.today ? "今天" : dueDate.slice(5).replace("-", "/"))}
-      </button>}
-      {!hidden.has("assignee") && <button {...trigger("assignee", `负责人 · ${assigneeName} (A)`)}>
-        {issue.assigneeUserId
-          ? <UserAvatar name={assigneeName} avatarUrl={assigneeAvatarUrl} frame={false} className="iw-avatar" />
-          : <UserRound size={15} />}
-      </button>}
-      {!hidden.has("time") && <time dateTime={lastActivityAt} title={new Date(lastActivityAt).toLocaleString("zh-CN")}>{issueTime(lastActivityAt, now)}</time>}
+      {board ? <>
+        <div className="iw-card-header">{keyLabel}{time}{check}{more}{assigneeButton}</div>
+        {heading}
+        <div className="iw-card-meta">
+          {stageButton}{priorityButton}{labelButton}{projectButton}{badges}{dueButton}
+        </div>
+      </> : <>
+        {order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>}
+        {check}{priorityButton}{keyLabel}{stageButton}{heading}{more}
+        {labelButton}{projectButton}{dueButton}{assigneeButton}{time}
+      </>}
     </article>
   );
 });
 
 type GroupsProps = Omit<RowProps, "item" | "active" | "selected"> & {
-  groups: IssueGroup[];
+  groups: (IssueGroup & { folded: boolean })[];
   activeId?: string;
-  collapsed: Set<string>;
+  ungrouped: boolean;
   collapse: (key: string) => void;
   selectedIds: Set<string>;
   projectId?: string;
   notify: (text: string) => void;
 };
 
-export function IssueRows({ groups, activeId, selectedIds, collapsed, collapse, projectId, notify, ...row }: GroupsProps) {
+export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, projectId, notify, ...row }: GroupsProps) {
   const [dropStage, setDropStage] = useState<FeedbackStage>();
   function drop(event: DragEvent<HTMLElement>, stage: FeedbackStage) {
     event.preventDefault();
@@ -151,8 +165,15 @@ export function IssueRows({ groups, activeId, selectedIds, collapsed, collapse, 
   }
   return (
     <>
-      {groups.map(({ name, key, stage, priority, projectId: groupProject, assigneeUserId, items }) => {
-        const folded = !row.board && collapsed.has(key);
+      {groups.map(({ name, key, stage, priority, projectId: groupProject, assigneeUserId, items, folded }) => {
+        const content = !folded && <div key={key} className="iw-items" data-column={stage}>
+          {items.map((item) => (
+            <IssueRow key={item.feedback.id} {...row} item={item}
+              active={activeId === item.feedback.id} selected={selectedIds.has(item.feedback.id)} />
+          ))}
+          {!items.length && <div className="iw-quiet">暂无问题</div>}
+        </div>;
+        if (ungrouped) return content;
         return (
           <section key={key} className="iw-group" data-drop={Boolean(stage && dropStage === stage)}
             onDragOver={row.board && stage ? (event) => {
@@ -174,13 +195,7 @@ export function IssueRows({ groups, activeId, selectedIds, collapsed, collapse, 
               <button type="button" className="iw-control" title="新建问题" aria-label={`新建问题 · ${name}`}
                 onClick={() => openIssueComposer({ projectId: projectId ?? groupProject, priority, assigneeUserId })}><Plus size={15} /></button>
             </header>
-            {!folded && <div className="iw-items" data-column={stage}>
-              {items.map((item) => (
-                <IssueRow key={item.feedback.id} {...row} item={item}
-                  active={activeId === item.feedback.id} selected={selectedIds.has(item.feedback.id)} />
-              ))}
-              {!items.length && <div className="iw-quiet">暂无问题</div>}
-            </div>}
+            {content}
           </section>
         );
       })}

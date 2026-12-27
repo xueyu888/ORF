@@ -483,6 +483,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
 
         <div className="orf-skin-stage-row" inert={busy || !hasCurrentSceneData}>
           <BackgroundUploadCropper
+            scene={scene}
             crop={draftCrop}
             image={selectedBackground}
             materialPreferences={draftConfig.material}

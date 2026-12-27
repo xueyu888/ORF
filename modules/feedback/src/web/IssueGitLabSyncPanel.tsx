@@ -29,6 +29,7 @@ const conflictFieldLabel: Record<FeedbackGitLabSyncField, string> = {
   state: "开关状态",
   assignee: "负责人",
 };
+const conflictPreviewLength = 160;
 
 const noteDeliveryLabel = {
   pending: "发送中…",
@@ -169,10 +170,10 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
             const isRefreshingField = pendingRefreshSet.has(field);
             const localFull = formatConflictFullValue(field, conflict.local, usersById);
             const remoteFull = formatConflictFullValue(field, conflict.remote, usersById);
-            const isLong = localFull.length > 160 || remoteFull.length > 160;
+            const isLong = Math.max(localFull.length, remoteFull.length) > conflictPreviewLength;
             const expanded = Boolean(expandedConflicts[field]);
-            const localText = isLong && !expanded ? `${localFull.slice(0, 160)}…` : localFull;
-            const remoteText = isLong && !expanded ? `${remoteFull.slice(0, 160)}…` : remoteFull;
+            const preview = (text: string) => !expanded && text.length > conflictPreviewLength
+              ? `${text.slice(0, conflictPreviewLength)}…` : text;
 
             return (
               <div key={field} className="issue-gitlab-conflict-item" data-verifying={isRefreshingField ? "true" : undefined}>
@@ -191,6 +192,7 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
                       <button
                         type="button"
                         className="issue-control"
+                        aria-expanded={expanded}
                         onClick={() => setExpandedConflicts((prev) => ({ ...prev, [field]: !prev[field] }))}
                       >
                         {expanded ? "收起全文" : "展开完整对比"}
@@ -223,8 +225,8 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
                   </div>
                 </div>
                 <div className="issue-gitlab-conflict-diff">
-                  <div><span>ORF 当前：</span><p>{localText}</p></div>
-                  <div><span>GitLab 远端：</span><p>{remoteText}</p></div>
+                  <div><span>ORF 当前：</span><p>{preview(localFull)}</p></div>
+                  <div><span>GitLab 远端：</span><p>{preview(remoteFull)}</p></div>
                 </div>
               </div>
             );

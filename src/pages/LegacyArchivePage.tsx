@@ -2,11 +2,13 @@ import { Archive, ArrowLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import type { LegacyLedger } from "@orf/contracts/types/orf";
+import { useWorkbenchNavigation } from "../features/workbench-navigation";
 import { apiJson } from "../state/apiClient";
 import "../styles/pages/legacy-archive.css";
 
 export function LegacyArchivePage() {
-  const [expanded, setExpanded] = useState(false);
+  const { current, updateCurrentViewport } = useWorkbenchNavigation();
+  const expanded = current?.routeKey === "archive" && current.viewport?.anchorId === "legacy-ledger";
   return (
     <section className="legacy-archive" aria-labelledby="legacy-heading">
       <Archive aria-hidden="true" size={25} />
@@ -14,7 +16,14 @@ export function LegacyArchivePage() {
       <p>历史记录已封存，无法继续提交或修改。请前往「我的工作」查看和跟进问题。</p>
       <Link to="/my-issues"><ArrowLeft size={15} aria-hidden="true" />返回我的工作</Link>
       <Link to="/points">前往积分统计<ChevronRight size={15} aria-hidden="true" /></Link>
-      <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <details open={expanded} onToggle={(event) => {
+        const open = event.currentTarget.open;
+        if (open !== expanded) updateCurrentViewport({
+          containerId: "window",
+          scrollTop: window.scrollY,
+          anchorId: open ? "legacy-ledger" : undefined,
+        });
+      }}>
         <summary><ChevronRight aria-hidden="true" size={16} />核对历史积分流水</summary>
         {expanded && <Ledger />}
       </details>

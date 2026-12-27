@@ -231,7 +231,7 @@ export function WorkLogsPage() {
   }, [linkedCommentEntry, linkedCommentId]);
 
   return (
-    <PageScaffold title="工作日志" hideHeader>
+    <PageScaffold title="工作日志">
       <div className="work-logs-toolbar">
         <Tabs
           ariaLabel="工作日志视图"

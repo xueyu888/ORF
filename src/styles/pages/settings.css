@@ -637,7 +637,7 @@
 .orf-skin-editor-header {
   position: sticky;
   z-index: var(--orf-layer-sticky);
-  top: var(--orf-topbar-height);
+  top: var(--orf-content-bg-top);
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -683,7 +683,7 @@
 
 .orf-skin-preview-shell {
   position: sticky;
-  top: calc(var(--orf-topbar-height) + 84px);
+  top: calc(var(--orf-content-bg-top) + 84px);
   min-width: 0;
 }
 
@@ -746,6 +746,13 @@
   box-shadow: 0 0 0 100vmax rgb(5 18 32 / 28%), var(--orf-shadow-md);
   transform: translate(-50%, -50%);
   pointer-events: none;
+}
+
+.orf-skin-content-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--orf-workspace-content-bg);
 }
 
 .orf-skin-preview-frame::after {

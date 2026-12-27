@@ -1,6 +1,22 @@
+.issue-description {
+  position: relative;
+  margin-block: 18px 28px;
+  min-height: 36px;
+  color: var(--orf-text-secondary);
+  font-size: var(--orf-content-font-size);
+  line-height: 1.7;
+}
 .issue-description[data-editable="true"] { cursor: text; }
-.issue-description-empty { margin: 0; color: var(--orf-text-muted); font-size: var(--orf-text-sm); font-style: italic; }
-.issue-description .issue-editor footer { flex-wrap: wrap; }
+.issue-description-empty { margin: 0; color: var(--orf-text-muted); }
+.issue-description .issue-edit { position: absolute; inset: 0 0 auto auto; }
+.issue-description:has(.issue-edit, .issue-editor) { padding-inline-end: 36px; }
+.issue-description :is(.orf-rich-text-markdown-paragraph, .orf-rich-text-editor-content) {
+  font: inherit;
+  padding: 0;
+}
+.issue-description .orf-rich-text-editor-content { max-height: 54dvh; }
+.issue-description .orf-rich-text-editor-content:focus-visible { box-shadow: 0 1px var(--orf-accent-border); }
+.issue-description .issue-editor footer { flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
 .issue-description .issue-editor footer small {
   margin-inline-end: auto;
   font-size: var(--orf-text-xs);
@@ -13,12 +29,12 @@
 }
 .issue-description .issue-conflict details { max-height: 30dvh; overflow: auto; }
 .issue-description .issue-conflict summary { cursor: pointer; }
-.issue-description .orf-rich-text-editor-content { max-height: 54dvh; }
 
 @media (max-width: 960px) {
-  .issue-description .issue-control {
-    min-width: var(--orf-touch-target-size);
+  .issue-description { font-size: max(16px, var(--orf-content-font-size)); }
+  [data-desktop-chrome="false"] .issue-description:has(.issue-edit, .issue-editor) {
+    padding-inline-end: calc(var(--orf-touch-target-size) + 4px);
     min-height: var(--orf-touch-target-size);
   }
-  .issue-description .orf-rich-text-editor-content { font-size: 16px; }
+  .issue-description .issue-editor .orf-rich-text-editor-content { font-size: inherit; }
 }

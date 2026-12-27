@@ -1,16 +1,20 @@
 import { clsx } from "clsx";
 import { Monitor, Move, RotateCcw, Trash2 } from "lucide-react";
 import { type CSSProperties, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { sidebarLayoutLimits } from "../../../domain/settings/personalPreferences";
 import { Button, IconButton } from "../../../components/ui";
 import type { VisualSkinPreviewShape } from "../../../config/visualSkinSlots";
 import {
   defaultVisualBackgroundCrop,
   visualBackgroundCropLimits,
   type VisualBackgroundCrop,
+  type VisualBackgroundScene,
   type VisualMaterialPreferences,
 } from "../../../domain/settings/visualBackgrounds";
 import type { VisualBackgroundImage } from "../../../state/apiClient";
-import { readCachedAppearanceMode } from "../../appearance/appearanceMode";
+import { useShellMaterialEnvironment } from "../../appearance/material/ShellMaterialContext";
+import { deriveWorkspaceContentOpacity } from "../../appearance/material/materialPolicy";
+import { useAppearanceMode } from "../../appearance/appearanceMode";
 import { resolveVisualBackgroundCropGeometry } from "../../appearance/background/visualBackgroundCropGeometry";
 import { ensureVisualBackgroundDecoded } from "../../appearance/background/visualBackgroundImageRuntime";
 import type { PersistentMaterialRole } from "../../appearance/material/materialTokens";
@@ -25,7 +29,9 @@ export function BackgroundUploadCropper({
   materialPreferences,
   onCropChange,
   previewShape,
+  scene,
 }: {
+  scene: VisualBackgroundScene;
   crop: VisualBackgroundCrop;
   image: VisualBackgroundImage | null;
   materialPreferences: VisualMaterialPreferences;
@@ -35,7 +41,18 @@ export function BackgroundUploadCropper({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
-  const frameRatio = useRuntimePreviewFrameRatio(previewShape);
+  const { viewports, highContrast, unfocused } = useShellMaterialEnvironment();
+  const previewRole = previewMaterialRole(previewShape);
+  const frame = viewports[previewRole];
+  // The settings document can have a classic scrollbar. Internally scrolling
+  // workspaces get those pixels back when their route replaces the document.
+  const internalScroll = scene === "page_feedback_background" || scene === "page_chat_background";
+  const viewport = previewShape === "login" ? viewports.window
+    : internalScroll ? { ...frame, width: frame.width + viewports.window.width - document.documentElement.clientWidth }
+    : frame.width && frame.height ? frame
+    : previewShape === "topbar" ? { width: viewports.window.width, height: 34 }
+    : { width: sidebarLayoutLimits.expandedWidthPx.default, height: viewports.window.height };
+  const frameRatio = viewport.width / viewport.height;
   const surfaceSize = useElementSize(surfaceRef);
   const [displayedImage, setDisplayedImage] = useState<{
     height: number;
@@ -44,15 +61,16 @@ export function BackgroundUploadCropper({
   } | null>(null);
   const lastDisplayedCropRef = useRef(crop);
   const previewFrameBox = visualSkinPreviewFrameBox(previewShape, frameRatio, surfaceSize);
-  const previewRole = previewMaterialRole(previewShape);
+  const appearance = useAppearanceMode();
   const previewMaterial = useAdaptiveMaterial({
-    appearance: readCachedAppearanceMode(),
+    appearance,
     crop: displayedImage?.url === image?.url ? crop : lastDisplayedCropRef.current,
-    highContrast: document.documentElement.dataset.orfDisplayContrast === "high",
+    highContrast,
+    unfocused,
     imageUrl: displayedImage?.url ?? null,
     preferences: materialPreferences,
     role: previewRole,
-    viewport: previewFrameBox.box ?? { width: 640, height: 360 },
+    viewport,
   });
 
   useEffect(() => {
@@ -136,13 +154,18 @@ export function BackgroundUploadCropper({
     }
   };
 
-  const previewFrameStyle = previewFrameBox.style as CSSProperties;
+  const denseContent = scene === "page_feedback_background";
+  const previewFrameStyle = {
+    ...previewFrameBox.style,
+    "--orf-content-opacity": `${deriveWorkspaceContentOpacity(materialPreferences, highContrast) * 100}%`,
+  } as CSSProperties;
   const imageLayerStyle = displayedImage
     ? visualSkinPreviewImageLayerStyle(previewCrop, displayedImage.width / Math.max(1, displayedImage.height), previewFrameBox.box, surfaceSize)
     : ({ opacity: 0 } as CSSProperties);
 
   return (
     <div className="orf-skin-preview-shell">
+      {previewShape === "topbar" && <p className="orf-page-subtitle">顶部栏背景用于移动端顶栏和桌面客户端拖拽条。</p>}
       <div className="orf-skin-preview-toolbar">
         <span><Monitor className="h-4 w-4" />预览</span>
       </div>
@@ -172,7 +195,10 @@ export function BackgroundUploadCropper({
           style={previewFrameStyle}
           aria-hidden="true"
         >
-          <VisualMaterialLayer className="orf-skin-preview-material" material={previewMaterial} role={previewRole} />
+          {displayedImage && <>
+            <VisualMaterialLayer className="orf-skin-preview-material" material={previewMaterial} role={previewRole} />
+            {denseContent && <span className="orf-skin-content-preview" />}
+          </>}
         </div>
         {previewMatchesSelection && <span className="orf-skin-preview-hint">拖动调整焦点</span>}
       </div>
@@ -392,124 +418,4 @@ function fitPreviewRect(ratio: number, surfaceSize: ElementSize, limits: Preview
   }
 
   return fitted;
-}
-
-const fallbackTopbarHeight = 54;
-const fallbackPreviewFrameRatios: Record<VisualSkinPreviewShape, number> = {
-  login: 16 / 9,
-  page: 16 / 9,
-  sidebar: 260 / 900,
-  topbar: (1600 - 260) / fallbackTopbarHeight,
-};
-
-function useRuntimePreviewFrameRatio(previewShape: VisualSkinPreviewShape) {
-  const [ratio, setRatio] = useState(() => fallbackPreviewFrameRatios[previewShape]);
-
-  useEffect(() => {
-    let animationFrameId: number | null = null;
-    const observedElements = new Set<Element>();
-    const observedSelectors = [
-      ".orf-main-content-skin-frame",
-      ".orf-sidebar-background-frame",
-      ".orf-sidebar",
-      ".orf-topbar-skin-frame",
-      ".orf-topbar",
-    ] as const;
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => scheduleMeasure());
-
-    const measure = () => {
-      setRatio(measureRuntimePreviewFrameRatio(previewShape));
-    };
-    const scheduleMeasure = () => {
-      if (animationFrameId !== null) return;
-      animationFrameId = window.requestAnimationFrame(() => {
-        animationFrameId = null;
-        measure();
-      });
-    };
-    const observe = (selector: string) => {
-      const element = document.querySelector(selector);
-      if (element && observer && !observedElements.has(element)) {
-        observer.observe(element);
-        observedElements.add(element);
-      }
-    };
-    const observeRuntimeFrames = () => {
-      for (const selector of observedSelectors) {
-        observe(selector);
-      }
-    };
-    const mutationObserver = typeof MutationObserver === "undefined"
-      ? null
-      : new MutationObserver(() => {
-          observeRuntimeFrames();
-          scheduleMeasure();
-        });
-
-    measure();
-    observeRuntimeFrames();
-    mutationObserver?.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", scheduleMeasure);
-
-    return () => {
-      if (animationFrameId !== null) {
-        window.cancelAnimationFrame(animationFrameId);
-      }
-      observer?.disconnect();
-      mutationObserver?.disconnect();
-      window.removeEventListener("resize", scheduleMeasure);
-    };
-  }, [previewShape]);
-
-  return ratio;
-}
-
-function measureRuntimePreviewFrameRatio(previewShape: VisualSkinPreviewShape) {
-  if (typeof window === "undefined" || typeof document === "undefined") {
-    return fallbackPreviewFrameRatios[previewShape];
-  }
-
-  if (previewShape === "login") {
-    return clampAspectRatio(window.innerWidth / Math.max(1, window.innerHeight), fallbackPreviewFrameRatios.login);
-  }
-
-  if (previewShape === "topbar") {
-    return clampAspectRatio(readElementAspectRatio(".orf-topbar-skin-frame") ?? readElementAspectRatio(".orf-topbar"), fallbackPreviewFrameRatios.topbar);
-  }
-
-  if (previewShape === "sidebar") {
-    return clampAspectRatio(
-      readElementAspectRatio(".orf-sidebar-background-frame") ?? readElementAspectRatio(".orf-sidebar"),
-      fallbackPreviewFrameRatios.sidebar,
-    );
-  }
-
-  const sidebarWidth = readVisibleElementRect(".orf-sidebar-background-frame")?.width ?? readVisibleElementRect(".orf-sidebar")?.width ?? 0;
-  const topbarHeight = readVisibleElementRect(".orf-topbar-skin-frame")?.height ?? readVisibleElementRect(".orf-topbar")?.height ?? readCssPixelVariable("--orf-topbar-height", fallbackTopbarHeight);
-  const bodyWidth = Math.max(1, window.innerWidth - sidebarWidth);
-  const visiblePageHeight = Math.max(1, window.innerHeight - topbarHeight);
-  return clampAspectRatio(bodyWidth / visiblePageHeight, fallbackPreviewFrameRatios.page);
-}
-
-function readElementAspectRatio(selector: string) {
-  const rect = readVisibleElementRect(selector);
-  return rect ? rect.width / rect.height : null;
-}
-
-function readVisibleElementRect(selector: string) {
-  const element = document.querySelector(selector);
-  if (!element) return null;
-  const rect = element.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  return rect;
-}
-
-function readCssPixelVariable(name: string, fallback: number) {
-  const parsed = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue(name));
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function clampAspectRatio(value: number | null | undefined, fallback: number) {
-  if (!value || !Number.isFinite(value)) return fallback;
-  return clamp(value, 0.18, 36);
 }

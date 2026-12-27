@@ -41,13 +41,12 @@
   background: var(--orf-material-solid);
 }
 
-.orf-workspace-material {
-  position: fixed;
-  inset: var(--orf-content-bg-top) 0 var(--orf-content-bg-bottom) var(--orf-content-bg-left);
+.orf-main-content,
+.orf-skin-preview-frame {
+  --orf-workspace-content-bg: color-mix(in srgb, var(--orf-surface-panel-solid) var(--orf-content-opacity, 100%), transparent);
 }
 
 /* Floating surfaces share one filter even if the same element has multiple component classes. */
-.orf-primitive-dialog,
 .orf-primitive-sheet,
 .orf-primitive-popover,
 .orf-select-popover,

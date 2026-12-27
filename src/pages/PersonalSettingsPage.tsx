@@ -53,7 +53,7 @@ const landingOptions = [
 
 const appearanceModeOptions: Array<{ description: string; icon: typeof Sun; label: string; value: AppearanceMode }> = [
   { description: "清亮冷白界面", icon: Sun, label: "亮色", value: "light" },
-  { description: "沉静深蓝界面", icon: Moon, label: "暗色", value: "dark" },
+  { description: "沉静曜石界面", icon: Moon, label: "暗色", value: "dark" },
 ];
 const displayFields = [
   { key: "workbenchZoomLevel", label: "工作台缩放" },

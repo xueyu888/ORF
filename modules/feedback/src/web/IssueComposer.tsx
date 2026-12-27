@@ -1,10 +1,13 @@
 import { CalendarDays, Check, ChevronDown, CircleUserRound, FileText, Layers3, MessageSquareText, Paperclip, Tag, Trash2, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import {
   canCreateTeamFeedback,
   feedbackPriorityLabel,
   feedbackPrioritySchema,
   feedbackPriorityValues,
+  parseFeedbackIssueListQuery,
+  resolveIssueTerms,
   teamFeedbackCauseOptions,
   type FeedbackCreateIntent,
   type FeedbackTemplate,
@@ -20,6 +23,7 @@ import {
   clearStoredFeedbackCreateDraft, feedbackCreateDraftStorageKey, newRequestId,
   readStoredFeedbackCreateDraft, writeStoredFeedbackCreateDraft,
 } from "./model/createDraftStorage";
+import { feedbackIssueListUrlStateFromSearchParams } from "./model/issueListViewState";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
 
@@ -30,9 +34,20 @@ const intents: { value: FeedbackCreateIntent; title: string; detail: string }[] 
   { value: "triage_direct", title: "直接排入待办", detail: "" },
 ];
 
+function projectFromList(search: string, projects: FeedbackWebSession["projects"]) {
+  const filters = feedbackIssueListUrlStateFromSearchParams(new URLSearchParams(search));
+  const { terms } = resolveIssueTerms(filters, parseFeedbackIssueListQuery(filters.query), { projects, users: [] });
+  const projectTerms = terms.filter(term => term.field === "projectId");
+  const included = projectTerms.filter(term => !term.negated);
+  if (included.length !== 1 || included[0].matches.length !== 1) return;
+  const [id] = included[0].matches;
+  if (id && !projectTerms.some(term => term.negated && term.matches.includes(id))) return id;
+}
+
 export function IssueComposer() {
   const session = useFeedbackWebHost().useSession();
-  const { currentUser, notify } = session;
+  const { currentUser, notify, projects } = session;
+  const { pathname, search } = useLocation();
   const [active, setActive] = useState<{ input: IssueComposerInput; userId: string; open: boolean } | null>(null);
 
   useLayoutEffect(() => onIssueComposerOpen((input) => {
@@ -40,8 +55,12 @@ export function IssueComposer() {
       notify("需要启用中的团队成员身份才能新建问题");
       return;
     }
+    if (input.projectId === undefined && !input.parent && !input.chatMessageId &&
+        ["/issues", "/my-issues", "/triage"].includes(pathname)) {
+      input = { ...input, projectId: projectFromList(search, projects) };
+    }
     setActive({ input, userId: currentUser.id, open: true });
-  }), [currentUser, notify]);
+  }), [currentUser, notify, pathname, projects, search]);
   useEffect(() => { setActive((old) => old?.userId === currentUser?.id ? old : null); }, [currentUser?.id]);
 
   if (!active || !currentUser || currentUser.id !== active.userId) return null;
@@ -258,18 +277,20 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
           void submit();
         }
       }}>
-        <div className="issue-compose-intents" role="group" aria-label="创建方式">
-          {intents.map(({ value, title, detail }) => (value !== "triage_direct" || user.role === "admin") && (
-            <button type="button" key={value} aria-pressed={intent === value} onClick={() => setIntent(value)}>
-              <IssueStageGlyph stage={value === "team" ? "triage" : "open"} size={14} />
-              <span>{title}{detail && <small>{detail}</small>}</span>
-            </button>
-          ))}
+        <div className="issue-compose-options">
+          <div className="issue-compose-intents" role="group" aria-label="创建方式">
+            {intents.map(({ value, title, detail }) => (value !== "triage_direct" || user.role === "admin") && (
+              <button type="button" key={value} aria-pressed={intent === value} onClick={() => setIntent(value)}>
+                <IssueStageGlyph stage={value === "team" ? "triage" : "open"} size={14} />
+                <span>{title}{detail && <small>{detail}</small>}</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" ref={templateButton} className="issue-compose-template" aria-label="模板" aria-expanded={Boolean(templates)}
+            title="选择问题模板 (Ctrl / ⌘ K)" aria-keyshortcuts="Control+k Meta+k" onClick={() => setTemplates(templates ? undefined : templateButton.current ?? undefined)}>
+            <FileText size={14} />模板<ChevronDown size={13} />
+          </button>
         </div>
-        <button type="button" ref={templateButton} className="issue-compose-template" aria-label="模板" aria-expanded={Boolean(templates)}
-          title="选择问题模板" onClick={() => setTemplates(templates ? undefined : templateButton.current ?? undefined)}>
-          <FileText size={14} />模板<ChevronDown size={13} />
-        </button>
         {chatMessageId && <aside className="issue-compose-source">
           <strong><MessageSquareText size={14} />目标问题将对团队可见</strong>
           {source ? <>

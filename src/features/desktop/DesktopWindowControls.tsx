@@ -1,4 +1,4 @@
-import { Maximize2, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   closeDesktopWindow,
@@ -48,7 +48,7 @@ export function DesktopWindowControls({ enabled }: { enabled: boolean }) {
         title={windowState.isMaximized ? "还原窗口" : "最大化"}
         onClick={() => void toggleMaximize()}
       >
-        {windowState.isMaximized ? <Square className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        {windowState.isMaximized ? <Copy className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
       </button>
       <button className="orf-desktop-window-control orf-desktop-window-control-close" type="button" aria-label="关闭到托盘" title="关闭到托盘" onClick={() => void closeDesktopWindow()}>
         <X className="h-3.5 w-3.5" />

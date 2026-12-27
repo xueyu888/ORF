@@ -252,7 +252,7 @@ export function FeedbackInboxPage() {
     <div className="orf-feedback-workbench feedback-issue-page">
       <header className="feedback-issue-header">
         <div>
-          <h1 className="sr-only">反馈</h1>
+          <h1>反馈</h1>
           <div className="feedback-issue-header-counts">
             <span><CircleDot aria-hidden="true" /> {issueCounts.open} 未关闭</span>
             <span><CheckCircle2 aria-hidden="true" /> {issueCounts.closed} 已关闭</span>

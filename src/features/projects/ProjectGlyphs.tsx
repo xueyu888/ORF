@@ -4,23 +4,21 @@ export const projectStatusLabel = { planned: "计划中", active: "进行中", p
 export const projectHealthLabel = { on_track: "正常", at_risk: "有风险", off_track: "偏离" };
 
 export function ProjectMark({ id, size = 18 }: { id: string; size?: number }) {
-  const colors = ["accent", "info-text", "success-text", "warning-text"];
+  const colors = ["accent-text", "info-text", "success-text", "warning-text"];
   const index = Array.from(id).reduce((n, c) => n * 31 + c.charCodeAt(0) | 0, 0);
   return <svg width={size} height={size} style={{ flexShrink: 0 }} viewBox="0 0 16 16" aria-hidden="true"
     fill={`var(--orf-${colors[Math.abs(index) % colors.length]})`}>
-    <path d="M8 1 15 5 8 9 1 5Z" />
-    <path d="M1 6.5 7.3 10v5L1 11.5Z" opacity=".55" />
-    <path d="M15 6.5 8.7 10v5l6.3-3.5Z" opacity=".8" />
+    <path d="M5 2h4L5 14H1zM11 2h4l-4 12H7z" />
   </svg>;
 }
 
 export function ProjectStatusGlyph({ status }: { status: ProjectDetails["status"] }) {
-  const ink = { planned: "text-muted", active: "accent", completed: "success-text", paused: "warning-text", canceled: "text-faint" };
+  const ink = { planned: "text-muted", active: "accent-text", completed: "success-text", paused: "warning-text", canceled: "text-muted" };
   const paths = { planned: "", active: "m6 5 5 3-5 3Z", completed: "m5 8 2 2 4-4", paused: "M6.5 6v4m3-4v4", canceled: "m4 12 8-8" };
-  return <svg width="16" height="16" viewBox="0 0 16 16" stroke={`var(--orf-${ink[status]})`}
-    strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  return <svg width="16" height="16" viewBox="0 0 16 16" color={`var(--orf-${ink[status]})`}
+    stroke="currentColor" strokeWidth="1.55" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <circle cx="8" cy="8" r="6.4" strokeDasharray={status === "planned" ? "2 2" : undefined} />
-    <path d={paths[status]} fill={status === "active" ? "var(--orf-accent)" : "none"} />
+    <path d={paths[status]} fill={status === "active" ? "currentColor" : "none"} />
   </svg>;
 }
 

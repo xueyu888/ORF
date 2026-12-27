@@ -463,8 +463,8 @@ button:disabled {
   color: var(--orf-text-primary);
   letter-spacing: -0.02em;
   line-height: 1.25;
-  font-size: var(--orf-text-xl);
-  font-weight: var(--orf-weight-bold);
+  font-size: var(--orf-text-base);
+  font-weight: var(--orf-weight-semibold);
 }
 
 .orf-page-subtitle {
@@ -923,20 +923,6 @@ html[data-orf-display-density="comfortable"] .orf-page-content {
   .orf-page-skeleton-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-  }
-
-  .orf-page-context {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .orf-page-actions {
-    width: 100%;
-    justify-content: flex-start;
-  }
-
-  .orf-page-context-title {
-    font-size: var(--orf-text-lg);
   }
 
   :root :is(button, a).orf-control.orf-action-button,

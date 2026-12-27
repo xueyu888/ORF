@@ -119,18 +119,8 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
   const participants = feedbackIssueParticipants({ feedback: issue, users: data.users, threads: data.comments });
   const actions = issueActions(issue);
   const pending = issue.stage === "pending_verification";
-  const bannerActions = pending || issue.stage === "triage" ? actions :
-    actions.filter((action) => action.id === "complete_self");
-  const primary = actions.find((action) => !bannerActions.includes(action) && action.id !== "withdraw");
   const stageLabel = feedbackLifecycleLabel(value);
   const stageGlyph = <IssueStageGlyph stage={value.stage} resolution={value.resolution} />;
-  const stageButton = (action: IssueAction, main = false) => {
-    const Icon = actionIcon(action.id);
-    return <button type="button" key={action.id} className={main ? "issue-control issue-primary" : "issue-control"}
-      onClick={(event) => setEdit({ field: "stage", action, anchor: event.currentTarget })}>
-      <Icon size={14} />{action.label}
-    </button>;
-  };
 
   useEffect(() => setOptimistic(undefined), [issue]);
   useEffect(() => {
@@ -157,11 +147,6 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     </button>
   );
   const properties = <div className="issue-properties">
-    {primary && <div className="issue-main-action">
-      {stageButton(primary, true)}
-      {actions.length > 1 && <button type="button" className="issue-control" aria-label="更多状态动作" title="更多状态动作 (S)"
-        onClick={(e) => setEdit({ field: "stage", anchor: e.currentTarget })}><SlidersHorizontal size={15} /></button>}
-    </div>}
     {row("stage", "状态", stageGlyph, stageLabel)}
     {row("priority", "优先级", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
     {row("assignee", "负责人", assignee.id ? <UserAvatar className="issue-avatar" name={assignee.name} avatarUrl={assignee.avatarUrl} frame={false} /> :
@@ -205,20 +190,27 @@ function IssueCanvas({ data, issue, back, preview }: IssueCanvasProps) {
     <div className="issue-detail-layout">
       <div className="issue-detail-scroll">
         <section className="issue-canvas">
-          {(bannerActions.length > 0 || pending || issue.stage === "triage") && <div className="issue-decision">
+          <IssueTitle issue={issue} titleSave={titleSave} />
+          {(actions.length > 0 || pending || issue.stage === "triage") && <div className="issue-decision">
             {pending && <div>
               <strong>{stageGlyph}{assignee.name} 提交了验证{issue.resolution && ` · 建议结论：${feedbackResolutionLabel[issue.resolution]}`}</strong>
               {note && <p>{note}</p>}
               {currentUser?.id === issue.assigneeUserId && <span>等待提报人或管理员独立验收，当前负责人已冻结。</span>}
               {issue.capabilities.verificationRole === "admin_takeover" && <span>管理员接管验收时需填写原因。</span>}
             </div>}
-            {issue.stage === "triage" && !bannerActions.length && <strong>{stageGlyph}等待管理员分诊</strong>}
-            {bannerActions.map((action, index) => stageButton(action, index === 0 && !["withdraw", "reject_verification"].includes(action.id)))}
+            {issue.stage === "triage" && !actions.length && <strong>{stageGlyph}等待管理员分诊</strong>}
+            {actions.map((action, index) => {
+              const Icon = actionIcon(action.id);
+              const primary = index === 0 && !["withdraw", "reject_verification", "reject_triage", "duplicate"].includes(action.id);
+              return <button type="button" key={action.id} className={primary ? "issue-control issue-primary" : "issue-control"}
+                onClick={(event) => setEdit({ field: "stage", action, anchor: event.currentTarget })}>
+                <Icon size={14} />{action.label}
+              </button>;
+            })}
           </div>}
-          <IssueTitle issue={issue} titleSave={titleSave} />
-          <IssueGitLabSyncHeader issue={issue} users={data.users} />
           <button className="issue-inline-state issue-control" onClick={() => setShowInspector(true)}>{stageGlyph}{stageLabel}
-            <IssuePriorityGlyph priority={value.priority} />{assignee.name}<ChevronRight size={13} /></button>
+            <IssuePriorityGlyph priority={value.priority} /><span>{assignee.name}</span><ChevronRight size={13} /></button>
+          <IssueGitLabSyncHeader issue={issue} users={data.users} />
           <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
           <IssueChildren issue={issue} />
           <IssueExternalLinks links={issue.externalLinks} />
@@ -271,11 +263,6 @@ function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: 
     }
   }
   return <>
-    {draft && draft.version !== issue.version && <div className="issue-conflict">
-      最新标题为「{issue.title}」，你的输入已保留。
-      <button className="issue-control" onClick={() => setDraft(undefined)}>使用最新标题</button>
-      <button className="issue-control" onClick={() => setDraft({ ...draft, version: issue.version })}>继续编辑</button>
-    </div>}
     <textarea rows={1} aria-label="问题标题" className="issue-title" value={draft?.value ?? issue.title}
       readOnly={!issue.capabilities.canEditReport || saving} onFocus={() => { cancelled.current = false; }}
       onChange={(event) => setDraft({ value: event.target.value.replace(/\n/g, " "), version: draft?.version ?? issue.version })}
@@ -287,6 +274,11 @@ function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: 
           e.currentTarget.blur();
         }
       }} />
+    {draft && draft.version !== issue.version && <div className="issue-conflict" role="alert">
+      最新标题为「{issue.title}」，你的输入已保留。
+      <button className="issue-control" onClick={() => setDraft(undefined)}>使用最新标题</button>
+      <button className="issue-control" onClick={() => setDraft({ ...draft, version: issue.version })}>继续编辑</button>
+    </div>}
   </>;
 }
 

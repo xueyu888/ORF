@@ -1,4 +1,4 @@
-import { ChevronRight, Plus, SunMoon, Eye, Info, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
+import { ChevronRight, Search, SquarePen, Plus, SunMoon, Eye, Info, LogOut, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -30,6 +30,9 @@ const sidebarGroups = [
 ];
 export function Sidebar({
   counts,
+  onSearch,
+  searchOpen,
+  onCreateIssue,
   onToggleAppearance,
   backgroundCrop,
   backgroundUrl,
@@ -41,6 +44,9 @@ export function Sidebar({
   backgroundCrop: VisualBackgroundCrop;
   backgroundUrl: string | null;
   onToggleAppearance: () => void;
+  onSearch: () => void;
+  searchOpen: boolean;
+  onCreateIssue?: () => void;
   counts: { inbox: number; triage: number; verification: number };
   collapsed: boolean;
   material: AdaptiveMaterial;
@@ -120,8 +126,19 @@ export function Sidebar({
           title={collapsed ? "展开侧边栏" : "折叠侧边栏"}
           onClick={() => onCollapsedChange(!collapsed)}
         >
-          {collapsed ? <PanelLeftOpen className="h-5 w-5" /> : <PanelLeftClose className="h-5 w-5" />}
+          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
+        <button type="button" className="orf-sidebar-toggle orf-sidebar-icon" onClick={onSearch}
+          aria-label="搜索问题、项目、频道、资源或命令" aria-haspopup="dialog" aria-expanded={searchOpen}
+          aria-keyshortcuts="Control+k Meta+k" title={/Mac/.test(navigator.platform) ? "搜索 (⌘K)" : "搜索 (Ctrl K)"}>
+          <Search size={16} />
+        </button>
+        {onCreateIssue && (
+          <button type="button" className="orf-sidebar-toggle orf-sidebar-icon" onClick={onCreateIssue}
+            aria-label="新建问题" aria-keyshortcuts="c" title="新建问题 (C)">
+            <SquarePen size={16} />
+          </button>
+        )}
       </div>
 
       <nav className="orf-sidebar-nav">

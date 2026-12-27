@@ -25,6 +25,7 @@ export {
 } from "../web/model/assigneeOptions";
 export {
   feedbackIssueTimelineEntries,
+  feedbackTimelineRows,
 } from "../web/model/timeline";
 
 export { workbenchLocation, withChanges } from "../web/model/workbench";

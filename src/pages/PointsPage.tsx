@@ -76,7 +76,7 @@ export function PointsPage() {
   const reload = () => setRefresh(value => value + 1);
 
   return (
-    <PageScaffold title="积分统计" hideHeader>
+    <PageScaffold title="积分统计">
       <div className="points-page">
         <Card className="points-header">
           <div className="points-toolbar">

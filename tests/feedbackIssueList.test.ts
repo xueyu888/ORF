@@ -20,6 +20,7 @@ import {
   feedbackIssueListPageQuery,
   feedbackIssueRelationSummaries,
   feedbackIssueTimelineEntries,
+  feedbackTimelineRows,
   mergeFeedbackIssueListReadModelPages,
   parseStoredFeedbackIssueListFilterParams,
   registerFeedbackServerModule,
@@ -1093,6 +1094,35 @@ test("feedback timeline groups one follow-up instead of repeating comment lifecy
   assert.deepEqual(timeline.map((entry) => entry.kind), ["activity", "comment", "activity"]);
   assert.deepEqual(timeline[1]?.activities.map((entry) => entry.id), ["assignee", "lifecycle"]);
   assert.deepEqual(timeline[2]?.activities.map((entry) => entry.id), ["assignee-only", "lifecycle-only"]);
+  assert.deepEqual(feedbackTimelineRows(timeline), timeline);
+
+  const withComment = feedbackIssueTimelineEntries([
+    activity("before", "feedback.report.changed", "2026-08-08T10:59:00.000Z"),
+    activity("after", "feedback.report.changed", "2026-08-08T11:01:00.000Z"),
+  ], [comment]);
+  assert.deepEqual(feedbackTimelineRows(withComment).map(row => row.kind), ["activity", "comment", "activity"]);
+});
+
+test("报告修改只折叠同人、同来源的相邻独立活动，保留每次修改的顺序", () => {
+  const report = (id: string, actorUserId: string, source?: string, followUpId?: string) => ({
+    ...activity(id, "feedback.report.changed", "2026-08-08T11:00:00.000Z", { source, followUpId }),
+    actorUserId,
+  });
+  const activities = [
+    report("1", "a"), report("2", "a"), report("3", "a"),
+    report("4", "b"), report("5", "b", "gitlab"), report("6", "b", "gitlab"),
+    report("7", "b", "gitlab_conflict_resolved"), report("8", "b"),
+    report("9", "b", undefined, "follow-up"), report("10", "b"),
+    activity("11", "feedback.lifecycle.changed", "2026-08-08T11:00:00.000Z"),
+    report("12", "b"),
+  ];
+  const timeline = feedbackIssueTimelineEntries(activities, []);
+  const rows = feedbackTimelineRows(timeline);
+  assert.deepEqual(rows.map(row => row.activities.map(item => item.id)), [
+    ["1", "2", "3"], ["4"], ["5", "6"], ["7"], ["8"], ["9"], ["10"], ["11"], ["12"],
+  ]);
+  assert.deepEqual(rows.filter(row => row.kind === "reportChanges").map(row => row.activities.length), [3, 2]);
+  assert.deepEqual(timeline.map(row => row.activities), activities.map(item => [item]));
 });
 
 function activity(

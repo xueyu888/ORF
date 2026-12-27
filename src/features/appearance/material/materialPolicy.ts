@@ -82,14 +82,18 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
+export function deriveWorkspaceContentOpacity(preferences: VisualMaterialPreferences, highContrast: boolean) {
+  if (preferences.reduceTransparency || highContrast) return 1;
+  return clamp(0.56 + 0.385 * preferences.overlayStrength + (0.64 - preferences.exposure) * 0.14, 0.66, 0.98);
+}
+
 function mixChannel(base: number, environment: number, amount: number) {
   return Math.round(base + (environment - base) * amount);
 }
 
 function backdropTone(input: MaterialPolicyInput): AdaptiveMaterial["backdropTone"] {
   if (input.preferences.tone !== "auto") return input.preferences.tone;
-  // The sidebar always uses light text. Wallpaper changes tint strength, never foreground polarity.
-  return input.role === "sidebar" || input.appearance === "dark" ? "soft-dark" : "soft-light";
+  return input.appearance === "dark" ? "soft-dark" : "soft-light";
 }
 
 // Linear luminance percentiles are not encoded RGB values. A small bright or dark
@@ -116,7 +120,7 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
     0.12,
     0.38,
   );
-  const baseRgb = tone === "soft-dark" ? [17, 22, 28] as const : [246, 249, 248] as const;
+  const baseRgb = tone === "soft-dark" ? [18, 19, 22] as const : [255, 255, 255] as const;
   const protection = input.preferences.tone === "auto" ? contrastProtection(tone, input.analysis) : 0;
   // Keep the OKLab-derived hue, but don't let neutral white lighten a protective
   // dark tint (or neutral black darken a light tint) on a reversed background.

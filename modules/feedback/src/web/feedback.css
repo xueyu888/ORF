@@ -198,10 +198,11 @@
   margin-bottom: 12px;
 }
 
+.feedback-issue-header h1,
 .feedback-index-title-block h1 {
   margin: 0;
-  font-size: var(--orf-text-xl);
-  font-weight: var(--orf-weight-bold);
+  font-size: var(--orf-text-md);
+  font-weight: var(--orf-weight-semibold);
   letter-spacing: -0.02em;
   line-height: 1.35;
 }
@@ -784,6 +785,10 @@
 }
 
 @media (max-width: 960px) {
+  [data-desktop-chrome="false"] :is(.feedback-issue-header, .feedback-index-title-block) h1 {
+    display: none;
+  }
+
   .feedback-button,
   .feedback-button[data-size="sm"],
   .feedback-transfer-popover button,

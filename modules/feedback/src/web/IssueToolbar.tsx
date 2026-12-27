@@ -99,7 +99,7 @@ export function IssueToolbar(props: ToolbarProps) {
         </nav>
       )}
       <header className="iw-toolbar">
-        {!mobile && <h1 title={saved?.name ?? title}>{saved?.name ?? title}</h1>}
+        <h1 title={saved?.name ?? title}>{saved?.name ?? title}</h1>
         <span className="iw-count" title="匹配问题数">{list.matchedCount}</span>
         {mobile && triage && <button type="button" className="iw-control iw-legacy" aria-pressed={view === "legacy_review"}
           onClick={() => viewChange(view === "legacy_review" ? "triage" : "legacy_review")}>存量复核</button>}
@@ -134,9 +134,9 @@ export function IssueToolbar(props: ToolbarProps) {
           {!mobile && <a className="iw-control" title="导出 CSV" aria-label="导出 CSV" download href={`/api/issues/export.csv?${query}`}>
             <Download size={15} />
           </a>}
-          {!mobile && !projectId && <button type="button" className="iw-control iw-accent" aria-label="新建问题" title="新建问题 (C)"
-            onClick={() => openIssueComposer({ projectId: session.projects.find((project) => project.id === filters.projectId)?.id })}>
-            <Plus size={16} /><span>新建</span><kbd>C</kbd>
+          {!projectId && <button type="button" className="iw-control iw-create" aria-label="新建问题" title="新建问题 (C)"
+            onClick={() => openIssueComposer()}>
+            <Plus size={15} /><span>新建</span>
           </button>}
         </div>
       </header>

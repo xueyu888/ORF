@@ -28,7 +28,7 @@ export const chatImageNaturalScaleMax = 5;
 export const chatImageZoomStep = 0.25;
 export const chatImageWindowResizeEdges: ChatImageWindowResizeEdge[] = ["n", "e", "s", "w", "ne", "nw", "se", "sw"];
 export const chatImageWindowMargin = 12;
-export const chatImageWindowNormalTopOffset = 18;
+const chatImageWindowTopOffset = 8;
 export const chatImageWindowMinWidth = 520;
 export const chatImageWindowMinHeight = 360;
 export const chatImageWindowChromeHeight = 48 + 37;
@@ -112,11 +112,13 @@ export function chatImageWindowMaximizedRect(): ChatImageWindowRect {
   if (typeof window === "undefined") {
     return { height: chatImageWindowFallbackHeight, width: chatImageWindowFallbackWidth, x: chatImageWindowMargin, y: chatImageWindowMargin };
   }
+  const topbarHeight = readChatImageWindowCssPx("--orf-topbar-height");
+  const y = Math.max(chatImageWindowMargin, topbarHeight + chatImageWindowTopOffset);
   return {
-    height: Math.max(chatImageWindowMinHeight, window.innerHeight - chatImageWindowMargin * 2),
+    height: Math.max(chatImageWindowMinHeight, window.innerHeight - y - chatImageWindowMargin),
     width: Math.max(chatImageWindowMinWidth, window.innerWidth - chatImageWindowMargin * 2),
     x: chatImageWindowMargin,
-    y: chatImageWindowMargin,
+    y,
   };
 }
 
@@ -243,7 +245,7 @@ function defaultChatImageWindowRect(
   naturalSize: { height: number; width: number } | null,
   hasThumbnails: boolean,
 ): ChatImageWindowRect {
-  const bounds = chatImageWindowNormalBounds();
+  const bounds = chatImageWindowMaximizedRect();
   if (!naturalSize) {
     return centeredChatImageWindowRect(bounds, {
       height: Math.min(bounds.height, Math.max(chatImageWindowMinHeight, chatImageWindowFallbackHeight)),
@@ -278,19 +280,6 @@ function centeredChatImageWindowRect(bounds: ChatImageWindowRect, size: { height
   });
 }
 
-function chatImageWindowNormalBounds(): ChatImageWindowRect {
-  if (typeof window === "undefined") {
-    return { height: chatImageWindowFallbackHeight, width: chatImageWindowFallbackWidth, x: chatImageWindowMargin, y: chatImageWindowMargin };
-  }
-  const topbarHeight = readChatImageWindowCssPx("--orf-topbar-height");
-  const y = Math.max(chatImageWindowMargin, topbarHeight + chatImageWindowNormalTopOffset);
-  return {
-    height: Math.max(chatImageWindowMinHeight, window.innerHeight - y - chatImageWindowMargin),
-    width: Math.max(chatImageWindowMinWidth, window.innerWidth - chatImageWindowMargin * 2),
-    x: chatImageWindowMargin,
-    y,
-  };
-}
 
 function readChatImageWindowCssPx(name: string) {
   if (typeof window === "undefined") return 0;

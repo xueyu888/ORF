@@ -12,6 +12,7 @@
 }
 
 .orf-primitive-dialog-backdrop {
+  background: rgb(5 6 9 / 40%);
   padding: var(--orf-space-5);
 }
 
@@ -32,6 +33,7 @@
 }
 
 .orf-primitive-dialog {
+  box-shadow: inset 0 1px var(--orf-surface-highlight), var(--orf-shadow-md);
   max-height: min(86dvh, 720px);
   border-radius: var(--orf-radius-lg);
 }

@@ -34,7 +34,7 @@
 .iw-board .issue-code-label { display: none; }
 @media (max-width: 700px) {
   .iw-heading .issue-code-label { display: none; }
-  .issue-code a { display: block; padding-block: 10px; }
+  .issue-code a { display: block; padding-block: 10px; min-height: var(--orf-touch-target-size); }
 }
 
 .issue-gitlab-row-badge {
@@ -82,7 +82,7 @@
 }
 .issue-gitlab-banner[data-sync="failed"],
 .issue-gitlab-banner[data-sync="conflict"] {
-  border-color: var(--orf-danger-text);
+  border-color: var(--orf-danger-border);
 }
 .issue-gitlab-banner-main {
   display: flex;
@@ -158,6 +158,7 @@
   font-weight: var(--orf-weight-medium);
 }
 .issue-gitlab-conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.issue-gitlab-conflict-actions .issue-control { border: 1px solid var(--orf-border); white-space: normal; }
 .issue-gitlab-conflict-diff {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -285,12 +286,22 @@
   color: var(--orf-text-muted);
 }
 
+@container detail (max-width: 620px) {
+  .issue-gitlab-conflict-diff { grid-template-columns: minmax(0, 1fr); }
+  .issue-gitlab-conflict-actions .issue-control { flex: 1 1 auto; }
+  .issue-gitlab-retry { margin-left: 0; }
+  .issue-gitlab-send-btn { width: 100%; justify-content: center; }
+  .issue-discussion-private-hint { display: block; margin-left: 0; margin-top: 2px; }
+}
+
+@media (max-width: 960px) {
+  .issue-gitlab-origin a, .issue-gitlab-send-btn {
+    min-height: var(--orf-touch-target-size);
+    min-width: var(--orf-touch-target-size);
+  }
+}
+
 @media (max-width: 700px) {
   .issue-gitlab-row-badge { max-width: 76px; }
   .issue-gitlab-repo-short { display: none; }
-  .issue-gitlab-conflict-diff { grid-template-columns: minmax(0, 1fr); }
-  .issue-gitlab-conflict-actions .issue-control { min-height: 36px; }
-  .issue-gitlab-retry { margin-left: 0; min-height: 38px; }
-  .issue-gitlab-send-btn { min-height: 40px; width: 100%; justify-content: center; }
-  .issue-discussion-private-hint { display: block; margin-left: 0; margin-top: 2px; }
 }

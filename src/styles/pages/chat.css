@@ -1,7 +1,6 @@
 /* The shell owns the top bar and navigation. Let flex size the feed. */
 .orf-app-shell[data-chat-page="true"] .orf-shell-body {
-  height: 100dvh;
-  overflow: hidden;
+  height: var(--orf-workspace-height);
 }
 
 .orf-app-shell[data-chat-page="true"] .orf-main-content {
@@ -88,15 +87,15 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  min-height: 60px;
-  border-bottom: 1px solid var(--orf-border);
-  padding: 8px 14px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--orf-border-subtle);
+  padding: 6px 14px;
 }
 
 .orf-chat-sidebar-header strong,
 .orf-chat-right-header strong,
 .orf-chat-header-title {
-  font-size: var(--orf-text-lg);
+  font-size: var(--orf-text-base);
   font-weight: var(--orf-weight-semibold);
   color: var(--orf-text-primary);
   letter-spacing: -0.015em;
@@ -3459,7 +3458,7 @@ button.orf-chat-image-attachment {
 /* Image viewer and standalone desktop window */
 .orf-chat-floating-image-preview {
   position: fixed;
-  top: var(--orf-chat-image-window-top, calc(var(--orf-topbar-height) + 18px));
+  top: var(--orf-chat-image-window-top, calc(var(--orf-topbar-height) + 8px));
   left: var(--orf-chat-image-window-left, max(18px, calc((100vw - 900px) / 2)));
   z-index: var(--orf-layer-floating);
   display: grid;
@@ -3909,7 +3908,7 @@ button.orf-chat-image-attachment {
   }
 
   .orf-app-shell[data-desktop-chrome="false"]:has(.orf-chat-page:is([data-chat-mobile-view="channel"], [data-chat-mobile-view="panel"])) {
-    --orf-topbar-height: 0px;
+    --orf-chrome-height: 0px;
   }
 
   .orf-app-shell[data-desktop-chrome="false"]:has(.orf-chat-page:is([data-chat-mobile-view="channel"], [data-chat-mobile-view="panel"])) .orf-topbar,
@@ -4189,7 +4188,7 @@ button.orf-chat-image-attachment {
   }
 
   .orf-chat-floating-image-preview {
-    inset: max(8px, var(--orf-safe-top)) 8px max(8px, var(--orf-safe-bottom));
+    inset: max(8px, var(--orf-safe-top), calc(var(--orf-topbar-height) + 8px)) 8px max(8px, var(--orf-safe-bottom));
     width: auto;
     height: auto;
     min-width: 0;

@@ -20,7 +20,7 @@
 .orf-drive-workbench-grid {
   display: grid;
   grid-template-columns: minmax(min(172px, 21%), 0.48fr) minmax(0, 1fr) minmax(min(360px, 44%), 1.1fr);
-  height: max(520px, 100dvh - var(--orf-topbar-height) - 2 * var(--orf-page-padding-y) - 2px);
+  height: max(520px, var(--orf-workspace-height) - var(--orf-page-header-height) - var(--orf-page-padding-y) - 2px);
 }
 
 .orf-drive-sidebar,

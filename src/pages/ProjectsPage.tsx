@@ -51,13 +51,17 @@ function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats"
   ] as const;
   const summary = parts.map(([count, name]) => `${name} ${count}`).join(" · ");
   return <div className="pj-stats">
-    <div>已采纳问题解决比例 <strong>{stats.resolutionRate === null ? "—" :
-      `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong></div>
+    <div className="pj-rate">
+      <span>已采纳问题解决比例</span>
+      <strong>{stats.resolutionRate === null ? "—" :
+        `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong>
+      <span className="pj-triage">待分诊 {stats.triage}</span>
+    </div>
     <div className="pj-bar" title={summary} aria-label={summary} role="img">
       {parts.map(([count, name, tone]) => count > 0 &&
         <i key={name} style={{ flex: count, background: `var(--orf-${tone})` }} />)}
     </div>
-    <small>待分诊 {stats.triage} · 阻塞 {stats.blocked} · 无法解决 {stats.cannotResolve}
+    <small>阻塞 {stats.blocked} · 无法解决 {stats.cannotResolve}
       {stats.unspecified > 0 && ` · 历史未注明 ${stats.unspecified}`}</small>
   </div>;
 }
@@ -119,16 +123,18 @@ export default function ProjectsPage() {
 
   return <section className="pj-root">
     <header className="pj-filter">
+      <h1>全部项目</h1>
       {Object.entries(filters).map(([key, label]) => <button key={key} aria-pressed={filter === key}
         onClick={() => setParams({ filter: key })}>{label}{key === filter && <small>{list.length}</small>}</button>)}
       <div className="pj-filter-actions">
         {isAdmin && (
-          <button type="button" className="pj-action pj-gitlab-trigger" onClick={() => setOnboardOpen(true)}>
-            <GitBranch size={14} />从 GitLab 纳管
+          <button type="button" className="pj-action" title="从 GitLab 纳管" aria-label="从 GitLab 纳管" onClick={() => setOnboardOpen(true)}>
+            <GitBranch size={14} /><span>从 GitLab 纳管</span>
             {unboundRepoCount > 0 && <span className="pj-unbound-pill">+{unboundRepoCount}</span>}
           </button>
         )}
-        {isAdmin && <button type="button" className="pj-action" onClick={() => setParams({ filter, new: "1" })}><Plus size={15} />新建项目</button>}
+        {isAdmin && <button type="button" className="pj-action" title="新建项目" aria-label="新建项目"
+          onClick={() => setParams({ filter, new: "1" })}><Plus size={15} /><span>新建项目</span></button>}
       </div>
     </header>
     {isAdmin && unboundRepoCount > 0 && (
@@ -139,6 +145,9 @@ export default function ProjectsPage() {
     )}
     <div className="pj-scroll">
       {error && <div role="alert">{error}</div>}
+      {list.length > 0 && <div className="pj-columns">
+        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>已采纳问题解决比例</span>
+      </div>}
       {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
         <div className="pj-name"><ProjectMark id={p.id} size={22} />
           <div>
@@ -303,7 +312,7 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
   return <section className="pj-root">
     <header className="pj-overview">
-      <div className="pj-title"><ProjectMark id={project.id} size={24} /><h2>{project.name}</h2><Status project={project} />
+      <div className="pj-title"><ProjectMark id={project.id} size={22} /><h1 title={project.name}>{project.name}</h1><Status project={project} />
         {canMaintain && <button onClick={() => setModal("edit")} aria-label="编辑项目"><Pencil size={15} /></button>}
         {isAdmin && <button onClick={() => setModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
         {isAdmin && <button onClick={() => setModal("archive")} aria-label={archiveAction} title={archiveAction}>

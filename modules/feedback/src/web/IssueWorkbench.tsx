@@ -125,9 +125,11 @@ function WorkbenchContent({ state, session, update, saved }: {
   const [now, setNow] = useState(Date.now);
   const container = useRef<HTMLDivElement>(null);
   const filter = useRef<HTMLButtonElement>(null);
-  const groups = useMemo(() => issueGroups(items, group, board, state.triageColumn), [items, group, board, state.triageColumn]);
-  const rows = useMemo(() => groups.flatMap((section) =>
-    !board && collapsed.has(section.key) ? [] : section.items), [groups, board, collapsed]);
+  const ungrouped = !board && group === "none";
+  const groups = useMemo(() => issueGroups(items, group, board, state.triageColumn).map(section => ({
+    ...section, folded: !board && !ungrouped && collapsed.has(section.key),
+  })), [items, group, board, state.triageColumn, ungrouped, collapsed]);
+  const rows = useMemo(() => groups.flatMap(section => section.folded ? [] : section.items), [groups]);
   const selectedIssues = rows.filter((row) => selected.has(row.feedback.id)).map((row) => row.feedback);
   const activeIndex = rows.findIndex(({ feedback }) => feedback.id === cursor);
   const active = rows[activeIndex === -1 && split ? 0 : activeIndex]?.feedback;
@@ -244,7 +246,7 @@ function WorkbenchContent({ state, session, update, saved }: {
             </div>
           )}
           {ready && (items.length > 0 || board) && <IssueRows order={order}
-            quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} collapsed={collapsed}
+            quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} ungrouped={ungrouped}
             collapse={(key) => setCollapsed((current) => toggleMembership(current, key))}
             projectId={projectId} board={board} now={now} due={due} notify={session.notify}
             toggle={toggle}

@@ -166,7 +166,7 @@
 }
 
 @media (max-width: 960px) {
-  :is(.points-page, .points-editor) :is(button, .orf-input, a) { min-height: var(--orf-touch-target-size); min-width: 40px; }
+  :is(.points-page, .points-editor) :is(button, .orf-input, a) { min-height: var(--orf-touch-target-size); min-width: var(--orf-touch-target-size); }
   .points-copy .points-line:has(a) { row-gap: 0; }
   .points-line a {
     display: inline-flex;

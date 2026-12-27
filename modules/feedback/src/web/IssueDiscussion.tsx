@@ -1,4 +1,4 @@
-import { Pencil, Reply } from "lucide-react";
+import { ChevronRight, Pencil, Reply } from "lucide-react";
 import type { FormEvent, MutableRefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -20,8 +20,10 @@ import {
 } from "./model/followUp";
 import {
   feedbackIssueTimelineEntries,
+  feedbackTimelineRows,
   feedbackTransitionNote,
   type FeedbackTimelineCommentEntry,
+  type FeedbackTimelineRow,
 } from "./model/timeline";
 import { useFeedbackWebHost, type FeedbackCommentDraft, type FeedbackCommentDraftMode, type FeedbackCommentMentionUser, type FeedbackImagePreview } from "./runtime";
 
@@ -66,9 +68,9 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   const lifecycleOptions = useMemo(() => feedbackFollowUpLifecycleOptions(feedback), [feedback]);
   const threads = useMemo(() => feedbackIssueThreads(feedbackData.comments, feedback.id), [feedback.id, feedbackData.comments]);
   const entries = useMemo(() => feedbackCommentEntries(threads), [threads]);
-  const timelineEntries = useMemo(
-    () => feedbackIssueTimelineEntries(feedback.activity, entries),
-    [entries, feedback],
+  const timelineRows = useMemo(
+    () => feedbackTimelineRows(feedbackIssueTimelineEntries(feedback.activity, entries)),
+    [entries, feedback.activity],
   );
   const linkedCommentId = useMemo(() => searchParams.get("comment")?.trim() || null, [searchParams]);
   const linkedCommentEntry = useMemo(
@@ -231,9 +233,9 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
         {feedback.gitlabSync && <small className="issue-discussion-private-hint">仅团队内部可见，不同步至 GitLab</small>}
       </h3>
       <div className="feedback-issue-timeline">
-        {timelineEntries.map((item) => {
-          if (item.kind === "activity") {
-            return <FeedbackActivityEvent entries={item.activities} key={item.activities[0]?.id} users={users} />;
+        {timelineRows.map((item) => {
+          if (item.kind !== "comment") {
+            return <FeedbackActivityEvent row={item} key={item.activities[0]?.id} usersById={usersById} />;
           }
           const { message, thread } = item.comment;
           return (
@@ -341,12 +343,23 @@ export function IssueDiscussion({ feedback, feedbackData, relations }: {
   );
 }
 
-function FeedbackActivityEvent({ entries, users }: { entries: readonly FeedbackWebActivityItem[]; users: readonly FeedbackWebUser[] }) {
+function FeedbackActivityEvent({ row, usersById }: {
+  row: Exclude<FeedbackTimelineRow, { kind: "comment" }>;
+  usersById: ReadonlyMap<string, FeedbackWebUser>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const entries = row.activities;
   const entry = entries[0];
   if (!entry) return null;
-  const userById = new Map(users.map((user) => [user.id, user]));
-  const activityText = entries.map((item) => {
-    const label = feedbackActivityLabel(item, userById);
+  const actor = entry.actorUserId ? usersById.get(entry.actorUserId)?.name ?? "未知成员" : "系统";
+  const grouped = row.kind === "reportChanges";
+  const at = grouped ? entries[entries.length - 1].at : entry.at;
+  const activityText = grouped ? (
+    <button type="button" className="issue-report-history" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {feedbackActivityLabel(entry, usersById)} {entries.length} 次<ChevronRight size={13} aria-hidden />
+    </button>
+  ) : entries.map((item) => {
+    const label = feedbackActivityLabel(item, usersById);
     const note = feedbackTransitionNote(item);
     return note ? `${label} · ${note}` : label;
   }).join("，并");
@@ -354,17 +367,25 @@ function FeedbackActivityEvent({ entries, users }: { entries: readonly FeedbackW
   return (
     <div className="feedback-issue-event-row">
       <span aria-hidden="true" className="feedback-issue-event-dot" />
-      <p>
-        <strong>{entry.actorUserId ? userById.get(entry.actorUserId)?.name ?? "未知成员" : "系统"}</strong> {activityText}
-        <time dateTime={entry.at}>{issueTime(entry.at)}</time>
-      </p>
+      <div>
+        <strong>{actor}</strong> {activityText}
+        {grouped && expanded ? (
+          <ol className="issue-report-times">
+            {entries.map(({ id, at }) => <li key={id}><time dateTime={at}>{new Date(at).toLocaleString("zh-CN")}</time></li>)}
+          </ol>
+        ) : <time dateTime={at} title={new Date(at).toLocaleString("zh-CN")}>{issueTime(at)}</time>}
+      </div>
     </div>
   );
 }
 
 function feedbackActivityLabel(entry: FeedbackWebActivityItem, userById: ReadonlyMap<string, FeedbackWebUser>) {
   if (entry.activityType === "feedback.created") return "创建了问题";
-  if (entry.activityType === "feedback.report.changed") return "更新了原始报告";
+  if (entry.activityType === "feedback.report.changed") {
+    if (entry.payload.source === "gitlab") return "从 GitLab 同步了原始报告";
+    if (entry.payload.source === "gitlab_conflict_resolved") return "采用了 GitLab 版原始报告";
+    return "更新了原始报告";
+  }
   if (entry.activityType === "feedback.metadata.changed") {
     if (entry.payload.field === "externalLink") {
       return `${entry.payload.event === "merged" ? "合并了" : "关联了"} GitLab ${entry.payload.displayRef}`;

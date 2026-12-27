@@ -34,7 +34,7 @@ test("background material analysis uses workers only in supported interactive br
 
 import { defaultVisualMaterialPreferences } from "../src/domain/settings/visualBackgrounds";
 import { type BackgroundAnalysis, neutralBackgroundAnalysis } from "../src/features/appearance/material/backgroundAnalyzer";
-import { deriveAdaptiveMaterial } from "../src/features/appearance/material/materialPolicy";
+import { deriveAdaptiveMaterial, deriveWorkspaceContentOpacity } from "../src/features/appearance/material/materialPolicy";
 import { persistentMaterialRoles } from "../src/features/appearance/material/materialTokens";
 
 const adaptiveInput = {
@@ -55,7 +55,7 @@ test("automatic material protects foreground polarity on light and dark backgrou
         appearance,
         analysis: { ...neutralBackgroundAnalysis, luminanceP10: luminance, luminanceP50: luminance, luminanceP90: luminance },
       }));
-      const lightText = role === "sidebar" || appearance === "dark";
+      const lightText = appearance === "dark";
       for (const sample of samples) {
         assert.equal(sample.backdropTone, lightText ? "soft-dark" : "soft-light");
       }
@@ -106,9 +106,10 @@ function luminance(rgb: readonly number[]) {
 
 test("solid white and black wallpaper protect primary text even at maximum exposure, without shadows", () => {
   for (const { role, appearance, level, foreground } of [
-    { role: "sidebar", appearance: "light", level: 1, foreground: [243, 250, 251] },
-    { role: "topbar", appearance: "dark", level: 1, foreground: [238, 242, 245] },
-    { role: "topbar", appearance: "light", level: 0, foreground: [20, 29, 36] },
+    { role: "sidebar", appearance: "light", level: 0, foreground: [20, 21, 25] },
+    { role: "sidebar", appearance: "dark", level: 1, foreground: [247, 248, 248] },
+    { role: "topbar", appearance: "dark", level: 1, foreground: [247, 248, 248] },
+    { role: "topbar", appearance: "light", level: 0, foreground: [20, 21, 25] },
   ] as const) {
     const channel = 255 * level;
     const analysis: BackgroundAnalysis = {
@@ -132,7 +133,7 @@ test("solid white and black wallpaper protect primary text even at maximum expos
 
 test("extreme local contrast only changes automatic tint, never the shadow or blur controls", () => {
   const sample = (p90: number) => deriveAdaptiveMaterial({
-    ...adaptiveInput, analysis: { ...neutralBackgroundAnalysis, luminanceP90: p90 },
+    ...adaptiveInput, appearance: "dark", analysis: { ...neutralBackgroundAnalysis, luminanceP90: p90 },
   });
   const normal = sample(0.68);
   assert.equal(normal.tintOpacity, sample(0.6).tintOpacity);
@@ -157,4 +158,14 @@ test("extreme local contrast only changes automatic tint, never the shadow or bl
   assert.equal(off.tintOpacity, 0);
   assert.equal(off.shadowOpacity, 0);
   assert.equal(off.blurRadius, deriveAdaptiveMaterial({ ...adaptiveInput, role: "topbar" }).blurRadius);
+});
+
+test("dense workspace content protects readability and honors transparency preferences", () => {
+  const opacity = (settings: Partial<typeof defaultVisualMaterialPreferences>, highContrast = false) =>
+    deriveWorkspaceContentOpacity({ ...defaultVisualMaterialPreferences, ...settings }, highContrast);
+  assert.ok(Math.abs(opacity({}) - 0.945) < 1e-6);
+  assert.equal(opacity({ overlayStrength: 0 }), 0.66);
+  assert.equal(opacity({ exposure: 0 }), 0.98);
+  assert.equal(opacity({ overlayStrength: 0, reduceTransparency: true }), 1);
+  assert.equal(opacity({ overlayStrength: 0 }, true), 1);
 });

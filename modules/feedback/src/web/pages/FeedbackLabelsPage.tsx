@@ -32,7 +32,7 @@ export function FeedbackLabelsPage() {
             <ArrowLeft aria-hidden="true" />
             反馈
           </Link>
-          <h1>分类</h1>
+          <h1>标签</h1>
           <p>按反馈原因和影响等级派生的只读索引。</p>
         </div>
         <div className="feedback-index-summary">
