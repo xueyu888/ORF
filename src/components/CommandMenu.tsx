@@ -1,3 +1,4 @@
+import { useIssueCommandContext, type IssueCommandActionId } from "../feedback/feedbackWebContribution";
 import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { clsx } from "clsx";
 import {
@@ -66,6 +67,12 @@ import { isImeComposingEvent, trapFocusInContainer, useModalOverlay } from "./pr
 
 export const commandSearchPlaceholder = "搜索问题、项目、频道或资源…";
 const mobileSheetMediaQuery = "(max-width: 640px)";
+const immediateIssueCommandActions = new Set<IssueCommandActionId>([
+  "assignToMe",
+  "copyBranch",
+  "copyKey",
+  "copyLink",
+]);
 
 function useIsCompactMobileSheet() {
   const [compact, setCompact] = useState(() => (
@@ -137,6 +144,18 @@ export function CommandMenu({
   const { attentionState } = useAttentionRealtime();
   const { projects } = useDirectory();
   const { notify } = useUiFeedbackActions();
+  const issueContext = useIssueCommandContext();
+  const openedFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!open) {
+      openedFor.current = null;
+    } else if (openedFor.current && openedFor.current !== issueContext?.id) {
+      onClose();
+      notify("当前问题已切换，请重新打开命令面板");
+    } else {
+      openedFor.current = issueContext?.id ?? null;
+    }
+  }, [open, issueContext?.id, notify, onClose]);
   const isCompactMobile = useIsCompactMobileSheet();
 
   const listboxId = useId();
@@ -206,7 +225,7 @@ export function CommandMenu({
     }
   }, [currentUser]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setQuery("");
     setActiveItemId(null);
@@ -269,6 +288,7 @@ export function CommandMenu({
       attentionCount: attentionState.count,
       currentHref,
       currentUser,
+      issueContext,
       lastLocation,
       query,
       storedStack,
@@ -281,6 +301,7 @@ export function CommandMenu({
     attentionState.count,
     currentHref,
     currentUser,
+    issueContext,
     open,
     query,
     webModuleCommandItems,
@@ -355,6 +376,21 @@ export function CommandMenu({
         return;
       }
 
+      if (item.kind === "issueAction") {
+        const action = item.issueAction;
+        const context = issueContext;
+        onClose();
+        if (!context || openedFor.current !== context.id) return;
+        if (immediateIssueCommandActions.has(action)) {
+          context.execute(action);
+        } else {
+          window.requestAnimationFrame(() => {
+            context.execute(action);
+          });
+        }
+        return;
+      }
+
       switch (item.action) {
         case "toggleAppearance":
           handleToggleAppearance();
@@ -378,7 +414,7 @@ export function CommandMenu({
           return;
       }
     },
-    [handleToggleAppearance, logout, onClose, onCreateIssue, onShowShortcuts, workbenchNavigation],
+    [handleToggleAppearance, issueContext, logout, onClose, onCreateIssue, onShowShortcuts, workbenchNavigation],
   );
 
   const moveHighlight = useCallback(
@@ -420,6 +456,7 @@ export function CommandMenu({
       }
 
       if (event.key === "Enter") {
+        if (event.repeat) { event.preventDefault(); return; }
         const target = event.target;
         if (target instanceof HTMLButtonElement) {
           return;

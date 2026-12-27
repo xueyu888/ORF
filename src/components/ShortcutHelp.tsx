@@ -20,7 +20,7 @@ export function ShortcutHelp({ close }: { close: () => void }) {
     {
       name: "全局",
       entries: [
-        { key: "Ctrl/⌘ + K", label: "命令面板" },
+        { key: "Ctrl/⌘ + K", label: "搜索或操作当前问题" },
         ...quickActions.flatMap((item) =>
           item.shortcut && (item.action !== "createIssue" || feedbackWebContribution.canCreate(currentUser))
             ? [{ key: item.shortcut.toUpperCase(), label: item.label }]
@@ -36,14 +36,17 @@ export function ShortcutHelp({ close }: { close: () => void }) {
         { key: "J / K", label: "下一条 / 上一条" },
         { key: "↑ / ↓", label: "方向键切换" },
         { key: "X", label: "勾选当前问题" },
-        { key: "Shift + 点击", label: "范围多选" },
+        { key: "Shift + 点击 / ↑ / ↓", label: "范围多选" },
         { key: "Space", label: "快速预览" },
         { key: "Enter", label: "打开问题" },
-        { key: "F", label: "筛选问题" },
+        { key: "F 或 /", label: "筛选问题" },
         ...feedbackWebContribution.fieldShortcuts.map((item) => ({
           key: item.key.toUpperCase(),
           label: item.label,
         })),
+        { key: "I", label: "指派给我" },
+        { key: "⌘/Ctrl + Shift + .", label: "复制 Git 分支名" },
+        { key: "⌘/Ctrl + Shift + C", label: "复制问题编号" },
       ],
     },
     {

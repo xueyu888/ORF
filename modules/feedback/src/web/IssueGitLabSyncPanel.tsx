@@ -1,32 +1,17 @@
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock, GitBranch, MessageSquareShare, RefreshCw, Send } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Clock, GitBranch, RefreshCw } from "lucide-react";
+import { useState } from "react";
 import type {
   FeedbackGitLabSyncField,
   FeedbackGitLabSyncSummary,
-  FeedbackWebAttachment,
   FeedbackWebIssue,
   FeedbackWebUser,
 } from "../contracts";
 import {
   feedbackMutationFailureMessage,
-  postIssueGitLabNote,
   resolveIssueGitLabConflict,
-  retryIssueGitLabNote,
   retryIssueGitLabSync,
 } from "./api";
-import {
-  beginIssueCommentRequest,
-  completeIssueCommentRequest,
-  finishIssueCommentRequest,
-  isIssueCommentRequestInFlight,
-  issueCommentDraftKey,
-  readIssueCommentDraft,
-  subscribeIssueCommentDraft,
-  writeIssueCommentDraft,
-  type IssueCommentDraftScope,
-} from "./model/commentDraftStorage";
-import { issueTime } from "./model/issue";
-import { useFeedbackWebHost, type FeedbackCommentMentionUser, type FeedbackImagePreview } from "./runtime";
+import { useFeedbackWebHost } from "./runtime";
 
 const syncStatusText: Record<FeedbackGitLabSyncSummary["syncStatus"], string> = {
   synced: "已同步",
@@ -38,20 +23,10 @@ const syncStatusText: Record<FeedbackGitLabSyncSummary["syncStatus"], string> = 
 const conflictFieldLabel: Record<FeedbackGitLabSyncField, string> = {
   title: "标题",
   description: "正文",
-  state: "开关状态",
+  state: "状态",
   assignee: "负责人",
 };
 const conflictPreviewLength = 160;
-const collapsedGitLabNoteLimit = 5;
-const emptyGitLabNoteAttachments: FeedbackWebAttachment[] = [];
-const emptyGitLabMentionUsers = new Map<string, FeedbackCommentMentionUser>();
-
-const noteDeliveryLabel = {
-  pending: "发送中…",
-  synced: "已同步至 GitLab",
-  failed: "发送失败",
-  uncertain: "状态待核实",
-} as const;
 
 function formatConflictFullValue(
   field: FeedbackGitLabSyncField,
@@ -59,7 +34,7 @@ function formatConflictFullValue(
   usersById: ReadonlyMap<string, FeedbackWebUser>,
 ): string {
   if (value === null || value === "") return "（空）";
-  if (field === "state") return value === "closed" ? "已关闭 (closed)" : "进行中 (opened)";
+  if (field === "state") return value === "closed" ? "已关闭 (closed)" : "未关闭 (opened)";
   if (field === "assignee" && typeof value === "string") return usersById.get(value)?.name ?? value;
   return String(value);
 }
@@ -110,7 +85,7 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
   if (isQuietSynced) {
     const quietTitle = [
       `GitLab · ${repoLabel} #${sync.issueIid}`,
-      `GitLab ${sync.externalState === "closed" ? "已关闭" : "打开中"}`,
+      `GitLab ${sync.externalState === "closed" ? "已关闭" : "未关闭"}`,
       sync.externalAuthorName ? `外部提报人：${sync.externalAuthorName}` : "",
       sync.externalMilestoneTitle ? `里程碑：${sync.externalMilestoneTitle}` : "",
       syncStatusText[sync.syncStatus],
@@ -179,7 +154,7 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
           )}
         </span>
         <span className="issue-gitlab-ext-state" data-state={sync.externalState}>
-          GitLab {sync.externalState === "closed" ? "已关闭" : "打开中"}
+          GitLab {sync.externalState === "closed" ? "已关闭" : "未关闭"}
         </span>
         {sync.externalAuthorName && <span className="issue-gitlab-meta">外部提报人：{sync.externalAuthorName}</span>}
         {sync.externalMilestoneTitle && <span className="issue-gitlab-meta">里程碑：{sync.externalMilestoneTitle}</span>}
@@ -282,210 +257,6 @@ export function IssueGitLabSyncHeader({ issue, users }: { issue: FeedbackWebIssu
           })}
         </div>
       )}
-    </section>
-  );
-}
-
-export function IssueGitLabNotesSection({ issue }: { issue: FeedbackWebIssue }) {
-  const host = useFeedbackWebHost();
-  const { CommentBodyText, ImagePreviewDialog } = host.components;
-  const { currentUser, notify } = host.useSession();
-  const draftScope = useMemo<IssueCommentDraftScope>(() => ({
-    userId: currentUser?.id,
-    feedbackId: issue.id,
-    channel: "gitlab",
-  }), [currentUser?.id, issue.id]);
-  const draftKey = issueCommentDraftKey(draftScope) ?? `gitlab:${currentUser?.id ?? "anon"}:${issue.id}`;
-  const [body, setBody] = useState(() => readIssueCommentDraft(draftScope));
-  const [notesExpanded, setNotesExpanded] = useState(false);
-  const [imagePreview, setImagePreview] = useState<FeedbackImagePreview | null>(null);
-  const [submitting, setSubmitting] = useState(() => isIssueCommentRequestInFlight(draftScope));
-  const [retryingNoteId, setRetryingNoteId] = useState<string | null>(null);
-  const activeDraftKeyRef = useRef(draftKey);
-  const latestBodyRef = useRef(body);
-
-  useEffect(() => {
-    const syncFromStore = () => {
-      const stored = readIssueCommentDraft(draftScope);
-      if (stored !== latestBodyRef.current) {
-        latestBodyRef.current = stored;
-        setBody(stored);
-      }
-      setSubmitting(isIssueCommentRequestInFlight(draftScope));
-    };
-    const unsubscribe = subscribeIssueCommentDraft(draftScope, syncFromStore);
-    if (activeDraftKeyRef.current !== draftKey) {
-      activeDraftKeyRef.current = draftKey;
-      setNotesExpanded(false);
-      setImagePreview(null);
-    }
-    // Re-sync after subscribing so a completion occurring between initial render and effect is never missed.
-    syncFromStore();
-    return unsubscribe;
-  }, [draftKey, draftScope]);
-
-  if (!issue.gitlabSync) return null;
-  const repoBound = issue.gitlabSync.repoBound !== false;
-  const notes = issue.gitlabNotes ?? [];
-  const hiddenCount = !notesExpanded && notes.length > collapsedGitLabNoteLimit
-    ? notes.length - collapsedGitLabNoteLimit
-    : 0;
-  const visibleNotes = hiddenCount > 0 ? notes.slice(-collapsedGitLabNoteLimit) : notes;
-
-  function handleBodyChange(nextBody: string) {
-    latestBodyRef.current = nextBody;
-    setBody(nextBody);
-    writeIssueCommentDraft(draftScope, nextBody);
-  }
-
-  async function handleSubmit(event?: FormEvent) {
-    event?.preventDefault();
-    const submittedRawBody = body;
-    const submittedTrimmed = submittedRawBody.trim();
-    if (!submittedTrimmed || submitting) return;
-    const submittedIssueId = issue.id;
-    const submittedDraftKey = draftKey;
-    const submittedDraftScope = draftScope;
-    const clientRequestId = beginIssueCommentRequest(submittedDraftScope, submittedTrimmed);
-    if (!clientRequestId) return;
-    setSubmitting(true);
-    try {
-      await postIssueGitLabNote(submittedIssueId, submittedTrimmed, clientRequestId);
-      const cleared = completeIssueCommentRequest(submittedDraftScope, clientRequestId, submittedRawBody);
-      if (
-        cleared
-        && activeDraftKeyRef.current === submittedDraftKey
-        && latestBodyRef.current.trim() === submittedTrimmed
-      ) {
-        latestBodyRef.current = "";
-        setBody("");
-      }
-      notify("已提交，正在同步至 GitLab");
-      window.dispatchEvent(new Event("orf:issues-changed"));
-    } catch (error) {
-      finishIssueCommentRequest(submittedDraftScope, clientRequestId);
-      notify(feedbackMutationFailureMessage(error, "发送到 GitLab 失败"));
-    } finally {
-      if (activeDraftKeyRef.current === submittedDraftKey) {
-        setSubmitting(isIssueCommentRequestInFlight(submittedDraftScope));
-      }
-    }
-  }
-
-  async function handleRetryNote(noteId: string) {
-    if (retryingNoteId) return;
-    setRetryingNoteId(noteId);
-    try {
-      await retryIssueGitLabNote(issue.id, noteId);
-      notify("已重新排队发送至 GitLab");
-      window.dispatchEvent(new Event("orf:issues-changed"));
-    } catch (error) {
-      notify(feedbackMutationFailureMessage(error, "重试评论发送失败"));
-    } finally {
-      setRetryingNoteId(null);
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-      event.preventDefault();
-      void handleSubmit();
-    }
-  }
-
-  return (
-    <section className="issue-gitlab-notes" aria-label="GitLab 同步评论">
-      <header className="issue-gitlab-notes-head">
-        <h3>
-          <MessageSquareShare size={15} aria-hidden />
-          GitLab 同步评论
-          <small>{notes.length}</small>
-        </h3>
-        <span className="issue-gitlab-notes-hint">此处回复会以你的署名同步写回 GitLab</span>
-      </header>
-
-      {notes.length === 0 ? (
-        <p className="issue-gitlab-notes-empty">暂无 GitLab 评论。你可以在下方直接回复到 GitLab，或在下方的内部跟进区进行纯团队内部讨论。</p>
-      ) : (
-        <>
-          {hiddenCount > 0 && (
-            <button
-              type="button"
-              className="issue-control issue-gitlab-notes-expand"
-              onClick={() => setNotesExpanded(true)}
-            >
-              查看更早的 {hiddenCount} 条 GitLab 评论
-            </button>
-          )}
-          <ul className="issue-gitlab-notes-list">
-            {visibleNotes.map((note) => (
-              <li key={note.id} className="issue-gitlab-note-card" data-source={note.source} data-delivery={note.deliveryState}>
-                <div className="issue-gitlab-note-meta">
-                  <strong>{note.authorName || "GitLab 用户"}</strong>
-                  <span className="issue-gitlab-note-source">{note.source === "orf" ? "ORF 发往 GitLab" : "GitLab"}</span>
-                  <time dateTime={note.createdAt} title={new Date(note.createdAt).toLocaleString("zh-CN")}>
-                    {issueTime(note.createdAt)}
-                  </time>
-                  {note.source === "orf" && (
-                    <span className="issue-gitlab-note-delivery" data-delivery={note.deliveryState}>
-                      {noteDeliveryLabel[note.deliveryState]}
-                    </span>
-                  )}
-                  {repoBound && (note.deliveryState === "failed" || note.deliveryState === "uncertain") && (
-                    <button
-                      type="button"
-                      className="issue-control"
-                      disabled={retryingNoteId === note.id}
-                      onClick={() => void handleRetryNote(note.id)}
-                    >
-                      <RefreshCw size={12} aria-hidden />
-                      {retryingNoteId === note.id ? "重试中…" : note.deliveryState === "uncertain" ? "核实并重试" : "重试"}
-                    </button>
-                  )}
-                </div>
-                <div className="issue-gitlab-note-body">
-                  <CommentBodyText
-                    attachments={emptyGitLabNoteAttachments}
-                    body={note.body}
-                    mentionUsersById={emptyGitLabMentionUsers}
-                    onOpenImage={setImagePreview}
-                  />
-                </div>
-                {note.lastError && <p className="issue-gitlab-error">{note.lastError}</p>}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-
-      {issue.capabilities.canView && (
-        repoBound ? (
-          <form className="issue-gitlab-note-composer" onSubmit={(event) => void handleSubmit(event)}>
-            <textarea
-              rows={2}
-              value={body}
-              disabled={submitting}
-              placeholder="回复到 GitLab（Ctrl/⌘ + Enter 发送）…"
-              aria-label="回复到 GitLab"
-              onChange={(event) => handleBodyChange(event.target.value)}
-              onKeyDown={handleKeyDown}
-            />
-            <div className="issue-gitlab-note-composer-foot">
-              <small>公开同步评论 · 不同步 ORF 内部跟进</small>
-              <button type="submit" className="issue-gitlab-send-btn" disabled={submitting || !body.trim()}>
-                <Send size={13} aria-hidden />
-                {submitting ? "发送中…" : "发送到 GitLab"}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <p className="issue-gitlab-notes-empty">
-            所属 GitLab 仓库已解绑，同步已暂停；此处历史评论保持只读，你仍可在下方进行 ORF 内部跟进。
-          </p>
-        )
-      )}
-      {imagePreview && <ImagePreviewDialog preview={imagePreview} onClose={() => setImagePreview(null)} />}
     </section>
   );
 }

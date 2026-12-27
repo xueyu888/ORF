@@ -1,11 +1,13 @@
 import {
   ArrowLeft, ArrowUpRight, Ban, Bell, BellOff, Calendar, Check, ChevronLeft, ChevronRight, CircleUserRound, Copy,
-  Layers, Link2, Milestone, SlidersHorizontal, Tag, UserPlus, X,
+  GitBranch, Layers, Link2, Milestone, SlidersHorizontal, Tag, UserPlus, X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   feedbackImpactLabel,
+  feedbackIssueAssignee,
+  feedbackIssueAuthor,
   type FeedbackIssueReadModelData,
   type FeedbackResolution,
   type FeedbackStage,
@@ -22,22 +24,24 @@ import {
   updateFeedbackSubscription,
 } from "./api";
 import { useFeedbackIssueDetailReadModel } from "./hooks";
-import { IssueChildren } from "./IssueChildren";
+import { canAddChild, IssueChildren, newChild } from "./IssueChildren";
 import { IssueDiscussion } from "./IssueDiscussion";
 import { IssueExternalLinks } from "./IssueExternalLinks";
-import { IssueGitLabNotesSection, IssueGitLabSyncHeader } from "./IssueGitLabSyncPanel";
+import { IssueGitLabSyncHeader } from "./IssueGitLabSyncPanel";
 import { IssuePriorityGlyph, IssueSkeleton, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import {
   canEditIssueField,
   issueFieldLabels,
   IssuePropertyMenu,
-  linearStatusLabel,
   type IssueField,
 } from "./IssueProperties";
-import { copyIssue } from "./IssueQuickMenu";
+import { copyIssue, copyIssueBranch } from "./IssueQuickMenu";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
+import { linearStatusLabel } from "./model/linearStatus";
+import { feedbackIssueThreads } from "./model/issue";
+import { registerIssueCommandContext, type IssueCommandActionId } from "./model/issueCommandContext";
 import { prefetchIssueDetail } from "./model/issueDetailCache";
-import { feedbackIssueAssignee, feedbackIssueAuthor, feedbackIssueParticipants } from "./model/issueMetadata";
+import { feedbackIssueParticipants } from "./model/issueMetadata";
 import { enqueueIssueWrite, isIssueContentDraftCompatible, runSerializedIssueWrite, useIssueWriteRevision, useOptimisticIssue } from "./model/issueWriteQueue";
 import { useFeedbackWebHost } from "./runtime";
 import { issueShortcut, shortcutField } from "./shortcuts";
@@ -75,13 +79,8 @@ function IssueDetail({
   navKeys,
   focusCommentId,
 }: Pick<PanelProps, "onClose" | "navKeys" | "focusCommentId"> & { target: string }) {
-  const { currentUser, feedbackInvalidationKey, notify } = useFeedbackWebHost().useSession();
-  const { data, error, reload } = useFeedbackIssueDetailReadModel(
-    target,
-    Boolean(currentUser),
-    feedbackInvalidationKey,
-    currentUser?.id,
-  );
+  const { currentUser, feedbackDetailChanges, notify } = useFeedbackWebHost().useSession();
+  const { data, error, reload } = useFeedbackIssueDetailReadModel(target, currentUser?.id, feedbackDetailChanges);
   const issue = data.feedback[0];
   const location = useLocation();
   const navigate = useNavigate();
@@ -228,7 +227,7 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
       return;
     }
     const focusKey = `${issue.id}:${focused}`;
-    const threads = data.comments.filter((thread) => thread.targetType === "feedback" && thread.targetId === issue.id);
+    const threads = feedbackIssueThreads(data.comments, issue.id);
     const messages = threads.flatMap((thread) => thread.messages.map((message) => ({ message, thread })));
     const matched =
       messages.find((entry) => entry.message.id === focused) ??
@@ -257,6 +256,87 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
     };
   }, [data.comments, focusCommentId, issue.id]);
 
+  const openFieldEditor = useCallback((field: IssueField) => {
+    if (!canEditIssueField(value, field)) return false;
+    const row = inspector.current?.querySelector<HTMLElement>(`[data-property="${field}"]`);
+    const anchor = row?.offsetWidth ? row : popupTrigger.current;
+    if (!anchor) return false;
+    setEdit({ field, anchor });
+    return true;
+  }, [value]);
+
+  const assignToMe = useCallback(() => {
+    if (!currentUser?.authLinked || !canEditIssueField(value, "assignee")) return;
+    if (value.assigneeUserId === currentUser.id) {
+      notify("已是你负责");
+      return;
+    }
+    const targetIssue = value;
+    const userId = currentUser.id;
+    void enqueueIssueWrite({
+      userId,
+      issue: targetIssue,
+      patch: (item) => ({ ...item, assigneeUserId: userId }),
+      execute: (expectedVersion) => submitFeedbackFollowUp(targetIssue.id, {
+        expectedVersion,
+        assigneeUserId: userId,
+      }),
+    })
+      .then((receipt) => {
+        notify(receipt.changed ? "已指派给我" : "已是你负责");
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      })
+      .catch((reason) => {
+        notify(feedbackMutationFailureMessage(reason, "指派失败，请重试"));
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      });
+  }, [currentUser?.authLinked, currentUser?.id, notify, value]);
+
+  useLayoutEffect(() => {
+    if (preview) return;
+    const availableActions: IssueCommandActionId[] = [];
+    if (currentUser?.authLinked && currentUser.id !== value.assigneeUserId && canEditIssueField(value, "assignee")) {
+      availableActions.push("assignToMe");
+    }
+    const fieldActions: IssueField[] = ["stage", "assignee", "priority", "labels", "project", "milestone", "dueDate"];
+    for (const field of fieldActions) {
+      if (canEditIssueField(value, field)) {
+        availableActions.push(field);
+      }
+    }
+    availableActions.push("copyBranch", "copyKey", "copyLink");
+    if (canAddChild(value)) {
+      availableActions.push("addSubIssue");
+    }
+
+    return registerIssueCommandContext({
+      id: `issue-detail:${value.id}`,
+      label: `当前问题 · ${value.issueKey}`,
+      availableActions,
+      execute(action) {
+        switch (action) {
+          case "assignToMe":
+            assignToMe();
+            return;
+          case "copyBranch":
+            void copyIssueBranch(value, notify);
+            return;
+          case "copyKey":
+            void copyIssue(value, false, notify);
+            return;
+          case "copyLink":
+            void copyIssue(value, true, notify);
+            return;
+          case "addSubIssue":
+            if (canAddChild(value)) newChild(value);
+            return;
+          default:
+            openFieldEditor(action);
+        }
+      },
+    });
+  }, [assignToMe, currentUser?.authLinked, notify, openFieldEditor, preview, value]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = issueShortcut(event);
@@ -269,17 +349,31 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
         return;
       }
       if (preview && document.querySelector(".issue-workbench")) return;
+      if (key === "i") {
+        if (!currentUser?.authLinked || !canEditIssueField(value, "assignee")) return;
+        event.preventDefault();
+        assignToMe();
+        return;
+      }
+      if (key === "mod+shift+.") {
+        event.preventDefault();
+        void copyIssueBranch(value, notify);
+        return;
+      }
+      if (key === "mod+shift+c") {
+        event.preventDefault();
+        void copyIssue(value, false, notify);
+        return;
+      }
       const field = shortcutField(key);
-      if (!field || !canEditIssueField(value, field)) return;
-      const row = inspector.current?.querySelector<HTMLElement>(`[data-property="${field}"]`);
-      const anchor = row?.offsetWidth ? row : popupTrigger.current;
-      if (!anchor) return;
-      event.preventDefault();
-      setEdit({ field, anchor });
+      if (!field) return;
+      if (openFieldEditor(field)) {
+        event.preventDefault();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [canStep, nextKey, prevKey, preview, stepTo, value]);
+  }, [assignToMe, canStep, currentUser?.authLinked, nextKey, notify, openFieldEditor, prevKey, preview, stepTo, value]);
 
   function quickSetStatus(stage: FeedbackStage, resolution: FeedbackResolution | null, message: string) {
     const userId = currentUser?.id;
@@ -375,7 +469,7 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
             <ChevronRight size={13} />
           </>
         )}
-        <button type="button" className="issue-control issue-number" onClick={() => void copyIssue(issue, false, notify)} title="复制问题编号">
+        <button type="button" className="issue-control issue-number" onClick={() => void copyIssue(value, false, notify)} title="复制问题编号 (⌘⇧C)">
           {issue.issueKey}<Copy size={12} />
         </button>
         {canStep && listKeys && (
@@ -403,8 +497,17 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
             </button>
           </div>
         )}
-        <button className="issue-control" aria-label="复制链接" title="复制链接" onClick={() => void copyIssue(issue, true, notify)}>
+        <button type="button" className="issue-control" aria-label="复制链接" title="复制链接" onClick={() => void copyIssue(value, true, notify)}>
           <Link2 size={15} />
+        </button>
+        <button
+          type="button"
+          className="issue-control"
+          aria-label="复制 Git 分支名"
+          title="复制 Git 分支名 (⌘⇧.)"
+          onClick={() => void copyIssueBranch(value, notify)}
+        >
+          <GitBranch size={15} />
         </button>
         {preview && (
           <Link
@@ -472,11 +575,14 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
             </button>
             <IssueGitLabSyncHeader issue={issue} users={data.users} />
             <IssueDescription teamId={data.teamId} titleSave={titleSave} issue={issue} users={data.users} />
-            <IssueChildren issue={issue} />
-            <IssueExternalLinks links={issue.externalLinks} />
+            <IssueChildren issue={value} users={data.users} />
+            <IssueExternalLinks
+              links={issue.externalLinks}
+              feedbackId={issue.id}
+              canUnlink={issue.capabilities.canEditReport}
+            />
             <IssueLinks issue={issue} relations={relations} />
-            <IssueGitLabNotesSection issue={issue} />
-            <IssueDiscussion feedback={issue} feedbackData={data} relations={relations.items} />
+            <IssueDiscussion feedback={issue} feedbackData={data} />
           </section>
         </div>
         <div ref={inspector} className="issue-inspector">{!showInspector && properties}</div>
@@ -490,7 +596,7 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
           closeLabel="关闭问题属性"
           initialFocus="panel"
           headerActions={mobileField ? (
-            <button type="button" className="issue-control issue-sheet-back" onClick={() => setMobileField(undefined)}>
+            <button type="button" className="issue-control" onClick={() => setMobileField(undefined)}>
               <ChevronLeft size={15} />返回属性
             </button>
           ) : stageGlyph}
@@ -540,7 +646,7 @@ function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: 
   const hasConflict = Boolean(draft && (draft.conflicted || !draftCompatible));
 
   async function save(overrideVersion?: number) {
-    if (saving) return;
+    if (saving || !issue.capabilities.canEditReport) return;
     if (cancelled.current || !draft) {
       cancelled.current = false;
       setDraft(undefined);
@@ -606,7 +712,9 @@ function IssueTitle({ issue, titleSave }: { issue: FeedbackWebIssue; titleSave: 
           }
         }}
       />
-      {draft && hasConflict && (
+      {draft && !issue.capabilities.canEditReport ? (
+        <div className="issue-conflict" role="alert">已无标题编辑权限，输入已保留，可复制后退出。</div>
+      ) : draft && hasConflict && (
         <div className="issue-conflict" role="alert">
           {!draftCompatible ? (
             <>

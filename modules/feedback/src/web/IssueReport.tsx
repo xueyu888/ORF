@@ -15,6 +15,7 @@ import {
 import { useFeedbackReferenceOptions } from "./hooks";
 import { feedbackIssueRelationSummaries } from "./model/issueMetadata";
 import { isIssueContentDraftCompatible, runSerializedIssueWrite, useIssueWriteRevision } from "./model/issueWriteQueue";
+import { resolveGitLabUploadMarkdown } from "./model/timeline";
 import { useFeedbackWebHost, type FeedbackImagePreview } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
 import { IssueStageGlyph } from "./IssueGlyphs";
@@ -60,6 +61,10 @@ export function IssueDescription({ teamId, titleSave, issue, users }: Descriptio
         close={(savedVersion) => setView({ phase: "reading", savedVersion })} />
     </div>;
   }
+  const renderedReport = issue.gitlabSync
+    ? resolveGitLabUploadMarkdown(issue.description, issue.id, issue.reportAttachments)
+    : { body: issue.description, attachments: issue.reportAttachments };
+
   return <div className="issue-description" data-editable={Boolean(editable && !refreshing)} onClick={(event) => {
     if (event.defaultPrevented || event.button !== 0 || event.detail > 1 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       !(event.target instanceof Element) || !event.currentTarget.contains(event.target) || event.target.closest(interactive) ||
@@ -69,7 +74,7 @@ export function IssueDescription({ teamId, titleSave, issue, users }: Descriptio
     {editable && <button type="button" className="issue-control issue-edit" aria-label="编辑描述" disabled={refreshing}
       title="编辑描述" onClick={() => void edit()}><Pencil size={14} /></button>}
     {issue.description.trim() || issue.reportAttachments.length > 0 ? (
-      <CommentBodyText attachments={issue.reportAttachments} body={issue.description}
+      <CommentBodyText attachments={renderedReport.attachments} body={renderedReport.body}
         mentionUsersById={new Map(users.map((user) => [user.id, user]))} onOpenImage={setImage} />
     ) : (
       <p className="issue-description-empty">{editable ? "暂无正文，点击补充描述…" : "暂无正文"}</p>
@@ -107,9 +112,7 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
   const conflict = !saving && (pause === "conflict" || !versionCompatible);
   const allowed = issue.capabilities.canEditReport && !conflict && !missing;
 
-  useLayoutEffect(() => {
-    editorRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });
-  }, []);
+  useLayoutEffect(focusEditor, []);
 
   useLayoutEffect(() => {
     if (changed) {
@@ -123,6 +126,10 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
       stored.current = null;
     }
   });
+
+  function focusEditor() {
+    editorRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });
+  }
 
   function finish(savedVersion?: number) {
     if (stored.current && !clearDescriptionDraft(storageKey, stored.current)) notify("本机草稿清除失败");
@@ -198,6 +205,7 @@ function ReportEditor({ issue, users, userId, storageKey, input, close }: Pick<D
         <button type="button" className="issue-control" onClick={() => {
           setBase(createDescriptionDraft(host.commentDraft, issue.description, issue.version, body));
           setState({ phase: "editing", pause: "rebased" });
+          focusEditor();
         }}>基于最新版本继续编辑</button>
       </> : <button type="button" className="issue-control"
         onClick={() => window.dispatchEvent(new Event("orf:issues-changed"))}>加载最新描述</button>}
@@ -234,7 +242,7 @@ export function useIssueRelations(issue: FeedbackWebIssue) {
   const [query, setQuery] = useState("");
   const [anchor, setAnchor] = useState<HTMLElement>();
   const ids = issue.relations.map((r) => r.sourceFeedbackId === issue.id ? r.targetFeedbackId : r.sourceFeedbackId);
-  const options = useFeedbackReferenceOptions(Boolean(anchor || ids.length), String(issue.version), ids, 40, query);
+  const options = useFeedbackReferenceOptions(ids, anchor ? 40 : 0, query, issue);
   const items = feedbackIssueRelationSummaries({ feedback: issue, feedbackReferences: options.references });
   return { query, setQuery, anchor, setAnchor, options, items };
 }

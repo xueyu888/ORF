@@ -23,13 +23,10 @@ import { enqueueIssueWrite, runSerializedBulkWrite } from "./model/issueWriteQue
 import {
   isLinearStatusActive,
   LINEAR_STATUS_OPTIONS,
-  linearStatusLabel,
   linearStatusOptionsForIssue,
   type LinearStatusOption,
 } from "./model/linearStatus";
 import { useFeedbackWebHost } from "./runtime";
-
-export { LINEAR_STATUS_OPTIONS, linearStatusLabel, type LinearStatusOption };
 
 export const issueFieldLabels = {
   stage: "状态",
@@ -100,7 +97,7 @@ export function IssuePicker({ title, anchor, point, align, onClose, children }: 
     </div>
   );
   return mobile ? (
-    <Sheet open side="bottom" title={title} ariaLabel={title} closeLabel="关闭" headerActions={null} initialFocus="panel" onClose={onClose}>
+    <Sheet open side="bottom" title={title} ariaLabel={title} closeLabel="关闭" headerActions={null} initialFocus="first" onClose={onClose}>
       {content}
     </Sheet>
   ) : (
@@ -594,7 +591,7 @@ function DuplicateTargetPicker({
   const existingDuplicateIds = issue.relations
     .filter((relation) => relation.type === "duplicates")
     .map((relation) => relation.targetFeedbackId);
-  const { references, loading, error } = useFeedbackReferenceOptions(true, "", existingDuplicateIds, 30, query);
+  const { references, loading, error } = useFeedbackReferenceOptions(existingDuplicateIds, 30, query);
   const candidates = references.filter((item) => item.id !== issue.id);
 
   return (

@@ -25,7 +25,7 @@ const storedDraft = z.object({
   droppedAttachmentCount: z.number().default(0),
 });
 
-export type StoredFeedbackCreateDraft = Omit<z.output<typeof storedDraft>, "schemaVersion">;
+type StoredFeedbackCreateDraft = Omit<z.output<typeof storedDraft>, "schemaVersion">;
 
 export function newRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");

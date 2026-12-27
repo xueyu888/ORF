@@ -1,5 +1,8 @@
-import { CalendarDays, CheckSquare, CircleDashed, Copy, ExternalLink, Flag, Layers, Milestone, Link2, Plus, Tag, UserRound } from "lucide-react";
-import { feedbackIssueHref, type FeedbackWebIssue } from "../contracts";
+import {
+  CalendarDays, CheckSquare, CircleDashed, Copy, ExternalLink, Flag, GitBranch,
+  Layers, Link2, Milestone, Plus, Tag, UserCheck, UserRound,
+} from "lucide-react";
+import { feedbackIssueHref, issueGitBranchName, type FeedbackWebIssue } from "../contracts";
 import { canAddChild, newChild } from "./IssueChildren";
 import { IssueChoices, IssuePicker, canEditIssueField, type IssueField } from "./IssueProperties";
 import { useFeedbackWebHost } from "./runtime";
@@ -14,12 +17,30 @@ export async function copyIssue(issue: FeedbackWebIssue, link: boolean, notify: 
   }
 }
 
+export async function copyIssueBranch(
+  issue: Pick<FeedbackWebIssue, "issueKey" | "title">,
+  notify: (text: string) => void,
+): Promise<void> {
+  const branch = issueGitBranchName({ issueKey: issue.issueKey, title: issue.title });
+  try {
+    await navigator.clipboard.writeText(branch);
+    notify("已复制分支名 " + branch);
+  } catch {
+    notify("复制失败，请手动复制");
+  }
+}
+
 export type QuickTarget = { anchor: HTMLElement; issue: FeedbackWebIssue; point?: { x: number; y: number } };
 const fields = {
   stage: CircleDashed, assignee: UserRound, priority: Flag, labels: Tag, project: Layers, milestone: Milestone, dueDate: CalendarDays,
 };
-export function IssueQuickMenu({ target, close, edit, select, selection }: {
-  target: QuickTarget; close: () => void; edit: (field: IssueField) => void; select: () => void; selection: FeedbackWebIssue[];
+export function IssueQuickMenu({ target, close, edit, select, selection, assignToMe }: {
+  target: QuickTarget;
+  close: () => void;
+  edit: (field: IssueField) => void;
+  select: () => void;
+  selection: FeedbackWebIssue[];
+  assignToMe?: () => void;
 }) {
   const { notify } = useFeedbackWebHost().useSession();
   const { issue, anchor, point } = target;
@@ -35,18 +56,22 @@ export function IssueQuickMenu({ target, close, edit, select, selection }: {
   return <IssuePicker title={selected ? `已选 ${selection.length} 项` : issue.issueKey} anchor={anchor} point={point} onClose={close}>
     <IssueChoices options={[
       ...options,
+      ...assignToMe ? [{ value: "assignToMe", label: "指派给我", hint: "I", icon: <UserCheck size={15} /> }] : [],
       ...!selected && canAddChild(issue) ? [{ value: "child", label: "添加子问题", icon: <Plus size={15} /> }] : [],
       { value: "select", label: selected ? "取消选择" : "多选", icon: <CheckSquare size={15} /> },
       ...selected ? [] : [
-        { value: "copy", label: "复制编号 " + issue.issueKey, icon: <Copy size={15} /> },
+        { value: "copy", label: "复制编号 " + issue.issueKey, hint: "⌘⇧C", icon: <Copy size={15} /> },
+        { value: "branch", label: "复制 Git 分支名", hint: "⌘⇧.", icon: <GitBranch size={15} /> },
         { value: "link", label: "复制链接", icon: <Link2 size={15} /> },
         { value: "open", label: "新标签页打开", icon: <ExternalLink size={15} /> },
       ],
     ]} onPick={value => {
       close();
       if (value === "select") select();
+      else if (value === "assignToMe") assignToMe?.();
       else if (value === "child") newChild(issue);
       else if (value === "open") window.open(feedbackIssueHref(issue.issueKey), "_blank", "noopener,noreferrer");
+      else if (value === "branch") void copyIssueBranch(issue, notify);
       else if (value === "copy" || value === "link") void copyIssue(issue, value === "link", notify);
       else edit(value as IssueField);
     }} />

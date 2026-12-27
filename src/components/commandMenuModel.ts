@@ -1,4 +1,19 @@
-import type { LucideIcon } from "lucide-react";
+import {
+  CalendarDays,
+  CircleDashed,
+  Copy,
+  Flag,
+  GitBranch,
+  Layers,
+  Link2,
+  Milestone,
+  Plus,
+  Tag,
+  UserCheck,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
+import type { IssueCommandActionId, IssueCommandContextValue } from "../feedback/feedbackWebContribution";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { quickActions, quickPages, type NavigationPageItem, type QuickActionId } from "../config/navigation";
 import type { RegisteredWebModuleCommandItem } from "../config/webModuleRegistry";
@@ -7,7 +22,7 @@ import type { WorkbenchLocation, WorkbenchNavigationStack } from "../features/wo
 import type { OrfUser } from "../types/orf";
 import { breadcrumb } from "./appShellBreadcrumb";
 
-export type CommandPaletteGroupId = "recent" | "pages" | "actions" | "feedback";
+export type CommandPaletteGroupId = "issueContext" | "recent" | "pages" | "actions" | "feedback";
 
 export type CommandPaletteIconKind =
   | "attention"
@@ -42,7 +57,15 @@ export type CommandPaletteActionItem = CommandPaletteItemBase & {
   readonly kind: "action";
 };
 
-export type CommandPaletteItem = CommandPaletteNavigateItem | CommandPaletteActionItem;
+export type CommandPaletteIssueActionItem = CommandPaletteItemBase & {
+  readonly issueAction: IssueCommandActionId;
+  readonly kind: "issueAction";
+};
+
+export type CommandPaletteItem =
+  | CommandPaletteNavigateItem
+  | CommandPaletteActionItem
+  | CommandPaletteIssueActionItem;
 
 export type CommandPaletteGroup = {
   readonly id: CommandPaletteGroupId;
@@ -61,6 +84,7 @@ export type BuildCommandPaletteInput = {
   readonly attentionCount: number;
   readonly currentHref: string | null;
   readonly currentUser: OrfUser | null;
+  readonly issueContext?: IssueCommandContextValue | null;
   readonly lastLocation: WorkbenchLocation | null;
   readonly query: string;
   readonly storedStack: WorkbenchNavigationStack;
@@ -70,8 +94,86 @@ export type BuildCommandPaletteInput = {
 
 const defaultRecentLimit = 5;
 
+const issueCommandMeta: Record<
+  IssueCommandActionId,
+  {
+    readonly badge?: string;
+    readonly icon: LucideIcon;
+    readonly keywords: string;
+    readonly label: string;
+  }
+> = {
+  assignToMe: {
+    badge: "I",
+    icon: UserCheck,
+    keywords: "assign me self claim 认领 负责人 指派给我 接手",
+    label: "指派给我",
+  },
+  stage: {
+    badge: "S",
+    icon: CircleDashed,
+    keywords: "status stage state 状态 阶段 变更",
+    label: "变更状态",
+  },
+  assignee: {
+    badge: "A",
+    icon: UserRound,
+    keywords: "assignee owner 负责人 指派 分配",
+    label: "指派负责人",
+  },
+  priority: {
+    badge: "P",
+    icon: Flag,
+    keywords: "priority p0 p1 p2 p3 优先级 紧急",
+    label: "设置优先级",
+  },
+  labels: {
+    badge: "L",
+    icon: Tag,
+    keywords: "label tag 标签 分类",
+    label: "设置标签",
+  },
+  project: {
+    icon: Layers,
+    keywords: "project 项目 归属",
+    label: "设置项目",
+  },
+  milestone: {
+    icon: Milestone,
+    keywords: "milestone 里程碑",
+    label: "设置里程碑",
+  },
+  dueDate: {
+    icon: CalendarDays,
+    keywords: "due date deadline 截止日期 日期",
+    label: "设置截止日期",
+  },
+  copyBranch: {
+    badge: "⌘⇧.",
+    icon: GitBranch,
+    keywords: "git branch checkout 分支 复制分支名",
+    label: "复制 Git 分支名",
+  },
+  copyKey: {
+    badge: "⌘⇧C",
+    icon: Copy,
+    keywords: "copy key id 编号 复制编号",
+    label: "复制问题编号",
+  },
+  copyLink: {
+    icon: Link2,
+    keywords: "copy link url 链接 复制链接",
+    label: "复制问题链接",
+  },
+  addSubIssue: {
+    icon: Plus,
+    keywords: "sub issue child sub-issue 子问题 新建子问题",
+    label: "添加子问题",
+  },
+};
 
 const groupTitles: Record<CommandPaletteGroupId, string> = {
+  issueContext: "当前问题",
   recent: "最近访问",
   pages: "页面导航",
   actions: "快捷操作",
@@ -86,7 +188,7 @@ const quickPagesByPath = new Map<string, NavigationPageItem>(
   )),
 );
 
-const commandTypeLabel: Record<string, string> = { Action: "动作", Feedback: "反馈", Page: "页面" };
+const commandTypeLabel: Record<string, string> = { Action: "动作", Feedback: "问题", Page: "页面" };
 
 export function commandTypeDisplayLabel(type: string) {
   return commandTypeLabel[type] ?? (type === "Recent" ? "最近" : type);
@@ -119,6 +221,7 @@ export function cycleActiveItemId(
 
 export function buildCommandPaletteSections(input: BuildCommandPaletteInput): CommandPaletteSections {
   const normalizedQuery = normalizeQuery(input.query);
+  const issueContextCandidates = buildIssueContextCommandItems(input.issueContext);
   const recentCandidates = buildRecentCommandItems({
     currentHref: input.currentHref,
     currentUser: input.currentUser,
@@ -131,16 +234,26 @@ export function buildCommandPaletteSections(input: BuildCommandPaletteInput): Co
   const actionCandidates = buildActionCommandItems(input);
   const feedbackCandidates = buildFeedbackCommandItems(input.webModuleCommandItems);
 
+  const issueContextItems = filterAndRankItems(issueContextCandidates, normalizedQuery);
   const recentItems = filterAndRankItems(recentCandidates, normalizedQuery, defaultRecentLimit);
   const pageItems = filterAndRankItems(pageCandidates, normalizedQuery);
   const actionItems = filterAndRankItems(actionCandidates, normalizedQuery);
   const feedbackItems = filterAndRankItems(feedbackCandidates, normalizedQuery);
 
-  const groupEntries: Array<{ id: CommandPaletteGroupId; items: readonly CommandPaletteItem[] }> = [
-    { id: "feedback", items: feedbackItems },
-    { id: "recent", items: recentItems },
-    { id: "pages", items: pageItems },
-    { id: "actions", items: actionItems },
+  const groupEntries: Array<{
+    id: CommandPaletteGroupId;
+    items: readonly CommandPaletteItem[];
+    title: string;
+  }> = [
+    {
+      id: "issueContext",
+      items: issueContextItems,
+      title: input.issueContext?.label || groupTitles.issueContext,
+    },
+    { id: "feedback", items: feedbackItems, title: groupTitles.feedback },
+    { id: "recent", items: recentItems, title: groupTitles.recent },
+    { id: "pages", items: pageItems, title: groupTitles.pages },
+    { id: "actions", items: actionItems, title: groupTitles.actions },
   ];
 
   const groups: CommandPaletteGroup[] = groupEntries
@@ -148,11 +261,40 @@ export function buildCommandPaletteSections(input: BuildCommandPaletteInput): Co
     .map((entry) => ({
       id: entry.id,
       items: entry.items,
-      title: groupTitles[entry.id],
+      title: entry.title,
     }));
 
   const flatItems = groups.flatMap((group) => group.items);
   return { flatItems, groups };
+}
+
+function buildIssueContextCommandItems(
+  issueContext: IssueCommandContextValue | null | undefined,
+): CommandPaletteIssueActionItem[] {
+  if (!issueContext || issueContext.availableActions.length === 0) {
+    return [];
+  }
+  const seen = new Set<IssueCommandActionId>();
+  const items: CommandPaletteIssueActionItem[] = [];
+  for (const action of issueContext.availableActions) {
+    if (seen.has(action)) continue;
+    seen.add(action);
+    const meta = issueCommandMeta[action];
+    if (!meta) continue;
+    items.push({
+      badge: meta.badge,
+      groupId: "issueContext",
+      icon: meta.icon,
+      iconKind: "feedback",
+      id: `issueContext:${issueContext.id}:${action}`,
+      issueAction: action,
+      kind: "issueAction",
+      label: meta.label,
+      searchText: `${meta.label} ${meta.keywords}`,
+      type: "Action",
+    });
+  }
+  return items;
 }
 
 function buildRecentCommandItems({
@@ -399,7 +541,7 @@ function buildFeedbackCommandItems(
     kind: "navigate",
     label: item.label,
     path: item.path,
-    searchText: `${item.label} ${item.searchText} ${item.type} 反馈`,
+    searchText: `${item.label} ${item.searchText} ${item.type}${item.type === "问题" ? " 反馈" : ""}`,
     subtitle: item.path,
     type: item.type,
   }));

@@ -1,4 +1,4 @@
-import type { FeedbackWebUserSummary } from "../types";
+import type { FeedbackWebUserSummary } from "../../contracts";
 
 export type FeedbackAssigneeOption = Pick<FeedbackWebUserSummary, "avatarUrl" | "id" | "name">;
 

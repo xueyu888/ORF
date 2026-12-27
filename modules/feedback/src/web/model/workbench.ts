@@ -1,21 +1,20 @@
-import type { FeedbackBulkInput, FeedbackPriority, FeedbackStage, FeedbackWebIssue } from "../../contracts";
+import type { FeedbackBulkInput, FeedbackIssueReadModelData, FeedbackPriority, FeedbackStage, FeedbackWebIssue } from "../../contracts";
 import { isActiveFeedbackHuman } from "../../contracts/membership";
 import { feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
 import { feedbackStageLabel } from "../../contracts/labels";
 import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
 import { issueColumnSchema, issueFiltersFromView, issueSavedFiltersSchema, type IssueSavedView, type IssueViewInput } from "../../contracts/issueViews";
 import { feedbackIssueListFilterQueryFromSearchParams, feedbackIssueListUrlStateFromSearchParams } from "./issueListViewState";
-import type { FeedbackIssueReadModelData } from "../types";
 
 export const personalViews = ["assigned", "verification", "my_created", "my_subscribed"] as const;
-export const triageViews = ["triage", "legacy_review"] as const;
+const triageViews = ["triage", "legacy_review"] as const;
 export const viewNames: Record<FeedbackIssueListState, string> = {
   assigned: "我负责的", verification: "待我验证", my_created: "我创建的", my_subscribed: "我关注的",
   all: "全部", open: "未关闭", closed: "已关闭", triage: "待分诊", legacy_review: "存量复核", unread: "未读",
 };
 
 export const groupingNames = { stage: "阶段", priority: "优先级", project: "项目", assignee: "负责人", none: "不分组" };
-export type Grouping = keyof typeof groupingNames;
+type Grouping = keyof typeof groupingNames;
 export type QueryChanges = Record<string, string | null>;
 
 export function withChanges(params: URLSearchParams, changes: QueryChanges) {

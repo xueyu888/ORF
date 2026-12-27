@@ -6,16 +6,13 @@ import type {
   FeedbackUpdateMetadataInput,
   FeedbackRelationType,
   FeedbackSubscriptionMutationMode,
-} from "../contracts";
-import type {
+  FeedbackGitLabNoteRecord,
+  FeedbackGitLabSyncField,
   FeedbackIssueReadModelData,
-  FeedbackReferenceSummary,
   FeedbackSubscription,
   FeedbackWebProject,
-  FeedbackWebProjectChatChannel,
-  FeedbackWebUserPreferences,
   FeedbackWebUserSummary,
-} from "./types";
+} from "../contracts";
 
 export class FeedbackWebApiError extends Error {
   readonly status: number;
@@ -33,15 +30,13 @@ export type CreateFeedbackInput = FeedbackCreateInput & {
   attachments?: Array<{ file: File; id: string }>;
 };
 
-export type UpdateFeedbackMetadataInput = FeedbackUpdateMetadataInput;
-
-export type UpdateFeedbackReportInput = {
+type UpdateFeedbackReportInput = {
   attachments?: CreateFeedbackInput["attachments"];
   description: string;
   expectedVersion: number;
 };
 
-export type AddFeedbackRelationInput = {
+type AddFeedbackRelationInput = {
   expectedVersion: number;
   targetFeedbackId: string;
   type: FeedbackRelationType;
@@ -79,7 +74,7 @@ export type FeedbackImportPreflight = {
   warnings: Array<{ field?: string; message: string; row?: number }>;
 };
 
-export type FeedbackImportCommitResult = {
+type FeedbackImportCommitResult = {
   batchId: string;
   createdFeedbackIds: string[];
   report: { content: string; fileName: string; mimeType: string };
@@ -96,7 +91,7 @@ export type FeedbackImportReferenceOptions = {
   projects: FeedbackWebProject[];
 };
 
-export type FeedbackAttachmentSettings = {
+type FeedbackAttachmentSettings = {
   attachmentMaxBytes: number;
   infrastructureMaxBytes: number;
 };
@@ -107,29 +102,8 @@ export async function getFeedbackIssueReadModel(query = "") {
   return apiJson<FeedbackIssueReadModelData>(`/api/feedback${suffix}`);
 }
 
-export async function getFeedbackIssueDetailReadModel(feedbackId: string) {
-  return apiJson<FeedbackIssueReadModelData>(`/api/feedback/${encodeURIComponent(feedbackId)}`);
-}
-
-export async function getFeedbackReferences(input: {
-  ids?: readonly string[];
-  limit?: number;
-  query?: string;
-  signal?: AbortSignal;
-} = {}) {
-  const query = new URLSearchParams();
-  for (const id of input.ids ?? []) {
-    const normalizedId = id.trim();
-    if (normalizedId) query.append("id", normalizedId);
-  }
-  const searchText = input.query?.trim();
-  if (searchText) query.set("q", searchText);
-  if (input.limit !== undefined) query.set("limit", String(input.limit));
-  const suffix = query.toString() ? `?${query.toString()}` : "";
-  const response = await apiJson<{ feedback: FeedbackReferenceSummary[] }>(`/api/feedback/references${suffix}`, {
-    signal: input.signal,
-  });
-  return response.feedback;
+export async function getFeedbackIssueDetailReadModel(feedbackId: string, signal?: AbortSignal) {
+  return apiJson<FeedbackIssueReadModelData>(`/api/feedback/${encodeURIComponent(feedbackId)}`, { signal });
 }
 
 export async function getFeedbackAssignees() {
@@ -205,7 +179,7 @@ export async function bulkEditIssues(input: FeedbackBulkInput) {
   return combined;
 }
 
-export function updateFeedbackMetadata(feedbackId: string, input: UpdateFeedbackMetadataInput) {
+export function updateFeedbackMetadata(feedbackId: string, input: FeedbackUpdateMetadataInput) {
   return apiJson<FeedbackEditReceipt>(`/api/feedback/${encodeURIComponent(feedbackId)}/metadata`, {
     method: "PATCH",
     body: JSON.stringify(input),
@@ -239,6 +213,12 @@ export async function removeFeedbackRelation(feedbackId: string, relationId: str
   });
 }
 
+export async function removeFeedbackExternalLink(feedbackId: string, linkId: string): Promise<void> {
+  await apiRequest(`/api/issues/${encodeURIComponent(feedbackId)}/external-links/${encodeURIComponent(linkId)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function markFeedbackViewed(feedbackId: string, seenThroughSequence: number): Promise<void> {
   await apiRequest(`/api/feedback/${encodeURIComponent(feedbackId)}/view`, {
     method: "PUT",
@@ -257,31 +237,8 @@ export async function updateFeedbackSubscription(feedbackId: string, mode: Feedb
   });
 }
 
-export async function getProjectChatChannels(projectId: string) {
-  const query = new URLSearchParams({ projectId });
-  return apiJson<{ channels: FeedbackWebProjectChatChannel[] }>(`/api/chat/project-channels?${query.toString()}`);
-}
-
-export async function getUserPreferences(options: { userId?: string | null } = {}) {
-  const response = await apiJson<{ data: FeedbackWebUserPreferences }>("/api/settings/personal/preferences");
-  if (options.userId && response.data.userId !== options.userId) {
-    throw new FeedbackWebApiError(409, "/api/settings/personal/preferences", "个人设置用户不一致，请刷新后重试");
-  }
-  return response.data;
-}
-
-export async function saveUserPreferences(input: {
-  filterPreferences: Record<string, unknown>;
-}) {
-  const response = await apiJson<{ data: FeedbackWebUserPreferences }>("/api/settings/personal/preferences", {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
-  return response.data;
-}
-
 export async function postIssueGitLabNote(feedbackId: string, body: string, clientRequestId?: string) {
-  return apiJson<{ data: { note: import("../contracts").FeedbackGitLabNoteRecord } }>(
+  return apiJson<{ data: { note: FeedbackGitLabNoteRecord } }>(
     `/api/issues/${encodeURIComponent(feedbackId)}/gitlab-notes`,
     { method: "POST", body: JSON.stringify({ body, ...(clientRequestId ? { clientRequestId } : {}) }) },
   );
@@ -303,7 +260,7 @@ export async function retryIssueGitLabSync(feedbackId: string) {
 
 export async function resolveIssueGitLabConflict(
   feedbackId: string,
-  field: import("../contracts").FeedbackGitLabSyncField,
+  field: FeedbackGitLabSyncField,
   resolution: "keep_orf" | "use_gitlab",
   expectedDetectedAt?: string,
 ) {
@@ -357,9 +314,9 @@ export async function apiRequest(url: string, init: RequestInit = {}) {
 
 export function feedbackMutationFailureMessage(error: unknown, fallback: string) {
   if (error instanceof FeedbackWebApiError) {
-    if (error.status === 403) return "当前账号没有权限执行这个反馈操作";
-    if (error.status === 404) return "反馈不存在或当前账号不可见";
-    if (error.status === 409) return "反馈已被其他人更新，请刷新后重试";
+    if (error.status === 403) return "当前账号无权修改此问题";
+    if (error.status === 404) return "问题不存在或当前账号不可见";
+    if (error.status === 409) return "问题已被其他人更新，请刷新后重试";
     if (error.status === 413) return "附件总大小超过系统配置上限";
     return error.message || fallback;
   }

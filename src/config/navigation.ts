@@ -21,7 +21,6 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { FrontendVisibilityKey } from "./frontendVisibility";
-import { registeredWebModules } from "./webModuleRegistry";
 
 export type NavigationPageItem = {
   readonly chord?: string;
@@ -51,28 +50,16 @@ export type QuickActionItem = {
   readonly tone?: "default" | "danger";
 };
 
-const webModuleNavigationMeta: Record<string, { description: string; keywords: readonly string[] }> = {
-  feedback: {
-    description: "查看、提交与跟踪团队反馈",
-    keywords: ["反馈", "问题", "工单", "建议", "feedback", "issue"],
-  },
-};
-
-function webModuleNavigationItems(): NavigationPageItem[] {
-  return registeredWebModules.map((module) => ({
-    description: webModuleNavigationMeta[module.id]?.description,
-    icon: module.navigationIcon ?? Inbox,
-    keywords: webModuleNavigationMeta[module.id]?.keywords,
-    label: module.navigation.label,
-    path: module.navigation.path,
-  }));
-}
-
 export const navItems: readonly NavigationPageItem[] = [
   { label: "收件箱", path: "/inbox", chord: "i", icon: Inbox, keywords: ["通知", "未读", "inbox"] },
   { label: "我的工作", path: "/my-issues", chord: "m", icon: CircleDot, keywords: ["我负责的", "待我验证", "我的问题"] },
   { label: "待分诊", path: "/triage", chord: "t", icon: ScanLine, keywords: ["采纳", "分诊", "triage"] },
-  { label: "全部问题", path: "/issues", chord: "a", icon: Layers, keywords: ["反馈", "issue", "问题"] },
+  {
+    label: "全部问题", path: "/issues", chord: "a", icon: Layers,
+    description: "查看、提交与跟踪团队问题",
+    keywords: ["反馈", "问题", "工单", "建议", "feedback", "issue"],
+    visibilityKey: "nav.feedback",
+  },
   { label: "已保存视图", path: "/issues?saved=1", icon: Bookmark },
   { label: "全部项目", path: "/projects", chord: "p", icon: FolderKanban, keywords: ["项目", "projects"] },
   {
@@ -152,7 +139,6 @@ const systemRootNavItems = navItems.filter((item) => item.path === "/system");
 
 export const quickPages: readonly NavigationPageItem[] = [
   ...workspaceNavItems,
-  ...webModuleNavigationItems(),
   ...personalNavigationPages,
   ...systemRootNavItems,
   ...systemManagementPages,

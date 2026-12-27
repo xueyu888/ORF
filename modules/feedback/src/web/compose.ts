@@ -58,7 +58,7 @@ type ChatCopyOptions = {
   postBack: boolean;
 };
 
-export type ComposedIssueInput = Omit<
+type ComposedIssueInput = Omit<
   CreateFeedbackInput,
   "sourceRef" | "postBackToChannel" | "description" | "causeCategories"
 > & {

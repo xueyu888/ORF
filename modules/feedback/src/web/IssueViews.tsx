@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import type { Column } from "./model/columns";
 import type { IssueSavedView, IssueViewInput } from "../contracts/issueViews";
-import type { FeedbackWebProject, FeedbackWebUser } from "./types";
+import type { FeedbackWebProject, FeedbackWebUser } from "../contracts";
 import { apiJson, apiRequest } from "./api";
 import { issueViewUrl, type WorkbenchLocation } from "./model/workbench";
 import { issueViewSummary } from "./model/issueViewSummary";

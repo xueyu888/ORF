@@ -6,7 +6,7 @@ import {
   feedbackImpactLabel, feedbackPriorityLabel, feedbackResolutionLabel, feedbackStageLabel,
 } from "../../contracts/labels";
 import { feedbackIssueKey } from "../../contracts/links";
-import type { FeedbackWebProject } from "../types";
+import type { FeedbackWebProject } from "../../contracts";
 import { filterNames } from "./filters";
 import { viewNames } from "./workbench";
 
@@ -45,7 +45,12 @@ function describeTerm(term: Term, projects: readonly FeedbackWebProject[], label
 }
 
 export function issueViewSummary(view: SummaryInput, projects: readonly FeedbackWebProject[] = []): string {
-  const filters = feedbackIssueListFiltersFromInput({ view: "all", ...view.filtersJson, q: view.queryText, sort: view.sortKey });
+  const filters = feedbackIssueListFiltersFromInput({
+    ...(view.filtersJson?.view || view.filtersJson?.state ? {} : { view: "all" }),
+    ...view.filtersJson,
+    q: view.queryText,
+    sort: view.sortKey,
+  });
   const parsed = parseFeedbackIssueListQuery(filters.query);
   const { terms } = resolveIssueTerms(filters, parsed, { projects, users: [] });
   const parts = new Set([viewNames[filters.listState]]);

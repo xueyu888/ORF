@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 import { feedbackAssigneeOptionsFromUsers } from "../contracts/membership";
 import {
   FeedbackWebApiError,
   getFeedbackAssignees,
   getFeedbackIssueDetailReadModel,
   getFeedbackIssueReadModel,
-  getFeedbackReferences,
 } from "./api";
 import { mergeFeedbackAssigneeOptions, type FeedbackAssigneeOption } from "./model/assigneeOptions";
 import {
@@ -21,10 +21,12 @@ import {
   emptyFeedbackIssueReadModelData,
   type FeedbackIssueReadModelData,
   type FeedbackReferenceSummary,
+  type FeedbackWebIssue,
   type FeedbackWebUser,
-} from "./types";
+} from "../contracts";
 
 const ASSIGNEE_CACHE_TTL_MS = 60_000;
+const DETAIL_RELOAD_DEBOUNCE_MS = 150;
 
 let assigneeCache: { userId: string; users: FeedbackAssigneeOption[]; fetchedAt: number } | null = null;
 let assigneeInFlight: { userId: string; promise: Promise<FeedbackAssigneeOption[]> } | null = null;
@@ -86,63 +88,48 @@ type FeedbackReadLoaderState<T> = FeedbackReadHookState<T> & {
 };
 
 type FeedbackIssueReadModelHookState = FeedbackReadHookState<FeedbackIssueReadModelData>;
-type FeedbackIssueReadModelLoaderState = FeedbackReadLoaderState<FeedbackIssueReadModelData>;
 
-type FeedbackIssueListReadModelHookState = FeedbackIssueReadModelHookState & {
-  hasMore: boolean;
-  loadMore: () => Promise<void>;
-  loadingMore: boolean;
-};
+const emptyReferences: FeedbackReferenceSummary[] = [];
 
-type FeedbackReferenceOptionsHookState = {
-  error: string | null;
-  loading: boolean;
-  references: FeedbackReferenceSummary[];
-  reload: () => Promise<void>;
-};
-
-export function useFeedbackIssueReadModel(enabled = true, reloadKey = "", query = ""): FeedbackIssueReadModelHookState {
+export function useFeedbackIssueReadModel(enabled: boolean, reloadKey: string, query: string): FeedbackIssueReadModelHookState {
   const load = useCallback(() => getFeedbackIssueReadModel(query), [query]);
-  return useFeedbackReadLoader(load, enabled, reloadKey, emptyFeedbackIssueReadModelData, "反馈读取失败");
+  return useFeedbackReadLoader(load, enabled, reloadKey, emptyFeedbackIssueReadModelData, "问题读取失败");
 }
 
-export function useFeedbackIssueListReadModel(enabled = true, reloadKey = "", query = ""): FeedbackIssueListReadModelHookState {
+export function useFeedbackIssueListReadModel(query: string) {
   const firstPageQuery = useMemo(() => feedbackIssueListPageQuery(query), [query]);
   const load = useCallback(() => getFeedbackIssueReadModel(firstPageQuery), [firstPageQuery]);
-  const { data, error, loading, reload, setData, setError } = useFeedbackReadLoader(load, enabled, reloadKey, emptyFeedbackIssueReadModelData, "反馈读取失败");
+  const { data, error, loading, setData, setError } = useFeedbackReadLoader(load, true, undefined, emptyFeedbackIssueReadModelData, "问题读取失败");
   const [loadingMore, setLoadingMore] = useState(false);
   const loadMoreRequestIdRef = useRef(0);
-  const activePageQueryRef = useRef(firstPageQuery);
   const nextCursor = data.list?.pageInfo.nextCursor ?? null;
   const hasMore = Boolean(data.list?.pageInfo.hasMore && nextCursor);
 
   useEffect(() => {
-    activePageQueryRef.current = firstPageQuery;
     loadMoreRequestIdRef.current += 1;
     setLoadingMore(false);
-  }, [enabled, firstPageQuery]);
+  }, [firstPageQuery]);
 
   const loadMore = useCallback(async () => {
-    if (!enabled || !hasMore || !nextCursor || loadingMore || loading) return;
+    if (!hasMore || !nextCursor || loadingMore || loading) return;
 
     loadMoreRequestIdRef.current += 1;
     const requestId = loadMoreRequestIdRef.current;
-    const requestPageQuery = firstPageQuery;
     setLoadingMore(true);
     try {
       const nextPage = await getFeedbackIssueReadModel(feedbackIssueListPageQuery(query, { cursor: nextCursor }));
-      if (requestId !== loadMoreRequestIdRef.current || requestPageQuery !== activePageQueryRef.current) return;
+      if (requestId !== loadMoreRequestIdRef.current) return;
       setData((current) => mergeFeedbackIssueListReadModelPages(current, nextPage));
     } catch {
       if (requestId === loadMoreRequestIdRef.current) {
-        setError("反馈列表加载更多失败");
+        setError("问题列表加载更多失败");
       }
     } finally {
       if (requestId === loadMoreRequestIdRef.current) {
         setLoadingMore(false);
       }
     }
-  }, [enabled, firstPageQuery, hasMore, loading, loadingMore, nextCursor, query, setData, setError]);
+  }, [hasMore, loading, loadingMore, nextCursor, query, setData, setError]);
 
   return {
     data,
@@ -151,70 +138,47 @@ export function useFeedbackIssueListReadModel(enabled = true, reloadKey = "", qu
     loading,
     loadingMore,
     loadMore,
-    reload,
   };
 }
 
 export function useFeedbackIssueDetailReadModel(
   feedbackId: string,
-  enabled = true,
-  reloadKey = "",
-  userId?: string | null,
+  userId: string | undefined,
+  changes: FeedbackWebSession["feedbackDetailChanges"],
 ): FeedbackIssueReadModelHookState {
   const normalizedId = feedbackId.trim();
   const normalizedUserId = userId?.trim() || null;
-  const active = enabled && Boolean(normalizedId);
+  const active = Boolean(normalizedUserId && normalizedId);
   const scopeKey = active ? `${normalizedUserId ?? ""}\0${normalizedId}` : "";
 
-  const [state, setState] = useState<{
-    scopeKey: string;
-    data: FeedbackIssueReadModelData;
-    error: string | null;
-    loading: boolean;
-  }>(() => {
-    const cached = active && normalizedUserId
-      ? getCachedIssueDetail(normalizedUserId, normalizedId)
-      : undefined;
+  function initialState(): Omit<FeedbackIssueReadModelHookState, "reload"> & { scopeKey: string } {
+    const cached = active && normalizedUserId ? getCachedIssueDetail(normalizedUserId, normalizedId) : undefined;
     return {
       scopeKey,
       data: cached ?? emptyFeedbackIssueReadModelData,
       error: null,
       loading: active && !cached,
     };
-  });
-
-  if (state.scopeKey !== scopeKey) {
-    const cached = active && normalizedUserId
-      ? getCachedIssueDetail(normalizedUserId, normalizedId)
-      : undefined;
-    setState({
-      scopeKey,
-      data: cached ?? emptyFeedbackIssueReadModelData,
-      error: null,
-      loading: active && !cached,
-    });
   }
 
-  const requestIdRef = useRef(0);
+  const [state, setState] = useState(initialState);
+  if (state.scopeKey !== scopeKey) setState(initialState());
+
   const scopeKeyRef = useRef(scopeKey);
+  const previousChanges = useRef(changes);
+  const debounceTimerRef = useRef<number | undefined>(undefined);
+  const abortControllerRef = useRef<AbortController | null>(null);
   scopeKeyRef.current = scopeKey;
 
   const reload = useCallback(async () => {
-    requestIdRef.current += 1;
-    const requestId = requestIdRef.current;
-    const requestScopeKey = scopeKey;
-    if (!active) {
-      setState({
-        scopeKey: "",
-        data: emptyFeedbackIssueReadModelData,
-        error: null,
-        loading: false,
-      });
-      return;
-    }
+    if (!active || !normalizedUserId || scopeKeyRef.current !== scopeKey) return;
+    window.clearTimeout(debounceTimerRef.current);
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setState((current) => {
-      if (current.scopeKey !== requestScopeKey) return current;
+      if (current.scopeKey !== scopeKey) return current;
       const hasData = current.data.feedback.length > 0;
       if (current.error === null && current.loading === !hasData) return current;
       return {
@@ -225,26 +189,24 @@ export function useFeedbackIssueDetailReadModel(
     });
 
     try {
-      const nextData = await getFeedbackIssueDetailReadModel(normalizedId);
-      if (requestId !== requestIdRef.current || scopeKeyRef.current !== requestScopeKey) return;
-      if (normalizedUserId) {
-        setCachedIssueDetail(normalizedUserId, normalizedId, nextData);
-      }
+      const nextData = await getFeedbackIssueDetailReadModel(normalizedId, controller.signal);
+      if (controller.signal.aborted || scopeKeyRef.current !== scopeKey) return;
+      setCachedIssueDetail(normalizedUserId, normalizedId, nextData);
       setState({
-        scopeKey: requestScopeKey,
+        scopeKey,
         data: nextData,
         error: null,
         loading: false,
       });
     } catch (loadError) {
-      if (requestId !== requestIdRef.current || scopeKeyRef.current !== requestScopeKey) return;
-      const message = loadError instanceof Error ? loadError.message : "反馈读取失败";
+      if (controller.signal.aborted || scopeKeyRef.current !== scopeKey) return;
+      const message = loadError instanceof Error ? loadError.message : "问题读取失败";
       const revoked = loadError instanceof FeedbackWebApiError && (loadError.status === 403 || loadError.status === 404);
-      if (revoked && normalizedUserId) {
+      if (revoked) {
         invalidateCachedIssue(normalizedUserId, normalizedId);
       }
       setState((current) => {
-        if (current.scopeKey !== requestScopeKey) return current;
+        if (current.scopeKey !== scopeKey) return current;
         return {
           ...current,
           data: revoked || current.data.feedback.length === 0 ? emptyFeedbackIssueReadModelData : current.data,
@@ -252,15 +214,36 @@ export function useFeedbackIssueDetailReadModel(
           loading: false,
         };
       });
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     }
   }, [active, normalizedId, normalizedUserId, scopeKey]);
 
   useEffect(() => {
     void reload();
     return () => {
-      requestIdRef.current += 1;
+      window.clearTimeout(debounceTimerRef.current);
+      abortControllerRef.current?.abort();
     };
-  }, [reload, reloadKey]);
+  }, [reload]);
+
+  const issue = state.data.feedback[0];
+  useEffect(() => {
+    // 同类事件会互相替换。只处理新到达的事件，旧事件被挤出时不取消已排队的刷新。
+    const previous = previousChanges.current;
+    previousChanges.current = changes;
+    if (!active || previous === changes || !changes.some(({ id, targetId }) =>
+      !previous.some((event) => event.id === id) && (
+        !issue || !targetId || targetId === issue.id || targetId === issue.parentId ||
+        issue.subIssues?.some((child) => child.id === targetId) ||
+        issue.relations.some((link) => link.sourceFeedbackId === targetId || link.targetFeedbackId === targetId)
+      )
+    )) return;
+    window.clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = window.setTimeout(() => void reload(), DETAIL_RELOAD_DEBOUNCE_MS);
+  }, [active, changes, issue, reload]);
 
   return {
     data: state.data,
@@ -312,66 +295,34 @@ export function useFeedbackAssigneeOptions(users: readonly FeedbackWebUser[], cu
 }
 
 export function useFeedbackReferenceOptions(
-  enabled = true,
-  reloadKey = "",
-  referenceIds: readonly string[] = [],
-  limit = 80,
-  query = "",
-): FeedbackReferenceOptionsHookState {
+  referenceIds: readonly string[],
+  limit: number,
+  query: string,
+  sourceIssue?: FeedbackWebIssue,
+) {
+  const { getFeedbackReferences } = useFeedbackWebHost();
+  const enabled = limit > 0 || referenceIds.length > 0;
   const referenceIdKey = useMemo(() => Array.from(new Set(referenceIds.map((id) => id.trim()).filter(Boolean))).sort().join("\n"), [referenceIds]);
   const normalizedQuery = query.trim();
   const load = useCallback(async () => {
     const ids = referenceIdKey ? referenceIdKey.split("\n") : [];
     const [referenced, recent] = await Promise.all([
       ids.length > 0 ? getFeedbackReferences({ ids }) : Promise.resolve([]),
-      getFeedbackReferences({ limit, query: normalizedQuery }),
+      limit > 0 ? getFeedbackReferences({ limit, query: normalizedQuery }) : Promise.resolve([]),
     ]);
     return mergeFeedbackReferences(referenced, recent);
-  }, [limit, normalizedQuery, referenceIdKey]);
+  }, [getFeedbackReferences, limit, normalizedQuery, referenceIdKey]);
 
-  const [references, setReferences] = useState<FeedbackReferenceSummary[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestIdRef = useRef(0);
-
-  const reload = useCallback(async () => {
-    requestIdRef.current += 1;
-    const requestId = requestIdRef.current;
-    if (!enabled) {
-      setReferences([]);
-      setLoading(false);
-      setError(null);
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
-      const nextReferences = await load();
-      if (requestId !== requestIdRef.current) return;
-      setReferences(nextReferences);
-    } catch (loadError) {
-      if (requestId !== requestIdRef.current) return;
-      setError(loadError instanceof Error ? loadError.message : "反馈引用读取失败");
-      setReferences([]);
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [enabled, load]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload, reloadKey]);
-
-  return { error, loading, references, reload };
+  const { data: references, loading, error } = useFeedbackReadLoader(
+    load, enabled, sourceIssue, emptyReferences, "问题引用读取失败",
+  );
+  return { error, loading, references };
 }
 
 function useFeedbackReadLoader<T>(
   load: () => Promise<T>,
   enabled: boolean,
-  reloadKey: string,
+  reloadKey: string | FeedbackWebIssue | undefined,
   emptyData: T,
   errorMessage: string,
 ): FeedbackReadLoaderState<T> {

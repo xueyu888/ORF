@@ -314,7 +314,7 @@ export function writeIssueCommentDraft(scope: IssueCommentDraftScope, body: stri
   setBoundedEntry(memoryDrafts, key, body);
 }
 
-export function clearIssueCommentDraft(scope: IssueCommentDraftScope): void {
+function clearIssueCommentDraft(scope: IssueCommentDraftScope): void {
   const key = issueCommentDraftKey(scope);
   if (!key) return;
 

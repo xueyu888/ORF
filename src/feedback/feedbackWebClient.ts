@@ -1,3 +1,4 @@
+import type { FeedbackWebHost } from "@orf/feedback-module/web";
 import {
   type FeedbackReferenceCardData,
   type FeedbackReferenceCardQuery,
@@ -35,12 +36,7 @@ export async function getFeedbackReferenceCard(input: FeedbackReferenceCardQuery
   );
 }
 
-export async function getFeedbackReferences(input: {
-  ids?: readonly string[];
-  limit?: number;
-  query?: string;
-  signal?: AbortSignal;
-} = {}) {
+export const getFeedbackReferences: FeedbackWebHost["getFeedbackReferences"] = async (input = {}) => {
   const query = new URLSearchParams();
   for (const id of input.ids ?? []) {
     const normalizedId = id.trim();
@@ -54,7 +50,7 @@ export async function getFeedbackReferences(input: {
     signal: input.signal,
   });
   return response.feedback;
-}
+};
 
 async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const response = await apiRequest(url, init);

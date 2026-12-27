@@ -1,7 +1,7 @@
 import { feedbackIssueListDefaultPageLimit, type FeedbackIssueListItem } from "../../contracts/issueList";
-import type { FeedbackIssueReadModelData } from "../types";
+import type { FeedbackIssueReadModelData } from "../../contracts";
 
-export type FeedbackIssueListPageQueryInput = {
+type FeedbackIssueListPageQueryInput = {
   cursor?: string | null;
   limit?: number | null;
 };

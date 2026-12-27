@@ -1,4 +1,4 @@
-import { ChevronDown, FileDown, FileUp, UploadCloud } from "lucide-react";
+import { FileUp } from "lucide-react";
 import { useRef, useState } from "react";
 import { useFeedbackWebHost } from "../runtime";
 import {
@@ -10,95 +10,6 @@ import {
 } from "../api";
 import { downloadTextFile } from "../transfer/download";
 import { FeedbackButton } from "./controls";
-
-type FeedbackTransferMenuProps = {
-  canImportExport: boolean;
-  csvDisabled?: boolean;
-  notify: (message: string) => void;
-  onExportCurrentViewCsv: () => void | Promise<void>;
-  onImportCommitted: () => void | Promise<void>;
-};
-
-export function FeedbackTransferMenu({
-  canImportExport,
-  csvDisabled = false,
-  notify,
-  onExportCurrentViewCsv,
-  onImportCommitted,
-}: FeedbackTransferMenuProps) {
-  const { Popover } = useFeedbackWebHost().components;
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
-  const unavailableReason = "当前账号没有导入导出权限";
-
-  return (
-    <>
-      <FeedbackButton
-        ref={triggerRef}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        className="feedback-transfer-trigger"
-        data-unavailable={canImportExport ? undefined : "true"}
-        onClick={() => setMenuOpen((value) => !value)}
-        variant="secondary"
-      >
-        <UploadCloud aria-hidden="true" />
-        <span>导入/导出</span>
-        <ChevronDown aria-hidden="true" />
-      </FeedbackButton>
-      <Popover
-        className="feedback-transfer-popover"
-        open={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        anchorRef={triggerRef}
-        role="menu"
-        align="end"
-      >
-        {!canImportExport && (
-          <p className="feedback-transfer-unavailable" role="note">{unavailableReason}</p>
-        )}
-        <button
-          data-autofocus={canImportExport && !csvDisabled}
-          disabled={!canImportExport || csvDisabled}
-          role="menuitem"
-          type="button"
-          onClick={() => {
-            if (!canImportExport) return;
-            triggerRef.current?.focus({ preventScroll: true });
-            setMenuOpen(false);
-            void onExportCurrentViewCsv();
-          }}
-        >
-          <FileDown aria-hidden="true" />
-          <span>导出当前视图 CSV</span>
-        </button>
-        <button
-          data-autofocus={canImportExport && csvDisabled}
-          disabled={!canImportExport}
-          role="menuitem"
-          type="button"
-          onClick={() => {
-            if (!canImportExport) return;
-            triggerRef.current?.focus({ preventScroll: true });
-            setMenuOpen(false);
-            setImportOpen(true);
-          }}
-        >
-          <FileUp aria-hidden="true" />
-          <span>导入问题</span>
-        </button>
-      </Popover>
-      {importOpen && (
-        <FeedbackImportDialog
-          notify={notify}
-          onClose={() => setImportOpen(false)}
-          onCommitted={onImportCommitted}
-        />
-      )}
-    </>
-  );
-}
 
 export function FeedbackImportDialog({
   notify,
@@ -387,7 +298,7 @@ function downloadFeedbackImportPreflightReport(preflight: FeedbackImportPrefligh
 
 function buildFeedbackImportPreflightReport(preflight: FeedbackImportPreflight) {
   const lines = [
-    "反馈导入预检报告",
+    "问题导入预检报告",
     `文件: ${preflight.fileName}`,
     `批次: ${preflight.batchId}`,
     `类型: ${preflight.sourceKind.toUpperCase()}`,
@@ -427,7 +338,7 @@ function buildFeedbackImportUpdateDiffReport(diffs: NonNullable<FeedbackImportPr
   if (diffs.length === 0) return ["无"];
   const lines: string[] = [];
   for (const diff of diffs) {
-    lines.push(`来源 ${diff.externalId} -> 反馈 ${diff.feedbackId}${diff.row ? `（第 ${diff.row} 行）` : ""}`);
+    lines.push(`来源 ${diff.externalId} -> 问题 ${diff.feedbackId}${diff.row ? `（第 ${diff.row} 行）` : ""}`);
     for (const field of diff.fields) {
       lines.push(`- ${field.label}: 当前「${field.currentValue || "空"}」 -> 导入「${field.incomingValue || "空"}」`);
     }

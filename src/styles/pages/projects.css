@@ -131,7 +131,7 @@
   gap: 8px 24px;
   overflow-x: hidden;
   overflow-y: auto;
-  max-height: 36%;
+  max-height: 44%;
   flex: none;
 }
 .pj-title h1 { font-size: var(--orf-text-lg); }
@@ -283,7 +283,7 @@
 .pj-repo-tag svg { flex: none; }
 .pj-repo-link { color: var(--orf-accent-text); }
 .pj-repo-link:hover { text-decoration: underline; }
-.pj-repo-action {
+.pj-overview .pj-repo-action {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -294,6 +294,142 @@
   background: var(--orf-surface-elevated);
   color: var(--orf-text-primary);
   font-size: var(--orf-text-xs);
+}
+.pj-overview .pj-repo-action:disabled { opacity: .55; cursor: not-allowed; }
+
+.pj-gitlab-health {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-md);
+  background: color-mix(in srgb, var(--orf-surface-panel) 70%, var(--orf-surface-panel-solid));
+  display: grid;
+  gap: 6px;
+  font-size: var(--orf-text-xs);
+}
+.pj-gitlab-health[data-health="error"] {
+  border-color: var(--orf-danger-border);
+}
+.pj-gitlab-health-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.pj-gitlab-health-title {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--orf-text-primary);
+}
+.pj-gitlab-health-title > svg { flex: none; color: var(--orf-accent-text); }
+.pj-gitlab-health-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: var(--orf-radius-pill);
+  font-size: var(--orf-text-2xs);
+  font-weight: var(--orf-weight-medium);
+  background: var(--orf-success-bg);
+  color: color-mix(in srgb, var(--orf-success-text) 80%, var(--orf-text-primary));
+}
+.pj-gitlab-health[data-health="initial"] .pj-gitlab-health-state {
+  background: var(--orf-surface-subtle);
+  color: var(--orf-text-secondary);
+}
+.pj-gitlab-health[data-health="pending"] .pj-gitlab-health-state {
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+.pj-gitlab-health[data-health="error"] .pj-gitlab-health-state {
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+.pj-gitlab-health-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pj-gitlab-health-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.pj-gitlab-health-row {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--orf-border-subtle);
+}
+.pj-gitlab-health-row-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.pj-gitlab-health-time {
+  color: var(--orf-text-secondary);
+  font-size: var(--orf-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.pj-gitlab-health-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--orf-radius-pill);
+  font-size: var(--orf-text-2xs);
+  font-weight: var(--orf-weight-medium);
+  white-space: nowrap;
+}
+.pj-gitlab-health-pill[data-tone="ok"] {
+  background: var(--orf-surface-subtle);
+  color: var(--orf-text-muted);
+}
+.pj-gitlab-health-pill[data-tone="warning"] {
+  background: var(--orf-warning-bg);
+  color: var(--orf-warning-text);
+}
+.pj-gitlab-health-pill[data-tone="danger"] {
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+}
+.pj-gitlab-health .pj-gitlab-health-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--orf-radius-sm);
+  background: var(--orf-danger-bg);
+  color: var(--orf-danger-text);
+  font-size: var(--orf-text-xs);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.pj-gitlab-health-error svg { flex: none; margin-top: 2px; }
+.pj-overview :is(.pj-repo-link, .pj-repo-action):focus-visible {
+  outline: var(--orf-focus-outline);
+  outline-offset: 2px;
+}
+.pj-overview .pj-repo-action:hover:enabled {
+  border-color: var(--orf-border-strong);
+  background: var(--orf-surface-control-hover);
+}
+[data-desktop-chrome="false"] .pj-overview :is(.pj-repo-action, .pj-repo-link) {
+  min-height: max(44px, var(--orf-touch-target-size, 44px));
+  min-width: max(44px, var(--orf-touch-target-size, 44px));
 }
 
 @container projects (max-width: 920px) {
@@ -308,6 +444,7 @@
   .pj-title h1 { margin-inline: 6px auto; }
   .pj-meta { margin-top: 6px; }
   .pj-latest { padding: 0 10px 8px; margin-top: 10px; }
+  .pj-gitlab-health { margin-top: 10px; padding: 8px 10px; }
   .pj-content { padding: 12px; }
   .pj-milestones article { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .pj-milestones [role="group"] { justify-content: flex-end; }
@@ -346,8 +483,10 @@
   .pj-root :is(.pj-filter, .pj-tabs, .pj-overview, .pj-milestones, .pj-discovery-bar) button,
   .pj-repo-link,
   .pj-form :is(button, input, .orf-select-trigger) {
-    min-width: var(--orf-touch-target-size);
-    min-height: var(--orf-touch-target-size);
+    min-width: max(44px, var(--orf-touch-target-size, 44px));
+    min-height: max(44px, var(--orf-touch-target-size, 44px));
   }
   .pj-discovery-bar button { width: 100%; }
+  .pj-gitlab-health-actions { width: 100%; }
+  .pj-gitlab-health-actions button { flex: 1 1 auto; justify-content: center; }
 }

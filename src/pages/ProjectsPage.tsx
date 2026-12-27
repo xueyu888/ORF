@@ -1,4 +1,4 @@
-import { Activity, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, ChevronRight, Download, File, FolderKanban, GitBranch, Layers, Milestone, Pencil, Plus, Trash2 } from "lucide-react";
+import { Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, CheckCircle2, ChevronRight, Clock, File, FolderKanban, GitBranch, Layers, Milestone, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
@@ -81,13 +81,13 @@ export default function ProjectsPage() {
   const filter = params.get("filter") ?? "active";
   const [archive, setArchive] = useState<ProjectWithStats[] | null>(null);
   const [error, setError] = useState("");
-  const loadArchive = !!projectId || filter !== "active";
+  const loadArchive = projectId ? projectsLoaded && !projects.some((item) => item.id === projectId) : filter !== "active";
   useEffect(() => {
     setError("");
     if (!loadArchive) return;
     const controller = new AbortController();
     void apiJson<{ projects: ProjectWithStats[] }>("/api/projects?includeArchived=true", { signal: controller.signal })
-      .then(({ projects }) => setArchive(projects.filter((p) => p.archivedAt)))
+      .then(({ projects }) => { if (!controller.signal.aborted) setArchive(projects.filter((p) => p.archivedAt)); })
       .catch(() => { if (!controller.signal.aborted) setError("暂时无法加载归档项目"); });
     return () => controller.abort();
   }, [loadArchive, projects]);
@@ -141,7 +141,7 @@ export default function ProjectsPage() {
     {isAdmin && unboundRepoCount > 0 && (
       <div className="pj-discovery-bar">
         <span><GitBranch size={14} aria-hidden />在 GitLab <code>{gitlabGroupPath}</code> 群组发现 <strong>{unboundRepoCount}</strong> 个尚未纳管的仓库</span>
-        <button type="button" onClick={() => setOnboardOpen(true)}>一键纳管并同步 Issue</button>
+        <button type="button" onClick={() => setOnboardOpen(true)}>纳管并同步问题</button>
       </div>
     )}
     <div className="pj-scroll">
@@ -205,15 +205,15 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const [editLead, setEditLead] = useState("");
   const [progressHealth, setProgressHealth] = useState<ProjectUpdate["health"]>(projectUpdateHealthValues[0]);
   const [importingGitLab, setImportingGitLab] = useState(false);
-  const [activeGitLabInstanceKey, setActiveGitLabInstanceKey] = useState<string | null>(null);
-  const [updates, setUpdates] = useState<ProjectUpdate[]>([]);
+  const [updates, setUpdates] = useState<ProjectUpdate[] | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [issues, setIssues] = useState<FeedbackIssueReadModelData["feedback"]>([]);
+  const [progressError, setProgressError] = useState("");
+  const [activityError, setActivityError] = useState("");
+  const [issues, setIssues] = useState<FeedbackIssueReadModelData["feedback"] | null>(null);
   const tab = params.get("tab") ?? "issues";
   const canMaintain = isAdmin || currentUser?.id === project.leadUserId;
   const endpoint = `/api/projects/${encodeURIComponent(project.id)}`;
-  const latest = updates[0];
+  const latest = updates?.[0];
   const authLinkedMembers = members.filter((member) => member.authLinked);
   const leadOptions = [
     { value: "", label: "未指定", alwaysVisible: true },
@@ -234,18 +234,24 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    setError("");
+    setProgressError("");
     void apiJson<{ updates: ProjectUpdate[] }>(endpoint + "/updates", { signal })
-      .then((response) => setUpdates(response.updates))
-      .catch(() => { if (!signal.aborted) setError("暂时无法读取项目进展"); });
-    if (tab === "activity") {
-      const query = new URLSearchParams({ project: project.id, sort: "updated-desc", limit: "20" });
-      void apiJson<FeedbackIssueReadModelData>(`/api/issues?${query}`, { signal })
-        .then((result) => setIssues(result.feedback))
-        .catch(() => { if (!signal.aborted) setError("暂时无法加载问题动态"); });
-    }
+      .then((response) => { if (!signal.aborted) setUpdates(response.updates); })
+      .catch(() => { if (!signal.aborted) setProgressError("暂时无法读取项目进展"); });
     return () => controller.abort();
-  }, [endpoint, projects, project.id, tab]);
+  }, [endpoint, projects]);
+
+  useEffect(() => {
+    if (tab !== "activity") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setActivityError("");
+    const query = new URLSearchParams({ project: project.id, sort: "updated-desc", limit: "20" });
+    void apiJson<FeedbackIssueReadModelData>(`/api/issues?${query}`, { signal })
+      .then((result) => { if (!signal.aborted) setIssues(result.feedback); })
+      .catch(() => { if (!signal.aborted) setActivityError("暂时无法加载问题动态"); });
+    return () => controller.abort();
+  }, [projects, project.id, tab]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -262,7 +268,7 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         const { update } = await apiJson<{ update: ProjectUpdate }>(endpoint + "/updates", {
           method: "POST", body: JSON.stringify({ health: progressHealth, bodyMarkdown: value("progress") }),
         });
-        setUpdates((previous) => [update, ...previous.filter((item) => item.id !== update.id)]);
+        setUpdates((previous) => [update, ...(previous ?? []).filter((item) => item.id !== update.id)]);
       } else {
         await apiJson(endpoint, { method: "PATCH", body: JSON.stringify(patch) });
       }
@@ -287,49 +293,35 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
 
   const boundRepos = project.gitlabRepositories ?? [];
 
-  useEffect(() => {
-    if (!isAdmin || boundRepos.length === 0) return;
-    const controller = new AbortController();
-    void apiJson<ApiEnvelope<DiscoverableGitLabResponse>>("/api/gitlab/repositories", { signal: controller.signal })
-      .then((res) => {
-        if (!controller.signal.aborted) setActiveGitLabInstanceKey(res.data.instanceKey || null);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [isAdmin, project.id, boundRepos.length]);
-
-  const activeBoundRepos = activeGitLabInstanceKey
-    ? boundRepos.filter((repo) => repo.instanceKey === activeGitLabInstanceKey)
-    : boundRepos;
-
   async function importProjectGitLabIssues() {
-    if (importingGitLab || activeBoundRepos.length === 0) return;
-    const targetInstanceKey = activeGitLabInstanceKey ?? activeBoundRepos[0]?.instanceKey;
-    const targetRepos = targetInstanceKey
-      ? activeBoundRepos.filter((repo) => repo.instanceKey === targetInstanceKey)
-      : activeBoundRepos;
-    if (targetRepos.length === 0) return;
+    if (importingGitLab || boundRepos.length === 0) return;
     setImportingGitLab(true);
     try {
       const res = await apiJson<ApiEnvelope<GitLabImportSummary>>("/api/gitlab/issues/import", {
         method: "POST",
         body: JSON.stringify({
           projectId: project.id,
-          ...(targetInstanceKey ? { instanceKey: targetInstanceKey } : {}),
-          gitlabProjectIds: targetRepos.map((repo) => repo.gitlabProjectId),
           includeClosed: false,
           includeNotes: true,
         }),
       });
       notify(formatImportSummaryMessage(res.data));
-      await refreshProjects();
       window.dispatchEvent(new Event("orf:issues-changed"));
+      await refreshProjects().catch(() => notify("同步已完成，刷新项目目录失败"));
     } catch (err) {
-      notify(err instanceof Error ? err.message : "导入 GitLab 问题失败");
+      notify(err instanceof Error ? err.message : "同步 GitLab 问题失败");
     } finally {
       setImportingGitLab(false);
     }
   }
+
+  const hasSyncError = boundRepos.some((repo) => repo.lastSyncError || repo.failedCount || repo.conflictCount || repo.failedNoteCount);
+  const overallSyncHealth = hasSyncError ? "error"
+    : boundRepos.some((repo) => repo.pendingCount) ? "pending"
+    : boundRepos.some((repo) => !repo.lastSyncedAt) ? "initial" : "healthy";
+  const syncLabel = { error: "存在异常", pending: "待同步", initial: "尚未同步", healthy: "正常" }[overallSyncHealth];
+  const SyncIcon = hasSyncError ? AlertTriangle : overallSyncHealth === "healthy" ? CheckCircle2 : Clock;
+  const progressMessage = progressError || (updates ? "还没有发布进展" : "正在加载进展…");
 
   const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
   return <section className="pj-root">
@@ -338,9 +330,9 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         <ProjectMark id={project.id} size={22} />
         <h1 title={project.name}>{project.name}</h1>
         <Status project={project} />
-        {(canMaintain || isAdmin) && (
+        {canMaintain && (
           <div className="pj-title-actions">
-            {canMaintain && <button type="button" onClick={() => openModal("edit")} aria-label="编辑项目" title="编辑项目"><Pencil size={15} /></button>}
+            <button type="button" onClick={() => openModal("edit")} aria-label="编辑项目" title="编辑项目"><Pencil size={15} /></button>
             {isAdmin && <button type="button" onClick={() => openModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
             {isAdmin && <button type="button" onClick={() => openModal("archive")} aria-label={archiveAction} title={archiveAction}>
               {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
@@ -352,37 +344,95 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         <Lead id={project.leadUserId} />
         <span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span>
       </div>
-      {(boundRepos.length > 0 || isAdmin) && (
-        <div className="pj-overview-repos">
-          {boundRepos.map((repo) => (
-            /^https?:\/\//i.test(repo.gitlabProjectUrl) ? (
-              <a key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag pj-repo-link" href={repo.gitlabProjectUrl} target="_blank" rel="noreferrer">
-                <GitBranch size={12} aria-hidden />{repo.gitlabProjectPath}<ArrowUpRight size={11} aria-hidden />
-              </a>
-            ) : (
-              <span key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag">
-                <GitBranch size={12} aria-hidden />{repo.gitlabProjectPath}
+      {boundRepos.length > 0 ? (
+        <section className="pj-gitlab-health" data-health={overallSyncHealth} aria-label="GitLab 同步健康状态">
+          <div className="pj-gitlab-health-head">
+            <span className="pj-gitlab-health-title">
+              <GitBranch size={13} aria-hidden />
+              <strong>GitLab 同步</strong>
+              <span className="pj-gitlab-health-state" role="status">
+                <SyncIcon size={12} aria-hidden />{syncLabel}
               </span>
-            )
-          ))}
-          {isAdmin && activeBoundRepos.length > 0 && (
-            <button type="button" className="pj-repo-action" disabled={importingGitLab} onClick={() => void importProjectGitLabIssues()}>
-              <Download size={12} aria-hidden />{importingGitLab ? "导入中…" : "导入开放 Issue"}
-            </button>
-          )}
-          {isAdmin && boundRepos.length > 0 && activeBoundRepos.length === 0 && (
-            <span className="pj-repo-tag" title="当前已切换 GitLab 实例，历史实例仓库暂不可导入">历史实例仓库</span>
-          )}
-          {isAdmin && boundRepos.length === 0 && (
-            <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
-              <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
-            </button>
-          )}
+            </span>
+            {isAdmin && (
+              <div className="pj-gitlab-health-actions">
+                <button
+                  type="button"
+                  className="pj-repo-action"
+                  disabled={importingGitLab}
+                  onClick={() => void importProjectGitLabIssues()}
+                >
+                  <RefreshCw size={12} aria-hidden />
+                  {importingGitLab ? "同步中…" : "立即同步"}
+                </button>
+                <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
+                  <GitBranch size={12} aria-hidden />
+                  管理仓库
+                </button>
+              </div>
+            )}
+          </div>
+          <ul className="pj-gitlab-health-list">
+            {boundRepos.map((repo) => {
+              const failedTotal = (repo.failedCount ?? 0) + (repo.failedNoteCount ?? 0);
+              const conflictTotal = repo.conflictCount ?? 0;
+              const pendingTotal = repo.pendingCount ?? 0;
+              const syncedTotal = repo.syncedCount ?? 0;
+              const syncTimeLabel = repo.lastSyncedAt ? formatGitLabSyncTime(repo.lastSyncedAt) : "尚未同步";
+              const syncTimeTitle = repo.lastSyncedAt
+                ? `上次同步：${new Date(repo.lastSyncedAt).toLocaleString("zh-CN")}`
+                : "尚未同步";
+
+              return (
+                <li
+                  key={`${repo.instanceKey}:${repo.gitlabProjectId}`}
+                  className="pj-gitlab-health-row"
+                >
+                  <div className="pj-gitlab-health-row-main">
+                    {/^https?:\/\//i.test(repo.gitlabProjectUrl) ? (
+                      <a className="pj-repo-tag pj-repo-link" href={repo.gitlabProjectUrl} target="_blank" rel="noreferrer">
+                        <GitBranch size={12} aria-hidden />
+                        <span>{repo.gitlabProjectPath}</span>
+                        <ArrowUpRight size={11} aria-hidden />
+                      </a>
+                    ) : (
+                      <span className="pj-repo-tag">
+                        <GitBranch size={12} aria-hidden />
+                        <span>{repo.gitlabProjectPath}</span>
+                      </span>
+                    )}
+                    <span className="pj-gitlab-health-time" title={syncTimeTitle}>
+                      {repo.lastSyncedAt ? `上次同步 ${syncTimeLabel}` : "尚未同步"}
+                    </span>
+                    {failedTotal > 0 && <span className="pj-gitlab-health-pill" data-tone="danger">异常 {failedTotal}</span>}
+                    {conflictTotal > 0 && <span className="pj-gitlab-health-pill" data-tone="danger">冲突 {conflictTotal}</span>}
+                    {pendingTotal > 0 && <span className="pj-gitlab-health-pill" data-tone="warning">待同步 {pendingTotal}</span>}
+                    {!repo.lastSyncError && failedTotal === 0 && conflictTotal === 0 && pendingTotal === 0 && syncedTotal > 0 && (
+                      <span className="pj-gitlab-health-pill" data-tone="ok">已同步 {syncedTotal}</span>
+                    )}
+                  </div>
+                  {repo.lastSyncError && (
+                    <p className="pj-gitlab-health-error" role="alert">
+                      <AlertTriangle size={12} aria-hidden />
+                      <span>{repo.lastSyncError}</span>
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : isAdmin ? (
+        <div className="pj-overview-repos">
+          <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
+            <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
+          </button>
         </div>
-      )}
+      ) : null}
       <section className="pj-latest">
         <div><span>最新项目进展</span>{canMaintain && <button type="button" onClick={() => openModal("progress")}><Plus size={14} />发布进展</button>}</div>
-        {latest ? progress(latest) : <p>{error || "还没有发布进展"}</p>}
+        {latest && progress(latest)}
+        {(!latest || progressError) && <p role={progressError ? "alert" : "status"}>{progressMessage}</p>}
       </section>
     </header>
     <nav className="pj-tabs">
@@ -396,12 +446,13 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       tab === "resources" ? <div className="pj-scroll pj-content">
       <RelatedResourcesPanel contextId={project.id} contextType="project" title="项目资源" canEdit notify={notify} />
     </div> : tab === "activity" ? <div className="pj-scroll pj-content">
-      {error && <p role="alert">{error}</p>}
       <h3>进展记录</h3>
-      {updates.map(progress)}
-      {!updates.length && <p>暂无更新</p>}
+      {updates?.map(progress)}
+      {!updates?.length && <p>{progressMessage}</p>}
       <h3>最近更新的问题</h3>
-      {issues.map((issue) => (
+      {activityError ? <p role="alert">{activityError}</p> : !issues?.length &&
+        <p>{issues ? "暂无问题动态" : "正在加载问题动态…"}</p>}
+      {issues?.map((issue) => (
         <Link
           key={issue.id}
           to={`/issues/${encodeURIComponent(issue.issueKey)}`}
@@ -471,6 +522,17 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       onCompleted={refreshProjects}
     />
   </section>;
+}
+
+function formatGitLabSyncTime(value: string): string {
+  const date = new Date(value);
+  const minutes = Math.floor((Date.now() - date.valueOf()) / 60000);
+  if (!Number.isFinite(minutes)) return value;
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`;
+  if (minutes < 10080) return `${Math.floor(minutes / 1440)} 天前`;
+  return date.toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
 }
 
 type MilestoneWithStats = ProjectMilestone & Pick<ProjectWithStats, "issueStats">;

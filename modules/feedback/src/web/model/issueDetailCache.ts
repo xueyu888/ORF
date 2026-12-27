@@ -1,5 +1,5 @@
 import { getFeedbackIssueDetailReadModel } from "../api";
-import type { FeedbackIssueReadModelData, FeedbackWebIssue } from "../types";
+import type { FeedbackIssueReadModelData, FeedbackWebIssue } from "../../contracts";
 
 const MAX_CACHE_ENTRIES = 80;
 

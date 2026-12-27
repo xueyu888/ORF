@@ -1,11 +1,10 @@
 import { createContext, useContext, type ComponentType, type FormEvent, type ReactNode, type RefObject } from "react";
 import type {
+  FeedbackReferenceSummary,
   FeedbackWebAttachment,
-  FeedbackWebCommentMessage,
-  FeedbackWebCommentThread,
   FeedbackWebProject,
   FeedbackWebUser,
-} from "./types";
+} from "../contracts";
 
 export type FeedbackCommentDraft = unknown;
 export type FeedbackCommentDraftMode =
@@ -26,6 +25,7 @@ export type FeedbackWebSession = {
   canManageAllComments: boolean;
   currentUser: FeedbackWebUser | null;
   feedbackInvalidationKey: string;
+  feedbackDetailChanges: readonly { id: string; targetId?: string }[];
   projects: readonly FeedbackWebProject[];
   projectsLoaded: boolean;
   notify: (message: string, action?: { label: string; run: () => void }) => void;
@@ -52,7 +52,7 @@ type FeedbackOverlayProps = {
   onClose: () => void;
 };
 
-export type FeedbackSelectProps<Value extends string> = {
+type FeedbackSelectProps<Value extends string> = {
   disabled?: boolean;
   onChange: (value: Value) => void;
   options: Array<{ value: Value; label: string }>;
@@ -61,6 +61,12 @@ export type FeedbackSelectProps<Value extends string> = {
 };
 
 export type FeedbackWebHost = {
+  getFeedbackReferences(input?: {
+    ids?: readonly string[];
+    limit?: number;
+    query?: string;
+    signal?: AbortSignal;
+  }): Promise<FeedbackReferenceSummary[]>;
   chatMessageTargetPath: (target: { channelId: string; messageId: string; threadRootMessageId?: string | null }) => string;
   components: {
     ProjectMark: ComponentType<{ id: string; size?: number }>;
@@ -129,7 +135,7 @@ export type FeedbackWebHost = {
       ariaLabel: string;
       closeLabel: string;
       headerActions: ReactNode;
-      initialFocus: "panel";
+      initialFocus: "first" | "panel";
       side: "bottom";
       title: string;
     }>;

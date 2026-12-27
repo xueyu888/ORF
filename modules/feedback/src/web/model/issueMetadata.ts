@@ -1,4 +1,3 @@
-import type { FeedbackRelationType } from "../../contracts";
 import {
   feedbackIssueAssignee,
   feedbackIssueAuthor,
@@ -7,25 +6,17 @@ import {
   type FeedbackIssueLabel,
   type FeedbackIssuePerson,
 } from "../../contracts/issueList";
-import type { FeedbackReferenceSummary, FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebRelation, FeedbackWebUser } from "../types";
-export {
-  feedbackIssueAssignee,
-  feedbackIssueAuthor,
-  feedbackIssueLabels,
-  type FeedbackIssueLabel,
-  type FeedbackIssuePerson,
-} from "../../contracts/issueList";
+import type { FeedbackReferenceSummary, FeedbackRelationType, FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebRelation, FeedbackWebUser } from "../../contracts";
 
 export type FeedbackIssueLabelIndexSortKey = "name-asc" | "feedback-desc" | "open-desc";
 
 export type FeedbackIssueLabelIndexItem = FeedbackIssueLabel & {
   closedCount: number;
-  description: string;
   feedbackCount: number;
   openCount: number;
 };
 
-export type FeedbackIssueRelationSummary = {
+type FeedbackIssueRelationSummary = {
   direction: "incoming" | "outgoing" | "undirected";
   id: string;
   issueKey: string | null;
@@ -46,7 +37,6 @@ export function feedbackIssueLabelIndexItems(
       const item = labelsByKey.get(label.key) ?? {
         ...label,
         closedCount: 0,
-        description: feedbackIssueLabelDescription(label),
         feedbackCount: 0,
         openCount: 0,
       };
@@ -115,10 +105,6 @@ function addPerson(people: Map<string, FeedbackIssuePerson>, person: FeedbackIss
   const key = person.id ? `id:${person.id}` : `name:${person.name.trim().toLocaleLowerCase()}`;
   if (!key || people.has(key)) return;
   people.set(key, person);
-}
-
-function feedbackIssueLabelDescription(label: FeedbackIssueLabel) {
-  return "反馈原因标签，由反馈分类字段派生。";
 }
 
 function compareFeedbackIssueLabelIndexItems(left: FeedbackIssueLabelIndexItem, right: FeedbackIssueLabelIndexItem, sort: FeedbackIssueLabelIndexSortKey) {

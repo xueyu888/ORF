@@ -16,11 +16,16 @@ export function issueShortcut(event: KeyboardEvent): string | null {
   if (target?.ownerDocument?.querySelector(overlay)) return null;
   const key = event.key.toLowerCase();
   const navigation = ["j", "k", "arrowup", "arrowdown"].includes(key);
-  if (event.shiftKey && key !== "?" && !navigation) return null;
   if (event.metaKey || event.ctrlKey) {
-    if (event.shiftKey || event.repeat) return null;
+    if (event.repeat) return null;
+    if (event.shiftKey) {
+      if (event.code === "Period" || key === "." || key === ">") return "mod+shift+.";
+      if (event.code === "KeyC" || key === "c") return "mod+shift+c";
+      return null;
+    }
     return key === "k" || key === "a" ? "mod+" + key : null;
   }
+  if (event.shiftKey && key !== "?" && !navigation) return null;
   if ((event.repeat && !navigation) || ((key === "enter" || key === " ") && target?.closest?.("a,button"))) return null;
   return key;
 }

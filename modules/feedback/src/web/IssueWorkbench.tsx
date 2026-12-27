@@ -1,27 +1,30 @@
 import { CircleAlert, ListChecks, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { activeIssueStages, emptyFeedbackIssueListProjection, issueDueWindow } from "../contracts/issueList";
+import { activeIssueStages, emptyFeedbackIssueListProjection, feedbackIssueListEffectiveSort, issueDueWindow } from "../contracts/issueList";
 import { feedbackIssueHref } from "../contracts/links";
-import type { FeedbackIssueReadModelData, FeedbackWebIssue, IssueSavedView } from "../contracts";
-import { apiJson, bulkEditIssues, feedbackMutationFailureMessage } from "./api";
+import type { FeedbackEditReceipt, FeedbackIssueReadModelData, FeedbackOrderInput, FeedbackWebIssue, IssueSavedView } from "../contracts";
+import { apiJson, bulkEditIssues, FeedbackWebApiError, feedbackMutationFailureMessage, submitFeedbackFollowUp } from "./api";
+import { canAddChild, newChild } from "./IssueChildren";
+import { changeFilter } from "./model/filters";
 import { inboxSelection } from "./model/inboxSelection";
-import { prefetchIssueDetail } from "./model/issueDetailCache";
-import { milestonesToClear } from "./model/issueEdits";
-import { applyIssueOptimisticWrites, enqueueIssueWrite, useIssueWriteRevision } from "./model/issueWriteQueue";
+import { registerIssueCommandContext, type IssueCommandActionId } from "./model/issueCommandContext";
+import { invalidateCachedIssue, prefetchIssueDetail } from "./model/issueDetailCache";
+import { bulkActionPatch, bulkSummary, milestonesToClear } from "./model/issueEdits";
+import { applyIssueOptimisticWrites, enqueueIssueWrite, runSerializedBulkWrite, runSerializedIssueWrite, useIssueWriteRevision } from "./model/issueWriteQueue";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 import { IssueSkeleton } from "./IssueGlyphs";
 import { useIssueColumns } from "./model/columns";
 import { IssueToolbar } from "./IssueToolbar";
-import { IssueRows, IssueSelection, type EditSelection } from "./IssueRows";
-import { IssuePropertyMenu, useIssueMobile } from "./IssueProperties";
+import { IssueRows, IssueSelection, type BoardDropPosition, type EditSelection } from "./IssueRows";
+import { canEditIssueField, IssuePropertyMenu, useIssueMobile } from "./IssueProperties";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 import { IssueInsightsPanel } from "./IssueInsightsPanel";
 import { SavedViews, useSavedViews } from "./IssueViews";
 import {
   issueGroups, movedIssue, optimisticItems, type MoveAction, withChanges, workbenchLocation, type QueryChanges, type WorkbenchLocation,
 } from "./model/workbench";
-import { IssueQuickMenu, type QuickTarget } from "./IssueQuickMenu";
+import { copyIssue, copyIssueBranch, IssueQuickMenu, type QuickTarget } from "./IssueQuickMenu";
 import { useManualOrder } from "./model/manualOrder";
 import { useRangeSelect } from "./model/rangeSelect";
 import { issueShortcut, shortcutField } from "./shortcuts";
@@ -135,32 +138,62 @@ function WorkbenchContent({ state, session, update, saved }: {
   const mobile = useIssueMobile();
   const split = state.split && !mobile;
   const positionKey = `${session.currentUser?.id}/${location.key}`;
-  const [collapsed, setCollapsed] = useState(() => positions.get(positionKey)?.collapsed ?? new Set<string>());
-  const [cursor, setCursor] = useState(() => positions.get(positionKey)?.active);
+  const position = positions.get(positionKey);
+  const [collapsed, setCollapsed] = useState(() => position?.collapsed ?? new Set<string>());
+  const [cursor, setCursor] = useState(position?.active);
   const hoveredId = useRef<string | undefined>(undefined);
   const hover = useCallback((id?: string) => { hoveredId.current = id; }, []);
   const [selected, setSelected] = useState(new Set<string>());
   const [quick, setQuick] = useState<QuickTarget>();
   const [menu, setMenu] = useState<EditSelection>();
   const [now, setNow] = useState(Date.now);
+  const [pendingOrder, setPendingOrder] = useState<{
+    draggedId: string;
+    targetId: string;
+    position: BoardDropPosition;
+    baseData: FeedbackIssueReadModelData | undefined;
+  }>();
+  const boardOrderPending = useRef(false);
   const container = useRef<HTMLDivElement>(null);
+  const scrollToIndexRef = useRef<((index: number) => void) | null>(null);
   const search = useRef<HTMLButtonElement>(null);
   const ungrouped = !board && group === "none";
-  const visible = useMemo(() => items.filter(({ feedback }) => {
-    if (projectId && feedback.projectId !== projectId) return false;
-    if (state.view === "triage" || state.view === "closed") return feedback.stage === state.view;
-    return state.view !== "open" || activeIssueStages.includes(feedback.stage);
-  }), [items, projectId, state.view]);
+  const rowById = useCallback((id: string) => {
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(id)
+      : id.replace(/["\\]/g, "\\$&");
+    return container.current?.querySelector<HTMLElement>(`[data-issue="${escaped}"]`) ?? null;
+  }, []);
+  const visible = useMemo(() => {
+    const filtered = items.filter(({ feedback }) => {
+      if (projectId && feedback.projectId !== projectId) return false;
+      if (state.view === "triage" || state.view === "closed") return feedback.stage === state.view;
+      return state.view !== "open" || activeIssueStages.includes(feedback.stage);
+    });
+    if (!pendingOrder || pendingOrder.baseData !== data) return filtered;
+    const fromIndex = filtered.findIndex(item => item.feedback.id === pendingOrder.draggedId);
+    if (fromIndex < 0) return filtered;
+    const reordered = [...filtered];
+    const [dragged] = reordered.splice(fromIndex, 1);
+    const targetIndex = reordered.findIndex(item => item.feedback.id === pendingOrder.targetId);
+    if (targetIndex < 0) return filtered;
+    reordered.splice(pendingOrder.position === "after" ? targetIndex + 1 : targetIndex, 0, dragged);
+    return reordered;
+  }, [items, projectId, state.view, pendingOrder, data]);
   const groups = useMemo(() => issueGroups(visible, group, board, state.triageColumn, data, projectId).map(section => ({
     ...section, folded: !board && !ungrouped && collapsed.has(section.key),
   })), [visible, group, board, state.triageColumn, data, projectId, ungrouped, collapsed]);
   const rows = useMemo(() => groups.flatMap(section => section.folded ? [] : section.items), [groups]);
   const issues = useMemo(() => rows.map(row => row.feedback), [rows]);
   const navKeys = useMemo(() => issues.map(issue => issue.issueKey), [issues]);
-  const selectedIssues = issues.filter(issue => selected.has(issue.id));
+  const selectedIssues = useMemo(() => issues.filter(issue => selected.has(issue.id)), [issues, selected]);
   const quickSelection = quick && selected.has(quick.issue.id) ? selectedIssues : [];
   const activeIndex = issues.findIndex(issue => issue.id === cursor);
   const active = issues[!cursor && split ? 0 : activeIndex];
+  const commandTargets = useMemo(
+    () => (selectedIssues.length ? selectedIssues : active ? [active] : []),
+    [selectedIssues, active],
+  );
   const previous = useRef<FeedbackWebIssue[]>([]);
   const due = useMemo(() => issueDueWindow(new Date(now)), [now]);
 
@@ -169,6 +202,10 @@ function WorkbenchContent({ state, session, update, saved }: {
     return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (pendingOrder && pendingOrder.baseData !== data) setPendingOrder(undefined);
+  }, [data, pendingOrder]);
+
   const ready = Boolean(data && !(switching && error));
   useLayoutEffect(() => {
     setMenu(undefined);
@@ -176,7 +213,7 @@ function WorkbenchContent({ state, session, update, saved }: {
     setSelected(new Set());
     previous.current = [];
     hoveredId.current = undefined;
-    setCursor(positions.get(positionKey)?.active);
+    setCursor(position?.active);
     container.current?.scrollTo(0, 0);
   }, [query]);
   useLayoutEffect(() => {
@@ -189,10 +226,28 @@ function WorkbenchContent({ state, session, update, saved }: {
     if (selectedIssues.length !== selected.size) setSelected(new Set(selectedIssues.map(issue => issue.id)));
   }, [issues, switching, ready, cursor, activeIndex, selected]);
 
+  const keyboardTarget = useRef<string | null>(cursor ?? null);
+  const revealRow = useCallback((id: string, index: number) => {
+    const reveal = () => {
+      const row = rowById(id);
+      if (!row) return false;
+      row.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (keyboardTarget.current === id) {
+        keyboardTarget.current = null;
+        row.focus({ preventScroll: true });
+      }
+      return true;
+    };
+    if (reveal()) return;
+    scrollToIndexRef.current?.(index);
+    const frameId = window.requestAnimationFrame(reveal);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [rowById]);
   useLayoutEffect(() => {
-    if (activeIndex >= 0) container.current?.querySelectorAll<HTMLElement>(".iw-row")[activeIndex]
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [cursor, activeIndex, split]);
+    // Folding changes issue ordinals without moving focus away from the group button.
+    if (!keyboardTarget.current && document.activeElement?.closest(".iw-group > header")) return;
+    if (cursor && activeIndex >= 0) return revealRow(cursor, activeIndex);
+  }, [cursor, activeIndex, split, revealRow]);
   useEffect(() => {
     if (!split || !active || switching) return;
     const index = activeIndex < 0 ? 0 : activeIndex;
@@ -203,17 +258,16 @@ function WorkbenchContent({ state, session, update, saved }: {
 
   useLayoutEffect(() => {
     const node = container.current;
-    const position = positions.get(positionKey);
-    if (!node || !position || !ready || switching) return;
+    if (!node || !position || !ready || switching || scrollToIndexRef.current) return;
     node.scrollTop = position.top;
     node.scrollLeft = position.left;
     node.querySelectorAll(".iw-items").forEach((column, i) => { column.scrollTop = position.columns[i] ?? 0; });
-  }, [positionKey, ready, switching]);
+  }, [position, ready, switching]);
 
   const open = useCallback((issue: FeedbackWebIssue, fullPage = false, hash = "") => {
     if (split && !fullPage) {
       setCursor(issue.id);
-      container.current?.querySelector<HTMLElement>(`[data-issue="${CSS.escape(issue.id)}"]`)?.focus({ preventScroll: true });
+      rowById(issue.id)?.focus({ preventScroll: true });
       return;
     }
     const node = container.current;
@@ -225,7 +279,7 @@ function WorkbenchContent({ state, session, update, saved }: {
       });
     }
     navigate(feedbackIssueHref(issue.issueKey) + hash, { state: { issueReturn: location.pathname + location.search, issueListKeys: navKeys } });
-  }, [collapsed, location.pathname, location.search, navigate, positionKey, split, navKeys]);
+  }, [collapsed, location.pathname, location.search, navigate, positionKey, split, navKeys, rowById]);
 
   const range = useRangeSelect(rows, selected, setSelected, query);
   const toggle = useCallback((id: string, shift = false) => {
@@ -268,6 +322,177 @@ function WorkbenchContent({ state, session, update, saved }: {
     }
   }
 
+  async function assignToMe(targets: readonly FeedbackWebIssue[]) {
+    if (!targets.length) return;
+    if (targets.length === 1) {
+      const [issue] = targets;
+      if (!issue.capabilities.canChangeAssignee) {
+        session.notify("当前账号没有权限指派负责人");
+        return;
+      }
+      if (issue.assigneeUserId === userId) {
+        session.notify("已指派给你");
+        return;
+      }
+      setCursor(issue.id);
+      try {
+        const receipt = await enqueueIssueWrite({
+          userId,
+          issue,
+          patch: (current) => ({ ...current, assigneeUserId: userId }),
+          execute: (expectedVersion) => submitFeedbackFollowUp(issue.id, { expectedVersion, assigneeUserId: userId }),
+        });
+        session.notify(receipt.changed ? `已将 ${issue.issueKey} 指派给你` : "已指派给你");
+      } catch (error) {
+        session.notify(issue.issueKey + " " + feedbackMutationFailureMessage(error, "指派失败，请重试"));
+      } finally {
+        window.dispatchEvent(new Event("orf:issues-changed"));
+      }
+      return;
+    }
+    const action = { type: "setAssignee" as const, assigneeUserId: userId };
+    try {
+      const result = await runSerializedBulkWrite({
+        userId,
+        items: targets.map(({ id, version }) => ({ id, version })),
+        patch: bulkActionPatch(action),
+        execute: (resolvedItems) => bulkEditIssues({ items: resolvedItems, action }),
+      });
+      for (const item of targets) invalidateCachedIssue(userId, item.id);
+      range.reset();
+      setSelected(new Set(result.failed.map((item) => item.id)));
+      session.notify(bulkSummary(result));
+    } catch (error) {
+      session.notify(feedbackMutationFailureMessage(error, "指派失败，请重试"));
+    } finally {
+      window.dispatchEvent(new Event("orf:issues-changed"));
+    }
+  }
+
+  async function reorderInColumn(dragged: FeedbackWebIssue, target: FeedbackWebIssue, position: BoardDropPosition) {
+    if (boardOrderPending.current || dragged.id === target.id) return;
+    if (!dragged.capabilities.canSetPriority) {
+      session.notify("当前账号没有权限调整问题顺序");
+      return;
+    }
+    const effectiveSort = feedbackIssueListEffectiveSort(state.filters);
+    if (effectiveSort === "manual") {
+      const groupItems = groups.find(section => section.items.some(item => item.feedback.id === dragged.id))?.items;
+      if (groupItems) {
+        const fromIndex = groupItems.findIndex(item => item.feedback.id === dragged.id);
+        const targetIndex = groupItems.findIndex(item => item.feedback.id === target.id);
+        if (
+          (position === "before" && fromIndex + 1 === targetIndex)
+          || (position === "after" && fromIndex - 1 === targetIndex)
+        ) {
+          return;
+        }
+      }
+    }
+    boardOrderPending.current = true;
+    setCursor(dragged.id);
+    setPendingOrder({ draggedId: dragged.id, targetId: target.id, position, baseData: data });
+    try {
+      await runSerializedIssueWrite({
+        userId,
+        issueId: dragged.id,
+        issueKey: dragged.issueKey,
+        baseVersion: dragged.version,
+        kind: "latest",
+        execute: (expectedVersion) => apiJson<FeedbackEditReceipt>(
+          `/api/issues/${encodeURIComponent(dragged.id)}/order`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              expectedVersion,
+              beforeIssueId: position === "after" ? target.id : null,
+              afterIssueId: position === "before" ? target.id : null,
+              filtered: true,
+              anchorMode: position === "after" ? "after_before" : "before_after",
+              expectedAnchorSortOrder: target.sortOrder ?? null,
+            } satisfies FeedbackOrderInput),
+          },
+        ),
+      });
+      if (effectiveSort !== "manual") {
+        update(changeFilter(state, "sort", "manual"));
+        session.notify("已调整顺序并切换为手动排序");
+      } else {
+        refresh();
+      }
+    } catch (error) {
+      setPendingOrder(undefined);
+      session.notify(error instanceof FeedbackWebApiError && error.status === 409
+        ? "问题顺序已变化，正在刷新列表，请重新调整"
+        : feedbackMutationFailureMessage(error, "无法调整问题顺序"));
+      refresh();
+    } finally {
+      boardOrderPending.current = false;
+    }
+  }
+
+  const executeCommandAction = useEffectEvent((action: IssueCommandActionId) => {
+    const targets = commandTargets;
+    if (switching || !targets.length) return;
+    const bulk = targets.length > 1;
+    const primary = targets[0];
+    if (action === "assignToMe") {
+      void assignToMe(targets);
+      return;
+    }
+    if (action === "copyBranch") {
+      void copyIssueBranch(primary, session.notify);
+      return;
+    }
+    if (action === "copyKey") {
+      void copyIssue(primary, false, session.notify);
+      return;
+    }
+    if (action === "copyLink") {
+      void copyIssue(primary, true, session.notify);
+      return;
+    }
+    if (action === "addSubIssue") {
+      if (!bulk && canAddChild(primary)) newChild(primary);
+      return;
+    }
+    const row = !bulk ? rowById(primary.id) : null;
+    const candidate = bulk
+      ? container.current?.parentElement?.querySelector<HTMLElement>(`.iw-selection [data-field="${action}"]`)
+        ?? container.current?.parentElement?.querySelector<HTMLElement>(".iw-selection")
+      : row?.querySelector<HTMLElement>(`[data-field="${action}"]`) ?? row;
+    const anchor = (candidate && candidate.offsetWidth ? candidate : candidate?.parentElement)
+      ?? search.current
+      ?? container.current;
+    if (anchor) setMenu({ field: action, issues: targets, bulk, anchor });
+  });
+
+  useLayoutEffect(() => {
+    if (switching || !commandTargets.length) return;
+    const bulk = commandTargets.length > 1;
+    const single = commandTargets[0];
+    const availableActions: IssueCommandActionId[] = [];
+    if (commandTargets.some((item) => item.capabilities.canChangeAssignee && item.assigneeUserId !== userId)) {
+      availableActions.push("assignToMe");
+    }
+    for (const field of ["stage", "assignee", "priority", "labels", "project", "milestone", "dueDate"] as const) {
+      const allowed = bulk
+        ? field !== "milestone" && commandTargets.some((item) => canEditIssueField(item, field))
+        : canEditIssueField(single, field);
+      if (allowed) availableActions.push(field);
+    }
+    if (!bulk) {
+      availableActions.push("copyBranch", "copyKey", "copyLink");
+      if (canAddChild(single)) availableActions.push("addSubIssue");
+    }
+    return registerIssueCommandContext({
+      id: `workbench:${commandTargets.map((item) => item.id).join(",")}`,
+      label: bulk ? `已选 ${commandTargets.length} 个问题` : `当前问题 · ${single.issueKey}`,
+      availableActions,
+      execute: executeCommandAction,
+    });
+  }, [commandTargets, switching, userId]);
+
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     const key = issueShortcut(event);
     if (!key || menu || quick) return;
@@ -291,7 +516,10 @@ function WorkbenchContent({ state, session, update, saved }: {
         ? 0
         : issues.findIndex(issue => issue.id === hoveredId.current);
     const current = issues[index];
-    const rowAt = (i: number) => container.current?.querySelectorAll<HTMLElement>(".iw-row")[i];
+    const rowAt = (i: number) => {
+      const target = issues[i];
+      return target ? rowById(target.id) : null;
+    };
     if (key === "mod+a") {
       event.preventDefault();
       range.reset();
@@ -307,8 +535,9 @@ function WorkbenchContent({ state, session, update, saved }: {
       const id = issues[next].id;
       if (event.shiftKey) range.extend(issues[start]?.id ?? id, id);
       else range.reset();
-      setCursor(id);
-      rowAt(next)?.focus({ preventScroll: true });
+      keyboardTarget.current = id;
+      if (id === cursor) revealRow(id, next);
+      else setCursor(id);
       return;
     }
     if (key === " " && !mobile && (current || split)) {
@@ -327,10 +556,25 @@ function WorkbenchContent({ state, session, update, saved }: {
       toggle(current.id);
       return;
     }
+    if (key === "i") {
+      const targets = selectedIssues.length ? selectedIssues : current ? [current] : [];
+      if (!targets.length) return;
+      event.preventDefault();
+      void assignToMe(targets);
+      return;
+    }
+    if (key === "mod+shift+." || key === "mod+shift+c") {
+      const target = selectedIssues.length === 1 ? selectedIssues[0] : current;
+      if (!target) return;
+      event.preventDefault();
+      if (key === "mod+shift+.") void copyIssueBranch(target, session.notify);
+      else void copyIssue(target, false, session.notify);
+      return;
+    }
     if (triage && current?.stage === "triage" && !selectedIssues.length && ["1", "2", "3"].includes(key)) {
       event.preventDefault();
       if (key === "2") {
-        const anchor = rowAt(index);
+        const anchor = rowAt(index) ?? search.current ?? container.current;
         if (anchor) edit({ field: "stage", issues: [current], anchor, duplicate: true });
       } else {
         void move(current, key === "1" ? { type: "setStatus", stage: "open" }
@@ -340,18 +584,21 @@ function WorkbenchContent({ state, session, update, saved }: {
     }
     const field = shortcutField(key);
     const bulk = selectedIssues.length > 0;
-    if (!field || (!bulk && !current)) return;
+    if (!field || !(bulk ? selectedIssues : current ? [current] : []).some((item) => canEditIssueField(item, field))) return;
     event.preventDefault();
     const row = rowAt(index);
     const anchor = bulk
       ? container.current?.parentElement?.querySelector<HTMLElement>(`.iw-selection [data-field="${field}"]`)
-      : row?.querySelector<HTMLElement>(`[data-field="${field}"]`) ?? row;
+      : row?.querySelector<HTMLElement>(`[data-field="${field}"]`) ?? row ?? search.current;
     if (anchor) edit({ field, bulk, anchor: anchor.offsetWidth ? anchor : anchor.parentElement!, issues: bulk ? selectedIssues : [current] });
   });
   useEffect(() => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  const quickTargets = quick ? (quickSelection.length ? quickSelection : [quick.issue]) : [];
+  const canQuickAssignToMe = quickTargets.some((item) => item.capabilities.canChangeAssignee && item.assigneeUserId !== userId);
 
   return (
     <>
@@ -374,7 +621,12 @@ function WorkbenchContent({ state, session, update, saved }: {
           {ready && (visible.length > 0 || board) && <IssueRows order={order}
             quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} ungrouped={ungrouped}
             collapse={(key) => setCollapsed((current) => toggleMembership(current, key))}
-            projectId={projectId} board={board} now={now} due={due} move={move} hover={hover}
+            projectId={projectId} board={board} now={now} due={due} move={move}
+            reorderInColumn={reorderInColumn}
+            scrollContainerRef={container}
+            initialScrollTop={position?.top}
+            scrollToIndexRef={scrollToIndexRef}
+            hover={hover}
             toggle={toggle}
             open={open} edit={edit} />}
         </div>
@@ -384,6 +636,7 @@ function WorkbenchContent({ state, session, update, saved }: {
         {selectedIssues.length > 0 && <IssueSelection issues={selectedIssues} edit={edit} clear={clearSelection} />}
       </div>
       {quick && <IssueQuickMenu target={quick} selection={quickSelection} select={() => toggle(quick.issue.id)}
+        assignToMe={canQuickAssignToMe ? () => void assignToMe(quickTargets) : undefined}
         close={() => setQuick(undefined)}
         edit={field => edit({ field, bulk: !!quickSelection.length, issues: quickSelection.length ? quickSelection : [quick.issue], anchor: quick.anchor, point: quick.point })} />}
       {menu && <IssuePropertyMenu {...menu} projects={data?.projects} labels={list.labelOptions.map(({ value }) => value)}
@@ -392,7 +645,7 @@ function WorkbenchContent({ state, session, update, saved }: {
           setSelected(new Set(failed));
         }}
         onClose={() => {
-          if (document.activeElement === menu.anchor) {
+          if (document.activeElement === menu.anchor || document.activeElement?.closest(".issue-picker")) {
             menu.anchor.closest<HTMLElement>(".iw-row")?.focus({ preventScroll: true });
           }
           setMenu(undefined);

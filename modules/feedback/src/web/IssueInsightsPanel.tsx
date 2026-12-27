@@ -1,8 +1,7 @@
 import { Activity, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { FeedbackStage, IssueInsights } from "../contracts";
+import type { FeedbackStage, FeedbackWebUser, IssueInsights } from "../contracts";
 import { issueLocalDate } from "../contracts/issueList";
-import type { FeedbackWebUser } from "./types";
 import { apiJson } from "./api";
 import { IssueStageGlyph } from "./IssueGlyphs";
 

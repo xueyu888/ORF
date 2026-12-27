@@ -38,10 +38,11 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   justify-content: center;
 }
 
-:is(.issue-picker, .issue-editor) .issue-primary:hover:enabled {
+:is(.issue-picker, .issue-editor, .issue-child-quick) .issue-primary:hover:enabled {
   color: var(--orf-on-accent);
   background: var(--orf-accent-hover);
 }
+.issue-child-quick .issue-primary:disabled { opacity: 0.45; cursor: default; }
 
 .issue-avatar.orf-user-avatar {
   width: 20px;
@@ -210,7 +211,8 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-inbox-stream article:not(:hover, :focus-within) .issue-inbox-actions { opacity: 0; pointer-events: none; }
   .issue-inbox-stream article:is(:hover, :focus-within) time { visibility: hidden; }
   .issue-description:not(:hover, :focus-within) .issue-edit,
-  .issue-relation:not(:hover, :focus-within) .issue-control { opacity: 0; }
+  .issue-relation:not(:hover, :focus-within) .issue-control,
+  :root:not(:has([data-desktop-chrome="false"])) .issue-child:not(:hover, :focus-within) .issue-child-unlink { opacity: 0; }
 }
 
 .issue-inbox-zero, .issue-blank-detail {
@@ -287,7 +289,7 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   color: var(--orf-text-primary);
 }
 .issue-conflict .issue-control:hover:enabled { background: var(--orf-surface-control-solid-hover); }
-.issue-conflict .issue-control:focus-visible {
+:is(.issue-canvas, .issue-picker) :is(button, a, summary):focus-visible {
   outline: var(--orf-focus-outline);
   outline-offset: 2px;
 }
@@ -324,7 +326,7 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 .issue-relation a { flex: 1; }
 .issue-links a:hover { color: var(--orf-accent-text); }
 .issue-log-links a { display: grid; padding-block: 5px; }
-.issue-discussion h3 { margin: 24px 0 16px; font-size: var(--orf-text-sm); }
+.issue-discussion > h3 { margin: 24px 0 16px; font-size: var(--orf-text-sm); }
 .issue-discussion .feedback-issue-timeline {
   position: relative;
   min-width: 0;
@@ -412,6 +414,16 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-decision .issue-control:not(:only-of-type) { flex: 0 0 calc(50% - 3px); white-space: normal; }
 }
 
+/* Portaled pickers follow the same touch size as their trigger. */
+:root:has([data-desktop-chrome="false"]) { --issue-touch-size: max(44px, var(--orf-touch-target-size, 44px)); }
+@media (max-width: 960px) {
+  :root { --issue-touch-size: max(44px, var(--orf-touch-target-size, 44px)); }
+}
+.issue-children :is(button, a), .issue-picker button, .issue-canvas .issue-control {
+  min-width: var(--issue-touch-size, 28px);
+  min-height: var(--issue-touch-size, 28px);
+}
+
 @media (hover: none), (max-width: 960px) {
   .issue-inbox-copy > span:first-child { margin-bottom: 6px; }
   .issue-inbox-actions { top: 0; right: 4px; gap: 0; }
@@ -439,18 +451,16 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-picker :is(input, textarea) { font-size: 16px; }
   /* 属性抽屉和选择器通过 Portal 挂载，仍沿用当前外壳的控件尺寸。 */
   :root:has(.orf-app-shell[data-desktop-chrome="false"]) :is(
-    .issue-control, .issue-canvas textarea.issue-title, .issue-picker :is(button, input, textarea),
+    .issue-control, .issue-canvas textarea.issue-title, .issue-picker :is(input, textarea),
     .issue-inbox-left header button, .issue-inbox-actions button, .issue-property,
     .issue-breadcrumb, .issue-parent, button.issue-retry, .issue-report-history, .issue-conflict summary,
-    .issue-links :is(a, summary), .issue-discussion .feedback-issue-comment-actions button,
-    .issue-child a, .issue-find-child button
+    .issue-links :is(a, summary), .issue-discussion .feedback-issue-comment-actions button
   ) {
-    min-height: var(--orf-touch-target-size);
-    min-width: var(--orf-touch-target-size);
+    min-height: var(--issue-touch-size);
+    min-width: var(--issue-touch-size);
   }
   :root:has(.orf-app-shell[data-desktop-chrome="true"]) :is(
-    .issue-property, .issue-discussion .feedback-issue-comment-actions button, .issue-detail .orf-rich-text-tool-button,
-    .issue-detail .issue-gitlab-origin a, .issue-detail .issue-gitlab-send-btn
+    .issue-property, .issue-discussion .feedback-issue-comment-actions button, .issue-detail .orf-rich-text-tool-button
   ) {
     min-height: 28px;
     min-width: 28px;
@@ -459,7 +469,7 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-parent { display: inline-flex; align-items: center; }
   .issue-relation a { align-content: center; }
   [data-desktop-chrome="false"] .feedback-issue-event-row:has(.issue-report-history) .feedback-issue-event-dot {
-    margin-top: calc(var(--orf-touch-target-size) / 2 - 4px);
+    margin-top: calc(var(--issue-touch-size) / 2 - 4px);
   }
   .issue-inbox-actions button { justify-content: center; }
   .issue-picker button { font-size: var(--orf-text-base); }
@@ -517,10 +527,39 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 .issue-children progress::-moz-progress-bar { background: var(--orf-success-text); }
 .issue-children small { color: var(--orf-text-muted); font-weight: var(--orf-weight-regular); }
 .issue-child, .issue-find-child button { border-radius: var(--orf-radius-sm); padding-inline: 6px; }
-.issue-child a, .issue-find-child button { min-height: 32px; font-size: var(--orf-text-sm); }
+.issue-child { gap: 4px; }
+.issue-child a, .issue-find-child button { min-height: var(--issue-touch-size, 32px); font-size: var(--orf-text-sm); }
 .issue-child:hover, .issue-find-child button:hover { background: var(--orf-bg-row-hover); }
 .issue-children > button { justify-self: start; }
-.issue-child > button:last-child { margin-left: auto; }
+.issue-child-meta { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.issue-child-action { padding-inline: 4px; color: var(--orf-text-secondary); }
+.issue-child-action:disabled { opacity: 0.85; cursor: default; }
+.issue-child-add { display: grid; gap: 6px; margin-top: 4px; }
+.issue-child-quick {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--orf-border);
+  border-radius: var(--orf-radius-sm);
+  background: var(--orf-surface-panel);
+}
+.issue-child-quick textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--issue-touch-size, 36px);
+  max-height: 180px;
+  padding: 7px 9px;
+  border: 1px solid var(--orf-border-subtle);
+  border-radius: var(--orf-radius-xs);
+  background: var(--orf-surface-control-solid);
+  color: var(--orf-text-primary);
+  font-size: var(--orf-text-sm);
+  line-height: 1.45;
+  resize: vertical;
+}
+.issue-child-quick textarea:focus-visible { outline: var(--orf-focus-outline); outline-offset: 2px; }
+.issue-child-quick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.issue-child-quick-cancel { margin-left: auto; }
 .issue-find-child {
   padding: 6px;
   border: 1px solid var(--orf-border);
@@ -542,7 +581,23 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-skeleton { animation: issue-pulse 1.2s ease-in-out infinite alternate; }
   @keyframes issue-pulse { to { opacity: .5; } }
 }
+@container detail (max-width: 530px) {
+  .issue-child {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .issue-child-meta {
+    grid-column: 2;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  .issue-child-unlink { margin-left: auto; }
+}
 @media (max-width: 960px) {
   .issue-find-child input { font-size: var(--orf-text-base); }
+  .issue-child-quick textarea { font-size: 16px; }
   .issue-detail-head:has(.issue-parent) .issue-breadcrumb span { display: none; }
 }

@@ -1,13 +1,14 @@
 import type { ManualOrder } from "./model/manualOrder";
+import { useVirtualRows, type VirtualRowsOptions } from "./model/useVirtualRows";
 import { IssueMergeRequestBadge } from "./IssueExternalLinks";
 import { IssueGitLabSourceBadge } from "./IssueGitLabSyncPanel";
 import { GripVertical, CalendarDays, Check, ChevronDown, ChevronRight, CircleDashed, Layers, Ellipsis, CornerDownRight, Plus, Tag, UserRound, X } from "lucide-react";
-import { memo, useState, type DragEvent } from "react";
+import { memo, useRef, useState, type HTMLAttributes, type PointerEvent } from "react";
 import type { FeedbackIssueListItem, FeedbackWebIssue } from "../contracts";
 import { feedbackLifecycleLabel } from "../contracts/labels";
 import { feedbackIssueHref } from "../contracts/links";
 import { issueTime } from "./model/issue";
-import { groupAction, type MoveAction, type IssueGroup } from "./model/workbench";
+import { groupAction, type MoveAction } from "./model/workbench";
 import type { IssueField } from "./IssueProperties";
 import type { Column } from "./model/columns";
 import type { QuickTarget } from "./IssueQuickMenu";
@@ -24,6 +25,8 @@ export type EditSelection = {
   point?: QuickTarget["point"];
 };
 
+export type BoardDropPosition = "before" | "after";
+
 type RowProps = {
   hidden: Set<Column>;
   hover: (id?: string) => void;
@@ -35,12 +38,16 @@ type RowProps = {
   now: number;
   due: { today: string; through: string };
   order: ManualOrder | undefined;
+  dropPosition?: BoardDropPosition;
   toggle: (id: string, shift?: boolean) => void;
   open: (issue: FeedbackWebIssue, fullPage?: boolean, hash?: string) => void;
   edit: (selection: EditSelection) => void;
 };
 
-const IssueRow = memo(function IssueRow({ item, hidden, hover, quick, selected, active, board, now, due, order, toggle, open, edit }: RowProps) {
+const IssueRow = memo(function IssueRow({
+  item, hidden, hover, quick, selected, active, board, now, due, order,
+  dropPosition, toggle, open, edit,
+}: RowProps) {
   const { UserAvatar, ProjectMark } = useFeedbackWebHost().components;
   const { feedback: issue, assigneeName, assigneeAvatarUrl, labels, projectName, lastActivityAt } = item;
   const { id, stage, priority, dueDate, resolution, issueKey } = issue;
@@ -105,6 +112,7 @@ const IssueRow = memo(function IssueRow({ item, hidden, hover, quick, selected, 
 
   return (
     <article className="iw-row" data-issue={id} data-selected={selected} data-active={active}
+      data-drop-position={dropPosition}
       tabIndex={-1} draggable={board} data-unread={issue.unread}
       onMouseEnter={() => hover(id)} onMouseLeave={() => hover()}
       onClickCapture={event => {
@@ -116,18 +124,18 @@ const IssueRow = memo(function IssueRow({ item, hidden, hover, quick, selected, 
       }}
       onContextMenu={event => {
         event.preventDefault();
+        if ((event.target as Element).closest(".iw-board-grip")) return;
         quick({ issue, anchor: event.currentTarget, point: { x: event.clientX, y: event.clientY } });
-      }}
-      onDragStart={(event) => {
-        event.dataTransfer.setData("application/x-orf-issue", id);
-        event.dataTransfer.effectAllowed = "move";
       }}
       {...order?.row(id)}
       onClick={(event) => {
-        if (!(event.target as HTMLElement).closest("button, a, label, input")) open(issue);
+        if (!(event.target as HTMLElement).closest("button, a, label, input, .iw-board-grip")) open(issue);
       }}>
       {board ? <>
-        <div className="iw-card-header">{keyLabel}{time}{check}{more}{assigneeButton}</div>
+        <div className="iw-card-header">
+          <span className="iw-board-grip" aria-hidden="true"><GripVertical size={16} /></span>
+          {keyLabel}{time}{check}{more}{assigneeButton}
+        </div>
         {heading}
         <div className="iw-card-meta">
           {stageButton}{priorityButton}{labelButton}{projectButton}{badges}{dueButton}
@@ -141,52 +149,165 @@ const IssueRow = memo(function IssueRow({ item, hidden, hover, quick, selected, 
   );
 });
 
-type GroupsProps = Omit<RowProps, "item" | "active" | "selected"> & {
-  groups: (IssueGroup & { folded: boolean })[];
+type BoardDrop = { column: string; card?: { id: string; position: BoardDropPosition } };
+
+const issueDragType = "application/x-orf-issue";
+
+function resolveBoardDrop(group: HTMLElement, target: Element, y: number, draggedId: string): BoardDrop | undefined {
+  const column = group.dataset.column!;
+  const source = group.querySelector(`[data-issue="${CSS.escape(draggedId)}"]`);
+  if (!source) return { column };
+  const direct = target.closest<HTMLElement>(".iw-row");
+  if (direct === source) return;
+  const aboveMiddle = (card: HTMLElement) => {
+    const rect = card.getBoundingClientRect();
+    return y < rect.top + rect.height / 2;
+  };
+  if (direct) return { column, card: { id: direct.dataset.issue!, position: aboveMiddle(direct) ? "before" : "after" } };
+  const cards = Array.from(group.querySelectorAll<HTMLElement>(".iw-row")).filter(card => card !== source);
+  const next = cards.find(aboveMiddle);
+  const anchor = next ?? cards.at(-1);
+  if (anchor) return { column, card: { id: anchor.dataset.issue!, position: next ? "before" : "after" } };
+}
+
+type GroupsProps = VirtualRowsOptions & Omit<RowProps, "item" | "active" | "selected" | "dropPosition"> & {
   activeId?: string;
-  ungrouped: boolean;
   collapse: (key: string) => void;
   selectedIds: Set<string>;
   projectId?: string;
   move: (issue: FeedbackWebIssue, action: MoveAction) => void;
+  reorderInColumn: (dragged: FeedbackWebIssue, target: FeedbackWebIssue, position: BoardDropPosition) => void;
 };
 
-export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, projectId, move, ...row }: GroupsProps) {
-  const [dropKey, setDropKey] = useState<string>();
-  function drop(event: DragEvent<HTMLElement>, destination: IssueGroup) {
-    event.preventDefault();
-    setDropKey(undefined);
-    const id = event.dataTransfer.getData("application/x-orf-issue");
+export function IssueRows({
+  groups, activeId, selectedIds, ungrouped, collapse, projectId,
+  scrollContainerRef, scrollToIndexRef, initialScrollTop, move, reorderInColumn, ...row
+}: GroupsProps) {
+  const [drop, setDrop] = useState<BoardDrop>();
+  const dragged = useRef<string | undefined>(undefined);
+  const edge = useRef(0);
+
+  const virtual = useVirtualRows({
+    groups, ungrouped, enabled: !row.board && !row.order, scrollContainerRef, scrollToIndexRef, initialScrollTop,
+  });
+
+  function clearDrag() {
+    dragged.current = undefined;
+    edge.current = 0;
+    setDrop(undefined);
+  }
+
+  function preview(next?: BoardDrop) {
+    setDrop(previous => previous?.column === next?.column && previous?.card?.id === next?.card?.id &&
+      previous?.card?.position === next?.card?.position ? previous : next);
+  }
+
+  function finish(id: string, target?: BoardDrop) {
+    clearDrag();
+    if (!target) return;
+    const destination = groups.find(group => group.key === target.column);
+    if (!destination) return;
     for (const group of groups) {
-      if (group.key === destination.key) continue;
-      const item = group.items.find(item => item.feedback.id === id);
-      if (item) return move(item.feedback, groupAction(destination));
+      const issue = group.items.find(item => item.feedback.id === id)?.feedback;
+      if (!issue) continue;
+      if (group !== destination) return move(issue, groupAction(destination));
+      const { card } = target;
+      if (!card) return;
+      const anchor = group.items.find(item => item.feedback.id === card.id);
+      if (anchor) reorderInColumn(issue, anchor.feedback, card.position);
+      return;
     }
   }
+
+  // Only the grip captures touch. The rest of the card still scrolls the board.
+  function touchTarget(event: PointerEvent<HTMLElement>, id: string) {
+    const board = scrollContainerRef.current;
+    if (!board) return;
+    const { clientX: x, clientY: y } = event;
+    const bounds = board.getBoundingClientRect();
+    if (y < bounds.top || y > bounds.bottom || x < bounds.left || x > bounds.right) return;
+    const direction = x < bounds.left + 24 ? -1 : x > bounds.right - 24 ? 1 : 0;
+    if (direction && edge.current !== direction) {
+      board.scrollBy({ left: direction * event.currentTarget.offsetWidth, behavior: "instant" });
+    }
+    edge.current = direction;
+    const hit = document.elementFromPoint(Math.max(bounds.left + 26, Math.min(x, bounds.right - 26)), y);
+    const column = hit?.closest<HTMLElement>(".iw-group");
+    if (!hit || !column || !board.contains(column)) return;
+    const list = column.querySelector<HTMLElement>(".iw-items");
+    if (list && y > bounds.bottom - 24) list.scrollTop += 16;
+    if (list && y < bounds.top + 48) list.scrollTop -= 16;
+    return resolveBoardDrop(column, hit, y, id);
+  }
+
+  function boardHandlers(key: string): HTMLAttributes<HTMLElement> | undefined {
+    if (!row.board) return;
+    return {
+      onDragStart: event => {
+        const id = (event.target as Element).closest<HTMLElement>(".iw-row")?.dataset.issue;
+        if (!id || dragged.current) return event.preventDefault();
+        dragged.current = id;
+        event.dataTransfer.setData(issueDragType, id);
+        event.dataTransfer.effectAllowed = "move";
+      },
+      onDragEnd: clearDrag,
+      onDragOver: event => {
+        if (!event.dataTransfer.types.includes(issueDragType)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        preview(dragged.current
+          ? resolveBoardDrop(event.currentTarget, event.target as Element, event.clientY, dragged.current)
+          : { column: key });
+      },
+      onDragLeave: event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null) && drop?.column === key) setDrop(undefined);
+      },
+      onDrop: event => {
+        const id = event.dataTransfer.getData(issueDragType);
+        if (!id) return;
+        event.preventDefault();
+        finish(id, resolveBoardDrop(event.currentTarget, event.target as Element, event.clientY, id));
+      },
+      onPointerDown: event => {
+        if (!event.isPrimary || event.pointerType === "mouse" || event.button !== 0) return;
+        const grip = (event.target as Element).closest(".iw-board-grip");
+        const id = grip?.closest<HTMLElement>(".iw-row")?.dataset.issue;
+        if (!id) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        dragged.current = id;
+      },
+      onPointerMove: event => {
+        if (dragged.current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+          preview(touchTarget(event, dragged.current));
+        }
+      },
+      onPointerUp: event => {
+        if (dragged.current && event.currentTarget.hasPointerCapture(event.pointerId)) {
+          finish(dragged.current, drop && touchTarget(event, dragged.current));
+        }
+      },
+      onLostPointerCapture: event => { if (event.target === event.currentTarget) clearDrag(); },
+    };
+  }
+
   return (
     <>
-      {groups.map(group => {
+      {virtual.topSpacer > 0 && <div className="iw-virtual-spacer" aria-hidden="true" style={{ height: virtual.topSpacer }} />}
+      {virtual.sections.map(({ group, showHeader, items: visibleItems }) => {
         const { name, key, stage, priority, projectId: groupProject, assigneeUserId, items, folded } = group;
-        const content = !folded && <div key={key} className="iw-items" data-column={key}>
-          {items.map((item) => (
+        const content = !folded && <div key={key} className="iw-items">
+          {visibleItems.map((item) => (
             <IssueRow key={item.feedback.id} {...row} item={item}
+              dropPosition={drop?.card?.id === item.feedback.id ? drop.card.position : undefined}
               active={activeId === item.feedback.id} selected={selectedIds.has(item.feedback.id)} />
           ))}
           {!items.length && <div className="iw-quiet">暂无问题</div>}
         </div>;
         if (ungrouped) return content;
         return (
-          <section key={key} className="iw-group" data-drop={dropKey === key}
-            onDragOver={row.board ? (event) => {
-              if (!event.dataTransfer.types.includes("application/x-orf-issue")) return;
-              event.preventDefault();
-              setDropKey(key);
-            } : undefined}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropKey(undefined);
-            }}
-            onDrop={row.board ? (event) => drop(event, group) : undefined}>
-            <header>
+          <section key={key} className="iw-group" data-column={key} data-drop={drop?.column === key && !drop.card}
+            {...boardHandlers(key)}>
+            {showHeader && <header>
               <button type="button" disabled={row.board} aria-expanded={!folded} onClick={() => collapse(key)}>
                 {!row.board && (folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />)}
                 {stage ? <IssueStageGlyph stage={stage} size={15} />
@@ -195,11 +316,12 @@ export function IssueRows({ groups, activeId, selectedIds, ungrouped, collapse, 
               </button>
               <button type="button" className="iw-control" title="新建问题" aria-label={`新建问题 · ${name}`}
                 onClick={() => openIssueComposer({ stage, projectId: projectId ?? groupProject, priority, assigneeUserId })}><Plus size={15} /></button>
-            </header>
+            </header>}
             {content}
           </section>
         );
       })}
+      {virtual.bottomSpacer > 0 && <div className="iw-virtual-spacer" aria-hidden="true" style={{ height: virtual.bottomSpacer }} />}
     </>
   );
 }

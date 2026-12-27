@@ -95,7 +95,9 @@ export function MobileBottomNav({
             ? chatUnreadSummary.totalUnreadCount
             : item.path === "/inbox" ? inboxCount : 0;
           const badgeText = badgeCount > 99 ? "99+" : String(badgeCount);
-          const ariaLabel = badgeCount > 0 ? `${item.label}，${badgeCount} 条未读` : item.label;
+          const ariaLabel = badgeCount > 0
+            ? (item.path === "/chat" ? `${item.label}，${badgeCount} 条未读` : `${item.label}，${badgeCount} 条待处理`)
+            : item.label;
           return (
             <NavLink
               key={item.path}

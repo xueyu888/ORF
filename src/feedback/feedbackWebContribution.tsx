@@ -1,9 +1,13 @@
 import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
-import { Inbox } from "lucide-react";
 import {
   canCreateTeamFeedback,
   isFeedbackPath,
 } from "@orf/feedback-module/contracts";
+export {
+  useIssueCommandContext,
+  type IssueCommandActionId,
+  type IssueCommandContextValue,
+} from "@orf/feedback-module/web";
 import {
   createFeedbackWebContribution,
   type FeedbackCommentDraft,
@@ -15,7 +19,7 @@ import {
   type FeedbackWebUser,
 } from "@orf/feedback-module/web";
 import type { AnyChatReferenceCardRegistration } from "../features/chat/chatReferenceCardProvider";
-import type { FormEvent, ReactNode } from "react";
+import { useMemo, type FormEvent, type ReactNode } from "react";
 import { ImagePreviewDialog, type ImagePreview } from "../components/ImagePreviewDialog";
 import { Dialog } from "../components/primitives/Dialog";
 import { Popover } from "../components/primitives/Popover";
@@ -41,8 +45,10 @@ import { useCommentActions } from "../features/comments/useCommentActions";
 import { useAuthSession, useDirectory, useRealtimeInvalidations, useUiFeedbackActions } from "../state/OrfProvider";
 import type { CommentAttachment } from "../types/orf";
 import { feedbackChatReferenceCardRegistration } from "./feedbackChatReferenceCardProvider";
+import { getFeedbackReferences } from "./feedbackWebClient";
 
 const feedbackWebHost: FeedbackWebHost = {
+  getFeedbackReferences,
   chatMessageTargetPath,
   components: {
     CommentBodyText: FeedbackCommentBodyText,
@@ -73,6 +79,15 @@ const feedbackWebHost: FeedbackWebHost = {
     const { notify } = useUiFeedbackActions();
     const { projects, projectsLoaded } = useDirectory();
     const { readModelInvalidations } = useRealtimeInvalidations();
+    const feedbackChanges = useMemo(() => {
+      const events = readModelInvalidations.filter(event => event.models.includes("feedback"));
+      return {
+        feedbackInvalidationKey: readModelInvalidationKey(events, "feedback"),
+        feedbackDetailChanges: events.map(({ id, target }) => ({
+          id, targetId: target?.type === "feedback" ? target.id : undefined,
+        })),
+      };
+    }, [readModelInvalidations]);
     const { addComment, loadCommentMentionableUsers, updateCommentMessage, uploadCommentAttachment } = useCommentActions({ notify });
 
     return {
@@ -81,7 +96,7 @@ const feedbackWebHost: FeedbackWebHost = {
       currentUser: currentUser as FeedbackWebUser | null,
       projects,
       projectsLoaded,
-      feedbackInvalidationKey: readModelInvalidationKey(readModelInvalidations, "feedback"),
+      ...feedbackChanges,
       loadCommentMentionableUsers: async (input) => loadCommentMentionableUsers(input) as Promise<FeedbackWebUser[]>,
       notify,
       updateCommentMessage,
@@ -103,12 +118,8 @@ export const feedbackWebContribution = {
   ...baseFeedbackWebContribution,
   canCreate: canCreateTeamFeedback,
   matchesPath: isFeedbackPath,
-  navigationIcon: Inbox,
   pageBackgroundScene: "page_feedback_background" as const,
-  preload: () => Promise.allSettled([
-    loadFeedbackHostCss(),
-    ...(baseFeedbackWebContribution.preload ? [baseFeedbackWebContribution.preload()] : []),
-  ]),
+  preload: loadFeedbackHostCss,
   routes: baseFeedbackWebContribution.routes.map((route) => {
     const InnerPage = route.Page;
     function FeedbackStyledRoute() {
@@ -125,7 +136,6 @@ export const feedbackWebContribution = {
   readonly canCreate: typeof canCreateTeamFeedback;
   readonly chatReferenceCards: readonly AnyChatReferenceCardRegistration[];
   readonly matchesPath: (pathname: string) => boolean;
-  readonly navigationIcon: typeof Inbox;
   readonly pageBackgroundScene: "page_feedback_background";
 };
 

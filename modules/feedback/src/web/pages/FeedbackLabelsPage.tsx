@@ -1,8 +1,7 @@
 import { ArrowLeft, CheckCircle2, CircleDot, Tag } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { feedbackRootPath } from "../../contracts/links";
-import { FeedbackBadge, FeedbackEmptyState, FeedbackSelect, FeedbackTextInput } from "../components/controls";
+import { issuesRootPath } from "../../contracts/links";
 import {
   feedbackIssueLabelIndexItems,
   type FeedbackIssueLabelIndexItem,
@@ -13,6 +12,7 @@ import { useFeedbackIssueReadModel } from "../hooks";
 
 export function FeedbackLabelsPage() {
   const host = useFeedbackWebHost();
+  const { SelectMenu } = host.components;
   const { currentUser, feedbackInvalidationKey } = host.useSession();
   const feedbackReadModel = useFeedbackIssueReadModel(Boolean(currentUser), feedbackInvalidationKey, "state=all");
   const [query, setQuery] = useState("");
@@ -25,32 +25,33 @@ export function FeedbackLabelsPage() {
   const filteredLabels = useMemo(() => filterFeedbackIssueLabels(labels, query), [labels, query]);
 
   return (
-    <div className="orf-feedback-workbench orf-feedback-index-page">
+    <div className="orf-feedback-workbench">
       <header className="feedback-index-header">
         <div className="feedback-index-title-block">
-          <Link className="feedback-issue-back-link" to={feedbackRootPath}>
+          <Link className="feedback-issue-back-link" to={issuesRootPath}>
             <ArrowLeft aria-hidden="true" />
-            反馈
+            全部问题
           </Link>
           <h1>标签</h1>
-          <p>按反馈原因和影响等级派生的只读索引。</p>
+          <p>按问题标签查看未关闭和已关闭的数量。</p>
         </div>
         <div className="feedback-index-summary">
           <Tag aria-hidden="true" />
           <strong>{labels.length}</strong>
-          <span>个分类</span>
+          <span>个标签</span>
         </div>
       </header>
 
       <div className="feedback-index-toolbar">
-        <FeedbackTextInput ariaLabel="搜索分类" value={query} onValueChange={setQuery} placeholder="搜索全部分类" />
-        <FeedbackSelect
-          label="排序"
+        <input className="feedback-text-input" aria-label="搜索标签" value={query}
+          onChange={(event) => setQuery(event.target.value)} placeholder="搜索全部标签" />
+        <SelectMenu
+          ariaLabel="排序"
           value={sort}
           onChange={setSort}
           options={[
             { value: "name-asc", label: "名称" },
-            { value: "feedback-desc", label: "反馈数最多" },
+            { value: "feedback-desc", label: "问题数最多" },
             { value: "open-desc", label: "未关闭数最多" },
           ]}
         />
@@ -58,17 +59,23 @@ export function FeedbackLabelsPage() {
 
       <section className="feedback-label-list">
         <div className="feedback-label-list-head">
-          <span>{filteredLabels.length} 个分类</span>
-          <span>点击分类查看匹配反馈</span>
+          <span>{filteredLabels.length} 个标签</span>
+          <span>点击标签查看相关问题</span>
         </div>
-        {filteredLabels.length > 0 ? (
-          <div className="feedback-label-rows">
+        {feedbackReadModel.error ? (
+          <div className="feedback-empty-state" role="alert">{feedbackReadModel.error}
+            <button className="issue-control" onClick={() => void feedbackReadModel.reload()}>重试</button>
+          </div>
+        ) : filteredLabels.length > 0 ? (
+          <div>
             {filteredLabels.map((label) => (
               <FeedbackLabelRow key={label.key} label={label} />
             ))}
           </div>
         ) : (
-          <FeedbackEmptyState description="调整搜索条件后再看。" icon={<Tag />} title="没有匹配的分类" />
+          <div className="feedback-empty-state" role="status">
+            {feedbackReadModel.loading ? "正在加载标签…" : query.trim() ? "没有匹配的标签" : "暂无标签"}
+          </div>
         )}
       </section>
     </div>
@@ -77,15 +84,9 @@ export function FeedbackLabelsPage() {
 
 function FeedbackLabelRow({ label }: { label: FeedbackIssueLabelIndexItem }) {
   return (
-    <Link className="feedback-label-row" to={`/feedback?label=${encodeURIComponent(label.name)}`}>
-      <div className="feedback-label-main">
-        <span className="feedback-label-swatch" data-tone={label.tone} aria-hidden="true" />
-        <div className="feedback-label-copy">
-          <FeedbackBadge tone={label.tone}>{label.name}</FeedbackBadge>
-          <p>{label.description}</p>
-        </div>
-      </div>
-      <div className="feedback-label-stats" aria-label="分类反馈统计">
+    <Link className="feedback-label-row" to={`${issuesRootPath}?label=${encodeURIComponent(label.name)}`}>
+      <span className="feedback-badge" data-tone={label.tone}>{label.name}</span>
+      <div className="feedback-label-stats" aria-label="标签下的问题统计">
         <span><CircleDot aria-hidden="true" /> {label.openCount} 未关闭</span>
         <span><CheckCircle2 aria-hidden="true" /> {label.closedCount} 已关闭</span>
         <strong>{label.feedbackCount}</strong>
@@ -98,7 +99,7 @@ function filterFeedbackIssueLabels(labels: readonly FeedbackIssueLabelIndexItem[
   const normalizedQuery = normalizeSearchText(query);
   if (!normalizedQuery) return labels;
   return labels.filter((label) => {
-    const searchable = normalizeSearchText(`${label.name} ${label.description}`);
+    const searchable = normalizeSearchText(label.name);
     return normalizedQuery.split(" ").every((token) => searchable.includes(token));
   });
 }
