@@ -294,8 +294,8 @@
 
 .orf-chat-badge-mention,
 .orf-chat-header-thread-action > span {
-  color: var(--orf-on-accent);
-  background: var(--orf-accent);
+  color: var(--orf-on-marker);
+  background: var(--orf-marker);
 }
 
 .orf-chat-badge-draft {
@@ -304,8 +304,8 @@
 }
 
 .orf-chat-channel-thread-unread {
-  color: var(--orf-accent-text);
-  background: var(--orf-accent-soft);
+  color: var(--orf-marker-text);
+  background: var(--orf-marker-soft);
 }
 
 .orf-chat-address-book {
@@ -413,8 +413,8 @@
   height: 28px;
   place-items: center;
   border-radius: var(--orf-radius-pill);
-  background: linear-gradient(135deg, var(--orf-accent), var(--orf-info-text));
-  color: var(--orf-on-accent);
+  background: var(--orf-marker);
+  color: var(--orf-on-marker);
 }
 
 .orf-chat-group-avatar-fallback svg {
@@ -2454,8 +2454,8 @@ button.orf-chat-image-attachment {
   align-items: center;
   justify-content: center;
   border-radius: var(--orf-radius-pill);
-  background: var(--orf-accent);
-  color: var(--orf-on-accent);
+  background: var(--orf-marker);
+  color: var(--orf-on-marker);
   font-size: var(--orf-text-xs);
   font-weight: var(--orf-weight-semibold);
 }

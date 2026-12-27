@@ -284,8 +284,8 @@
   flex-shrink: 0;
   place-items: center;
   border-radius: 50%;
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
+  background: var(--orf-marker-soft);
+  color: var(--orf-marker-text);
   font-weight: var(--orf-weight-semibold);
 }
 

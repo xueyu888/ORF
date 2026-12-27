@@ -256,7 +256,7 @@
 .issue-compose-actions button:last-child { color: var(--orf-on-accent); background: var(--orf-accent); }
 .issue-compose-actions button:last-child:hover { background: var(--orf-accent-hover); }
 .issue-compose-actions button:disabled { opacity: .65; cursor: wait; }
-.issue-compose-actions kbd { font: inherit; opacity: .87; font-size: var(--orf-text-2xs); }
+.issue-compose-actions kbd { font: inherit; font-size: var(--orf-text-2xs); }
 
 @media (max-width: 960px) {
   .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header { top: 9px; right: 5px; }

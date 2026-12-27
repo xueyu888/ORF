@@ -4,7 +4,7 @@ export const projectStatusLabel = { planned: "计划中", active: "进行中", p
 export const projectHealthLabel = { on_track: "正常", at_risk: "有风险", off_track: "偏离" };
 
 export function ProjectMark({ id, size = 18 }: { id: string; size?: number }) {
-  const colors = ["accent-text", "info-text", "success-text", "warning-text"];
+  const colors = ["marker-text", "info-text", "success-text", "warning-text"];
   const index = Array.from(id).reduce((n, c) => n * 31 + c.charCodeAt(0) | 0, 0);
   return <svg width={size} height={size} style={{ flexShrink: 0 }} viewBox="0 0 16 16" aria-hidden="true"
     fill={`var(--orf-${colors[Math.abs(index) % colors.length]})`}>
@@ -13,7 +13,7 @@ export function ProjectMark({ id, size = 18 }: { id: string; size?: number }) {
 }
 
 export function ProjectStatusGlyph({ status }: { status: ProjectDetails["status"] }) {
-  const ink = { planned: "text-muted", active: "accent-text", completed: "success-text", paused: "warning-text", canceled: "text-muted" };
+  const ink = { planned: "text-muted", active: "marker-text", completed: "success-text", paused: "warning-text", canceled: "text-muted" };
   const paths = { planned: "", active: "m6 5 5 3-5 3Z", completed: "m5 8 2 2 4-4", paused: "M6.5 6v4m3-4v4", canceled: "m4 12 8-8" };
   return <svg width="16" height="16" viewBox="0 0 16 16" color={`var(--orf-${ink[status]})`}
     stroke="currentColor" strokeWidth="1.55" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

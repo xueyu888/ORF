@@ -1,4 +1,6 @@
-import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
+import { getConfirmedUserPreferences } from "../state/api/settingsApi";
+import { readCachedDisplayPreferences } from "../features/display/displayCache";
+import { effectiveBackgroundScene, pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
 import { workLogActivityCollapsedLimit } from "../features/work-logs/workLogReadModelConfig";
 import {
   loadChatBootstrap,
@@ -117,10 +119,12 @@ function predecodeBackgroundImage(url: string): Promise<void> {
 
 async function preloadRouteBackground(pathname: string, userId: string | null): Promise<void> {
   if (!userId) return;
-  const scene = pageVisualBackgroundSceneForPath(pathname);
+  const enabled = () => (getConfirmedUserPreferences(userId)?.display ?? readCachedDisplayPreferences(userId))?.wallpaperEnabled ?? false;
+  const scene = effectiveBackgroundScene(pageVisualBackgroundSceneForPath(pathname), enabled(), false);
   if (!scene) return;
   try {
     const data = await loadPersonalBackground(userId, scene);
+    if (!enabled()) return;
     const selection = prepareVisualBackground(data);
     if (selection?.url) {
       await predecodeBackgroundImage(selection.url);

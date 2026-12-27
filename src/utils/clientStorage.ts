@@ -45,6 +45,7 @@ export type ClientStorageKeySpec =
 const CHAT_DRAFT_PREFIX = "orf.chat.draft.";
 const CHAT_IMAGE_POPOUT_PREFIX = "orf:chat-image-popout:";
 const DRIVE_FILE_PREVIEW_POPOUT_PREFIX = "orf:drive-file-preview-popout:";
+const USER_DISPLAY_PREFERENCES_PREFIX = "orf.userDisplayPreferences.v1.";
 
 export function encodeClientStorageSegment(value: string): string {
   return encodeURIComponent(value).replace(/\./g, "%2E");
@@ -232,6 +233,13 @@ export const clientStorageRegistry = {
     area: "local",
     matchesUser: (storageKey, userId) => storageKey === `orf.userAppearanceMode.v1.${encodeURIComponent(userId)}`,
     prefix: "orf.userAppearanceMode.v1.",
+    scope: "user",
+    version: 1,
+  },
+  userDisplayPreferences: {
+    area: "local",
+    matchesUser: (storageKey, userId) => storageKey === `${USER_DISPLAY_PREFERENCES_PREFIX}${encodeURIComponent(userId)}`,
+    prefix: USER_DISPLAY_PREFERENCES_PREFIX,
     scope: "user",
     version: 1,
   },

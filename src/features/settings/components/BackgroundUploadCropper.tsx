@@ -1,6 +1,7 @@
 import { clsx } from "clsx";
 import { Monitor, Move, RotateCcw, Trash2 } from "lucide-react";
 import { type CSSProperties, type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ShellBackdrop } from "../../appearance/material/ShellBackdrop";
 import { sidebarLayoutLimits } from "../../../domain/settings/personalPreferences";
 import { Button, IconButton } from "../../../components/ui";
 import type { VisualSkinPreviewShape } from "../../../config/visualSkinSlots";
@@ -17,7 +18,6 @@ import { deriveWorkspaceContentOpacity } from "../../appearance/material/materia
 import { useAppearanceMode } from "../../appearance/appearanceMode";
 import { resolveVisualBackgroundCropGeometry } from "../../appearance/background/visualBackgroundCropGeometry";
 import { ensureVisualBackgroundDecoded } from "../../appearance/background/visualBackgroundImageRuntime";
-import type { PersistentMaterialRole } from "../../appearance/material/materialTokens";
 import { useAdaptiveMaterial } from "../../appearance/material/useAdaptiveMaterial";
 import { VisualMaterialLayer } from "../../appearance/material/VisualMaterialLayer";
 import type { VisualSkinScope } from "../visualSkinWorkbenchModel";
@@ -41,18 +41,19 @@ export function BackgroundUploadCropper({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
-  const { viewports, highContrast, unfocused } = useShellMaterialEnvironment();
-  const previewRole = previewMaterialRole(previewShape);
-  const frame = viewports[previewRole];
-  // The settings document can have a classic scrollbar. Internally scrolling
-  // workspaces get those pixels back when their route replaces the document.
+  const { viewports, highContrast, unfocused, colors, mobileWeb } = useShellMaterialEnvironment();
+  const shell = previewShape === "sidebar";
+  const previewRole = previewShape === "topbar" ? "topbar" : "workspace";
   const internalScroll = scene === "page_feedback_background" || scene === "page_chat_background";
-  const viewport = previewShape === "login" ? viewports.window
-    : internalScroll ? { ...frame, width: frame.width + viewports.window.width - document.documentElement.clientWidth }
-    : frame.width && frame.height ? frame
-    : previewShape === "topbar" ? { width: viewports.window.width, height: 34 }
-    : { width: sidebarLayoutLimits.expandedWidthPx.default, height: viewports.window.height };
-  const frameRatio = viewport.width / viewport.height;
+  const viewport = (() => {
+    if (shell) return mobileWeb ? { width: 1360, height: 900 } : viewports.frame;
+    if (previewShape === "login") return viewports.window;
+    if (previewShape === "topbar") return mobileWeb ? viewports.topbar : { width: 390, height: 56 };
+    // Document scrollbars disappear on internally scrolling target pages.
+    const gutter = internalScroll ? viewports.window.width - viewports.frame.width : 0;
+    return { ...viewports.workspace, width: viewports.workspace.width + gutter };
+  })();
+  const frameRatio = viewport.width / Math.max(1, viewport.height);
   const surfaceSize = useElementSize(surfaceRef);
   const [displayedImage, setDisplayedImage] = useState<{
     height: number;
@@ -67,7 +68,7 @@ export function BackgroundUploadCropper({
     crop: displayedImage?.url === image?.url ? crop : lastDisplayedCropRef.current,
     highContrast,
     unfocused,
-    imageUrl: displayedImage?.url ?? null,
+    imageUrl: shell ? null : displayedImage?.url ?? null,
     preferences: materialPreferences,
     role: previewRole,
     viewport,
@@ -115,13 +116,17 @@ export function BackgroundUploadCropper({
     const frame = frameRef.current;
     if (!drag || !frame || drag.pointerId !== event.pointerId) return;
     const rect = frame.getBoundingClientRect();
-    const deltaX = (event.clientX - drag.x) / Math.max(1, rect.width);
-    const deltaY = (event.clientY - drag.y) / Math.max(1, rect.height);
+    if (!displayedImage) return;
+    const { imageRect } = resolveVisualBackgroundCropGeometry(displayedImage, rect, crop);
+    const overflowX = imageRect.width - rect.width;
+    const overflowY = imageRect.height - rect.height;
+    const deltaX = overflowX > 0.5 ? (event.clientX - drag.x) / overflowX : 0;
+    const deltaY = overflowY > 0.5 ? (event.clientY - drag.y) / overflowY : 0;
     dragRef.current = { ...drag, x: event.clientX, y: event.clientY };
     onCropChange({
       ...crop,
-      centerX: clamp(crop.centerX - deltaX / Math.max(1, crop.zoom), visualBackgroundCropLimits.centerMin, visualBackgroundCropLimits.centerMax),
-      centerY: clamp(crop.centerY - deltaY / Math.max(1, crop.zoom), visualBackgroundCropLimits.centerMin, visualBackgroundCropLimits.centerMax),
+      centerX: clamp(crop.centerX - deltaX, visualBackgroundCropLimits.centerMin, visualBackgroundCropLimits.centerMax),
+      centerY: clamp(crop.centerY - deltaY, visualBackgroundCropLimits.centerMin, visualBackgroundCropLimits.centerMax),
     });
   };
 
@@ -154,6 +159,15 @@ export function BackgroundUploadCropper({
     }
   };
 
+  const left = mobileWeb ? sidebarLayoutLimits.expandedWidthPx.default : viewports.sidebar.width;
+  const gutter = mobileWeb ? 8 : Math.max(0, viewport.width - left - viewports.workspace.width);
+  const mask = {
+    left: `${left / viewport.width * 100}%`,
+    top: `${(mobileWeb ? 8 : viewports.topbar.height || gutter) / viewport.height * 100}%`,
+    right: `${gutter / viewport.width * 100}%`,
+    bottom: `${gutter / viewport.height * 100}%`,
+    borderRadius: 8 * (previewFrameBox.box?.width ?? 0) / viewport.width,
+  };
   const denseContent = scene === "page_feedback_background";
   const previewFrameStyle = {
     ...previewFrameBox.style,
@@ -165,7 +179,8 @@ export function BackgroundUploadCropper({
 
   return (
     <div className="orf-skin-preview-shell">
-      {previewShape === "topbar" && <p className="orf-page-subtitle">顶部栏背景用于移动端顶栏和桌面客户端拖拽条。</p>}
+      {previewShape === "topbar" && <p className="orf-page-subtitle">仅在移动端顶部栏显示。</p>}
+      {shell && <p className="orf-page-subtitle">浅描边内是主画布遮挡区。拖动或放大图片，让主体露在侧栏。{mobileWeb && "此处模拟桌面窗口。"}</p>}
       <div className="orf-skin-preview-toolbar">
         <span><Monitor className="h-4 w-4" />预览</span>
       </div>
@@ -177,7 +192,7 @@ export function BackgroundUploadCropper({
         onPointerUp={stopDrag}
         onPointerCancel={stopDrag}
       >
-        {displayedImage && (
+        {displayedImage && !shell && (
           <img
             className="orf-skin-preview-canvas-image"
             src={displayedImage.url}
@@ -195,7 +210,12 @@ export function BackgroundUploadCropper({
           style={previewFrameStyle}
           aria-hidden="true"
         >
-          {displayedImage && <>
+          {shell && displayedImage && <>
+            <ShellBackdrop imageUrl={displayedImage.url} crop={previewCrop}
+              preferences={materialPreferences} colors={colors} highContrast={highContrast} />
+            <span className="orf-shell-preview-mask" style={mask} />
+          </>}
+          {!shell && displayedImage && <>
             <VisualMaterialLayer className="orf-skin-preview-material" material={previewMaterial} role={previewRole} />
             {denseContent && <span className="orf-skin-content-preview" />}
           </>}
@@ -274,12 +294,6 @@ export function BackgroundCropPositionControls({
       </div>
     </div>
   );
-}
-
-function previewMaterialRole(previewShape: VisualSkinPreviewShape): PersistentMaterialRole {
-  if (previewShape === "sidebar") return "sidebar";
-  if (previewShape === "topbar") return "topbar";
-  return "workspace";
 }
 
 type ElementSize = {
@@ -383,7 +397,7 @@ function visualSkinPreviewFrameBox(previewShape: VisualSkinPreviewShape, frameRa
 const previewFrameFitLimits: Record<VisualSkinPreviewShape, PreviewFitLimits> = {
   login: { widthFraction: 0.78, heightFraction: 0.86, maxWidth: 720, maxHeight: 560 },
   page: { widthFraction: 0.78, heightFraction: 0.86, maxWidth: 720, maxHeight: 560 },
-  sidebar: { widthFraction: 0.78, heightFraction: 0.86, maxWidth: 720, maxHeight: 520 },
+  sidebar: { widthFraction: 0.94, heightFraction: 0.86, maxWidth: 720, maxHeight: 520 },
   topbar: {
     widthFraction: 0.94,
     heightFraction: 0.86,

@@ -35,6 +35,7 @@ import { cacheLoginBackgroundPreview, clearCachedLoginBackgroundPreview } from "
 import { dispatchVisualBackgroundChanged } from "../appearance/background/visualBackgroundRuntime";
 import { AdaptiveMaterialSliders, PageApplyTargetsSection } from "./components/AdaptiveMaterialSliders";
 import { BackgroundGalleryGrid } from "./components/BackgroundGalleryGrid";
+import { useShellMaterialEnvironment } from "../appearance/material/ShellMaterialContext";
 import { BackgroundCropPositionControls, BackgroundUploadCropper } from "./components/BackgroundUploadCropper";
 import { useCommunityBackgroundActions } from "./components/CommunityBackgroundsPanel";
 import {
@@ -54,6 +55,7 @@ import { visualSkinInvalidationKey, visualSkinSettingInvalidations, type VisualS
 
 export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
   const { currentUser } = useAuthSession();
+  const { wallpaperEnabled } = useShellMaterialEnvironment();
   const { notify } = useUiFeedbackActions();
   const { readModelInvalidations } = useRealtimeInvalidations();
   const confirm = useConfirmDialog();
@@ -424,7 +426,11 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
           <span>{scope === "system" ? "系统视觉" : "个性化背景"}</span>
           <h2>背景工作台</h2>
         </div>
-        <p>分别设置登录页、导航栏和各个页面的背景。</p>
+        <p>{wallpaperEnabled || scene === "login_background"
+          ? "分别设置登录页、桌面外壳、移动顶栏和各个页面的背景。"
+          : scope === "personal"
+            ? "已关闭工作台壁纸，仍可编辑和预览。可在主题配色中重新开启。"
+            : "你的个人壁纸已关闭，不影响这里的系统默认背景。"}</p>
       </header>
       <aside className="orf-skin-slot-rail" aria-label="皮肤槽位">
         {groupedSlots.map(([group, items]) => (
@@ -522,6 +528,7 @@ export function VisualSkinWorkbench({ scope }: { scope: VisualSkinScope }) {
             />
 
             <AdaptiveMaterialSliders
+              shell={scene === "sidebar_background"}
               config={draftConfig}
               onMaterialChange={setMaterial}
               onModeChange={setMode}

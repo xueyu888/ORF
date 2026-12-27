@@ -1,17 +1,29 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import {
   ApiError,
   apiJson,
   getChatBootstrap,
   getChatUsers,
+  getConfirmedUserPreferences,
   getUserPreferences,
   invalidateUserPreferencesCache,
   saveUserPreferences,
+  subscribeUserPreferences,
   type ChatBootstrapResponse,
   type UserPreferences,
 } from "../src/state/apiClient";
 import { normalizeFilterPreferenceKey, normalizeUserFilterPreferences } from "../src/domain/settings/filterPreferences";
+import {
+  defaultDisplayControls,
+  defaultUserDisplayPreferences,
+  mergeUserDisplayPreferences,
+  normalizeUserDisplayPreferences,
+  userDisplayPreferencesPatchSchema,
+} from "../src/domain/settings/personalPreferences";
+import { readCachedDisplayPreferences } from "../src/features/display/displayCache";
+import { invalidateActiveAuthSession } from "../src/state/authSessionGuard";
+import { clearUserScopedStorage, writeJsonStorage } from "../src/utils/clientStorage";
 import { activeDirectoryMembers } from "../src/domain/userDisplayProfile";
 import { subscribeRealtimeEvents } from "../server/realtime/realtimeEventBus";
 import { readModelInvalidationKey, recordReadModelInvalidation } from "../src/features/realtime/readModelInvalidations";
@@ -42,13 +54,7 @@ function userPreferences(userId: string, overrides: Partial<UserPreferences> = {
     backgrounds: {},
     appearanceMode: "light",
     defaultLandingPath: "/inbox",
-    display: {
-      contentFontSize: 14,
-      contrast: "default",
-      density: "default",
-      interfaceFontSize: 14,
-      workbenchZoomLevel: 0,
-    },
+    display: defaultUserDisplayPreferences,
     filterPreferences: {},
     notificationDisplay: {
       toastEnabled: true,
@@ -170,14 +176,17 @@ test("getUserPreferences reuses the same user request and cache without crossing
   assert.deepEqual(requestCaches, ["no-store", "no-store"]);
 });
 
-test("confirmed appearance cache stays user-scoped and never invents another user's choice", (t) => {
+function mockLocalStorage(t: TestContext) {
   const originalWindow = globalThis.window;
   const values = new Map<string, string>();
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
       localStorage: {
+        get length() { return values.size; },
+        key: (index: number) => [...values.keys()][index] ?? null,
         getItem: (key: string) => values.get(key) ?? null,
+        removeItem: (key: string) => values.delete(key),
         setItem: (key: string, value: string) => values.set(key, value),
       },
     },
@@ -185,13 +194,161 @@ test("confirmed appearance cache stays user-scoped and never invents another use
   t.after(() => {
     Object.defineProperty(globalThis, "window", { configurable: true, value: originalWindow });
   });
+}
 
+test("confirmed appearance cache stays user-scoped and never invents another user's choice", (t) => {
+  mockLocalStorage(t);
   assert.equal(readCachedAppearanceMode(), "light");
   assert.equal(readCachedUserAppearanceMode("user-a"), null);
   cacheConfirmedAppearanceMode("user-a", "dark");
   assert.equal(readCachedAppearanceMode(), "dark");
   assert.equal(readCachedUserAppearanceMode("user-a"), "dark");
   assert.equal(readCachedUserAppearanceMode("user-b"), null);
+});
+
+test("display reads recover each field independently and writes reject malformed colors", () => {
+  assert.deepEqual(normalizeUserDisplayPreferences(defaultDisplayControls), {
+    ...defaultDisplayControls,
+    theme: { preset: "linear", accentColor: null, baseTint: null },
+    wallpaperEnabled: true,
+  });
+  assert.deepEqual(normalizeUserDisplayPreferences({
+    contentFontSize: 19,
+    density: "compact",
+    interfaceFontSize: 200,
+    theme: { preset: "ocean", accentColor: "#abc", baseTint: "#ABCdef" },
+    wallpaperEnabled: false,
+  }), {
+    ...defaultDisplayControls,
+    contentFontSize: 19,
+    density: "compact",
+    theme: { preset: "ocean", accentColor: null, baseTint: "#ABCdef" },
+    wallpaperEnabled: false,
+  });
+  for (const theme of [{ accentColor: "#abc" }, { baseTint: "ffffff" }, { preset: "invalid" }]) {
+    assert.equal(userDisplayPreferencesPatchSchema.safeParse({ theme }).success, false);
+  }
+});
+
+test("nested display patches preserve other fields and a controls reset keeps theme and wallpaper", () => {
+  const original = mergeUserDisplayPreferences(defaultUserDisplayPreferences, {
+    contentFontSize: 20,
+    theme: { preset: "custom", accentColor: "#aAbBcC", baseTint: "#556677" },
+    wallpaperEnabled: false,
+  });
+  const updated = mergeUserDisplayPreferences(original, { theme: { baseTint: null }, workbenchZoomLevel: 1 });
+  assert.deepEqual(updated, { ...original, theme: { ...original.theme, baseTint: null }, workbenchZoomLevel: 1 });
+  assert.equal(original.theme.baseTint, "#556677");
+  assert.deepEqual(mergeUserDisplayPreferences(updated, defaultDisplayControls), {
+    ...defaultDisplayControls,
+    theme: updated.theme,
+    wallpaperEnabled: false,
+  });
+});
+
+function mockPreferenceSession(t: TestContext) {
+  mockLocalStorage(t);
+  invalidateUserPreferencesCache();
+  invalidateActiveAuthSession("user-a");
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    invalidateActiveAuthSession();
+    invalidateUserPreferencesCache();
+  });
+}
+
+test("a late preferences GET returns the confirmed PUT and cannot replace the display cache", async (t) => {
+  mockPreferenceSession(t);
+  const display = mergeUserDisplayPreferences(defaultUserDisplayPreferences, {
+    theme: { preset: "forest" },
+    wallpaperEnabled: false,
+  });
+  let finishRead!: (response: Response) => void;
+  globalThis.fetch = async (_, init) => init?.method === "PUT"
+    ? Response.json({ data: userPreferences("user-a", { display }) })
+    : new Promise<Response>((resolve) => { finishRead = resolve; });
+  const snapshots: Array<UserPreferences | undefined> = [];
+  t.after(subscribeUserPreferences("user-a", () => snapshots.push(getConfirmedUserPreferences("user-a"))));
+  const pending = getUserPreferences({ userId: "user-a" });
+  const saved = await saveUserPreferences({ display: { theme: { preset: "forest" }, wallpaperEnabled: false } });
+  finishRead(Response.json({ data: userPreferences("user-a") }));
+  assert.equal(await pending, saved);
+  assert.deepEqual(snapshots, [saved]);
+  assert.deepEqual(readCachedDisplayPreferences("user-a"), display);
+  assert.equal(readCachedDisplayPreferences(null), null);
+  assert.equal(readCachedDisplayPreferences("user-b"), null);
+  writeJsonStorage("userDisplayPreferences", { ...display, theme: {} }, { suffix: "user-b" });
+  assert.equal(readCachedDisplayPreferences("user-b"), null);
+  clearUserScopedStorage({ userId: "user-a" });
+  assert.equal(readCachedDisplayPreferences("user-a"), null);
+});
+
+test("preference PUTs run in order, keep the last confirmation on failure and continue saving", async (t) => {
+  mockPreferenceSession(t);
+  const sent: unknown[] = [];
+  let finishWrite!: (response: Response) => void;
+  globalThis.fetch = async (_, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return new Promise<Response>((resolve) => { finishWrite = resolve; });
+  };
+  const themePatch = { display: { theme: { preset: "violet" } } } as const;
+  const zoomPatch = { display: { workbenchZoomLevel: 1 } };
+  const first = saveUserPreferences(themePatch);
+  const second = saveUserPreferences(zoomPatch);
+  const third = saveUserPreferences({ display: { wallpaperEnabled: false } });
+  await Promise.resolve();
+  assert.deepEqual(sent, [themePatch]);
+  finishWrite(Response.json({ data: { ...userPreferences("user-a"), ...themePatch } }));
+  const confirmed = await first;
+  assert.deepEqual(confirmed.display, mergeUserDisplayPreferences(defaultUserDisplayPreferences, themePatch.display));
+  assert.deepEqual(sent, [themePatch, zoomPatch]);
+  finishWrite(Response.json({ error: "write failed" }, { status: 500 }));
+  await assert.rejects(second, /write failed/);
+  assert.equal(getConfirmedUserPreferences("user-a"), confirmed);
+  assert.deepEqual(readCachedDisplayPreferences("user-a"), confirmed.display);
+  assert.deepEqual(sent[2], { display: { wallpaperEnabled: false } });
+  finishWrite(Response.json({ data: { ...confirmed, display: { ...confirmed.display, wallpaperEnabled: false } } }));
+  assert.equal((await third).display.wallpaperEnabled, false);
+});
+
+test("switching accounts drops in-flight and queued writes without delaying the new session", async (t) => {
+  mockPreferenceSession(t);
+  let finishPrevious!: (response: Response) => void;
+  let calls = 0;
+  globalThis.fetch = async () => ++calls === 1
+    ? new Promise<Response>((resolve) => { finishPrevious = resolve; })
+    : Response.json({ data: userPreferences("user-b") });
+  const pending = saveUserPreferences({ display: { wallpaperEnabled: false } });
+  const queued = saveUserPreferences({ display: { theme: { preset: "amber" } } });
+  await Promise.resolve();
+  invalidateActiveAuthSession("user-b");
+  const saved = await saveUserPreferences({ display: { wallpaperEnabled: true } });
+  finishPrevious(Response.json({ data: userPreferences("user-a") }));
+  await Promise.all([pending, queued].map((request) => assert.rejects(request, { status: 409 })));
+  assert.equal(calls, 2);
+  assert.equal(getConfirmedUserPreferences("user-a"), undefined);
+  assert.equal(readCachedDisplayPreferences("user-a"), null);
+  assert.equal(getConfirmedUserPreferences("user-b"), saved);
+  assert.deepEqual(readCachedDisplayPreferences("user-b"), saved.display);
+});
+
+test("a mismatched owner or an earlier login cannot publish personal settings", async (t) => {
+  mockPreferenceSession(t);
+  globalThis.fetch = async () => Response.json({ data: userPreferences("user-b") });
+  await assert.rejects(getUserPreferences(), { name: "UserPreferencesSessionMismatchError" });
+  await assert.rejects(saveUserPreferences({ display: { density: "compact" } }), { name: "UserPreferencesSessionMismatchError" });
+  let finishRead!: (response: Response) => void;
+  globalThis.fetch = async () => new Promise<Response>((resolve) => { finishRead = resolve; });
+  const previousLogin = getUserPreferences();
+  invalidateActiveAuthSession();
+  invalidateActiveAuthSession("user-a");
+  finishRead(Response.json({ data: userPreferences("user-a") }));
+  await assert.rejects(previousLogin, { status: 409 });
+  for (const id of ["user-a", "user-b"]) {
+    assert.equal(getConfirmedUserPreferences(id), undefined);
+    assert.equal(readCachedDisplayPreferences(id), null);
+  }
 });
 
 test("personal preference reads retry transient failures and return the confirmed response", async () => {

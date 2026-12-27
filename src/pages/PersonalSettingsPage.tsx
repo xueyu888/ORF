@@ -6,7 +6,10 @@ import { PageScaffold } from "../components/PageScaffold";
 import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
 import { Button, Card } from "../components/ui";
-import { defaultUserDisplayPreferences, displayPreferenceLimits, type UserDisplayPreferences } from "../domain/settings/personalPreferences";
+import { useConfirmedPreferences } from "../features/display/useConfirmedPreferences";
+import { readCachedDisplayPreferences } from "../features/display/displayCache";
+import { ColorThemePicker } from "../features/settings/components/ColorThemePicker";
+import { defaultDisplayControls, type UserDisplayPreferencesPatch, defaultUserDisplayPreferences, displayPreferenceLimits, type UserDisplayPreferences } from "../domain/settings/personalPreferences";
 import { userStatusLabel } from "../domain/userPresentation";
 import {
   cacheConfirmedAppearanceMode,
@@ -26,7 +29,6 @@ import {
   isUserPreferencesSessionMismatchError,
   saveUserPreferences,
   USER_PREFERENCES_SESSION_MISMATCH_MESSAGE,
-  type UserPreferences,
 } from "../state/apiClient";
 import {
   getActiveAuthSessionSnapshot,
@@ -83,7 +85,7 @@ export function PersonalSettingsPage() {
   const mountedRef = useRef(true);
   const refreshSessionRef = useRef(refreshSession);
   refreshSessionRef.current = refreshSession;
-  const [preferences, setPreferences] = useState<UserPreferences | null>(null);
+  const preferences = useConfirmedPreferences(currentUser?.id ?? null);
   const [preferencesStatus, setPreferencesStatus] = useState<RequestStatus>("idle");
   const [preferencesLoadRevision, setPreferencesLoadRevision] = useState(0);
   const [cachedAppearanceMode, setCachedAppearanceMode] = useState<AppearanceMode | null>(() => readCachedUserAppearanceMode(currentUser?.id));
@@ -110,7 +112,6 @@ export function PersonalSettingsPage() {
     const controller = new AbortController();
     const capturedSession = getActiveAuthSessionSnapshot();
     const expectedUserId = currentUser?.id ?? null;
-    setPreferences(null);
     setPreferencesStatus("loading");
     setCachedAppearanceMode(readCachedUserAppearanceMode(currentUser?.id));
     setErrorMessage(null);
@@ -135,7 +136,6 @@ export function PersonalSettingsPage() {
           void Promise.resolve(refreshSessionRef.current()).catch(() => undefined);
           return;
         }
-        setPreferences(data);
         setPreferencesStatus("success");
         cacheConfirmedAppearanceMode(data.userId, data.appearanceMode, {
           authSession: capturedSession,
@@ -211,7 +211,6 @@ export function PersonalSettingsPage() {
       });
       dispatchPersonalPreferencesChanged();
       if (mountedRef.current) {
-        setPreferences(saved);
         setPreferencesStatus("success");
         setCachedAppearanceMode(saved.appearanceMode);
         setSaveStatus("success");
@@ -248,13 +247,11 @@ export function PersonalSettingsPage() {
     await savePreferencePatch({ appearanceMode: value }, "全局外观已更新");
   };
 
-  const handleDisplayPreferenceChange = async (patch: Partial<UserDisplayPreferences>) => {
-    const current = preferences?.display ?? defaultUserDisplayPreferences;
-    await savePreferencePatch({ display: { ...current, ...patch } }, "界面显示已更新");
-  };
+  const handleDisplayPreferenceChange = async (display: UserDisplayPreferencesPatch) =>
+    Boolean(await savePreferencePatch({ display }, "界面显示已更新"));
 
   const handleResetDisplayPreferences = async () => {
-    await savePreferencePatch({ display: defaultUserDisplayPreferences }, "界面显示已恢复默认");
+    await savePreferencePatch({ display: defaultDisplayControls }, "界面显示已恢复默认");
   };
 
   const handleAvatarSelected = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -391,7 +388,8 @@ export function PersonalSettingsPage() {
       : preferences.sidebarCollapsed
         ? "collapsed"
         : "expanded";
-  const displayPreferences = preferences?.display ?? defaultUserDisplayPreferences;
+  const knownDisplay = preferences?.display ?? readCachedDisplayPreferences(currentUser?.id ?? null);
+  const displayPreferences = knownDisplay ?? defaultUserDisplayPreferences;
   const selectedAppearanceMode = preferences?.appearanceMode ?? cachedAppearanceMode;
   const busy = saveStatus === "loading" || avatarStatus === "loading";
   const launchAtLoginDisabled = launchAtLoginStatus === "idle" || launchAtLoginStatus === "loading" || launchAtLoginStatus === "unsupported";
@@ -553,40 +551,7 @@ export function PersonalSettingsPage() {
                     </label>
                   </div>
                 </section>
-              </div>
-              <section className="orf-personal-settings-section">
-                <div className="orf-personal-settings-section-heading">
-                  <span>外观与显示</span>
-                  <small>调整工作台的明暗主题、字号和密度。</small>
-                </div>
-                <div className="orf-field">
-                  全局外观
-                  <div className="orf-appearance-mode-picker" role="radiogroup" aria-label="全局亮色或暗色外观">
-                    {appearanceModeOptions.map((option) => {
-                      const Icon = option.icon;
-                      const selected = selectedAppearanceMode === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          className="orf-appearance-mode-option"
-                          data-selected={selected ? "true" : "false"}
-                          role="radio"
-                          aria-checked={selected}
-                          disabled={!preferences || busy}
-                          onClick={() => void handleAppearanceModeChange(option.value)}
-                        >
-                          <Icon className="h-4 w-4" aria-hidden="true" />
-                          <span>
-                            <strong>{option.label}</strong>
-                            <small>{option.description}</small>
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div className="orf-personal-settings-display-block">
+                <section className="orf-personal-settings-section orf-personal-settings-display-block">
                   <div className="orf-personal-settings-display-heading">
                     <div>
                       <Type className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
@@ -633,14 +598,42 @@ export function PersonalSettingsPage() {
                       onChange={(event) => void handleDisplayPreferenceChange({ contrast: event.target.checked ? "high" : "default" })}
                     />
                   </label>
+                </section>
+              </div>
+              <section className="orf-personal-settings-section">
+                <div className="orf-personal-settings-section-heading">
+                  <span>外观与配色</span>
+                  <small>亮暗模式与主题配色可自由组合，壁纸可单独开关。</small>
                 </div>
-                <div className="orf-personal-settings-theme-note">
-                  <Moon className="h-4 w-4 orf-icon-shrink-none orf-text-muted" aria-hidden="true" />
-                  <div>
-                    <div className="orf-personal-settings-row-title orf-text-primary">统一前景皮肤</div>
-                    <div className="orf-personal-settings-theme-note-copy orf-text-secondary">文字、图标与材质随外观同步切换，背景图片可单独设置。</div>
+                <div className="orf-field">
+                  全局外观
+                  <div className="orf-appearance-mode-picker" role="radiogroup" aria-label="全局亮色或暗色外观">
+                    {appearanceModeOptions.map((option) => {
+                      const Icon = option.icon;
+                      const selected = selectedAppearanceMode === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          className="orf-appearance-mode-option"
+                          data-selected={selected ? "true" : "false"}
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={!preferences || busy}
+                          onClick={() => void handleAppearanceModeChange(option.value)}
+                        >
+                          <Icon className="h-4 w-4" aria-hidden="true" />
+                          <span>
+                            <strong>{option.label}</strong>
+                            <small>{option.description}</small>
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
+                {knownDisplay && <ColorThemePicker display={displayPreferences}
+                  disabled={!preferences || busy} save={handleDisplayPreferenceChange} />}
               </section>
             </div>
           </Card>

@@ -4,7 +4,7 @@ import { feedbackCauseGroupForCategory } from "../contracts/categories";
 import { feedbackResolutionLabel, feedbackStageLabel } from "../contracts/labels";
 
 const stageInk = {
-  triage: "var(--orf-accent)",
+  triage: "var(--orf-marker)",
   open: "var(--orf-text-muted)",
   in_progress: "var(--orf-warning-text)",
   pending_verification: "var(--orf-issue-verification)",
@@ -52,7 +52,7 @@ export function IssuePriorityGlyph({ priority, size = 16 }: { priority: Feedback
 }
 
 const labelColors = {
-  技术问题: "var(--orf-accent)", 管理问题: "var(--orf-text-muted)", 流程问题: "var(--orf-warning-text)",
+  技术问题: "var(--orf-marker)", 管理问题: "var(--orf-text-muted)", 流程问题: "var(--orf-warning-text)",
   权限问题: "var(--orf-danger-text)", 体验问题: "var(--orf-issue-verification)",
 };
 const palette = [...Object.values(labelColors), "var(--orf-success-text)"];

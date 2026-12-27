@@ -14,8 +14,8 @@ export type VisualSkinSlotDescriptor = {
 
 export const visualSkinSlots = [
   { scene: "login_background", label: "登录页", group: "入口", kind: "login", previewShape: "login" },
-  { scene: "topbar_background", label: "顶部栏", group: "外壳", kind: "chrome", previewShape: "topbar" },
-  { scene: "sidebar_background", label: "侧边栏", group: "外壳", kind: "chrome", previewShape: "sidebar" },
+  { scene: "topbar_background", label: "顶部栏（移动端）", group: "外壳", kind: "chrome", previewShape: "topbar" },
+  { scene: "sidebar_background", label: "外壳与侧栏", group: "外壳", kind: "chrome", previewShape: "sidebar" },
   { scene: "page_work_logs_background", label: "工作日志", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_reports_background", label: "积分统计", group: "页面", kind: "page", previewShape: "page" },
   { scene: "page_chat_background", label: "聊天", group: "页面", kind: "page", previewShape: "page" },
@@ -43,4 +43,13 @@ export function pageVisualBackgroundSceneForPath(pathname: string): PageVisualBa
   if (webModuleScene) return webModuleScene;
   if (pathname.startsWith("/system")) return "page_system_background";
   return null;
+}
+
+export function effectiveBackgroundScene(
+  scene: VisualBackgroundScene | null,
+  wallpaperEnabled: boolean,
+  mobileWeb: boolean,
+) {
+  if (!wallpaperEnabled || (mobileWeb ? scene === "sidebar_background" : scene === "topbar_background")) return null;
+  return scene;
 }

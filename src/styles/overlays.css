@@ -98,7 +98,7 @@
 }
 
 .orf-client-release-notes-body ::marker {
-  color: var(--orf-accent);
+  color: var(--orf-accent-text);
 }
 
 /* Work-log reminder */
@@ -230,8 +230,8 @@
 }
 
 .work-log-reminder-primary:hover {
-  border-color: var(--orf-accent-text);
-  background: var(--orf-accent-text);
+  border-color: var(--orf-accent-hover);
+  background: var(--orf-accent-hover);
 }
 
 .work-log-reminder-secondary {
@@ -507,8 +507,8 @@
 }
 
 .orf-command-menu-item[data-tone="danger"][aria-selected="true"] .orf-command-palette-item-icon {
-  background: var(--orf-danger-text);
-  color: var(--orf-on-accent);
+  background: var(--orf-danger-solid);
+  color: var(--orf-on-danger);
 }
 
 .orf-command-palette-icon-svg {

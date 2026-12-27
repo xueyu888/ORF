@@ -479,8 +479,8 @@
 .work-logs-mobile-sheet-classifications span {
   padding: 2px var(--orf-space-2);
   border-radius: var(--orf-radius-pill);
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
+  background: var(--orf-marker-soft);
+  color: var(--orf-marker-text);
   font-size: var(--orf-text-2xs);
   font-weight: var(--orf-weight-medium);
   font-style: normal;

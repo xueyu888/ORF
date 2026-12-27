@@ -543,12 +543,7 @@
   min-height: var(--orf-icon-target-size);
   border: 0;
   border-radius: 50%;
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--orf-accent) 88%, var(--orf-surface-highlight)) 0%,
-      var(--orf-accent) 100%
-    );
+  background: var(--orf-accent);
   box-shadow: var(--orf-shadow-xs), inset 0 1px 0 var(--orf-surface-highlight);
   color: var(--orf-on-accent);
   padding: 0;
@@ -562,12 +557,7 @@
 
 .orf-comment-send-button.orf-action-icon-button:hover:not(:disabled),
 .orf-comment-send-button.orf-action-icon-button:focus-visible:not(:disabled) {
-  background:
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--orf-accent-hover) 86%, var(--orf-surface-highlight)) 0%,
-      var(--orf-accent-hover) 100%
-    );
+  background: var(--orf-accent-hover);
   box-shadow: var(--orf-shadow-xs), inset 0 1px 0 var(--orf-surface-highlight);
   color: var(--orf-on-accent);
   transform: translateY(-1px);

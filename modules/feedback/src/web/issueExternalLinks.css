@@ -12,7 +12,7 @@
   white-space: nowrap;
 }
 .issue-code-badge[data-state="merged"] { background: var(--orf-success-bg); color: var(--orf-success-text); }
-.issue-code-badge[data-state="opened"] { background: var(--orf-accent-soft); color: var(--orf-accent-text); }
+.issue-code-badge[data-state="opened"] { background: var(--orf-marker-soft); color: var(--orf-marker-text); }
 .issue-code-badge[data-state="closed"] { color: var(--orf-danger-text); }
 .issue-code { margin-block: 16px; color: var(--orf-text-primary); font-size: var(--orf-text-sm); }
 .issue-code h3 { font-size: inherit; font-weight: var(--orf-weight-medium); margin: 0 0 8px; }

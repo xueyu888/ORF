@@ -1,3 +1,4 @@
+import { contrastRatio, mixColor, type deriveColorTheme } from "../colorTheme";
 import type { AppearanceMode } from "../appearanceMode";
 import type { VisualMaterialPreferences } from "../../../domain/settings/visualBackgrounds";
 import type { BackgroundAnalysis } from "./backgroundAnalyzer";
@@ -30,24 +31,9 @@ type RoleMaterialParameters = {
   blurExposureResponse: number;
   unfocusedOffset: number;
   darkToneOffset: number;
-  shadow: number;
 };
 
 const roleParameters: Record<PersistentMaterialRole, RoleMaterialParameters> = {
-  sidebar: {
-    opacityAtMidExposure: 0.24,
-    protectedOpacity: 0.66,
-    opacityExposureResponse: 0.12,
-    opacityComplexityResponse: 0.06,
-    blur: 0,
-    blurMin: 0,
-    blurMax: 0,
-    blurComplexityResponse: 0,
-    blurExposureResponse: 0,
-    unfocusedOffset: 0.02,
-    darkToneOffset: 0.02,
-    shadow: 0.12,
-  },
   topbar: {
     opacityAtMidExposure: 0.38,
     protectedOpacity: 0.72,
@@ -60,7 +46,6 @@ const roleParameters: Record<PersistentMaterialRole, RoleMaterialParameters> = {
     blurExposureResponse: 3,
     unfocusedOffset: 0.045,
     darkToneOffset: 0.02,
-    shadow: 0.1,
   },
   workspace: {
     opacityAtMidExposure: 0.28,
@@ -74,7 +59,6 @@ const roleParameters: Record<PersistentMaterialRole, RoleMaterialParameters> = {
     blurExposureResponse: 3,
     unfocusedOffset: 0.045,
     darkToneOffset: 0.035,
-    shadow: 0.07,
   },
 };
 
@@ -85,6 +69,34 @@ function clamp(value: number, min: number, max: number) {
 export function deriveWorkspaceContentOpacity(preferences: VisualMaterialPreferences, highContrast: boolean) {
   if (preferences.reduceTransparency || highContrast) return 1;
   return clamp(0.56 + 0.385 * preferences.overlayStrength + (0.64 - preferences.exposure) * 0.14, 0.66, 0.98);
+}
+
+type FrameColors = Pick<ReturnType<typeof deriveColorTheme>, "canvas" | "primary" | "secondary">;
+
+// Bound the whole image, including small bright/dark patches missed by percentile sampling.
+// Search in rendered sRGB and reserve a little headroom for compositor quantization.
+export function deriveShellScrimMaterial(
+  preferences: VisualMaterialPreferences,
+  colors: FrameColors,
+  highContrast: boolean,
+) {
+  const { canvas, primary, secondary } = colors;
+  const { overlayStrength, exposure } = preferences;
+  if (highContrast || preferences.reduceTransparency) return { opacity: 1, saturation: 0 };
+  const extreme = contrastRatio(primary, "#ffffff") < contrastRatio(primary, "#000000") ? "#ffffff" : "#000000";
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 10; step++) {
+    const mid = (low + high) / 2;
+    const surface = mixColor(extreme, canvas, mid);
+    if (Math.min(contrastRatio(surface, primary), contrastRatio(surface, secondary)) >= 4.65) high = mid;
+    else low = mid;
+  }
+  const opacity = high + (Math.max(0.84, high) - high) * overlayStrength;
+  const saturation = exposure <= 0.64
+    ? 0.45 + exposure * (0.2 / 0.64)
+    : 0.65 + (exposure - 0.64) * 0.75;
+  return { opacity, saturation };
 }
 
 function mixChannel(base: number, environment: number, amount: number) {
@@ -113,7 +125,6 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
   const tone = backdropTone(input);
   const exposure = clamp(input.preferences.exposure, 0, 1);
   const overlayStrength = clamp(input.preferences.overlayStrength, 0, 1);
-  const shadowOpacity = role.shadow * overlayStrength;
   const blurStrength = clamp(input.preferences.blurStrength, 0, 1);
   const environmentStrength = clamp(
     0.1 + exposure * 0.24 + input.analysis.saturation * 0.08,
@@ -140,10 +151,6 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
       tintOpacity: mustReduce ? 0.97 : 0.92 * overlayStrength,
       blurRadius: 0,
       saturation: 1,
-      noiseOpacity: 0,
-      borderLightOpacity: (tone === "soft-dark" ? 0.1 : 0.42) * (mustReduce ? 1 : overlayStrength),
-      borderDarkOpacity: (tone === "soft-dark" ? 0.3 : 0.12) * (mustReduce ? 1 : overlayStrength),
-      shadowOpacity,
       transparency,
     };
   }
@@ -171,10 +178,6 @@ export function deriveAdaptiveMaterial(input: MaterialPolicyInput): AdaptiveMate
     tintOpacity,
     blurRadius: adaptiveBlurRadius * blurStrength,
     saturation: clamp(1.04 + input.analysis.saturation * 0.18, 1.04, 1.2),
-    noiseOpacity: clamp(0.008 + input.analysis.complexity * 0.012, 0.008, 0.02) * overlayStrength,
-    borderLightOpacity: (tone === "soft-dark" ? 0.14 : 0.48) * overlayStrength,
-    borderDarkOpacity: (tone === "soft-dark" ? 0.34 : 0.13) * overlayStrength,
-    shadowOpacity,
     transparency,
   };
 }

@@ -1,6 +1,6 @@
 import { BellRing, Plus, Search } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
-import { type CSSProperties, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { navigationChord, quickActions } from "../config/navigation";
 import { canShowFrontendPath } from "../config/frontendVisibility";
@@ -14,7 +14,7 @@ import { Toasts } from "./Toasts";
 import { breadcrumb } from "./appShellBreadcrumb";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { useIssueCounts } from "../feedback/useIssueCounts";
-import { pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
+import { effectiveBackgroundScene, pageVisualBackgroundSceneForPath } from "../config/visualSkinSlots";
 import { webModuleCanCreate, webModuleMatchesPath } from "../config/webModuleRegistry";
 import { AttentionDrawer } from "../features/attention/AttentionDrawer";
 import { ClientUpdateCenterDialog } from "../features/client-updates/ClientUpdateCenterDialog";
@@ -26,7 +26,6 @@ import { ChatFloatingImagePreviewProvider } from "../features/chat/ChatFloatingI
 import { isDesktopShellAvailable, setDesktopWorkbenchZoomLevel, syncDesktopAppearanceMode } from "../features/desktop/desktopShellRuntime";
 import { applyDisplayPreferencesToDocument, nextWorkbenchZoomLevel } from "../features/display/displayPreferences";
 import {
-  applyAppearanceModeToDocument,
   cacheConfirmedAppearanceMode,
   defaultAppearanceMode,
   getAppearanceMutationGeneration,
@@ -37,6 +36,10 @@ import {
   toggleAppearanceMode,
   useAppearanceMode,
 } from "../features/appearance/appearanceMode";
+import { readCachedDisplayPreferences } from "../features/display/displayCache";
+import { useConfirmedPreferences } from "../features/display/useConfirmedPreferences";
+import { deriveColorTheme } from "../features/appearance/colorTheme";
+import { ShellBackdrop } from "../features/appearance/material/ShellBackdrop";
 import { ShellMaterialContext } from "../features/appearance/material/ShellMaterialContext";
 import { deriveWorkspaceContentOpacity } from "../features/appearance/material/materialPolicy";
 import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
@@ -49,7 +52,6 @@ import {
   defaultUserDisplayPreferences,
   normalizeSidebarWidth,
   sidebarLayoutLimits,
-  type UserDisplayPreferences,
 } from "../domain/settings/personalPreferences";
 import {
   defaultVisualBackgroundCrop,
@@ -89,29 +91,40 @@ function sameViewportSize(a: MaterialViewportSize, b: MaterialViewportSize) {
 function useShellViewports(shellRef: RefObject<HTMLDivElement | null>, desktopChrome: boolean) {
   const [viewports, setViewports] = useState(() => {
     const initial = { width: window.innerWidth, height: window.innerHeight };
-    return { window: initial, sidebar: initial, topbar: initial, workspace: initial };
+    return { window: initial, frame: initial, sidebar: initial, topbar: initial, workspace: initial };
   });
 
   const mobileWeb = !desktopChrome && viewports.window.width <= 960;
   useEffect(() => {
     const shell = shellRef.current;
     if (!shell) return;
-    const sidebar = shell.querySelector(".orf-sidebar-material");
-    const topbar = shell.querySelector(".orf-topbar-material");
-    const workspace = shell.querySelector(".orf-workspace-material");
+    const sidebar = shell.querySelector(".orf-sidebar");
+    const topbar = shell.querySelector(".orf-topbar");
+    const workspace = shell.querySelector(".orf-main-content");
+    const bottom = shell.querySelector(".orf-mobile-bottom-nav");
     if (!sidebar || !workspace) return;
 
-    let frame: number | null = null;
+    let pendingFrame: number | null = null;
     const measure = () => {
-      frame = null;
+      pendingFrame = null;
+      const frame = { width: document.documentElement.clientWidth, height: window.innerHeight };
+      const top = topbar ? measureMaterialViewport(topbar) : { width: 0, height: 0 };
+      const body = getComputedStyle(workspace.parentElement!);
+      // A long document can be taller than its fixed wallpaper.
+      const gutters = parseFloat(body.marginTop) + parseFloat(body.marginBottom);
       const next = {
+        frame,
         window: { width: window.innerWidth, height: window.innerHeight },
         sidebar: measureMaterialViewport(sidebar),
-        topbar: topbar ? measureMaterialViewport(topbar) : { width: 0, height: 0 },
-        workspace: measureMaterialViewport(workspace),
+        topbar: top,
+        workspace: {
+          width: measureMaterialViewport(workspace).width,
+          height: Math.max(1, Math.round(frame.height - top.height - gutters - (bottom?.getBoundingClientRect().height ?? 0))),
+        },
       };
       setViewports((current) => (
         sameViewportSize(current.window, next.window)
+        && sameViewportSize(current.frame, next.frame)
         && sameViewportSize(current.sidebar, next.sidebar)
         && sameViewportSize(current.topbar, next.topbar)
         && sameViewportSize(current.workspace, next.workspace)
@@ -120,10 +133,12 @@ function useShellViewports(shellRef: RefObject<HTMLDivElement | null>, desktopCh
       ));
     };
     const scheduleMeasure = () => {
-      if (frame === null) frame = window.requestAnimationFrame(measure);
+      if (pendingFrame === null) pendingFrame = window.requestAnimationFrame(measure);
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleMeasure);
+    observer?.observe(shell);
     observer?.observe(sidebar);
+    if (bottom) observer?.observe(bottom);
     if (topbar) observer?.observe(topbar);
     observer?.observe(workspace);
     measure();
@@ -131,7 +146,7 @@ function useShellViewports(shellRef: RefObject<HTMLDivElement | null>, desktopCh
     return () => {
       observer?.disconnect();
       window.removeEventListener("resize", scheduleMeasure);
-      if (frame !== null) window.cancelAnimationFrame(frame);
+      if (pendingFrame !== null) window.cancelAnimationFrame(pendingFrame);
     };
   }, [shellRef, desktopChrome, mobileWeb]);
 
@@ -142,7 +157,7 @@ export function AppShell() {
   const { currentUser } = useAuthSession();
   return (
     <WorkbenchNavigationProvider currentUserId={currentUser?.id ?? null}>
-      <AppShellFrame />
+      <AppShellFrame key={currentUser?.id} />
     </WorkbenchNavigationProvider>
   );
 }
@@ -168,27 +183,37 @@ function AppShellFrame() {
   const { viewports, mobileWeb } = useShellViewports(shellRef, desktopChromeEnabled);
   const [windowFocused, setWindowFocused] = useState(() => document.hasFocus());
   const appearanceMode = useAppearanceMode();
-  const [displayPreferences, setDisplayPreferences] = useState<UserDisplayPreferences>(defaultUserDisplayPreferences);
+  const confirmed = useConfirmedPreferences(currentUserId);
+  const [cachedDisplay] = useState(() => readCachedDisplayPreferences(currentUserId));
+  const display = confirmed?.display ?? cachedDisplay;
+  const [pendingZoom, setPendingZoom] = useState<number | null>(null);
+  const displayPreferences = useMemo(() => {
+    const base = display ?? defaultUserDisplayPreferences;
+    return pendingZoom === null ? base : { ...base, workbenchZoomLevel: pendingZoom };
+  }, [display, pendingZoom]);
+  const wallpaperEnabled = display?.wallpaperEnabled ?? false;
+  const colors = useMemo(() => deriveColorTheme(displayPreferences.theme, appearanceMode), [displayPreferences.theme, appearanceMode]);
   const [clientUpdateCenter, setClientUpdateCenter] = useState<{ notice?: string; open: boolean }>({ open: false });
   const shellDisplayPath = location.pathname;
   const isChatPage = location.pathname.startsWith("/chat");
   const pageBackgroundScene = pageVisualBackgroundSceneForPath(location.pathname);
-  const sidebarBackground = useVisualBackground("sidebar_background", currentUserId);
-  const topbarBackground = useVisualBackground("topbar_background", currentUserId);
-  const pageBackground = useVisualBackground(pageBackgroundScene, currentUserId);
+  const scene = (target: Parameters<typeof effectiveBackgroundScene>[0]) =>
+    effectiveBackgroundScene(target, wallpaperEnabled, mobileWeb);
+  const shellBackground = useVisualBackground(scene("sidebar_background"), currentUserId);
+  const topbarBackground = useVisualBackground(scene("topbar_background"), currentUserId);
+  const pageBackground = useVisualBackground(scene(pageBackgroundScene), currentUserId);
 
   useEffect(() => {
     setDesktopChromeEnabled(isDesktopShellAvailable());
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let cancelled = false;
     let refreshGeneration = 0;
     if (!currentUserId) {
       setSidebarCollapsed(false);
       setSidebarWidth(sidebarLayoutLimits.expandedWidthPx.default);
       syncConfirmedAppearanceMode(readCachedAppearanceMode());
-      setDisplayPreferences(defaultUserDisplayPreferences);
       return undefined;
     }
 
@@ -218,7 +243,6 @@ function AppShellFrame() {
                 { authSession: sessionAtStart },
               );
             }
-            setDisplayPreferences(preferences.display ?? defaultUserDisplayPreferences);
           }
         })
         .catch(() => {
@@ -242,17 +266,26 @@ function AppShellFrame() {
   }, [currentUserId, notify]);
 
   useEffect(() => {
-    applyAppearanceModeToDocument(appearanceMode);
     if (desktopChromeEnabled) void syncDesktopAppearanceMode(appearanceMode);
   }, [appearanceMode, desktopChromeEnabled]);
 
-  useEffect(() => {
-    const cleanup = applyDisplayPreferencesToDocument(displayPreferences, { includeWorkbenchZoom: !desktopChromeEnabled });
+  useLayoutEffect(() => {
+    const style = document.documentElement.style;
+    for (const [name, value] of Object.entries(colors.variables)) style.setProperty(name, value);
+    return () => {
+      for (const name of Object.keys(colors.variables)) style.removeProperty(name);
+    };
+  }, [colors]);
+
+  useLayoutEffect(() => applyDisplayPreferencesToDocument(displayPreferences, {
+    includeWorkbenchZoom: !desktopChromeEnabled,
+  }), [desktopChromeEnabled, displayPreferences]);
+
+  useLayoutEffect(() => {
     if (desktopChromeEnabled) {
       void setDesktopWorkbenchZoomLevel(displayPreferences.workbenchZoomLevel).catch(() => undefined);
     }
-    return cleanup;
-  }, [desktopChromeEnabled, displayPreferences]);
+  }, [desktopChromeEnabled, displayPreferences.workbenchZoomLevel]);
 
   useEffect(() => {
     const handleFocus = () => setWindowFocused(true);
@@ -313,19 +346,22 @@ function AppShellFrame() {
     onCommit: commitSidebarWidth,
   });
 
-  const saveDisplayPreferences = useCallback((nextPreferences: UserDisplayPreferences) => {
-    setDisplayPreferences(nextPreferences);
-    void saveUserPreferences({ display: nextPreferences })
-      .then(() => dispatchPersonalPreferencesChanged())
-      .catch(() => undefined);
-  }, []);
-
+  const zoomRequest = useRef(0);
   const updateWorkbenchZoomPreference = useCallback((direction: "in" | "out" | "reset") => {
     if (!currentUser) return;
-    const nextLevel = nextWorkbenchZoomLevel(displayPreferences.workbenchZoomLevel, direction);
-    if (nextLevel === displayPreferences.workbenchZoomLevel) return;
-    saveDisplayPreferences({ ...displayPreferences, workbenchZoomLevel: nextLevel });
-  }, [currentUser, displayPreferences, saveDisplayPreferences]);
+    const workbenchZoomLevel = nextWorkbenchZoomLevel(displayPreferences.workbenchZoomLevel, direction);
+    if (workbenchZoomLevel === displayPreferences.workbenchZoomLevel) return;
+    const request = ++zoomRequest.current;
+    const session = getActiveAuthSessionSnapshot();
+    setPendingZoom(workbenchZoomLevel);
+    void saveUserPreferences({ display: { workbenchZoomLevel } })
+      .catch(() => {
+        if (request === zoomRequest.current && isAuthSessionSnapshotCurrent(session)) notify("缩放保存失败，已恢复上次设置。");
+      })
+      .finally(() => {
+        if (request === zoomRequest.current) setPendingZoom(null);
+      });
+  }, [currentUser, displayPreferences.workbenchZoomLevel, notify]);
 
   useEffect(() => {
     let started: number | null = null;
@@ -407,26 +443,10 @@ function AppShellFrame() {
     return () => window.removeEventListener(clientUpdateCenterOpenEvent, handleOpenClientUpdateCenter);
   }, []);
 
-  const sidebarBackgroundUrl = sidebarBackground.status === "ready" ? sidebarBackground.url : null;
-  const sidebarBackgroundCrop = sidebarBackground.status === "ready"
-    ? sidebarBackground.selection.crop
-    : { ...defaultVisualBackgroundCrop, zoom: 1.03 };
-  const sidebarMaterialPreferences = sidebarBackground.status === "ready"
-    ? sidebarBackground.selection.material
-    : defaultVisualMaterialPreferences;
+  const shellSelection = shellBackground.status === "ready" ? shellBackground.selection : null;
   const topbarSelection = topbarBackground.status === "ready" ? topbarBackground.selection : null;
   const pageSelection = pageBackgroundScene && pageBackground.status === "ready" ? pageBackground.selection : null;
   const highContrast = displayPreferences.contrast === "high";
-  const sidebarMaterial = useAdaptiveMaterial({
-    appearance: appearanceMode,
-    crop: sidebarBackgroundCrop,
-    highContrast,
-    imageUrl: viewports.sidebar.width > 0 ? sidebarBackgroundUrl : null,
-    preferences: sidebarMaterialPreferences,
-    role: "sidebar",
-    unfocused: !windowFocused,
-    viewport: viewports.sidebar,
-  });
   const topbarMaterial = useAdaptiveMaterial({
     appearance: appearanceMode,
     crop: topbarSelection?.crop ?? defaultVisualBackgroundCrop,
@@ -465,6 +485,7 @@ function AppShellFrame() {
         <div
           ref={shellRef}
           className="orf-app-shell"
+          data-shell-skin={Boolean(shellSelection)}
           data-chat-page={isChatPage ? "true" : "false"}
           data-feedback-page={isFeedbackPage ? "true" : "false"}
           data-page-scene={pageBackgroundScene ?? "none"}
@@ -477,19 +498,20 @@ function AppShellFrame() {
           data-resizing-shell-sidebar={shellSidebarResize.resizing ? "true" : "false"}
           style={shellStyle}
         >
+          {shellSelection && (
+            <ShellBackdrop imageUrl={shellSelection.url} crop={shellSelection.crop}
+              preferences={shellSelection.material} colors={colors} highContrast={highContrast} />
+          )}
           {(mobileWeb || desktopChromeEnabled) && (
             <header
               className={desktopChromeEnabled ? "orf-topbar orf-desktop-titlebar" : "orf-topbar orf-shell-x-padding"}
               data-topbar-skin={topbarSelection ? "true" : "false"}
             >
-              <VisualBackgroundSlot
-                frameClassName="orf-topbar-skin-frame"
-                imageClassName="orf-topbar-skin-layer"
-                imageUrl={topbarSelection?.url ?? null}
-                crop={topbarSelection?.crop ?? defaultVisualBackgroundCrop}
-                clearWhenEmpty={topbarBackground.status === "empty"}
-              />
-              <VisualMaterialLayer className="orf-topbar-material" material={topbarMaterial} role="topbar" />
+              {topbarSelection && <>
+                <VisualBackgroundSlot frameClassName="orf-topbar-skin-frame"
+                  imageUrl={topbarSelection.url} crop={topbarSelection.crop} />
+                <VisualMaterialLayer className="orf-topbar-material" material={topbarMaterial} role="topbar" />
+              </>}
               <WorkbenchNavigationControls />
               {desktopChromeEnabled ? <DesktopWindowControls enabled /> : (
                 <>
@@ -553,9 +575,6 @@ function AppShellFrame() {
               searchOpen={commandOpen}
               onCreateIssue={canCreateFeedback ? createIssue : undefined}
               onToggleAppearance={handleToggleAppearanceMode}
-              backgroundUrl={sidebarBackgroundUrl}
-              backgroundCrop={sidebarBackgroundCrop}
-              material={sidebarMaterial}
               collapsed={sidebarCollapsed}
               onCollapsedChange={handleSidebarCollapsedChange}
               onOpenClientUpdateCenter={() => setClientUpdateCenter({ open: true })}
@@ -576,15 +595,12 @@ function AppShellFrame() {
                 data-page-scene={pageBackgroundScene ?? "none"}
                 data-page-skin={pageSelection ? "true" : "false"}
               >
-                <VisualBackgroundSlot
-                  frameClassName="orf-main-content-skin-frame"
-                  imageClassName="orf-main-content-skin-layer"
-                  imageUrl={pageSelection?.url ?? null}
-                  crop={pageSelection?.crop ?? defaultVisualBackgroundCrop}
-                  clearWhenEmpty={pageBackground.status === "empty"}
-                />
-                <VisualMaterialLayer className="orf-workspace-material" material={workspaceMaterial} role="workspace" />
-                <ShellMaterialContext.Provider value={{ viewports, mobileWeb, highContrast, unfocused: !windowFocused }}>
+                {pageSelection && <>
+                  <VisualBackgroundSlot frameClassName="orf-main-content-skin-frame"
+                    imageUrl={pageSelection.url} crop={pageSelection.crop} />
+                  <VisualMaterialLayer className="orf-workspace-material" material={workspaceMaterial} role="workspace" />
+                </>}
+                <ShellMaterialContext.Provider value={{ viewports, mobileWeb, highContrast, colors, wallpaperEnabled, unfocused: !windowFocused }}>
                   <Outlet />
                 </ShellMaterialContext.Provider>
               </main>

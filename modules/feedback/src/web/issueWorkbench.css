@@ -159,7 +159,7 @@
   justify-content: space-between;
   padding: 0 18px 0 14px;
   height: 36px;
-  background: var(--orf-surface-subtle);
+  background: color-mix(in srgb, var(--orf-text-primary) 2.5%, transparent);
   border-bottom: 1px solid var(--orf-border-subtle);
 }
 
@@ -645,6 +645,8 @@ body:has(.iw-selection) { --orf-toast-offset: calc(var(--orf-touch-target-size) 
 }
 
 @container issues (max-width: 540px) {
+  .iw-tools .iw-control { padding-inline: 5px; }
+  .iw-create span { display: none; }
   .iw-views > a {
     grid-template-columns: 20px minmax(0, 1fr) auto 16px;
     row-gap: 4px;

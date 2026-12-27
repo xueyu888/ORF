@@ -91,16 +91,16 @@
   background: var(--orf-surface-subtle);
 }
 .points-rank:is([data-rank="2"], [data-rank="3"]), .points-badge {
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
+  background: var(--orf-marker-soft);
+  color: var(--orf-marker-text);
 }
 .points-person .orf-user-avatar { flex-shrink: 0; }
 .points-change.is-up { color: var(--orf-success-text); }
-.points-change.is-new { color: var(--orf-accent-text); }
+.points-change.is-new { color: var(--orf-marker-text); }
 .points-change.is-down, .points-negative, .points-error { color: var(--orf-danger-text); }
 .points-composition { grid-column: 4; }
 .points-track { height: 5px; border-radius: var(--orf-radius-pill); background: var(--orf-border-subtle); }
-.points-track span { display: block; height: 100%; border-radius: inherit; background: var(--orf-accent); }
+.points-track span { display: block; height: 100%; border-radius: inherit; background: var(--orf-marker); }
 .points-breakdown { display: flex; flex-wrap: wrap; gap: 2px var(--orf-space-2); margin-top: 6px; }
 .points-breakdown span + span::before { content: "·"; margin-right: var(--orf-space-2); }
 .points-total { font-size: var(--orf-text-lg); }

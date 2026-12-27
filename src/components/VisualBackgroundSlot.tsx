@@ -7,7 +7,6 @@ type VisualBackgroundSlotProps = {
   frameClassName: string;
   imageClassName?: string;
   imageUrl: string | null;
-  clearWhenEmpty?: boolean;
   loading?: "eager" | "lazy";
   onImageError?: () => void;
 };
@@ -17,7 +16,6 @@ export function VisualBackgroundSlot({
   frameClassName,
   imageClassName,
   imageUrl,
-  clearWhenEmpty = true,
   loading = "eager",
   onImageError,
 }: VisualBackgroundSlotProps) {
@@ -30,7 +28,7 @@ export function VisualBackgroundSlot({
   useEffect(() => {
     const generation = ++loadGenerationRef.current;
     if (!imageUrl) {
-      if (clearWhenEmpty) setDisplayed(null);
+      setDisplayed(null);
       setFailedUrl(null);
       return undefined;
     }
@@ -55,13 +53,13 @@ export function VisualBackgroundSlot({
     return () => {
       cancelled = true;
     };
-  }, [clearWhenEmpty, crop, displayed?.url, failedUrl, imageUrl, onImageError]);
+  }, [crop, displayed?.url, failedUrl, imageUrl, onImageError]);
 
   useEffect(() => {
     if (failedUrl && failedUrl !== imageUrl) setFailedUrl(null);
   }, [failedUrl, imageUrl]);
 
-  if (!displayed) return null;
+  if (!imageUrl || !displayed) return null;
   const displayedCrop = displayed.url === imageUrl ? crop : displayed.crop;
   const handleRenderedImageError = () => {
     const failedImageUrl = displayed.url;

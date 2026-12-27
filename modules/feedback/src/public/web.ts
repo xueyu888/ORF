@@ -17,7 +17,7 @@ import { getFeedbackReferences } from "../web/api";
 import { IssueComposer } from "../web/IssueComposer";
 import { IssueCommandResult, IssueStageGlyph } from "../web/IssueGlyphs";
 import { IssueInbox } from "../web/IssueInbox";
-import { personalViews, viewNames } from "../web/model/workbench";
+import { personalViews, resolveIssueView, viewNames } from "../web/model/workbench";
 import { IssueWorkbench } from "../web/IssueWorkbench";
 import { openIssueComposer } from "../web/compose";
 import { fieldShortcuts, issueShortcut } from "../web/shortcuts";
@@ -31,6 +31,7 @@ type FeedbackWebCommandUser = Pick<FeedbackWebUser, "role" | "status" | "authLin
 interface FeedbackWebContribution extends OrfWebModuleContribution<FeedbackWebCommandUser> {
   readonly id: "feedback";
   readonly personalViews: ReadonlyArray<{ key: string; label: string }>;
+  readonly personalView: (search: URLSearchParams) => string;
   readonly IssueComposer: ComponentType;
   readonly IssueStageGlyph: typeof IssueStageGlyph;
   readonly ProjectIssues: ComponentType<{ projectId: string }>;
@@ -77,6 +78,7 @@ const feedbackWebContribution: Omit<FeedbackWebContribution, "routes" | "IssueCo
   id: "feedback",
   openIssueComposer, issueShortcut, fieldShortcuts, IssueStageGlyph,
   personalViews: personalViews.map((key) => ({ key, label: viewNames[key] })),
+  personalView: (search) => resolveIssueView(search, personalViews),
   navigation: {
     label: "反馈",
     path: feedbackRootPath,

@@ -82,6 +82,7 @@ export function PageApplyTargetsSection({
 }
 
 export function AdaptiveMaterialSliders({
+  shell,
   config,
   onMaterialChange,
   onModeChange,
@@ -89,6 +90,7 @@ export function AdaptiveMaterialSliders({
   onSwitchOrderChange,
   onSwitchTriggerChange,
 }: {
+  shell: boolean;
   config: VisualBackgroundConfig;
   onMaterialChange: (material: Partial<VisualMaterialPreferences>) => void;
   onModeChange: (mode: VisualBackgroundConfig["mode"]) => void;
@@ -114,7 +116,7 @@ export function AdaptiveMaterialSliders({
         />
         {!config.material.reduceTransparency && (
           <>
-            <SegmentedControl
+            {!shell && <SegmentedControl
               label="色调"
               value={config.material.tone}
               options={[
@@ -123,9 +125,9 @@ export function AdaptiveMaterialSliders({
                 { label: "柔暗", value: "soft-dark" },
               ]}
               onChange={(value) => onMaterialChange({ tone: value })}
-            />
+            />}
             <SkinSlider
-              label="背景生命力"
+              label={shell ? "背景生命力（色彩保留）" : "背景生命力"}
               max={visualMaterialExposureLimits.max}
               min={visualMaterialExposureLimits.min}
               step={0.01}
@@ -134,7 +136,7 @@ export function AdaptiveMaterialSliders({
               onChange={(value) => onMaterialChange({ exposure: value })}
             />
             <SkinSlider
-              label="遮罩"
+              label={shell ? "遮罩（蒙层浓度）" : "遮罩"}
               max={visualMaterialStrengthLimits.max}
               min={visualMaterialStrengthLimits.min}
               step={0.01}
@@ -142,7 +144,7 @@ export function AdaptiveMaterialSliders({
               format={(value) => `${Math.round(value * 100)}%`}
               onChange={(value) => onMaterialChange({ overlayStrength: value })}
             />
-            <SkinSlider
+            {!shell && <SkinSlider
               label="模糊"
               max={visualMaterialStrengthLimits.max}
               min={visualMaterialStrengthLimits.min}
@@ -150,7 +152,7 @@ export function AdaptiveMaterialSliders({
               value={config.material.blurStrength}
               format={(value) => `${Math.round(value * 100)}%`}
               onChange={(value) => onMaterialChange({ blurStrength: value })}
-            />
+            />}
           </>
         )}
       </div>

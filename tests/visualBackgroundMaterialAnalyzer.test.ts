@@ -34,7 +34,8 @@ test("background material analysis uses workers only in supported interactive br
 
 import { defaultVisualMaterialPreferences } from "../src/domain/settings/visualBackgrounds";
 import { type BackgroundAnalysis, neutralBackgroundAnalysis } from "../src/features/appearance/material/backgroundAnalyzer";
-import { deriveAdaptiveMaterial, deriveWorkspaceContentOpacity } from "../src/features/appearance/material/materialPolicy";
+import { COLOR_THEME_PRESETS, contrastRatio, deriveColorTheme, mixColor } from "../src/features/appearance/colorTheme";
+import { deriveAdaptiveMaterial, deriveShellScrimMaterial, deriveWorkspaceContentOpacity } from "../src/features/appearance/material/materialPolicy";
 import { persistentMaterialRoles } from "../src/features/appearance/material/materialTokens";
 
 const adaptiveInput = {
@@ -43,7 +44,7 @@ const adaptiveInput = {
   capabilities: { backdropFilter: true, highContrast: false },
   hasBackground: true,
   preferences: defaultVisualMaterialPreferences,
-  role: "sidebar",
+  role: "topbar",
 } as const;
 
 test("automatic material protects foreground polarity on light and dark backgrounds", () => {
@@ -78,12 +79,8 @@ test("ordinary wallpaper stays visible and exposure continuously thins the singl
   for (const sample of normalWallpapers) {
     for (const appearance of ["light", "dark"] as const) {
       const input = { ...adaptiveInput, appearance, analysis: { ...neutralBackgroundAnalysis, ...sample } };
-      const sidebar = deriveAdaptiveMaterial(input);
       const topbar = deriveAdaptiveMaterial({ ...input, role: "topbar" });
-      assert.ok(sidebar.tintOpacity >= 0.24 && sidebar.tintOpacity <= 0.36);
-      assert.equal(sidebar.blurRadius, 0);
       assert.ok(topbar.tintOpacity >= 0.34 && topbar.tintOpacity <= 0.46);
-      assert.ok(sidebar.tintOpacity < topbar.tintOpacity);
       for (const role of persistentMaterialRoles) {
         const samples = [0, 0.5, 1].map((exposure) => deriveAdaptiveMaterial({
           ...input, role, preferences: { ...input.preferences, exposure },
@@ -106,8 +103,6 @@ function luminance(rgb: readonly number[]) {
 
 test("solid white and black wallpaper protect primary text even at maximum exposure, without shadows", () => {
   for (const { role, appearance, level, foreground } of [
-    { role: "sidebar", appearance: "light", level: 0, foreground: [20, 21, 25] },
-    { role: "sidebar", appearance: "dark", level: 1, foreground: [247, 248, 248] },
     { role: "topbar", appearance: "dark", level: 1, foreground: [247, 248, 248] },
     { role: "topbar", appearance: "light", level: 0, foreground: [20, 21, 25] },
   ] as const) {
@@ -138,7 +133,7 @@ test("extreme local contrast only changes automatic tint, never the shadow or bl
   const normal = sample(0.68);
   assert.equal(normal.tintOpacity, sample(0.6).tintOpacity);
   assert.ok(sample(0.9).tintOpacity > normal.tintOpacity);
-  assert.equal(sample(0.9).shadowOpacity, normal.shadowOpacity);
+  assert.equal("shadowOpacity" in sample(0.9), false);
 
   const lightTint = (p10: number, p50: number) => deriveAdaptiveMaterial({
     ...adaptiveInput, role: "topbar", analysis: { ...neutralBackgroundAnalysis, luminanceP10: p10, luminanceP50: p50 },
@@ -150,13 +145,13 @@ test("extreme local contrast only changes automatic tint, never the shadow or bl
   for (const tone of ["soft-light", "soft-dark"] as const) {
     const manual = deriveAdaptiveMaterial({ ...adaptiveInput, preferences: { ...adaptiveInput.preferences, tone } });
     assert.equal(manual.backdropTone, tone);
-    assert.equal(manual.shadowOpacity, normal.shadowOpacity);
+    assert.equal("shadowOpacity" in manual, false);
   }
   const off = deriveAdaptiveMaterial({
     ...adaptiveInput, role: "topbar", preferences: { ...adaptiveInput.preferences, overlayStrength: 0 },
   });
   assert.equal(off.tintOpacity, 0);
-  assert.equal(off.shadowOpacity, 0);
+  assert.equal("shadowOpacity" in off, false);
   assert.equal(off.blurRadius, deriveAdaptiveMaterial({ ...adaptiveInput, role: "topbar" }).blurRadius);
 });
 
@@ -168,4 +163,46 @@ test("dense workspace content protects readability and honors transparency prefe
   assert.equal(opacity({ exposure: 0 }), 0.98);
   assert.equal(opacity({ overlayStrength: 0, reduceTransparency: true }), 1);
   assert.equal(opacity({ overlayStrength: 0 }, true), 1);
+});
+
+test("frame protects both text levels at either wallpaper extreme and honors historical controls", () => {
+  for (const appearance of ["light", "dark"] as const) {
+    for (const { preset } of COLOR_THEME_PRESETS) {
+      const colors = deriveColorTheme({ preset, accentColor: null, baseTint: null }, appearance);
+      const frame = (preferences: Partial<typeof defaultVisualMaterialPreferences>, high = false) =>
+        deriveShellScrimMaterial({ ...defaultVisualMaterialPreferences, ...preferences }, colors, high);
+      assert.deepEqual(frame({}), { opacity: 0.84, saturation: 0.65 });
+      assert.deepEqual(frame({ tone: "soft-dark", blurStrength: 0 }), frame({}));
+      assert.equal(frame({ exposure: 0 }).saturation, 0.45);
+      assert.equal(frame({ exposure: 1 }).saturation, 0.92);
+      assert.equal(frame({ reduceTransparency: true }).opacity, 1);
+      assert.equal(frame({}, true).opacity, 1);
+      const { opacity } = frame({ overlayStrength: 0 });
+      assert.ok(opacity < frame({}).opacity);
+      for (const extreme of ["#000000", "#ffffff"]) {
+        const surface = mixColor(extreme, colors.canvas, opacity);
+        for (const foreground of [colors.primary, colors.secondary]) {
+          assert.ok(contrastRatio(surface, foreground) >= 4.5, [appearance, preset, surface, foreground].join(" "));
+        }
+      }
+    }
+  }
+});
+
+test("preset and custom colors keep buttons, hover states and links readable", () => {
+  const samples = ["#777777", "#facc15", "#312e81", "#000000", "#ffffff"];
+  for (const appearance of ["light", "dark"] as const) {
+    const themes = [
+      ...COLOR_THEME_PRESETS.map(({ preset }) => ({ preset, accentColor: null, baseTint: null })),
+      ...samples.flatMap(accentColor => samples.map(baseTint => ({ preset: "custom" as const, accentColor, baseTint }))),
+    ];
+    for (const theme of themes) {
+      const c = deriveColorTheme(theme, appearance);
+      for (const bg of [c.accent, c.hover]) assert.ok(contrastRatio(c.onAccent, bg) >= 4.5);
+      for (const bg of [c.canvas, c.panel, c.selected]) {
+        for (const link of [c.link, c.linkHover]) assert.ok(contrastRatio(link, bg) >= 4.5);
+      }
+      assert.ok(Object.keys(c.variables).every(key => key.startsWith("--orf-seed-")));
+    }
+  }
 });

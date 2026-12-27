@@ -1,21 +1,29 @@
 import type { FilterPreferenceRecord, UserFilterPreferences } from "../../domain/settings/filterPreferences";
-import type { AppearanceMode, UserDisplayPreferences } from "../../domain/settings/personalPreferences";
+import {
+  normalizeUserDisplayPreferences,
+  type AppearanceMode,
+  type UserDisplayPreferences,
+  type UserDisplayPreferencesPatch,
+} from "../../domain/settings/personalPreferences";
 import {
   normalizeVisualBackgroundConfig,
   type VisualBackgroundConfig,
   type VisualBackgroundScene,
 } from "../../domain/settings/visualBackgrounds";
+import { cacheConfirmedDisplayPreferences } from "../../features/display/displayCache";
 import { readPersonalPreferencesWithRetry } from "../../utils/personalPreferences";
 import {
   getActiveAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
+  type AuthSessionSnapshot,
 } from "../authSessionGuard";
 import {
-  dedupeInFlightReadModel,
   loadReadModel,
+  readModelSnapshot,
   removeReadModel,
   removeReadModelPrefix,
   setReadModelSnapshot,
+  subscribeReadModel,
 } from "../readModelCache";
 import { ApiError, apiJson, type ApiEnvelope } from "./httpClient";
 
@@ -70,8 +78,9 @@ export type UserPreferences = {
   };
 };
 export type UserPreferencesPatch = Partial<
-  Pick<UserPreferences, "defaultLandingPath" | "sidebarCollapsed" | "sidebarWidth" | "appearanceMode" | "display" | "backgrounds">
+  Pick<UserPreferences, "defaultLandingPath" | "sidebarCollapsed" | "sidebarWidth" | "appearanceMode" | "backgrounds">
 > & {
+  display?: UserDisplayPreferencesPatch;
   filterPreferences?: Record<string, FilterPreferenceRecord | null>;
   notificationDisplay?: Partial<UserPreferences["notificationDisplay"]>;
 };
@@ -85,6 +94,7 @@ export type PersonalBackgroundsData = VisualBackgroundsData & {
 
 const USER_PREFERENCES_KEY_PREFIX = "settings.userPreferences:";
 const USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY = "api:settings.userPreferences";
+const userPreferenceWrites = new WeakMap<AuthSessionSnapshot, Promise<void>>();
 export const USER_PREFERENCES_SESSION_MISMATCH_MESSAGE =
   "当前账号会话与服务端返回不一致，请刷新页面后重试";
 
@@ -112,6 +122,14 @@ function userPreferencesReadModelKey(userId: string) {
   return `${USER_PREFERENCES_KEY_PREFIX}${userId}`;
 }
 
+export function getConfirmedUserPreferences(userId: string | null) {
+  return userId ? readModelSnapshot<UserPreferences>(userPreferencesReadModelKey(userId)) : undefined;
+}
+
+export function subscribeUserPreferences(userId: string, listener: () => void) {
+  return subscribeReadModel(userPreferencesReadModelKey(userId), listener);
+}
+
 function normalizeVisualBackgroundsData<T extends VisualBackgroundsData>(data: T): T {
   return {
     ...data,
@@ -122,6 +140,7 @@ function normalizeVisualBackgroundsData<T extends VisualBackgroundsData>(data: T
 function normalizeUserPreferencesPayload(preferences: UserPreferences): UserPreferences {
   return {
     ...preferences,
+    display: normalizeUserDisplayPreferences(preferences.display),
     backgrounds: Object.fromEntries(
       Object.entries(preferences.backgrounds ?? {}).map(([scene, config]) => [
         scene,
@@ -131,11 +150,16 @@ function normalizeUserPreferencesPayload(preferences: UserPreferences): UserPref
   };
 }
 
-async function fetchUserPreferencesFromApi() {
-  const response = await readPersonalPreferencesWithRetry(
-    () => apiJson<ApiEnvelope<UserPreferences>>("/api/settings/personal/preferences", { cache: "no-store" }),
-  );
-  return normalizeUserPreferencesPayload(response.data);
+function assertPreferencesSession(session: AuthSessionSnapshot) {
+  if (!isAuthSessionSnapshotCurrent(session)) {
+    throw new ApiError(409, "/api/settings/personal/preferences", "登录会话已变更，请刷新后重试");
+  }
+}
+
+function assertPreferencesOwner(expected: string | null, actual: string) {
+  if (expected !== null && expected !== actual) {
+    throw new UserPreferencesSessionMismatchError(expected, actual);
+  }
 }
 
 export async function getVisualBackgrounds(scene: VisualBackgroundScene) {
@@ -203,60 +227,63 @@ export async function saveVisualBackgroundConfig(scene: VisualBackgroundScene, c
 }
 
 export function invalidateUserPreferencesCache(userId?: string | null) {
+  removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
   if (userId) {
     removeReadModel(userPreferencesReadModelKey(userId));
     return;
   }
   removeReadModelPrefix(USER_PREFERENCES_KEY_PREFIX);
-  removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
 }
 
 export async function getUserPreferences(options: UserPreferencesRequestOptions = {}) {
-  const expectedUserId = options.userId ?? null;
-  const capturedSession = getActiveAuthSessionSnapshot();
-  if (expectedUserId) {
-    return loadReadModel(
-      userPreferencesReadModelKey(expectedUserId),
-      async () => {
-        const preferences = await fetchUserPreferencesFromApi();
-        if (!isAuthSessionSnapshotCurrent(capturedSession)) {
-          throw new ApiError(409, "/api/settings/personal/preferences", "登录会话已变更，请刷新后重试");
-        }
-        if (preferences.userId !== expectedUserId) {
-          throw new UserPreferencesSessionMismatchError(expectedUserId, preferences.userId);
-        }
-        return preferences;
-      },
-      { force: options.force, maxAgeMs: Number.POSITIVE_INFINITY },
-    );
+  const session = getActiveAuthSessionSnapshot();
+  const userId = options.userId || session.userId;
+  if (userId) assertPreferencesOwner(session.userId, userId);
+  const key = userId ? userPreferencesReadModelKey(userId) : USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY;
+  async function fetchPreferences() {
+    const response = await readPersonalPreferencesWithRetry(() => {
+      assertPreferencesSession(session);
+      return apiJson<ApiEnvelope<UserPreferences>>("/api/settings/personal/preferences", { cache: "no-store" });
+    });
+    assertPreferencesSession(session);
+    assertPreferencesOwner(userId, response.data.userId);
+    return normalizeUserPreferencesPayload(response.data);
   }
-
-  const preferences = await dedupeInFlightReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY, fetchUserPreferencesFromApi);
-  if (
-    isAuthSessionSnapshotCurrent(capturedSession) &&
-    (capturedSession.userId === null || preferences.userId === capturedSession.userId)
-  ) {
-    setReadModelSnapshot(userPreferencesReadModelKey(preferences.userId), preferences);
+  const data = await loadReadModel(key, fetchPreferences, {
+    force: options.force,
+    maxAgeMs: userId ? Number.POSITIVE_INFINITY : -1,
+  });
+  assertPreferencesSession(session);
+  if (!userId && readModelSnapshot(key) === data) {
+    removeReadModel(key);
+    setReadModelSnapshot(userPreferencesReadModelKey(data.userId), data);
   }
-  return preferences;
+  // A PUT may have replaced the read slot while the GET was still in flight.
+  const confirmed = getConfirmedUserPreferences(data.userId);
+  if (!confirmed) throw new ApiError(409, "/api/settings/personal/preferences", "个人设置已失效，请重试");
+  if (userId) cacheConfirmedDisplayPreferences(userId, confirmed.display);
+  return confirmed;
 }
 
 export async function saveUserPreferences(input: UserPreferencesPatch) {
-  const capturedSession = getActiveAuthSessionSnapshot();
-  const response = await apiJson<ApiEnvelope<UserPreferences>>("/api/settings/personal/preferences", {
-    method: "PUT",
-    body: JSON.stringify(input),
+  const session = getActiveAuthSessionSnapshot();
+  const body = JSON.stringify(input);
+  const previous = userPreferenceWrites.get(session) ?? Promise.resolve();
+  const pending = previous.then(async () => {
+    assertPreferencesSession(session);
+    const response = await apiJson<ApiEnvelope<UserPreferences>>("/api/settings/personal/preferences", {
+      method: "PUT",
+      body,
+    });
+    assertPreferencesSession(session);
+    assertPreferencesOwner(session.userId, response.data.userId);
+    const saved = normalizeUserPreferencesPayload(response.data);
+    removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
+    cacheConfirmedDisplayPreferences(saved.userId, saved.display);
+    return setReadModelSnapshot(userPreferencesReadModelKey(saved.userId), saved);
   });
-  const normalized = normalizeUserPreferencesPayload(response.data);
-  if (!isAuthSessionSnapshotCurrent(capturedSession)) {
-    return normalized;
-  }
-  if (capturedSession.userId !== null && normalized.userId !== capturedSession.userId) {
-    throw new UserPreferencesSessionMismatchError(capturedSession.userId, normalized.userId);
-  }
-  removeReadModel(USER_PREFERENCES_ANONYMOUS_INFLIGHT_KEY);
-  setReadModelSnapshot(userPreferencesReadModelKey(normalized.userId), normalized);
-  return normalized;
+  userPreferenceWrites.set(session, pending.then(() => undefined, () => undefined));
+  return pending;
 }
 
 export async function getPersonalBackgrounds(scene: VisualBackgroundScene = "sidebar_background") {

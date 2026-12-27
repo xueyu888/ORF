@@ -34,14 +34,18 @@ export function issueViewUrl(view: IssueSavedView) {
   return `/issues?${params}`;
 }
 
+export function resolveIssueView(search: URLSearchParams, allowed?: readonly FeedbackIssueListState[]) {
+  const requested = feedbackIssueListStateForQueryValue(search.get("view") ?? search.get("state") ?? "");
+  return requested && (!allowed || allowed.includes(requested)) ? requested : allowed?.[0] ?? "all";
+}
+
 // Only the canonical list query may cross the API boundary. Layout, selection and
 // disclosure live in the URL or the current history entry, never in filtersJson.
 export function workbenchLocation(pathname: string, search: URLSearchParams, projectId?: string) {
   const personal = pathname === "/my-issues";
   const triage = pathname === "/triage";
   const views: readonly FeedbackIssueListState[] = personal ? personalViews : triage ? triageViews : ["all", "open", "closed"];
-  const requested = feedbackIssueListStateForQueryValue(search.get("view") ?? search.get("state") ?? "");
-  const view = requested && (views.includes(requested) || (!triage && !personal)) ? requested : views[0];
+  const view = resolveIssueView(search, personal || triage ? views : undefined);
   const params = withChanges(search, { state: null, view, ...(projectId ? { project: projectId } : {}) });
   const filters = feedbackIssueListUrlStateFromSearchParams(params);
   const normalized = new URLSearchParams(feedbackIssueListFilterQueryFromSearchParams(params));

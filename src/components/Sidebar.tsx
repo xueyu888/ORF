@@ -5,20 +5,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { NavLink, useLocation, useSearchParams } from "react-router-dom";
+import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
 import brandLogo from "../assets/brand/orf-mark.png";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { navItems } from "../config/navigation";
-import type { VisualBackgroundCrop } from "../domain/settings/visualBackgrounds";
-import { VisualMaterialLayer } from "../features/appearance/material/VisualMaterialLayer";
-import type { AdaptiveMaterial } from "../features/appearance/material/materialTokens";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
 import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { useAttentionRealtime, useAuthSession, useDirectory } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
 import { registerOverlayEscape } from "./primitives/overlayUtils";
-import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Avatar } from "./ui";
 
 const navByPath = new Map(navItems.map((item) => [item.path, item]));
@@ -34,22 +30,16 @@ export function Sidebar({
   searchOpen,
   onCreateIssue,
   onToggleAppearance,
-  backgroundCrop,
-  backgroundUrl,
   collapsed,
-  material,
   onCollapsedChange,
   onOpenClientUpdateCenter,
 }: {
-  backgroundCrop: VisualBackgroundCrop;
-  backgroundUrl: string | null;
   onToggleAppearance: () => void;
   onSearch: () => void;
   searchOpen: boolean;
   onCreateIssue?: () => void;
   counts: { inbox: number; triage: number; verification: number };
   collapsed: boolean;
-  material: AdaptiveMaterial;
   onCollapsedChange: (collapsed: boolean) => void;
   onOpenClientUpdateCenter: () => void;
 }) {
@@ -58,7 +48,9 @@ export function Sidebar({
   const { projects } = useDirectory();
   const location = useLocation();
   const [params] = useSearchParams();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
+  const showPersonalViews = expanded && !collapsed;
+  const personalView = location.pathname === "/my-issues" ? feedbackWebContribution.personalView(params) : null;
   const badges = new Map([["/inbox", counts.inbox], ["/triage", counts.triage], ["/chat", chatUnreadSummary.totalUnreadCount]]);
   const system = navByPath.get("/system");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -102,16 +94,8 @@ export function Sidebar({
         "orf-sidebar",
         collapsed ? "orf-sidebar-collapsed" : "orf-sidebar-expanded",
       ].join(" ")}
-      data-wallpaper={Boolean(backgroundUrl)}
       aria-label="主导航"
     >
-      <VisualBackgroundSlot
-        frameClassName="orf-sidebar-background-frame"
-        imageClassName="orf-sidebar-background-image"
-        imageUrl={backgroundUrl}
-        crop={backgroundCrop}
-      />
-      <VisualMaterialLayer className="orf-sidebar-material" material={material} role="sidebar" />
       <div className="orf-sidebar-brand">
         <div className="orf-sidebar-brand-main">
           <div className="orf-sidebar-logo">
@@ -165,20 +149,21 @@ export function Sidebar({
                 const saved = path.includes("?");
                 return (
                   <div className="orf-nav-entry" key={path}>
-                    <SidebarLink item={item} unreadCount={badges.get(path)}
+                    <SidebarLink item={item} count={mine && !showPersonalViews ? counts.verification : badges.get(path)}
                       active={saved ? params.has("saved") : path === "/issues" && params.has("saved") ? false : undefined}
                       onIntent={() => void preloadRouteExperience(path, { userId: currentUser?.id })} />
                     {mine && !collapsed && <>
                       <button type="button" className="orf-nav-expand" aria-label="我的工作子视图"
                         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><ChevronRight size={14} /></button>
-                      {expanded && <div className="orf-nav-slices">
+                      {showPersonalViews && <div className="orf-nav-slices">
                         {feedbackWebContribution.personalViews.map(({ key, label }) => (
-                          <NavLink key={key} to={`/my-issues?view=${key}`}
-                            className={location.pathname === path && (params.get("view") || feedbackWebContribution.personalViews[0].key) === key ? "selected" : ""}>
+                          <Link key={key} to={`/my-issues?view=${key}`}
+                            aria-current={personalView === key ? "page" : undefined}
+                            aria-label={key === "verification" && counts.verification > 0 ? `${label}，待验证 ${counts.verification} 条` : undefined}>
                             {label}
                             {key === "verification" && counts.verification > 0 &&
-                              <span className="orf-sidebar-chat-badge">{counts.verification}</span>}
-                          </NavLink>
+                              <SidebarBadge count={counts.verification} />}
+                          </Link>
                         ))}
                       </div>}
                     </>}
@@ -274,22 +259,24 @@ export function Sidebar({
   );
 }
 
+function SidebarBadge({ count }: { count: number }) {
+  return <span className="orf-sidebar-chat-badge" aria-hidden="true">{count > 99 ? "99+" : count}</span>;
+}
+
 function SidebarLink({
   item,
   active,
-  label = item.label,
   onIntent,
-  unreadCount = 0,
+  count = 0,
 }: {
   item: (typeof navItems)[number];
   active?: boolean;
-  label?: string;
   onIntent?: () => void;
-  unreadCount?: number;
+  count?: number;
 }) {
-  const visibleUnreadCount = Math.max(0, unreadCount);
-  const unreadBadgeText = visibleUnreadCount > 99 ? "99+" : String(visibleUnreadCount);
-  const ariaLabel = visibleUnreadCount > 0 ? `${label}，${visibleUnreadCount} 条` : label;
+  const { label } = item;
+  const countLabel = item.path === "/my-issues" ? `待验证 ${count} 条` : `${count} 条`;
+  const ariaLabel = count > 0 ? `${label}，${countLabel}` : label;
   return (
     <NavLink
       end={item.path === "/projects"}
@@ -307,11 +294,7 @@ function SidebarLink({
     >
       <item.icon className="orf-sidebar-icon orf-sidebar-link-icon h-4 w-4" />
       <span className="orf-sidebar-label orf-sidebar-link-label truncate">{label}</span>
-      {visibleUnreadCount > 0 && (
-        <span className="orf-sidebar-chat-badge" aria-hidden="true">
-          {unreadBadgeText}
-        </span>
-      )}
+      {count > 0 && <SidebarBadge count={count} />}
     </NavLink>
   );
 }

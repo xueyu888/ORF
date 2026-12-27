@@ -1148,8 +1148,8 @@
   align-items: center;
   justify-content: center;
   border-radius: var(--orf-radius-pill);
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
+  background: var(--orf-marker-soft);
+  color: var(--orf-marker-text);
   font-size: var(--orf-text-xs);
   font-weight: var(--orf-weight-semibold);
 }

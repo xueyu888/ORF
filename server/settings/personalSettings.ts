@@ -7,6 +7,7 @@ import { z } from "zod";
 import {
   appearanceModeSchema,
   defaultUserAppearanceMode,
+  mergeUserDisplayPreferences,
   normalizeUserDisplayPreferences,
   normalizeSidebarWidth,
   sidebarWidthSchema,
@@ -349,7 +350,7 @@ export async function saveUserPreferences(scopeId: string, userId: string, patch
       preferences.appearanceMode = input.appearanceMode;
     }
     if (input.display !== undefined) {
-      preferences.display = normalizeUserDisplayPreferences(input.display);
+      preferences.display = mergeUserDisplayPreferences(preferences.display, input.display);
     }
     if (input.filterPreferences) {
       for (const [key, record] of Object.entries(input.filterPreferences)) {
