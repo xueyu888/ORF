@@ -552,7 +552,7 @@ export function registerChatRoutes(app: FastifyInstance) {
     }
     return sendRangedContent(reply, {
       body: outcome.body,
-      cacheControl: "private, max-age=60",
+      cacheControl: outcome.isDraft ? "private, no-store" : "private, max-age=60",
       contentLength: outcome.contentLength,
       contentType: outcome.contentType,
       range: outcome.range,

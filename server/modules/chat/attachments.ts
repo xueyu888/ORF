@@ -135,6 +135,7 @@ export async function getChatAttachmentContent(
       body: Readable;
       contentLength?: number;
       contentType: string;
+      isDraft: boolean;
       range?: ResolvedByteRange;
       totalContentLength: number;
     }
@@ -160,6 +161,7 @@ export async function getChatAttachmentContent(
       LEFT JOIN chat_messages m ON m.id = a.message_id
       WHERE a.id = $1
         AND a.team_id = $2
+        AND (a.message_id IS NOT NULL OR a.expires_at > CURRENT_TIMESTAMP)
         AND NOT ${archivedChatNotificationSql("m")}
         AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
       LIMIT 1
@@ -168,7 +170,11 @@ export async function getChatAttachmentContent(
   );
   const row = rows[0];
   if (!row || row.deleted_at) return { status: "notFound" };
-  if (!(await hasReadableChannel(actor, row.channel_id)) && row.created_by !== actor.id) return { status: "forbidden" };
+  const isDraft = row.message_id === null;
+  const isCreator = row.created_by === actor.id;
+  const readable = await hasReadableChannel(actor, row.channel_id);
+  const allowed = isDraft ? isCreator && readable : isCreator || readable;
+  if (!allowed) return { status: "forbidden" };
 
   const totalContentLength = row.file_size;
   const byteRange = resolveByteRangeSelection(options.byteRange ?? { status: "none" }, totalContentLength);
@@ -182,6 +188,7 @@ export async function getChatAttachmentContent(
     body: stored.body,
     contentLength: range ? byteRangeContentLength(range) : stored.contentLength ?? totalContentLength,
     contentType: chatAttachmentContentType(row, stored.contentType),
+    isDraft,
     range,
     totalContentLength,
   };

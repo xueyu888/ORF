@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import test from "node:test";
-import type { FastifyReply } from "fastify";
+import Fastify, { type FastifyReply } from "fastify";
 import {
   byteRangeContentLength,
   byteRangeContentRangeHeader,
@@ -99,6 +99,59 @@ test("ranged content response emits unsatisfiable range headers", () => {
   assert.equal(reply.statusCode, 416);
   assert.equal(reply.headers.get("Accept-Ranges"), "bytes");
   assert.equal(reply.headers.get("Content-Range"), "bytes */100");
+});
+
+test("聊天附件先鉴权再处理 Range，草稿只允许仍可读频道的上传者访问，绑定后沿用消息缓存", async (t) => {
+  const { registerChatRoutes } = await import("../server/routes/chatRoutes");
+  const { pool } = await import("../server/db/client");
+  const { objectStorage } = await import("../server/storage/objectStorage");
+  const attachment = {
+    channel_id: "room", created_by: "owner", message_id: null as string | null,
+    file_name: "note.txt", file_size: 6, mime_type: "text/plain", object_key: "note",
+  };
+  const members = new Set(["owner", "other"]);
+  t.mock.method(pool, "query", async (query: string | { text: string }, params: string[]) => {
+    const sql = typeof query === "string" ? query : query.text;
+    if (sql.includes('from "team_members"')) return { rows: [["team"]] };
+    if (sql.includes("FROM chat_attachments")) {
+      assert.match(sql, /a\.message_id IS NOT NULL OR a\.expires_at > CURRENT_TIMESTAMP/);
+      return { rows: [attachment] };
+    }
+    assert.match(sql, /FROM chat_channels/);
+    return { rows: members.has(params[1]) ? [{ id: "room" }] : [] };
+  });
+  const read = t.mock.method(objectStorage, "getObject", async (_key, { byteRange }) => ({
+    body: Readable.from(["abcdef".slice(byteRange.start, byteRange.end + 1)]),
+  }));
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addHook("onRequest", async (request) => {
+    Object.assign(request, { orfUser: { id: request.headers["x-user"], role: "admin", status: "active" } });
+  });
+  registerChatRoutes(app);
+  const get = (user: string, range = "bytes=1-3") => app.inject({
+    method: "GET", url: "/api/chat/attachments/a1/content", headers: { "x-user": user, range },
+  });
+
+  const draft = await get("owner");
+  assert.equal(draft.statusCode, 206);
+  assert.equal(draft.headers["cache-control"], "private, no-store");
+  assert.equal(draft.headers["content-range"], "bytes 1-3/6");
+  assert.equal(draft.body, "bcd");
+  assert.equal((await get("other")).statusCode, 403);
+  assert.equal((await get("other", "bytes=10-")).statusCode, 403);
+  assert.equal((await get("owner", "bytes=10-")).statusCode, 416);
+  members.delete("owner");
+  assert.equal((await get("owner")).statusCode, 403);
+  assert.equal(read.mock.callCount(), 1);
+
+  attachment.message_id = "sent";
+  for (const user of ["other", "owner"]) {
+    const sent = await get(user);
+    assert.equal(sent.statusCode, 206);
+    assert.equal(sent.headers["cache-control"], "private, max-age=60");
+  }
+  assert.equal((await get("outsider")).statusCode, 403);
 });
 
 class MockReply {
