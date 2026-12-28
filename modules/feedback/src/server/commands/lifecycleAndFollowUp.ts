@@ -1,13 +1,12 @@
-import { storedResolution, entitySnapshot, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
+import { storedResolution, entitySnapshot, feedbackSchedule, feedbackWorkflowColumns } from "../../infrastructure/database/feedbackSnapshot";
 import { subIssueStats } from "../queries/subIssues";
 import { checkFeedbackAssignmentMembers } from "../membership";
 import { markFeedbackGitLabDirtyInTx } from "./gitlabSync";
 import type { FeedbackGitLabSyncField } from "../../contracts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { insertFeedbackRelation } from "./relations";
-import type { FeedbackEditResult } from "../../contracts";
 import type { FeedbackUserDirectoryPort } from "../applicationPorts";
-import { applyFeedbackAssignment, applyFeedbackTransition, triageAssignee } from "../../domain";
+import { automaticStartDate, applyFeedbackAssignment, applyFeedbackTransition, triageAssignee } from "../../domain";
 import { feedback, feedbackActivityEvents } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId } from "../ids";
 import { getFeedbackTriageRecipients } from "../outbox/recipients";
@@ -20,6 +19,7 @@ import {
 } from "./shared";
 import type {
   CommitFeedbackFollowUpWriteInput,
+  FeedbackEditWriteResult,
   FeedbackWriteActor,
   FeedbackWriteClient,
 } from "./types";
@@ -29,7 +29,7 @@ export async function commitFeedbackFollowUp(
   input: CommitFeedbackFollowUpWriteInput,
   actor: FeedbackWriteActor,
   listActiveMembers: FeedbackUserDirectoryPort["listActiveMembers"],
-): Promise<FeedbackEditResult> {
+): Promise<FeedbackEditWriteResult> {
   const teamId = normalizeTeamId(actor);
   if (!teamId) return { status: "notFound" };
 
@@ -99,7 +99,7 @@ export async function commitFeedbackFollowUp(
   const version = hasFeedbackChange ? target.version + 1 : target.version;
   if (!input.comment && !hasFeedbackChange) {
     return hasAssigneeCommand || Boolean(command)
-      ? { status: "ok", changed: false, stage: target.stage, version }
+      ? { status: "ok", changed: false, stage: target.stage, version, ...feedbackSchedule(target) }
       : { status: "invalid" };
   }
 
@@ -108,12 +108,15 @@ export async function commitFeedbackFollowUp(
   let commentActivityEventId: string | null = null;
   let lifecycleActivityEventId: string | null = null;
 
+  const startDate = automaticStartDate(next.stage, occurredAt, target);
+  let gitLabQueued = false;
   if (hasFeedbackChange) {
     await database
       .update(feedback)
       .set({
         ...(assigneeChanged && { assigneeUserId: nextAssigneeUserId }),
         stage: next.stage,
+        startDate,
         resolution: storedResolution(next),
         closedAt: next.closedAt ?? null,
         closedByUserId: next.closedByUserId ?? null,
@@ -128,9 +131,7 @@ export async function commitFeedbackFollowUp(
     const dirtyGitLabFields: FeedbackGitLabSyncField[] = [];
     if (assigneeChanged) dirtyGitLabFields.push("assignee");
     if ((target.stage === "closed") !== (next.stage === "closed")) dirtyGitLabFields.push("state");
-    if (dirtyGitLabFields.length > 0) {
-      await markFeedbackGitLabDirtyInTx(database, input.feedbackId, dirtyGitLabFields);
-    }
+    gitLabQueued = await markFeedbackGitLabDirtyInTx(database, input.feedbackId, dirtyGitLabFields);
   }
 
   if (input.comment) {
@@ -206,6 +207,8 @@ export async function commitFeedbackFollowUp(
 
   return {
     status: "ok", changed: true, version, stage: next.stage,
+    ...feedbackSchedule({ startDate: startDate ?? target.startDate, closedAt: next.closedAt ?? null }),
+    ...(gitLabQueued && { gitLabQueued: true }),
     ...(transitionChanged && next.stage === "triage" && target.stage !== "triage" && { movedToTriage: true }),
     ...(transitionChanged && next.stage === "closed" && { subIssueStats: await subIssueStats(database, teamId, target.id) }),
   };

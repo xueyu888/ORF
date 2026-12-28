@@ -1,6 +1,6 @@
 export * from "../testing/index";
 export { createFeedbackWebContribution } from "./web";
-export { registerFeedbackServerModule } from "./server";
+export { createGitLabSyncCommands, registerFeedbackServerModule } from "./server";
 export {
   buildFeedbackIssueCurrentViewCsv,
   feedbackIssueCsvExportFileName,

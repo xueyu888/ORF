@@ -3,6 +3,7 @@ import type { FeedbackExternalLinkCommands } from "../../feedback/feedbackHostPo
 import {
   normalizeDescriptionForGitLab,
   normalizeGitLabIssueTitle,
+  sameGitLabBindingGeneration,
   UNBOUND_REPO_SYNC_ERROR,
   type ClaimedOutboundGitLabIssue,
   type ClaimedOutboundGitLabNote,
@@ -194,8 +195,7 @@ export function createGitLabBidirectionalSyncService(input: {
         const sameBatch = Boolean(
           liveBinding &&
           liveBinding.projectId === projectId &&
-          (liveBinding.createdAt === createdAt ||
-            (Number.isFinite(Date.parse(liveBinding.createdAt)) && Date.parse(liveBinding.createdAt) === Date.parse(createdAt))),
+          sameGitLabBindingGeneration(liveBinding.createdAt, createdAt),
         );
         if (!sameBatch) return false;
         return externalLinks.syncExternalLinks(tx.token, {
@@ -1515,13 +1515,7 @@ export function createGitLabBidirectionalSyncService(input: {
           throw Object.assign(new Error("该仓库所属的 GitLab 实例与当前配置不一致，请刷新页面后重试"), { statusCode: 409 });
         }
         const live = boundByRepoId.get(expected.gitlabProjectId);
-        const sameCreatedAt = Boolean(
-          live && (
-            live.createdAt === expected.bindingCreatedAt ||
-            (Number.isFinite(Date.parse(live.createdAt)) && Date.parse(live.createdAt) === Date.parse(expected.bindingCreatedAt))
-          ),
-        );
-        if (!live || live.projectId !== expected.projectId || !sameCreatedAt) {
+        if (!live || live.projectId !== expected.projectId || !sameGitLabBindingGeneration(live.createdAt, expected.bindingCreatedAt)) {
           preSkippedErrors.push(`仓库 ${expected.gitlabProjectId}: 归属项目已变更或已解绑，已跳过本次自动导入`);
           continue;
         }

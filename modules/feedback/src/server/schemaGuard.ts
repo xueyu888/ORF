@@ -57,9 +57,11 @@ class FeedbackSchemaMismatchError extends Error {
 const feedbackRootManifest: FeedbackTableManifest = {
   table: "feedback",
   notNull: ["id", "team_id", "title", "description", "stage", "created_by", "version", "created_at", "updated_at",
-    "issue_number", "team_adopted", "self_close_eligible"],
-  nullable: ["milestone_id", "sort_order", "parent_id", "project_id", "impact", "due_date", "source_ref"],
+    "issue_number", "item_kind", "team_adopted", "self_close_eligible"],
+  nullable: ["milestone_id", "sort_order", "parent_id", "project_id", "impact", "start_date", "due_date", "source_ref"],
   columnTypes: {
+    item_kind: { expected: "text", message: "feedback.item_kind must use the text type." },
+    start_date: { expected: "date", message: "feedback.start_date must use the date type." },
     sort_order: { expected: "bigint", message: "feedback.sort_order must use the bigint type." },
     milestone_id: { expected: "text", message: "feedback.milestone_id must use the text type." },
     parent_id: { expected: "text", message: "feedback.parent_id must use the text type." } },

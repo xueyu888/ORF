@@ -1,5 +1,5 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type { FeedbackImpact, FeedbackPriority } from "../../contracts";
+import type { FeedbackCreateInput, FeedbackImpact, FeedbackPriority } from "../../contracts";
 
 export type FeedbackTransferDatabase = NodePgDatabase<any> & Pick<NodePgDatabase<any>, "transaction">;
 
@@ -83,7 +83,9 @@ export type FeedbackImportCommitResult =
   | { status: "notFound" }
   | { status: "invalid" };
 
-export type FeedbackImportRecord = {
+type ImportSchedule = Pick<FeedbackCreateInput, "itemKind" | "startDate" | "dueDate">;
+
+export type FeedbackImportRecord = ImportSchedule & {
   assigneeUserId: string | null;
   causeCategories: string[];
   description: string;
@@ -100,7 +102,7 @@ export type StoredFeedbackImportSummary = FeedbackImportSummary & {
   updateDiffs?: FeedbackImportUpdateDiff[];
 };
 
-export type ExistingFeedbackImportRecord = {
+export type ExistingFeedbackImportRecord = Required<ImportSchedule> & {
   assigneeUserId: string | null;
   causeCategories: string[];
   description: string;
@@ -117,6 +119,10 @@ export type CsvImportFieldKey =
   | "description"
   | "export_version"
   | "feedback_id"
+  | "item_kind"
+  | "start_date"
+  | "due_date"
+  | "closed_at"
   | "impact"
   | "priority"
   | "project_id"

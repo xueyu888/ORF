@@ -1,4 +1,4 @@
-import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { entitySnapshot, feedbackSchedule } from "../../infrastructure/database/feedbackSnapshot";
 import {
   feedbackIssueKey,
   feedbackReportAttachmentDto,
@@ -192,6 +192,8 @@ function buildFeedbackReadModelIssue(input: {
     issueNumber: item.issueNumber,
     issueKey: feedbackIssueKey(item.issueNumber),
     parentId: item.parentId,
+    itemKind: item.itemKind,
+    ...feedbackSchedule(item),
     dueDate: item.dueDate,
     teamAdopted: item.teamAdopted,
     selfCloseEligible: item.selfCloseEligible,
@@ -211,7 +213,6 @@ function buildFeedbackReadModelIssue(input: {
     createdBy: item.createdBy,
     updatedBy: item.updatedBy,
     version: item.version,
-    closedAt: item.closedAt,
     closedByUserId: item.closedByUserId,
     lastActivityByUserId: input.lastActivityByUserId,
     lastActivitySequence: input.lastActivitySequence,

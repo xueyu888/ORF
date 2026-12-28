@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { FeedbackEditResult, FeedbackOrderInput } from "../../contracts";
 import { deriveFeedbackCapabilities } from "../../domain";
-import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { entitySnapshot, feedbackSchedule } from "../../infrastructure/database/feedbackSnapshot";
 import { feedback } from "../../infrastructure/database/schema";
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { feedbackListOrderBy } from "../queries/listFilters";
@@ -244,7 +244,7 @@ export async function updateIssueOrder(
     const { sortOrder } = ranks.find(rank => rank.id === feedbackId)!;
     await tx.update(feedback).set({ version, sortOrder })
       .where(and(eq(feedback.id, feedbackId), eq(feedback.teamId, teamId)));
-    return { status: "ok", changed: true, stage: current.stage, version };
+    return { status: "ok", changed: true, ...feedbackSchedule(current), stage: current.stage, version };
   });
   if (result.status === "ok") {
     await publishFeedbackChangedAfterCommit(ports, {
@@ -252,7 +252,7 @@ export async function updateIssueOrder(
       feedbackId,
       scope: actor.scope,
       affectsProjects: false,
-    }, { suppressGitLabWake: true });
+    });
   }
   return result;
 }

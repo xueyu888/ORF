@@ -6,6 +6,7 @@ import {
   type FeedbackExternalEvent,
   type FeedbackExternalPipelineStatus,
 } from "../../contracts";
+import { automaticStartDate } from "../../domain";
 import { deriveMrAutoTransition } from "../../domain/externalWorkflow";
 import { domainResolution, storedResolution } from "../../infrastructure/database/feedbackSnapshot";
 import {
@@ -363,6 +364,7 @@ async function syncEvent(
         title: feedback.title,
         projectId: feedback.projectId,
         stage: feedback.stage,
+        startDate: feedback.startDate,
         resolution: feedback.resolution,
         selfCloseEligible: feedback.selfCloseEligible,
         assigneeUserId: feedback.assigneeUserId,
@@ -405,6 +407,7 @@ async function syncEvent(
       .update(feedback)
       .set({
         stage: decision.stage,
+        startDate: automaticStartDate(decision.stage, now, target),
         resolution: nextResolution,
         teamAdopted: true,
         selfCloseEligible: nextSelfCloseEligible,

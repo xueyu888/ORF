@@ -50,7 +50,11 @@ export function registerFeedbackCommandRoutes(app: FastifyInstance, feedback: Fe
       if (!context) return reply;
       const body = feedbackBulkInputSchema.safeParse(request.body);
       if (!body.success) return reply.code(400).send({ error: "批量操作参数错误，请检查操作、问题 ID 和版本。" });
-      return feedback.bulkEdit(body.data, applicationActor(context));
+      const result = await feedback.bulkEdit(body.data, applicationActor(context));
+      if (body.data.action.type === "setClosedAt" && result.failed.some(item => item.code === "invalid")) {
+        reply.code(400);
+      }
+      return result;
     });
 
     app.patch(`${mountPath}/:feedbackId/parent`, async (request, reply) => {

@@ -15,6 +15,7 @@ import {
   batchOnboardGitLabRepositories,
   bindGitLabRepositoryToProject,
   listDiscoverableGitLabRepositories,
+  previewGitLabRepositoryCleanup,
   unbindGitLabRepository,
 } from "../integrations/gitlab/repositories";
 import type { GitLabBidirectionalSyncService } from "../integrations/gitlab/syncService";
@@ -23,35 +24,27 @@ import { runtimeScopeStorageId } from "../repositories/runtimeScope";
 import { getScopedUsers } from "../repositories/userRepository";
 
 const projectParamsSchema = z.object({ projectId: z.string().trim().min(1) });
-const unbindParamsSchema = projectParamsSchema.extend({ gitlabProjectId: z.string().trim().min(1) });
-const unbindQuerySchema = z.object({ instanceKey: z.string().trim().min(1).optional() });
-const bindBodySchema = z.object({
-  gitlabProjectId: z.string().trim().min(1),
-  instanceKey: z.string().trim().min(1).optional(),
-  importOpenIssues: z.boolean().optional().default(false),
-}).strict();
-
+const repositoryParamsSchema = projectParamsSchema.extend({ gitlabProjectId: z.string().trim().min(1) });
+const instanceKeySchema = z.string().trim().min(1).optional();
+const expectedBindingCreatedAt = z.string().trim().min(1).optional();
+const unbindQuerySchema = z.object({
+  instanceKey: instanceKeySchema,
+  expectedBindingCreatedAt,
+  cleanupUneditedIssues: z.enum(["true", "false"]).optional(),
+});
+const unbindBodySchema = z.strictObject({ cleanupUneditedIssues: z.boolean().optional(), expectedBindingCreatedAt });
+const bindingOptions = z.strictObject({
+  instanceKey: instanceKeySchema,
+  importOpenIssues: z.boolean().default(false),
+});
+const bindBodySchema = bindingOptions.extend({ gitlabProjectId: repositoryParamsSchema.shape.gitlabProjectId });
+const batchOptions = bindingOptions.extend({
+  gitlabProjectIds: z.array(repositoryParamsSchema.shape.gitlabProjectId).min(1),
+});
 const batchOnboardSchema = z.discriminatedUnion("mode", [
-  z.object({
-    mode: z.literal("existing"),
-    projectId: z.string().trim().min(1),
-    instanceKey: z.string().trim().min(1).optional(),
-    gitlabProjectIds: z.array(z.string().trim().min(1)).min(1),
-    importOpenIssues: z.boolean().optional().default(true),
-  }).strict(),
-  z.object({
-    mode: z.literal("create_each"),
-    instanceKey: z.string().trim().min(1).optional(),
-    gitlabProjectIds: z.array(z.string().trim().min(1)).min(1),
-    importOpenIssues: z.boolean().optional().default(true),
-  }).strict(),
-  z.object({
-    mode: z.literal("create_one"),
-    projectName: z.string().trim().min(1),
-    instanceKey: z.string().trim().min(1).optional(),
-    gitlabProjectIds: z.array(z.string().trim().min(1)).min(1),
-    importOpenIssues: z.boolean().optional().default(true),
-  }).strict(),
+  batchOptions.extend({ mode: z.literal("existing"), projectId: projectParamsSchema.shape.projectId }),
+  batchOptions.extend({ mode: z.literal("create_each") }),
+  batchOptions.extend({ mode: z.literal("create_one"), projectName: z.string().trim().min(1) }),
 ]);
 
 const importBodySchema = z.object({
@@ -85,6 +78,7 @@ const resolveConflictBodySchema = z.object({
 }).strict();
 
 function routeErrorStatus(error: unknown) {
+  if (error instanceof z.ZodError) return 400;
   if (typeof error === "object" && error !== null) {
     if ("statusCode" in error && typeof error.statusCode === "number") return error.statusCode;
     if ("code" in error && error.code === "23505") return 409;
@@ -247,16 +241,44 @@ export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitL
     }
   });
 
+  app.get("/api/projects/:projectId/gitlab-repositories/:gitlabProjectId", async (request, reply) => {
+    const context = await requireAdminContext(request, reply);
+    if (!context) return reply;
+    try {
+      const { projectId, gitlabProjectId } = repositoryParamsSchema.parse(request.params);
+      const data = await previewGitLabRepositoryCleanup(
+        runtimeScopeStorageId(context.scope), gitLabInstanceKey(readGitLabOrfChatConfig()), projectId, gitlabProjectId,
+      );
+      return { code: 0, message: "ok", data };
+    } catch (error) {
+      const status = routeErrorStatus(error);
+      return reply.code(status).send({ code: status, message: errorMessage(error), data: null });
+    }
+  });
+
   // Unbind a GitLab repo from an ORF project
   app.delete("/api/projects/:projectId/gitlab-repositories/:gitlabProjectId", async (request, reply) => {
     const context = await requireAdminContext(request, reply);
     if (!context) return reply;
     try {
-      const { projectId, gitlabProjectId } = unbindParamsSchema.parse(request.params);
-      const { instanceKey: expectedInstanceKey } = unbindQuerySchema.parse(request.query ?? {});
+      const { projectId, gitlabProjectId } = repositoryParamsSchema.parse(request.params);
+      const query = unbindQuerySchema.parse(request.query);
+      const body = unbindBodySchema.parse(request.body ?? {});
+      if (query.cleanupUneditedIssues !== undefined && body.cleanupUneditedIssues !== undefined
+        && query.cleanupUneditedIssues !== String(body.cleanupUneditedIssues)) {
+        return reply.code(400).send({ code: 400, message: "清理选项不一致", data: null });
+      }
+      if (query.expectedBindingCreatedAt && body.expectedBindingCreatedAt
+        && query.expectedBindingCreatedAt !== body.expectedBindingCreatedAt) {
+        return reply.code(400).send({ code: 400, message: "绑定创建时间不一致", data: null });
+      }
+      const cleanup = body.cleanupUneditedIssues ?? (query.cleanupUneditedIssues === "true");
       const teamId = runtimeScopeStorageId(context.scope);
       const instanceKey = gitLabInstanceKey(readGitLabOrfChatConfig());
-      const repositories = await unbindGitLabRepository(teamId, instanceKey, projectId, gitlabProjectId, expectedInstanceKey);
+      const data = await unbindGitLabRepository(
+        teamId, instanceKey, projectId, gitlabProjectId, query.instanceKey, cleanup,
+        body.expectedBindingCreatedAt ?? query.expectedBindingCreatedAt,
+      );
       publishOrfDataInvalidation({
         actorUserId: context.user.id,
         models: ["projects", "feedback"],
@@ -264,7 +286,7 @@ export function registerGitLabSyncRoutes(app: FastifyInstance, syncService: GitL
         target: { id: projectId, type: "project" },
         teamId,
       });
-      return { code: 0, message: "ok", data: { repositories } };
+      return { code: 0, message: "ok", data };
     } catch (error) {
       const status = routeErrorStatus(error);
       return reply.code(status).send({ code: status, message: errorMessage(error), data: null });

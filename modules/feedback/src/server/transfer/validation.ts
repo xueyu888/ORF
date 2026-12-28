@@ -1,4 +1,4 @@
-import type { FeedbackImpact, FeedbackPriority } from "../../contracts";
+import { createFeedbackBodySchema, type FeedbackImpact, type FeedbackPriority } from "../../contracts";
 import { mappedCell } from "./csvParser";
 import type {
   CsvImportFieldMap,
@@ -48,6 +48,10 @@ export function validateImportRecord(
   if (!record.title) errors.push({ field: "title", message: "标题不能为空", row });
   if (!record.description) errors.push({ field: "description", message: "正文不能为空", row });
   if (record.causeCategories.length === 0) errors.push({ field: "cause_categories", message: "分类不能为空", row });
+  const { itemKind, startDate, dueDate } = createFeedbackBodySchema.shape;
+  if (!itemKind.safeParse(record.itemKind).success) errors.push({ field: "item_kind", message: "问题类型不合法", row });
+  if (!startDate.safeParse(record.startDate).success) errors.push({ field: "start_date", message: "开始日期不合法", row });
+  if (!dueDate.safeParse(record.dueDate).success) errors.push({ field: "due_date", message: "预期日期不合法", row });
   if (record.impact && !impactValues.has(record.impact)) errors.push({ field: "impact", message: "影响等级不合法", row });
   if (record.priority && !priorityValues.has(record.priority)) errors.push({ field: "priority", message: "优先级不合法", row });
   if (record.assigneeUserId && !input.knownAssigneeUserIds.has(record.assigneeUserId)) {
@@ -65,6 +69,9 @@ export function importRecordFromCsvRow(row: ParsedCsvRow, fieldMap: CsvImportFie
     causeCategories: mappedCell(row, fieldMap, "cause_categories").split("|").map((value) => value.trim()).filter(Boolean),
     description: mappedCell(row, fieldMap, "description"),
     externalId: mappedCell(row, fieldMap, "feedback_id"),
+    itemKind: (mappedCell(row, fieldMap, "item_kind") || undefined) as FeedbackImportRecord["itemKind"],
+    startDate: fieldMap.start_date ? mappedCell(row, fieldMap, "start_date") || null : undefined,
+    dueDate: fieldMap.due_date ? mappedCell(row, fieldMap, "due_date") || null : undefined,
     impact: (mappedCell(row, fieldMap, "impact") || null) as FeedbackImpact | null,
     priority: (mappedCell(row, fieldMap, "priority") || null) as FeedbackPriority | null,
     projectId: mappedCell(row, fieldMap, "project_id") || null,
@@ -143,6 +150,9 @@ export function feedbackImportUpdateFields(record: FeedbackImportRecord, existin
   const fields: FeedbackImportFieldDiff[] = [];
   pushImportFieldDiff(fields, "title", "标题", existing.title, record.title);
   pushImportFieldDiff(fields, "description", "正文", existing.description, record.description);
+  if (record.itemKind !== undefined) pushImportFieldDiff(fields, "item_kind", "类型", existing.itemKind, record.itemKind);
+  if (record.startDate !== undefined) pushImportFieldDiff(fields, "start_date", "开始日期", existing.startDate, record.startDate);
+  if (record.dueDate !== undefined) pushImportFieldDiff(fields, "due_date", "预期日期", existing.dueDate, record.dueDate);
   pushImportFieldDiff(fields, "impact", "影响", existing.impact, record.impact);
   pushImportFieldDiff(fields, "priority", "优先级", existing.priority, record.priority);
   pushImportFieldDiff(fields, "assignee_user_id", "处理人", existing.assigneeUserId, record.assigneeUserId);

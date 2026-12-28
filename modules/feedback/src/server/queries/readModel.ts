@@ -1,9 +1,10 @@
 import type { FeedbackServerApplicationPorts } from "../applicationPorts";
 import { loadExternalLinks, loadGitLabNotes, loadGitLabSyncSummaries } from "./externalLinks";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
   buildFeedbackDashboardSummary,
+  issueDateSortFields,
   feedbackIssueListCursorForFeedback,
   feedbackIssueListCursorFromText,
   feedbackIssueListStates,
@@ -23,6 +24,7 @@ import { domainResolution, feedbackWorkflowColumns, verificationSubmittedBy } fr
 import { feedbackVerificationRecipients, feedbackVerificationRole } from "../../domain/verification";
 import {
   feedbackListConditions,
+  feedbackDateCursorCondition,
   feedbackListCursorCondition,
   feedbackListOrderBy,
   feedbackListStateCondition,
@@ -301,9 +303,12 @@ async function getFeedbackListPageRows(
   const conditions = [...input.conditions];
   const cursor = feedbackIssueListCursorFromText(input.pagination?.cursor ?? null);
   if (cursor?.sort === input.sort) {
-    const cursorRow = await getFeedbackListCursorRow(database, input.teamId, cursor.feedbackId);
-    if (cursorRow) {
-      conditions.push(feedbackListCursorCondition(cursorRow, input.sort));
+    const dates = issueDateSortFields(input.sort);
+    if (cursor.position && dates) {
+      conditions.push(ne(feedback.id, cursor.feedbackId), feedbackDateCursorCondition(cursor.position, dates));
+    } else {
+      const cursorRow = await getFeedbackListCursorRow(database, input.teamId, cursor.feedbackId);
+      if (cursorRow) conditions.push(feedbackListCursorCondition(cursorRow, input.sort));
     }
   }
 

@@ -212,7 +212,7 @@ export class FeedbackServerApplication implements FeedbackReferencePort {
     if (result.deleted) {
       await publishFeedbackChangedAfterCommit(this.ports, {
         actorUserId: actor.id, scope: actor.scope, feedbackId, affectsProjects: false,
-      }, { suppressGitLabWake: true });
+      });
     }
     return result;
   }

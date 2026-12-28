@@ -23,7 +23,7 @@ import {
   updateFeedbackIssueMetadata,
   updateFeedbackIssueReport,
 } from "./createAndEdit";
-import type { FeedbackMetadataEdit } from "./types";
+import type { FeedbackEditWriteResult, FeedbackMetadataEdit } from "./types";
 
 export type FeedbackApplicationCreateInput = FeedbackCreateInput & {
   readonly attachments?: readonly FeedbackReportAttachmentUpload[];
@@ -69,10 +69,24 @@ export type FeedbackApplicationViewedInput = {
   readonly seenThroughSequence: number;
 };
 
-export type FeedbackCommandPostCommitOptions = {
-  readonly suppressRealtime?: boolean;
-  readonly suppressGitLabWake?: boolean;
-};
+export type FeedbackEditBatch = { gitLabQueued: boolean };
+
+export async function finishFeedbackEdit(
+  ports: FeedbackServerApplicationPorts,
+  { gitLabQueued, ...result }: FeedbackEditWriteResult,
+  change: { actorUserId: string; feedbackId: string; scope: FeedbackScope; affectsProjects: boolean },
+  batch?: FeedbackEditBatch,
+): Promise<FeedbackEditResult> {
+  if (result.status === "ok" && result.changed) {
+    if (batch) {
+      batch.gitLabQueued ||= !!gitLabQueued;
+    } else {
+      await publishFeedbackChangedAfterCommit(ports, change);
+      if (gitLabQueued) ports.onGitLabOutboundQueued?.(change.scope.storageScopeId);
+    }
+  }
+  return result;
+}
 
 export async function createFeedbackCommand(
   ports: FeedbackServerApplicationPorts,
@@ -129,6 +143,8 @@ export async function createFeedbackCommand(
       createIntent: input.createIntent,
       stage: input.stage,
       sourceRef: input.sourceRef,
+      itemKind: input.itemKind,
+      startDate: input.startDate,
       dueDate: input.dueDate,
       causeCategories: input.causeCategories,
       description: report.report.description,
@@ -182,7 +198,7 @@ export async function updateFeedbackMetadataCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateMetadataInput,
   actor: FeedbackApplicationActor,
-  options?: FeedbackCommandPostCommitOptions,
+  batch?: FeedbackEditBatch,
 ): Promise<FeedbackEditResult> {
   const nextProjectId = input.projectId === undefined ? undefined : input.projectId?.trim() || null;
   if (nextProjectId && !(await ports.projectDirectory.getById(actor.scope, nextProjectId))) {
@@ -190,16 +206,9 @@ export async function updateFeedbackMetadataCommand(
   }
 
   const result = await updateFeedbackIssueMetadata(ports.database, {
-    causeCategories: input.causeCategories,
-    labelChange: input.labelChange,
-    expectedVersion: input.expectedVersion,
+    ...input,
     feedbackId,
-    dueDate: input.dueDate,
-    priority: input.priority,
     projectId: nextProjectId,
-    milestoneId: input.milestoneId,
-    clearMilestoneOnProjectChange: input.clearMilestoneOnProjectChange,
-    title: input.title,
   }, feedbackWriteActor(actor), {
     hasActiveMilestone: input.milestoneId ? ports.projectDirectory.hasActiveMilestone : undefined,
     syncFeedbackTargetTitle: (database, titleInput) => ports.discussion.syncTargetTitle({
@@ -210,15 +219,10 @@ export async function updateFeedbackMetadataCommand(
     }, database),
   });
 
-  if (result.status === "ok" && result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, {
-      actorUserId: actor.id,
-      feedbackId,
-      scope: actor.scope,
-      affectsProjects: Boolean(input.projectId !== undefined || input.milestoneId !== undefined),
-    }, options);
-  }
-  return result;
+  return finishFeedbackEdit(ports, result, {
+    actorUserId: actor.id, feedbackId, scope: actor.scope,
+    affectsProjects: input.itemKind !== undefined || input.projectId !== undefined || input.milestoneId !== undefined,
+  }, batch);
 }
 
 export async function updateFeedbackReportCommand(
@@ -226,7 +230,7 @@ export async function updateFeedbackReportCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateReportInput,
   actor: FeedbackApplicationActor,
-  options?: FeedbackCommandPostCommitOptions,
+  batch?: FeedbackEditBatch,
 ): Promise<FeedbackEditResult | { status: "tooLarge" }> {
   const prepared = input.attachments?.length ? await ports.reportAttachments.prepareReport({
     actorUserId: actor.id,
@@ -247,16 +251,10 @@ export async function updateFeedbackReportCommand(
       expectedVersion: input.expectedVersion,
       feedbackId,
     }, feedbackWriteActor(actor));
-    if (result.status === "ok" && result.changed) {
-      committed = true;
-      await publishFeedbackChangedAfterCommit(ports, {
-        actorUserId: actor.id,
-        feedbackId,
-        scope: actor.scope,
-        affectsProjects: false,
-      }, options);
-    }
-    return result;
+    committed = result.status === "ok" && result.changed;
+    return finishFeedbackEdit(ports, result, {
+      actorUserId: actor.id, feedbackId, scope: actor.scope, affectsProjects: false,
+    }, batch);
   } finally {
     if (!committed && attachments.length) await deletePreparedReportAttachments(ports, attachments);
   }
@@ -267,7 +265,7 @@ export async function updateFeedbackAssigneeCommand(
   feedbackId: string,
   input: FeedbackApplicationUpdateAssigneeInput,
   actor: FeedbackApplicationActor,
-  options?: FeedbackCommandPostCommitOptions,
+  batch?: FeedbackEditBatch,
 ): Promise<FeedbackEditResult> {
   const nextAssignee = input.assigneeUserId
     ? await ports.userDirectory.getActiveMemberById(actor.scope, input.assigneeUserId)
@@ -300,16 +298,9 @@ export async function updateFeedbackAssigneeCommand(
     notificationDispatch,
   }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
 
-  if (result.status !== "ok") return result;
-  if (result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, {
-      actorUserId: actor.id,
-      feedbackId,
-      scope: actor.scope,
-      affectsProjects: false,
-    }, options);
-  }
-  return result;
+  return finishFeedbackEdit(ports, result, {
+    actorUserId: actor.id, feedbackId, scope: actor.scope, affectsProjects: false,
+  }, batch);
 }
 
 export async function publishFeedbackChangedAfterCommit(
@@ -321,21 +312,15 @@ export async function publishFeedbackChangedAfterCommit(
     readonly affectsProjects?: boolean;
     readonly targetUserId?: string | null;
   },
-  options?: FeedbackCommandPostCommitOptions,
 ) {
-  if (!options?.suppressRealtime) {
-    try {
-      await ports.realtime.publishFeedbackChanged(input);
-    } catch (error) {
-      warnSafely(ports, {
-        error: applicationErrorText(error),
-        feedbackId: input.feedbackId ?? null,
-        storageScopeId: input.scope.storageScopeId,
-      }, "Failed to publish feedback read-model invalidation after commit.");
-    }
-  }
-  if (!options?.suppressGitLabWake && !input.targetUserId) {
-    ports.onGitLabOutboundQueued?.(input.scope.storageScopeId);
+  try {
+    await ports.realtime.publishFeedbackChanged(input);
+  } catch (error) {
+    warnSafely(ports, {
+      error: applicationErrorText(error),
+      feedbackId: input.feedbackId ?? null,
+      storageScopeId: input.scope.storageScopeId,
+    }, "Failed to publish feedback read-model invalidation after commit.");
   }
 }
 

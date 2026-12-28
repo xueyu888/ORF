@@ -1,6 +1,8 @@
+import { z } from "zod";
+import { feedbackItemKindValues } from "./values";
 import { feedbackNumberFromKey } from "./links";
 import { orfRichTextMarkdownToPlainText } from "@orf/rich-text/markdown";
-import type { FeedbackImpact, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
+import type { FeedbackImpact, FeedbackItemKind, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
 import type { FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebProject, FeedbackWebUser } from "./readModel";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackResolutionLabel, feedbackStageLabel } from "./labels";
 
@@ -34,11 +36,23 @@ export type FeedbackIssueProjectionViewer = {
   legacyMaxNumber: number;
 };
 
-export const feedbackIssueSortKeys = ["updated-desc", "created-desc", "priority", "manual"] as const;
+export const feedbackIssueSortKeys = ["updated-desc", "created-desc", "priority", "manual", "start-asc", "due-asc"] as const;
 export type FeedbackIssueSortKey = (typeof feedbackIssueSortKeys)[number];
 export type FeedbackIssuePriorityFilter = "All" | "untriaged" | FeedbackPriority;
 
+export const issueDatePresence = ["set", "none"] as const;
+export const issueDueFilters = [...issueDatePresence, "soon", "overdue"] as const;
+
+export function issueDateSortFields(sort: FeedbackIssueSortKey) {
+  if (sort === "start-asc") return ["startDate", "dueDate"] as const;
+  if (sort === "due-asc") return ["dueDate", "startDate"] as const;
+}
+
 export type FeedbackIssueListFilters = {
+  kind: "All" | FeedbackItemKind;
+  start: "All" | typeof issueDatePresence[number];
+  completed: "All" | typeof issueDatePresence[number];
+  due: "All" | typeof issueDueFilters[number];
   assigneeUserId: string;
   authorUserId: string;
   cause: string;
@@ -53,6 +67,10 @@ export type FeedbackIssueListFilters = {
 };
 
 export type FeedbackIssueListFilterInput = {
+  kind?: string | readonly string[] | null;
+  start?: string | readonly string[] | null;
+  completed?: string | readonly string[] | null;
+  due?: string | readonly string[] | null;
   assignee?: string | readonly string[] | null;
   author?: string | readonly string[] | null;
   impact?: string | readonly string[] | null;
@@ -155,6 +173,7 @@ export type FeedbackIssueListCommentSummary = {
 };
 
 const filterFields = {
+  kind: "itemKind", start: "startDate", completed: "closedAt", due: "dueDate",
   assignee: "assigneeUserId", author: "createdBy", project: "projectId", milestone: "milestoneId",
   label: "causeCategories", impact: "impact", priority: "priority", resolution: "resolution", stage: "stage",
 } as const;
@@ -176,12 +195,20 @@ export type ParsedFeedbackIssueListQuery = {
   text: string;
 };
 
+const datePositionSchema = z.object({
+  startDate: z.iso.date().nullable(),
+  dueDate: z.iso.date().nullable(),
+  issueNumber: z.int32().positive(),
+});
+export type FeedbackIssueDatePosition = z.infer<typeof datePositionSchema>;
+
 export type FeedbackIssueListCursor = {
+  position?: FeedbackIssueDatePosition;
   feedbackId: string;
   sort: FeedbackIssueSortKey;
 };
 
-const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|due):("(?:\\.|[^"\\])+"|\S+)/gi;
+const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|kind|start|completed|due):("(?:\\.|[^"\\])+"|\S+)/gi;
 export function canNegateIssueFilter(key: string) {
   return key === "owner" || Object.hasOwn(filterFields, key);
 }
@@ -190,6 +217,10 @@ export const feedbackIssueListDefaultPageLimit = 40;
 const maxFeedbackIssueListPageLimit = 120;
 
 export const defaultFeedbackIssueListFilters: FeedbackIssueListFilters = {
+  kind: "All",
+  start: "All",
+  completed: "All",
+  due: "All",
   assigneeUserId: "All",
   authorUserId: "All",
   cause: "All",
@@ -224,6 +255,10 @@ export function feedbackIssueListRequestFromInput(input: FeedbackIssueListReques
 
 export function feedbackIssueListFiltersFromInput(input: FeedbackIssueListFilterInput): FeedbackIssueListFilters {
   return {
+    kind: choiceFilter(input.kind, feedbackItemKindValues),
+    start: choiceFilter(input.start, issueDatePresence),
+    completed: choiceFilter(input.completed, issueDatePresence),
+    due: choiceFilter(input.due, issueDueFilters),
     assigneeUserId: feedbackIssueListStringFilter(input.assignee, "All"),
     authorUserId: feedbackIssueListStringFilter(input.author, "All"),
     cause: feedbackIssueListStringFilter(input.label, "All"),
@@ -368,11 +403,16 @@ function paginateFeedbackIssueListItems(
   }
 
   const cursor = feedbackIssueListCursorFromText(pagination.cursor);
-  const startIndex = cursor && cursor.sort === sort
-    ? Math.max(0, items.findIndex((item) => item.feedback.id === cursor.feedbackId) + 1)
-    : 0;
-  const pageItems = items.slice(startIndex, startIndex + pagination.limit);
-  const hasMore = startIndex + pagination.limit < items.length;
+  let remaining = items;
+  if (cursor?.sort === sort) {
+    const fields = issueDateSortFields(sort);
+    const { position, feedbackId } = cursor;
+    remaining = fields && position
+      ? items.filter(({ feedback }) => feedback.id !== feedbackId && compareDatePosition(feedback, position, fields) > 0)
+      : items.slice(items.findIndex(item => item.feedback.id === feedbackId) + 1);
+  }
+  const pageItems = remaining.slice(0, pagination.limit);
+  const hasMore = pagination.limit < remaining.length;
   const lastItem = pageItems.at(-1) ?? null;
 
   return {
@@ -441,19 +481,22 @@ function filterFeedbackIssueListMatches(
   if (resolved.unknown) return [];
   return items
     .filter((item) => itemMatchesListState(item, listState, viewer))
-    .filter((item) => !parsedQuery.dueTerms.length || parsedQuery.dueTerms.some((term) => {
-      const { dueDate, stage } = item.feedback;
-      if (term === "none") return dueDate === null;
-      if (!dueDate || stage === "closed") return false;
-      if (term === "soon") return dueDate >= today && dueDate <= through;
-      return term === "overdue" && dueDate < today;
-    }))
     .filter((item) => !parsedQuery.issueNumbers.length || parsedQuery.issueNumbers.some((number) => item.feedback.issueNumber === number))
     .filter((item) => parsedQuery.stateTerms.length === 0 || parsedQuery.stateTerms.some((state) => itemMatchesListState(item, state, viewer)))
     .filter(item => resolved.groups.every(term => {
-      const matches = term.field === "causeCategories"
+      const field = term.field;
+      if (field === "startDate" || field === "dueDate" || field === "closedAt") {
+        const date = item.feedback[field];
+        return term.matches.some(value => {
+          if (value === "none") return date == null;
+          if (value === "set") return date != null;
+          if (!date || item.feedback.stage === "closed") return false;
+          return value === "soon" ? date >= today && date <= through : date < today;
+        }) !== term.negated;
+      }
+      const matches = field === "causeCategories"
         ? item.labels.some(label => term.matches.some(value => value !== null && normalizeSearchText(label.name).includes(value)))
-        : term.matches.includes(item.feedback[term.field] ?? null);
+        : term.matches.includes(item.feedback[field] ?? null);
       return matches !== term.negated;
     }))
     .filter((item) => textMatches(item, parsedQuery.text));
@@ -468,7 +511,8 @@ export function issueQueryQualifiers(query: string) {
 
 export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueListQuery {
   const parsed: ParsedFeedbackIssueListQuery = {
-    terms: [], issueNumbers: [], dueTerms: [], sort: null, requiresExtendedView: false, stateTerms: [], text: "",
+    get dueTerms() { return this.terms.filter(term => term.key === "due" && !term.negated).map(term => term.value.toLowerCase()); },
+    terms: [], issueNumbers: [], sort: null, requiresExtendedView: false, stateTerms: [], text: "",
   };
   const textParts: string[] = [];
   let lastIndex = 0;
@@ -478,16 +522,15 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
     const key = qualifier === "owner" ? "assignee" : qualifier;
     if (key === "sort") {
       parsed.sort = feedbackIssueSortForQueryValue(value) ?? parsed.sort;
-      if (parsed.sort === "manual") parsed.requiresExtendedView = true;
-    } else if (key === "due") {
-      parsed.dueTerms.push(value.toLowerCase());
+      if (parsed.sort && (parsed.sort === "manual" || issueDateSortFields(parsed.sort))) parsed.requiresExtendedView = true;
     } else if (key === "is" && value.toLowerCase() === "unassigned") {
       parsed.terms.push({ key: "assignee", value: "none", negated: false });
     } else if (key === "is" || key === "status") {
       const state = feedbackIssueListStateForQueryValue(value);
       if (state) parsed.stateTerms.push(state);
     } else if (Object.hasOwn(filterFields, key)) {
-      if (negated || key === "milestone" || (key === "assignee" && isUnassigned(value))) parsed.requiresExtendedView = true;
+      if (negated || key === "kind" || key === "start" || key === "completed" || (key === "due" && value.toLowerCase() === "set")
+        || key === "milestone" || (key === "assignee" && isUnassigned(value))) parsed.requiresExtendedView = true;
       parsed.terms.push({ key: key as FilterKey, value, negated });
     }
   }
@@ -571,7 +614,20 @@ export function feedbackIssueAuthor(feedback: Pick<FeedbackWebIssue, "createdBy"
   };
 }
 
+function compareDatePosition(
+  left: FeedbackIssueDatePosition, right: FeedbackIssueDatePosition, fields: NonNullable<ReturnType<typeof issueDateSortFields>>,
+) {
+  for (const field of fields) {
+    const a = left[field];
+    const b = right[field];
+    if (a !== b) return a == null ? 1 : b == null || a < b ? -1 : 1;
+  }
+  return compareNumber(left.issueNumber, right.issueNumber);
+}
+
 function compareFeedbackIssueListItems(left: FeedbackIssueListItem, right: FeedbackIssueListItem, sort: FeedbackIssueSortKey) {
+  const dates = issueDateSortFields(sort);
+  if (dates) return compareDatePosition(left.feedback, right.feedback, dates);
   if (sort === "manual") {
     const a = left.feedback.sortOrder;
     const b = right.feedback.sortOrder;
@@ -655,6 +711,10 @@ function termValues(key: FilterKey, value: string, directory: IssueDirectory, vi
       ? [null] : matchingIds(directory.projects, value);
     case "milestone": return ["none", "null", "无里程碑"].includes(value)
       ? [null] : matchingIds(directory.projects.flatMap(project => project.milestones ?? []), value);
+    case "kind": return feedbackItemKindValues.filter(kind => kind === value);
+    case "start":
+    case "completed": return issueDatePresence.filter(term => term === value);
+    case "due": return issueDueFilters.filter(term => term === value);
     case "label": return [value];
     case "stage": return matchingLabels(feedbackStageLabel, value);
     case "priority": return matchingLabels(feedbackPriorityLabel, value, ["untriaged", "none", "null", "未分诊", "无优先级"]);
@@ -670,6 +730,10 @@ export function resolveIssueTerms(
   function add(key: FilterKey, value: string) {
     if (value !== "All") sources.push({ key, value, negated: false });
   }
+  add("kind", filters.kind);
+  add("start", filters.start);
+  add("completed", filters.completed);
+  add("due", filters.due);
   add("assignee", filters.assigneeUserId);
   add("author", filters.authorUserId);
   add("label", filters.cause);
@@ -717,6 +781,11 @@ function causeLabelTone(value: string): FeedbackIssueLabel["tone"] {
 function feedbackIssueListInputValue(value: string | readonly string[] | null | undefined) {
   const raw = Array.isArray(value) ? value[0] ?? "" : value ?? "";
   return typeof raw === "string" ? raw.trim() : "";
+}
+
+function choiceFilter<T extends string>(value: FeedbackIssueListFilterInput["kind"], choices: readonly T[]): T | "All" {
+  const normalized = feedbackIssueListInputValue(value).toLowerCase();
+  return choices.find(option => option === normalized) ?? "All";
 }
 
 function feedbackIssueListStringFilter(value: string | readonly string[] | null | undefined, fallback: string) {
@@ -780,23 +849,31 @@ function emptyFeedbackIssueListPageInfo(): FeedbackIssueListPageInfo {
   };
 }
 
-export function feedbackIssueListCursorForFeedback(feedback: Pick<FeedbackWebIssue, "id">, sort: FeedbackIssueSortKey) {
-  return ["v1", sort, feedback.id].map(encodeURIComponent).join("|");
+export function feedbackIssueListCursorForFeedback(
+  feedback: Pick<FeedbackWebIssue, "id"> & FeedbackIssueDatePosition, sort: FeedbackIssueSortKey,
+) {
+  const { id, startDate, dueDate, issueNumber } = feedback;
+  const parts = issueDateSortFields(sort)
+    ? ["v2", sort, id, startDate ?? "", dueDate ?? "", String(issueNumber)]
+    : ["v1", sort, id];
+  return parts.map(encodeURIComponent).join("|");
 }
 
 export function feedbackIssueListCursorFromText(value: string | null): FeedbackIssueListCursor | null {
   if (!value) return null;
-  const [version, sort, feedbackId] = value.split("|").map((part) => {
-    try {
-      return decodeURIComponent(part);
-    } catch {
-      return "";
-    }
-  });
-  if (version !== "v1") return null;
+  let parts: string[];
+  try {
+    parts = value.split("|").map(decodeURIComponent);
+  } catch {
+    return null;
+  }
+  const [version, sort, feedbackId, startDate, dueDate, number] = parts;
   const normalizedSort = sort ? feedbackIssueSortForQueryValue(sort) : null;
   if (!normalizedSort || !feedbackId) return null;
-  return { feedbackId, sort: normalizedSort };
+  if (version === "v1" && parts.length === 3) return { feedbackId, sort: normalizedSort };
+  if (version !== "v2" || parts.length !== 6 || !issueDateSortFields(normalizedSort) || !/^[1-9][0-9]*$/.test(number)) return null;
+  const position = datePositionSchema.safeParse({ startDate: startDate || null, dueDate: dueDate || null, issueNumber: Number(number) });
+  return position.success ? { feedbackId, sort: normalizedSort, position: position.data } : null;
 }
 
 export function feedbackIssueListStateForQueryValue(value: string): FeedbackIssueListState | null {
@@ -816,10 +893,8 @@ export function feedbackIssueListStateForQueryValue(value: string): FeedbackIssu
 
 function feedbackIssueSortForQueryValue(value: string): FeedbackIssueSortKey | null {
   const normalized = value.trim().toLowerCase();
-  if (normalized === "updated-desc" || normalized === "updated") return "updated-desc";
-  if (normalized === "created-desc") return "created-desc";
-  if (normalized === "priority" || normalized === "manual") return normalized;
-  return null;
+  if (normalized === "updated") return "updated-desc";
+  return feedbackIssueSortKeys.find(key => key === normalized) ?? null;
 }
 
 function unquoteQueryValue(value: string) {

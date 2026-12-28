@@ -3,6 +3,13 @@ import type { FeedbackGitLabNoteRecord, FeedbackGitLabSyncConflict, FeedbackGitL
 
 export const UNBOUND_REPO_SYNC_ERROR = "该仓库已解除绑定，同步已暂停";
 
+// Date.parse alone drops PostgreSQL's last three fractional digits.
+export function sameGitLabBindingGeneration(a: string, b: string) {
+  if (a === b) return true;
+  const submillis = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").slice(3).replace(/0+$/, "");
+  return Date.parse(a) === Date.parse(b) && submillis(a) === submillis(b);
+}
+
 export type BoundGitLabRepoTarget = {
   readonly teamId: string;
   readonly gitlabProjectId: string;

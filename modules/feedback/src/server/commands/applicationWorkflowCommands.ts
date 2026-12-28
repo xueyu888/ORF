@@ -16,13 +16,14 @@ import { getFeedbackCommentNotificationFacts } from "../queries/references";
 import { markFeedbackViewed as markFeedbackViewedInModule } from "./activity";
 import {
   feedbackWriteActor,
+  finishFeedbackEdit,
   publishFeedbackChangedAfterCommit,
   storageScopeIdFor,
   type FeedbackApplicationActor,
   type FeedbackApplicationRelationInput,
   type FeedbackApplicationRemoveRelationInput,
   type FeedbackApplicationViewedInput,
-  type FeedbackCommandPostCommitOptions,
+  type FeedbackEditBatch,
 } from "./applicationCoreCommands";
 import { commitFeedbackFollowUp } from "./lifecycleAndFollowUp";
 import { addFeedbackIssueRelation, removeFeedbackIssueRelation } from "./relations";
@@ -63,6 +64,7 @@ export async function followUpFeedbackCommand(
   });
 
   let lifecycleChanged = false;
+  let gitLabQueued = false;
   const followUpResult = await ports.discussion.commitFollowUp({
     actor: { id: actor.id, name: actor.name, role: actor.role, scope: actor.scope },
     body: input.comment?.body,
@@ -70,14 +72,14 @@ export async function followUpFeedbackCommand(
     parentMessageId: input.comment?.parentMessageId,
     replyToMessageId: input.comment?.replyToMessageId,
     title: current.title,
-  }, ({ comment, unitOfWork }) => ports.unitOfWork.use(unitOfWork, (database) => {
+  }, ({ comment, unitOfWork }) => ports.unitOfWork.use(unitOfWork, async (database) => {
     const excludedUserIds = new Set([
       actor.id,
       ...(comment?.mentionedUserIds ?? []),
       comment?.replyRecipientUserId ?? "",
     ].filter(Boolean));
 
-    return commitFeedbackFollowUp(database, {
+    const { gitLabQueued: queued, ...result } = await commitFeedbackFollowUp(database, {
       ...(hasAssigneeCommand ? { assigneeUserId: nextAssigneeUserId } : {}),
       comment: comment ? { messageId: comment.commentMessageId, threadId: comment.commentThreadId } : undefined,
       expectedVersion: input.expectedVersion,
@@ -124,6 +126,8 @@ export async function followUpFeedbackCommand(
       },
       transition,
     }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers);
+    gitLabQueued = !!queued;
+    return result;
   }));
   if (followUpResult.status === "ok" && followUpResult.changed) {
     if (lifecycleChanged) {
@@ -132,9 +136,9 @@ export async function followUpFeedbackCommand(
         feedbackId,
         scope: actor.scope,
         affectsProjects: true,
-      }, { suppressGitLabWake: true });
+      });
     }
-    if (lifecycleChanged || assigneeChanged) ports.onGitLabOutboundQueued?.(teamId);
+    if (gitLabQueued) ports.onGitLabOutboundQueued?.(teamId);
   }
   return followUpResult;
 }
@@ -144,7 +148,7 @@ export async function transitionFeedbackCommand(
   feedbackId: string,
   command: FeedbackTransitionInput,
   actor: FeedbackApplicationActor,
-  options?: FeedbackCommandPostCommitOptions,
+  batch?: FeedbackEditBatch,
 ): Promise<FeedbackEditResult> {
   const teamId = storageScopeIdFor(actor.scope);
   const currentFacts = await getFeedbackCommentNotificationFacts(ports.database, feedbackId, teamId);
@@ -194,16 +198,9 @@ export async function transitionFeedbackCommand(
       : assigneeOnlyDispatch,
   }, feedbackWriteActor(actor), ports.userDirectory.listActiveMembers));
 
-  if (result.status !== "ok") return result;
-  if (result.changed) {
-    await publishFeedbackChangedAfterCommit(ports, {
-      actorUserId: actor.id,
-      feedbackId,
-      scope: actor.scope,
-      affectsProjects: true,
-    }, options);
-  }
-  return result;
+  return finishFeedbackEdit(ports, result, {
+    actorUserId: actor.id, feedbackId, scope: actor.scope, affectsProjects: true,
+  }, batch);
 }
 
 export async function addFeedbackRelationCommand(
@@ -274,7 +271,7 @@ export async function markFeedbackViewedCommand(
       scope: actor.scope,
       targetUserId: actor.id,
       affectsProjects: false,
-    }, { suppressGitLabWake: true });
+    });
   }
   return result;
 }

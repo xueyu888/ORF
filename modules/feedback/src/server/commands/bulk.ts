@@ -11,6 +11,7 @@ import {
   updateFeedbackAssigneeCommand,
   updateFeedbackMetadataCommand,
   type FeedbackApplicationActor,
+  type FeedbackEditBatch,
 } from "./applicationCoreCommands";
 import { transitionFeedbackCommand } from "./applicationWorkflowCommands";
 
@@ -24,16 +25,12 @@ const failureMessages = {
   internalError: "操作未能确认，请刷新后核对。",
 };
 
-const bulkItemPostCommitOptions = {
-  suppressRealtime: true,
-  suppressGitLabWake: true,
-} as const;
-
 function editItem(
   ports: FeedbackServerApplicationPorts,
   actor: FeedbackApplicationActor,
   { id, expectedVersion }: FeedbackBulkInput["items"][number],
   action: FeedbackBulkInput["action"],
+  batch: FeedbackEditBatch,
 ): Promise<FeedbackEditResult> {
   if (action.type === "setStatus") {
     return transitionFeedbackCommand(
@@ -41,7 +38,7 @@ function editItem(
       id,
       { ...action, type: "set_status", expectedVersion },
       actor,
-      bulkItemPostCommitOptions,
+      batch,
     );
   }
   if (action.type === "setAssignee") {
@@ -50,13 +47,13 @@ function editItem(
       id,
       { expectedVersion, assigneeUserId: action.assigneeUserId },
       actor,
-      bulkItemPostCommitOptions,
+      batch,
     );
   }
   const patch = action.type === "setProject"
     ? { projectId: action.projectId, clearMilestoneOnProjectChange: action.clearMismatchedMilestone }
     : "label" in action ? { labelChange: action } : action;
-  return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor, bulkItemPostCommitOptions);
+  return updateFeedbackMetadataCommand(ports, id, { ...patch, expectedVersion }, actor, batch);
 }
 
 function failure(id: string, result: Exclude<FeedbackEditResult, { status: "ok" }>): FeedbackBulkFailure {
@@ -73,12 +70,13 @@ export async function bulkEditIssues(
   actor: FeedbackApplicationActor,
 ): Promise<FeedbackBulkResult> {
   const results: FeedbackBulkResult["results"] = [];
+  const batch: FeedbackEditBatch = { gitLabQueued: false };
   const active = isActiveFeedbackHuman(actor);
   for (const item of input.items) {
     const { id } = item;
     try {
       const result = active
-        ? await editItem(ports, actor, item, input.action)
+        ? await editItem(ports, actor, item, input.action, batch)
         : { status: "forbidden" } as const;
       if (result.status === "ok") {
         const { status, ...receipt } = result;
@@ -94,14 +92,12 @@ export async function bulkEditIssues(
   const succeeded = results.filter((item) => item.ok);
   if (succeeded.some((item) => item.changed)) {
     const affectsProjects = input.action.type === "setStatus" || input.action.type === "setProject";
-    const wakesGitLab = input.action.type === "setStatus" || input.action.type === "setAssignee";
     await publishFeedbackChangedAfterCommit(ports, {
       actorUserId: actor.id,
       scope: actor.scope,
       affectsProjects,
-    }, {
-      suppressGitLabWake: !wakesGitLab,
     });
+    if (batch.gitLabQueued) ports.onGitLabOutboundQueued?.(actor.scope.storageScopeId);
   }
   return { results, succeeded, failed: results.filter((item) => !item.ok) };
 }

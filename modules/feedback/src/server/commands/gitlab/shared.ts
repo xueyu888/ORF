@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import {
   extractOrfAttachmentIds,
   feedbackNumberFromKey,
+  sameGitLabBindingGeneration,
   type FeedbackGitLabConflictMap,
   type FeedbackGitLabSyncField,
   type FeedbackStage,
@@ -25,7 +26,6 @@ import {
   buildInFlightSnapshot,
   formatPausedReasonsMessage,
   normalizePausedReasons,
-  parseMs,
   pausedFieldList,
 } from "./helpers";
 
@@ -133,7 +133,7 @@ export async function resolveFeedbackIdByKeyOrId(
 
 export function createGitLabSyncTxContext(ports: GitLabSyncPorts) {
   // R3-P1-08, R3-P1-09, R4-P2-01, R5-P1-03: always execute binding check inside caller's transaction `tx` (ZERO extra pool connections!),
-  // distinguishing "ok", "unbound" (pause sync), and "rebound" (stale binding generation -> release & retry).
+  // Return the locked generation on success, or distinguish an unbound repository from a stale generation.
   async function inspectRepoBindingInTx(
     tx: FeedbackWriteClient,
     teamId: string,
@@ -141,17 +141,13 @@ export function createGitLabSyncTxContext(ports: GitLabSyncPorts) {
     gitlabProjectId: string,
     expectedProjectId?: string | null,
     expectedBindingCreatedAt?: string | null,
-  ): Promise<"ok" | "unbound" | "rebound"> {
-    if (!ports.getGitLabRepoBinding) return "ok";
+  ): Promise<{ createdAt: string | null } | "unbound" | "rebound"> {
+    if (!ports.getGitLabRepoBinding) return { createdAt: expectedBindingCreatedAt ?? null };
     const binding = await ports.getGitLabRepoBinding(teamId, instanceKey, gitlabProjectId, tx);
     if (!binding) return "unbound";
     if (expectedProjectId && binding.projectId !== expectedProjectId) return "rebound";
-    if (expectedBindingCreatedAt && binding.createdAt !== expectedBindingCreatedAt) {
-      const a = parseMs(binding.createdAt);
-      const b = parseMs(expectedBindingCreatedAt);
-      if (a === null || b === null || a !== b) return "rebound";
-    }
-    return "ok";
+    if (expectedBindingCreatedAt && !sameGitLabBindingGeneration(binding.createdAt, expectedBindingCreatedAt)) return "rebound";
+    return binding;
   }
 
   async function checkRepoBindingInTx(
@@ -162,7 +158,8 @@ export function createGitLabSyncTxContext(ports: GitLabSyncPorts) {
     expectedProjectId?: string | null,
     expectedBindingCreatedAt?: string | null,
   ): Promise<boolean> {
-    return (await inspectRepoBindingInTx(tx, teamId, instanceKey, gitlabProjectId, expectedProjectId, expectedBindingCreatedAt)) === "ok";
+    const binding = await inspectRepoBindingInTx(tx, teamId, instanceKey, gitlabProjectId, expectedProjectId, expectedBindingCreatedAt);
+    return typeof binding !== "string";
   }
 
   async function applyExternalFeedbackChangesInTx(

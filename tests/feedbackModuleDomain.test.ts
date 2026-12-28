@@ -7,7 +7,7 @@ import { gitLabIssueEvents, parseGitLabWebhookEvent } from "../server/integratio
 
 import {
   feedbackIssueIdsFromText, feedbackIssueIdsFromBranch, feedbackTemplateInputSchema,
-  feedbackBulkInputSchema, feedbackStageValues,
+  feedbackBulkInputSchema, feedbackStageValues, issueLocalDate,
   feedbackParentInputSchema,
   canPreviewFeedbackReportAttachment,
   feedbackNotificationCardReferenceFromPayload,
@@ -68,6 +68,8 @@ type FeedbackFollowUpRow = {
   readonly milestoneId: string | null;
   readonly sortOrder: bigint | null;
   readonly parentId: string | null;
+  readonly itemKind: "feedback" | "task";
+  readonly startDate: string | null;
   readonly dueDate: string | null;
   readonly sourceRef: null;
   readonly assigneeUserId: string | null;
@@ -100,6 +102,8 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
     milestoneId: null,
     sortOrder: null,
     parentId: null,
+    itemKind: "feedback",
+    startDate: null,
     dueDate: null,
     sourceRef: null,
     closedAt: entity.closedAt ?? null,
@@ -431,7 +435,7 @@ describe("feedback module domain", () => {
         return null;
       },
     }, actor, async () => [actor, owner, admin, reporter]);
-    assert.deepEqual(noopResult, { status: "ok", changed: false, stage: "pending_verification", version: 3 });
+    assert.deepEqual(noopResult, { status: "ok", changed: false, stage: "pending_verification", version: 3, startDate: null, closedAt: null });
     assert.equal(noopDb.updates.length, 0);
     assert.equal(noopDb.inserts.length, 0);
     assert.equal(noopDispatched, false);
@@ -448,7 +452,7 @@ describe("feedback module domain", () => {
         return null;
       },
     }, actor, async () => [actor, owner, admin, reporter]);
-    assert.deepEqual(compoundResult, { status: "ok", changed: true, stage: "pending_verification", version: 4 });
+    assert.deepEqual(compoundResult, { status: "ok", changed: true, stage: "pending_verification", version: 4, startDate: null, closedAt: null });
     assert.equal(compoundDb.updates.length, 1);
     assert.equal(compoundDb.updates[0]?.assigneeUserId, admin.id);
     assert.equal(compoundDb.updates[0]?.resolution, "resolved");
@@ -508,7 +512,7 @@ describe("feedback module domain", () => {
         return null;
       },
     }, actor, async () => [actor, owner, admin, reporter]);
-    assert.deepEqual(sameTargetResult, { status: "ok", changed: false, stage: "closed", version: 4 });
+    assert.deepEqual(sameTargetResult, { status: "ok", changed: false, stage: "closed", version: 4, startDate: null, closedAt: closedDuplicate.closedAt });
     assert.equal(sameTargetDb.updates.length, 0);
     assert.deepEqual(sameTargetDb.inserts.map((row) => row.activityType).filter(Boolean), []);
     assert.equal(sameTargetDispatched, false);
@@ -533,7 +537,7 @@ describe("feedback module domain", () => {
         return null;
       },
     }, actor, async () => [actor, owner, admin, reporter]);
-    assert.deepEqual(newTargetResult, { status: "ok", changed: true, stage: "closed", version: 5 });
+    assert.deepEqual(newTargetResult, { status: "ok", changed: true, stage: "closed", version: 5, startDate: null, closedAt: closedDuplicate.closedAt });
     assert.equal(newTargetDb.updates.length, 1);
     assert.equal(newTargetDb.updates[0]?.version, 5);
     assert.deepEqual(
@@ -762,6 +766,22 @@ describe("feedback module domain", () => {
     }
   });
 
+  it("进入进行中按上海日历补开始日期，已有排期保持不变", async () => {
+    for (const startDate of [null, "2026-01-01"]) {
+      const row = { ...feedbackFollowUpRowFixture(), startDate };
+      const { database, updates } = fakeFeedbackFollowUpDatabase(row);
+      const result = await commitFeedbackFollowUp(database, {
+        feedbackId: row.id, expectedVersion: row.version,
+        transition: { type: "start", expectedVersion: row.version },
+      }, owner, async () => [owner, reporter]);
+      assert.equal(result.status, "ok");
+      const today = issueLocalDate(new Date(String(updates[0].updatedAt)));
+      assert.equal(updates[0].startDate, startDate ? undefined : today);
+      assert.equal(result.startDate, startDate ?? today);
+      assert.equal(result.closedAt, null);
+    }
+  });
+
   it("persists follow-up lifecycle snapshots without restoring superseded nullable facts", async () => {
     const { database, updates } = fakeFeedbackFollowUpDatabase(feedbackFollowUpRowFixture({
       stage: "pending_verification",
@@ -780,7 +800,10 @@ describe("feedback module domain", () => {
       },
     }, reporter, async () => [reporter]);
 
-    assert.deepEqual(result, { status: "ok", changed: true, version: 3, stage: "in_progress" });
+    assert.deepEqual(result, {
+      status: "ok", changed: true, version: 3, stage: "in_progress",
+      startDate: issueLocalDate(new Date(String(updates[0].updatedAt))), closedAt: null,
+    });
     assert.equal(updates.length, 1);
     assert.equal(updates[0]?.stage, "in_progress");
     assert.equal(updates[0]?.resolution, null);
@@ -1369,7 +1392,7 @@ describe("feedback module domain", () => {
           sequence: 2,
         }],
         assigneeUserId: "assignee-1",
-        issueNumber: 1, issueKey: "ORF-1", selfCloseEligible: false, teamAdopted: true, dueDate: null,
+        issueNumber: 1, issueKey: "ORF-1", selfCloseEligible: false, teamAdopted: true, itemKind: "feedback", startDate: null, dueDate: null,
         capabilities: {
           canAcceptTriage: false, canRejectTriage: false, canCompleteSelf: false, canPause: false,
           verificationRole: null,

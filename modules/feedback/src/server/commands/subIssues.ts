@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { FeedbackEditResult, FeedbackParentInput } from "../../contracts";
 import { deriveFeedbackCapabilities } from "../../domain";
 import { invalidIssueParent } from "../../domain/subIssues";
-import { entitySnapshot } from "../../infrastructure/database/feedbackSnapshot";
+import { entitySnapshot, feedbackSchedule } from "../../infrastructure/database/feedbackSnapshot";
 import { feedback, feedbackActivityEvents } from "../../infrastructure/database/schema";
 import { feedbackNowIso, makeFeedbackActivityId } from "../ids";
 import { lockFeedbackRows } from "./shared";
@@ -28,7 +28,7 @@ export async function updateIssueParent(
     if (!deriveFeedbackCapabilities({ actor, feedback: entitySnapshot(child) }).canEditReport) return { status: "forbidden" };
     if (child.parentId && !locked.has(child.parentId)) return { status: "notFound" };
     if (child.parentId === parentId) {
-      return { status: "ok", changed: false, stage: child.stage, version: child.version };
+      return { status: "ok", changed: false, ...feedbackSchedule(child), stage: child.stage, version: child.version };
     }
     if (parentId) {
       const parent = locked.get(parentId);
@@ -48,6 +48,6 @@ export async function updateIssueParent(
       activityType: "feedback.metadata.changed", createdAt: updatedAt,
       payload: { changedFields: ["parentId"], previousParentId: child.parentId, nextParentId: parentId },
     });
-    return { status: "ok", changed: true, stage: child.stage, version };
+    return { status: "ok", changed: true, ...feedbackSchedule(child), stage: child.stage, version };
   });
 }

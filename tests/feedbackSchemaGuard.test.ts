@@ -27,6 +27,8 @@ test("feedback schema requires nullable project ownership and rejects old metric
       rootColumn("resolution", "YES"),
       rootColumn("impact", "YES"),
       rootColumn("issue_number"),
+      rootColumn("item_kind"),
+      rootColumn("start_date", "YES"),
       rootColumn("due_date", "YES"),
       rootColumn("self_close_eligible"),
       rootColumn("team_adopted"),
@@ -47,9 +49,13 @@ test("feedback schema requires nullable project ownership and rejects old metric
   assert.deepEqual(validateTeamFeedbackSchema({
     ...baseline, columns: baseline.columns.map((field) => field.columnName === "parent_id" ? { ...field, dataType: "uuid" } : field),
   }), ["feedback.parent_id must use the text type."]);
+  for (const [name, dataType] of [["item_kind", "text"], ["start_date", "date"]]) {
+    const columns = baseline.columns.map(field => field.columnName === name ? { ...field, dataType: "uuid" } : field);
+    assert.deepEqual(validateTeamFeedbackSchema({ columns, constraints: [] }), [`feedback.${name} must use the ${dataType} type.`]);
+  }
   const withoutImpact = baseline.columns.filter(({ columnName }) => columnName !== "impact");
   assert.deepEqual(validateTeamFeedbackSchema({ columns: withoutImpact, constraints: [] }), ["feedback.impact is missing."]);
-  for (const field of ["sort_order", "milestone_id", "parent_id", "issue_number", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
+  for (const field of ["sort_order", "milestone_id", "parent_id", "issue_number", "item_kind", "start_date", "due_date", "self_close_eligible", "team_adopted", "source_ref"]) {
     const columns = baseline.columns.filter(({ columnName }) => columnName !== field);
     assert.deepEqual(validateTeamFeedbackSchema({ columns, constraints: [] }), [`feedback.${field} is missing.`]);
   }

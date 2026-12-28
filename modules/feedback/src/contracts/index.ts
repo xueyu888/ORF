@@ -6,6 +6,7 @@ import {
   feedbackCommandResolutionValues,
   feedbackCreateIntentValues,
   feedbackImpactValues,
+  feedbackItemKindValues,
   feedbackPriorityValues,
   feedbackRelationTypeValues,
   feedbackResolutionValues,
@@ -30,6 +31,14 @@ export * from "./gitlabSync";
 export * from "./reportAttachments";
 export * from "./values";
 
+export const feedbackItemKindSchema = z.enum(feedbackItemKindValues);
+export type FeedbackItemKind = z.infer<typeof feedbackItemKindSchema>;
+// Also accept timestamps returned by older PostgreSQL-backed read models.
+export const feedbackClosedAtSchema = z.string()
+  .transform(value => value.replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)([+-]\d\d)(:\d\d)?$/,
+    (_, date, time, zone, minutes) => date + "T" + time + zone + (minutes ?? ":00")))
+  .pipe(z.union([z.iso.date(), z.iso.datetime({ offset: true })]))
+  .refine(value => Number.isFinite(Date.parse(value)));
 export const feedbackStageSchema = z.enum(feedbackStageValues);
 export const feedbackResolutionSchema = z.enum(feedbackResolutionValues);
 export const feedbackCommandResolutionSchema = z.enum(feedbackCommandResolutionValues);
@@ -70,6 +79,8 @@ export const createFeedbackBodySchema = z.object({
   causeCategories: labelsSchema.default([]),
   stage: feedbackStageSchema.optional(),
   createIntent: feedbackCreateIntentSchema.optional(),
+  itemKind: feedbackItemKindSchema.optional(),
+  startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
   sourceRef: feedbackChatSourceRefSchema.optional(),
   postBackToChannel: z.boolean().optional(),
@@ -83,9 +94,10 @@ export const createFeedbackBodySchema = z.object({
 export type FeedbackCreateInput = Readonly<z.infer<typeof createFeedbackBodySchema>>;
 
 export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
-  .pick({ milestoneId: true, title: true, dueDate: true, priority: true })
+  .pick({ milestoneId: true, title: true, itemKind: true, startDate: true, dueDate: true, priority: true })
   .partial()
   .extend({
+    closedAt: feedbackClosedAtSchema.optional(),
     causeCategories: labelsSchema.optional(),
     expectedVersion: feedbackVersionSchema,
     projectId: feedbackProjectIdSchema.nullable().optional(),
@@ -138,7 +150,9 @@ export const feedbackBulkInputSchema = z.object({
     z.object({ type: z.literal("setProject"), clearMismatchedMilestone: z.boolean().optional(), projectId: feedbackProjectIdSchema.nullable() }).strict(),
     z.object({ type: z.literal("addLabel"), label: labelSchema }).strict(),
     z.object({ type: z.literal("removeLabel"), label: labelSchema }).strict(),
-    z.object({ type: z.literal("setDueDate"), dueDate: z.iso.date().nullable() }).strict(),
+    z.object({ type: z.literal("setStartDate"), startDate: createFeedbackBodySchema.shape.startDate.unwrap() }).strict(),
+    z.object({ type: z.literal("setDueDate"), dueDate: createFeedbackBodySchema.shape.dueDate.unwrap() }).strict(),
+    z.object({ type: z.literal("setClosedAt"), closedAt: feedbackClosedAtSchema }).strict(),
   ]),
 }).strict();
 export type FeedbackBulkInput = z.infer<typeof feedbackBulkInputSchema>;

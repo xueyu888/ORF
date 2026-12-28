@@ -1,13 +1,17 @@
 import { z } from "zod";
 import {
   defaultFeedbackIssueListFilters, feedbackIssueListFiltersFromInput, feedbackIssueListStates,
-  feedbackIssueSortKeys, parseFeedbackIssueListQuery, type FeedbackIssueListFilterInput,
+  feedbackIssueSortKeys, issueDatePresence, issueDateSortFields, issueDueFilters, parseFeedbackIssueListQuery, type FeedbackIssueListFilterInput,
 } from "./issueList";
-import { feedbackImpactValues, feedbackPriorityValues, feedbackResolutionValues, feedbackStageValues } from "./values";
+import { feedbackItemKindValues, feedbackImpactValues, feedbackPriorityValues, feedbackResolutionValues, feedbackStageValues } from "./values";
 
 const term = z.string().trim().min(1);
 const view = z.enum([...feedbackIssueListStates, "my_assigned", "my_verification"]);
-export const issueColumnSchema = z.enum(["priority", "key", "labels", "project", "dueDate", "assignee", "time"]);
+const columns = z.enum(["priority", "key", "labels", "project", "startDate", "dueDate", "closedAt", "assignee", "time"]);
+// Accept filter names at the boundary. Store and enumerate the actual issue column keys.
+export const issueColumnSchema = Object.assign(z.preprocess(
+  key => key === "start" ? "startDate" : key === "completed" ? "closedAt" : key, columns,
+), { options: columns.options });
 export const issueDisplaySchema = z.strictObject({
   layout: z.enum(["list", "board"]).optional(),
   group: z.enum(["stage", "priority", "project", "assignee", "none"]).optional(),
@@ -18,6 +22,10 @@ export const issueDisplaySchema = z.strictObject({
 });
 export const issueSavedFiltersSchema = z.strictObject({
   display: issueDisplaySchema.optional(),
+  kind: z.enum(feedbackItemKindValues).optional(),
+  start: z.enum(issueDatePresence).optional(),
+  completed: z.enum(issueDatePresence).optional(),
+  due: z.enum(issueDueFilters).optional(),
   view: view.optional(),
   state: view.optional(),
   project: term.optional(),
@@ -71,7 +79,8 @@ export function issueFiltersFromView(view: IssueViewInput): FeedbackIssueListFil
 export function requiresExtendedIssueView(view: Pick<IssueViewInput, "queryText" | "filtersJson" | "sortKey">) {
   const filters = feedbackIssueListFiltersFromInput({ ...view.filtersJson, q: view.queryText, sort: view.sortKey });
   const parsed = parseFeedbackIssueListQuery(filters.query);
-  return filters.sort === "manual" || parsed.requiresExtendedView;
+  return filters.sort === "manual" || Boolean(issueDateSortFields(filters.sort)) || parsed.requiresExtendedView
+    || filters.kind !== "All" || filters.start !== "All" || filters.completed !== "All" || filters.due !== "All";
 }
 
 export type IssueTrendPoint = {

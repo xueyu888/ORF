@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { createFeedbackReferenceProvider } from "@orf/feedback-module/testing";
+import { createFeedbackReferenceProvider, createGitLabSyncCommands } from "@orf/feedback-module/testing";
 import { canPatchProject, projectActorForTeam } from "../server/modules/projects/policy";
 
 test("项目写入按所在团队复验角色，外队管理员、未绑定或停用成员不能取得管理权", () => {
@@ -60,16 +60,21 @@ test("项目被历史归档引用时在事务内拒绝删除，不能清空原�
   assert.ok(statements.every((sql) => !/^(?:delete|update|insert)/i.test(sql)));
 });
 
-test("项目与里程碑按同一采纳集合计算解决率，未采纳的已解决记录不能使进度超过 100%", async t => {
+test("项目与里程碑仅按任务的同一采纳集合计算解决率，未采纳的已解决记录不能使进度超过 100%", async t => {
   const client = new pg.Client();
-  t.mock.method(client, "query", async () => ({ rows: [
-    ["m", "closed", "resolved", true, false],
-    ["m", "closed", "resolved", false, false],
-    ["m", "closed", "duplicate", true, false],
-    ["m", "closed", "not_needed", true, false],
-    ["m", "triage", null, true, false],
-    ["other", "closed", "resolved", false, false],
-  ] }));
+  t.mock.method(client, "query", async ({ text }: { text: string }, params: unknown[]) => {
+    const kind = text.match(/"feedback"\."item_kind" = \$(\d+)/);
+    assert.ok(kind, text);
+    assert.equal(params[Number(kind[1]) - 1], "task");
+    return { rows: [
+      ["m", "closed", "resolved", true, false],
+      ["m", "closed", "resolved", false, false],
+      ["m", "closed", "duplicate", true, false],
+      ["m", "closed", "not_needed", true, false],
+      ["m", "triage", null, true, false],
+      ["other", "closed", "resolved", false, false],
+    ] };
+  });
   const provider = createFeedbackReferenceProvider(drizzle(client));
   const scope = { storageScopeId: "team" };
   const ids = ["m", "other", "empty"];
@@ -78,4 +83,127 @@ test("项目与里程碑按同一采纳集合计算解决率，未采纳的已�
   assert.deepEqual([stats.m.resolved, stats.m.adoptedTotal, stats.m.resolutionRate], [2, 1, 1]);
   assert.equal(stats.other.resolutionRate, null);
   assert.equal(stats.empty.resolutionRate, null);
+});
+
+test("GitLab 解绑核对代际，提交后才锁未编辑镜像，重绑或存在人工引用时不清理", async t => {
+  const { pool } = await import("../server/db/client");
+  const { unbindGitLabRepository, previewGitLabRepositoryCleanup } = await import("../server/integrations/gitlab/repositories");
+  const statements: string[] = [];
+  const generation = "2026-12-27 10:01:02.123456+08";
+  let rebound = false;
+  let failCleanup = false;
+  async function query({ text }: { text: string }, params: unknown[]) {
+    statements.push(text);
+    if (text.startsWith("select") && text.includes('from "project_gitlab_repositories"')) {
+      if (text.includes('join "projects"')) return { rows: [] };
+      if (text.endsWith("for share")) return { rows: rebound ? [["project", "2026-12-28"]] : [] };
+      return { rows: [["project", generation]] };
+    }
+    if (text.includes('from "feedback_gitlab_issues"') && text.includes("count(*)")) return { rows: [[4]] };
+    if (text.includes('join "feedback_gitlab_issues"')) {
+      const revision = text.match(/"local_revision" = \$(\d+)/);
+      assert.ok(revision, text);
+      assert.equal(params[Number(revision[1]) - 1], 0);
+      assert.deepEqual(params.slice(0, 4), ["team", "instance", "repo", "team"]);
+      if (text.endsWith("for update")) assert.match(text, /"feedback_gitlab_issues"\."created_at" <= /);
+      for (const column of ["start_date", "due_date"]) assert.ok(text.includes('"' + column + '" is null'));
+      assert.match(text, /"child"\."parent_id" = "feedback"\."id"/);
+      assert.match(text, /not exists .*from "feedback_relations".*"source_feedback_id" = "feedback"\."id" or .*"target_feedback_id" = "feedback"\."id"/);
+      assert.match(text, /not exists .*from "feedback_external_links".*"dismissed_at" is not null/);
+      assert.match(text, /"payload"->>'source' is null/);
+      assert.ok(params.includes("feedback.metadata.changed"));
+      assert.doesNotMatch(text, /changedFields/);
+      return { rows: [["clean"], ["point"], ["comment"]] };
+    }
+    if (text.includes('from "point_records"')) {
+      assert.ok(text.includes('join "comment_messages"') && params.includes("feedback"));
+      return { rows: [["point"], ["comment"]] };
+    }
+    if (text.startsWith('delete from "feedback" ')) {
+      assert.deepEqual(params, ["team", ["clean"]]);
+      if (failCleanup) throw new Error("cleanup failed");
+      return { rows: [["clean"]] };
+    }
+    return { rows: [] };
+  }
+  t.mock.method(pool, "query", query);
+  t.mock.method(pool, "connect", async () => ({ release() {}, query }));
+  const repo = ["team", "instance", "project", "repo"] as const;
+  assert.deepEqual(await previewGitLabRepositoryCleanup(...repo), {
+    bindingCreatedAt: generation, cleanableIssueCount: 1, skippedIssueCount: 3,
+  });
+  assert.ok(!statements.some(text => text.endsWith("for update")));
+  const args = [...repo, "instance"] as const;
+  const skipped = { repositories: [], cleanedIssueCount: 0, skippedIssueCount: 0 };
+  statements.length = 0;
+  assert.deepEqual(await unbindGitLabRepository(...args), skipped);
+  assert.ok(statements.every(text => !text.includes('"feedback"')));
+  assert.equal(statements.filter(text => text === "begin").length, 1);
+  statements.length = 0;
+  await assert.rejects(unbindGitLabRepository(...args, true, "2026-12-27 10:01:02.123455+08"),
+    { statusCode: 409, message: "该仓库绑定已变更，请刷新后重试" });
+  assert.ok(!statements.some(text => text.startsWith("delete")));
+  assert.equal(statements.at(-1), "rollback");
+  statements.length = 0;
+  rebound = true;
+  assert.deepEqual(await unbindGitLabRepository(...args, true, generation), skipped);
+  assert.ok(!statements.some(text => text.includes("feedback_gitlab_issues")));
+  rebound = false;
+  statements.length = 0;
+  assert.deepEqual(await unbindGitLabRepository(...args, true, generation), {
+    repositories: [], cleanedIssueCount: 1, skippedIssueCount: 3,
+  });
+  const unbind = statements.findIndex(text => text.startsWith('delete from "project_gitlab_repositories"'));
+  const committed = statements.indexOf("commit");
+  const recheck = statements.findIndex(text => text.endsWith("for share"));
+  const lock = statements.findIndex(text => text.includes('join "feedback_gitlab_issues"') && text.endsWith("for update"));
+  const protect = statements.findIndex(text => text.includes('from "point_records"'));
+  const remove = statements.findIndex(text => text.startsWith('delete from "feedback" '));
+  assert.ok(unbind > 0 && unbind < committed && committed < recheck && recheck < lock && lock < protect && protect < remove);
+  assert.ok(statements.slice(committed, recheck).some(text => text.includes("pg_advisory_xact_lock")));
+  assert.equal(statements.filter(text => text === "commit").length, 2);
+  failCleanup = true;
+  statements.length = 0;
+  await assert.rejects(unbindGitLabRepository(...args, true));
+  assert.equal(statements.filter(text => text === "commit").length, 1);
+  assert.equal(statements.at(-1), "rollback");
+});
+
+test("GitLab 导入从事务内的绑定代际生成问题 ID，同代重试一致，旧代请求不能写入新代", async t => {
+  const client = new pg.Client();
+  let locks = 0;
+  t.mock.method(client, "query", async ({ text }: { text: string }, params: unknown[]) => {
+    if (text.includes("pg_advisory_xact_lock")) locks++;
+    if (text.startsWith('insert into "feedback" ')) return { rows: [[params[0], 1]] };
+    return { rows: [] };
+  });
+  let generation = "2026-12-27 10:01:02.123456+08";
+  type Ports = Parameters<typeof createGitLabSyncCommands>[0];
+  const { upsertInboundGitLabIssue } = createGitLabSyncCommands({
+    database: drizzle(client),
+    getGitLabRepoBinding: async (_team, _instance, _repo, tx) => {
+      assert.ok(tx);
+      return { projectId: "project", createdAt: generation };
+    },
+    realtime: { publishFeedbackChanged() {} },
+  } as Ports);
+  const input = {
+    teamId: "team", projectId: "project", instanceKey: "instance", gitlabProjectId: "repo",
+    gitlabProjectPath: "group/repo", issueIid: 1, gitlabIssueId: 2, webUrl: "", title: "问题", description: "",
+    state: "opened" as const, externalAuthorId: null, externalAuthorName: "", externalAuthorKnown: false,
+    authorUserId: null, actorUserId: null, closedByUserId: null, closedAt: null, botUserId: "bot",
+    externalAssigneeIds: [], primaryGitlabAssigneeId: null, primaryAssigneeUserId: null, labels: [],
+    milestoneTitle: "", milestoneTitleProvided: false, externalUpdatedAt: "2026-12-26T00:00:00Z", suppressNotifications: true,
+  };
+  const first = await upsertInboundGitLabIssue(input);
+  const retry = await upsertInboundGitLabIssue({ ...input, authoritative: true, expectedBindingCreatedAt: "2026-12-27T02:01:02.123456Z" });
+  assert.equal(first.action, "created");
+  assert.equal(retry.feedbackId, first.feedbackId);
+  const expectedBindingCreatedAt = generation;
+  generation = "2026-12-27 10:01:02.123457+08";
+  assert.equal((await upsertInboundGitLabIssue({ ...input, expectedBindingCreatedAt })).action, "abortedUnbound");
+  const recreated = await upsertInboundGitLabIssue(input);
+  assert.equal(recreated.action, "created");
+  assert.notEqual(recreated.feedbackId, first.feedbackId);
+  assert.equal(locks, 3);
 });

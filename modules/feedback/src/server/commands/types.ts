@@ -1,6 +1,7 @@
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type {
   FeedbackActorSnapshot,
+  FeedbackEditResult,
   FeedbackLabelChange,
   FeedbackCreateInput,
   FeedbackUpdateMetadataInput,
@@ -10,6 +11,9 @@ import type {
   FeedbackTransitionInput,
 } from "../../contracts";
 import type { FeedbackNotificationDispatchDraft } from "../outbox/protocol";
+
+// Internal only. Wake the worker once the enclosing transaction has committed.
+export type FeedbackEditWriteResult = FeedbackEditResult & { gitLabQueued?: true };
 
 export type FeedbackWriteClient = Pick<NodePgDatabase<any>, "delete" | "insert" | "select" | "update">;
 export type FeedbackWriteDatabase = Pick<NodePgDatabase<any>, "transaction">;

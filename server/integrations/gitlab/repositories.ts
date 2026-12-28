@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { localDateString } from "@orf/contracts/utils/date";
 import { db } from "../../db/client";
 import { projectGitLabRepositories, projects } from "../../db/schema";
+import { feedbackGitLabStorage, protectedGitLabIssues } from "../../feedback/gitlabStorage";
 import { makeId } from "../../recordId";
 import type { GitLabOrfChatConfig } from "../gitlab-orf-chat/config";
 import { gitLabInstanceKey, listGitLabGroupProjects, type GitLabApiProject } from "./api";
@@ -180,6 +181,16 @@ export type BoundGitLabRepositoryIdentity = {
   bindingCreatedAt: string;
 };
 
+// FOR SHARE cannot lock a missing binding. Serialize creation and cleanup on
+// the repository key, acquiring batch keys in the same order across requests.
+async function lockRepositoryKeys(
+  tx: Pick<typeof db, "execute">, teamId: string, instanceKey: string, ids: string[],
+) {
+  const keys = ids.map(id => JSON.stringify(["gitlab-binding", teamId, instanceKey, id]));
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(k, 0))
+    from unnest(${sql.param(keys)}::text[]) as t(k) order by k collate "C"`);
+}
+
 // Always resolve canonical repo id/path/url from current GitLab group on server (P2-06, R2-P2-03) and initialize lastSyncedAt on bind (P1-11).
 export async function bindGitLabRepositoryToProject(
   teamId: string,
@@ -215,6 +226,7 @@ export async function bindGitLabRepositoryToProject(
   const now = new Date().toISOString();
   let bindingCreatedAt = now;
   await db.transaction(async (tx) => {
+    await lockRepositoryKeys(tx, teamId, instanceKey, [canonicalId]);
     const [project] = await tx
       .select({ id: projects.id })
       .from(projects)
@@ -264,7 +276,7 @@ export async function bindGitLabRepositoryToProject(
       gitlabProjectUrl: canonicalRepo.url,
       lastSyncedAt: now,
       createdBy: userId,
-      createdAt: now,
+      createdAt: sql`clock_timestamp()`,
       updatedAt: now,
     }).returning({ createdAt: projectGitLabRepositories.createdAt });
     if (inserted) bindingCreatedAt = inserted.createdAt;
@@ -282,6 +294,19 @@ export async function bindGitLabRepositoryToProject(
   };
 }
 
+export async function previewGitLabRepositoryCleanup(
+  teamId: string, instanceKey: string, projectId: string, gitlabProjectId: string,
+) {
+  const binding = await getGitLabRepoBinding(teamId, instanceKey, gitlabProjectId);
+  if (binding?.projectId !== projectId) {
+    throw Object.assign(new Error("未找到该仓库绑定关系"), { statusCode: 404 });
+  }
+  const counts = await feedbackGitLabStorage.countUneditedIssues(
+    { teamId, instanceKey, gitlabProjectId }, protectedGitLabIssues(db),
+  );
+  return { bindingCreatedAt: binding.createdAt, ...counts };
+}
+
 // Verify exact projectId & instanceKey ownership before unbinding (P2-05 / R5-P1-04).
 export async function unbindGitLabRepository(
   teamId: string,
@@ -289,13 +314,16 @@ export async function unbindGitLabRepository(
   projectId: string,
   gitlabProjectId: string,
   expectedInstanceKey?: string,
+  cleanupUneditedIssues = false,
+  expectedBindingCreatedAt?: string,
 ) {
   if (expectedInstanceKey && expectedInstanceKey !== instanceKey) {
     throw Object.assign(new Error("GitLab 实例配置已变更，请刷新页面后重试"), { statusCode: 409 });
   }
   await db.transaction(async (tx) => {
+    await lockRepositoryKeys(tx, teamId, instanceKey, [gitlabProjectId]);
     const [existing] = await tx
-      .select({ projectId: projectGitLabRepositories.projectId })
+      .select({ projectId: projectGitLabRepositories.projectId, createdAt: projectGitLabRepositories.createdAt })
       .from(projectGitLabRepositories)
       .where(and(
         eq(projectGitLabRepositories.teamId, teamId),
@@ -307,6 +335,9 @@ export async function unbindGitLabRepository(
     if (!existing) {
       throw Object.assign(new Error("未找到该仓库绑定关系"), { statusCode: 404 });
     }
+    if (expectedBindingCreatedAt !== undefined && existing.createdAt !== expectedBindingCreatedAt) {
+      throw Object.assign(new Error("该仓库绑定已变更，请刷新后重试"), { statusCode: 409 });
+    }
     if (existing.projectId !== projectId) {
       throw Object.assign(new Error("该仓库当前已归属其他 ORF 项目，请刷新后重试"), { statusCode: 409 });
     }
@@ -317,7 +348,19 @@ export async function unbindGitLabRepository(
       eq(projectGitLabRepositories.gitlabProjectId, gitlabProjectId),
     ));
   });
-  return listProjectGitLabRepositories(teamId, { instanceKey });
+
+  // Outbound sync locks the issue before reading the binding. Release the
+  // binding row before waiting on any issue, including in the cleanup path.
+  const unbindCommittedAt = new Date().toISOString();
+  const noCleanup = { cleanedIssueCount: 0, skippedIssueCount: 0 };
+  const counts = cleanupUneditedIssues ? await db.transaction(async tx => {
+    await lockRepositoryKeys(tx, teamId, instanceKey, [gitlabProjectId]);
+    if (await getGitLabRepoBinding(teamId, instanceKey, gitlabProjectId, tx)) return noCleanup;
+    return feedbackGitLabStorage.cleanupUneditedIssues(
+      tx, { teamId, instanceKey, gitlabProjectId }, protectedGitLabIssues(tx), unbindCommittedAt,
+    );
+  }) : noCleanup;
+  return { repositories: await listProjectGitLabRepositories(teamId, { instanceKey }), ...counts };
 }
 
 type BatchOnboardInput =
@@ -366,6 +409,7 @@ export async function batchOnboardGitLabRepositories(
   const boundBindings: BoundGitLabRepositoryIdentity[] = [];
 
   await db.transaction(async (tx) => {
+    await lockRepositoryKeys(tx, teamId, instanceKey, uniqueIds);
     const [alreadyBound, teamProjects] = await Promise.all([
       tx
         .select({
@@ -467,7 +511,7 @@ export async function batchOnboardGitLabRepositories(
         gitlabProjectUrl: repo.url,
         lastSyncedAt: nowIso,
         createdBy: userId,
-        createdAt: nowIso,
+        createdAt: sql`clock_timestamp()`,
         updatedAt: nowIso,
       }).returning({ createdAt: projectGitLabRepositories.createdAt });
       boundGitLabProjectIds.push(repo.id);

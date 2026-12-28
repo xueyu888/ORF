@@ -2,6 +2,13 @@ import type { FeedbackEntitySnapshot } from "../../contracts";
 import { getTableColumns, sql } from "drizzle-orm";
 import { feedback, feedbackActivityEvents } from "./schema";
 
+export function feedbackSchedule({ startDate, closedAt }: Pick<typeof feedback.$inferSelect, "startDate" | "closedAt">) {
+  return {
+    startDate: startDate ?? null,
+    closedAt: closedAt && Number.isFinite(Date.parse(closedAt)) ? new Date(closedAt).toISOString() : closedAt ?? null,
+  };
+}
+
 type Lifecycle = Pick<FeedbackEntitySnapshot, "stage" | "resolution">;
 
 // The existing lifecycle CHECK requires a stored conclusion during verification.

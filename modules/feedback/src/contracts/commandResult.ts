@@ -5,6 +5,8 @@ export type FeedbackEditReceipt = {
   changed: boolean;
   version: number;
   stage: FeedbackStage;
+  startDate: string | null;
+  closedAt: string | null;
   movedToTriage?: true;
   subIssueStats?: SubIssueStats;
 };

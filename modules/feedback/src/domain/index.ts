@@ -1,4 +1,4 @@
-import { isActiveFeedbackHuman } from "../contracts";
+import { isActiveFeedbackHuman, issueLocalDate } from "../contracts";
 import { feedbackVerificationRecipients, feedbackVerificationRole } from "./verification";
 import type {
   FeedbackActivityType,
@@ -80,6 +80,15 @@ export function validateFeedbackLifecycle(
     return [error("lifecycle_invariant_violation", "Invalid close facts or resolution for an active issue.")];
   }
   return [];
+}
+
+export function automaticStartDate(stage: FeedbackStage, occurredAt: string, previous?: {
+  stage: FeedbackStage; startDate: string | null;
+}) {
+  if (stage === "in_progress" && previous?.stage !== stage && previous?.startDate == null) {
+    return issueLocalDate(new Date(occurredAt));
+  }
+  return undefined;
 }
 
 export function initialIssueState(

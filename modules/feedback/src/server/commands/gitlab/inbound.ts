@@ -86,7 +86,7 @@ export function createGitLabInboundCommands(
   ports: GitLabSyncPorts,
   ctx: GitLabSyncTxContext,
 ): GitLabInboundCommands {
-  const { checkRepoBindingInTx, applyExternalFeedbackChangesInTx } = ctx;
+  const { inspectRepoBindingInTx, checkRepoBindingInTx, applyExternalFeedbackChangesInTx } = ctx;
   return {
     async getGitLabIssueSyncAnchor(teamId, instanceKey, gitlabProjectId, issueIid) {
       const [row] = await ports.database
@@ -178,7 +178,7 @@ export function createGitLabInboundCommands(
 
       const outcome = await ports.database.transaction(async (tx): Promise<InboundGitLabIssueOutcome> => {
         // R3-P1-08, R3-P1-09, R4-P2-01: verify repo is still bound (same projectId + binding createdAt) inside `tx` (`FOR SHARE`).
-        const bindingValid = await checkRepoBindingInTx(
+        const binding = await inspectRepoBindingInTx(
           tx,
           input.teamId,
           input.instanceKey,
@@ -186,7 +186,7 @@ export function createGitLabInboundCommands(
           input.expectedProjectId,
           input.expectedBindingCreatedAt,
         );
-        if (!bindingValid) {
+        if (typeof binding === "string") {
           return {
             action: "abortedUnbound",
             feedbackId: "",
@@ -291,7 +291,7 @@ export function createGitLabInboundCommands(
           const closedByUserId = isClosed ? (input.closedByUserId ?? input.botUserId) : null;
           const newId = makeFeedbackId({
             teamId: input.teamId,
-            externalId: `gitlab:${input.instanceKey}:${input.gitlabProjectId}:${input.issueIid}`,
+            externalId: JSON.stringify(["gitlab", input.instanceKey, input.gitlabProjectId, input.issueIid, binding.createdAt]),
           });
 
           const [created] = await tx.insert(feedback).values({

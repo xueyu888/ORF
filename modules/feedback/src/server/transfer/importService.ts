@@ -15,7 +15,7 @@ import { getFeedbackTriageRecipients } from "../outbox/recipients";
 import { insertFeedbackNotificationDispatch } from "../outbox/dispatchStore";
 import { buildFeedbackCreatedNotificationDispatch } from "../outbox/dispatchPlans";
 import { checkFeedbackAssignmentMembers } from "../membership";
-import { parseCsv, resolveCsvImportFieldMapping, rowIndexForRecord } from "./csvParser";
+import { mappedCell, parseCsv, resolveCsvImportFieldMapping, rowIndexForRecord } from "./csvParser";
 import type {
   ExistingFeedbackImportRecord,
   FeedbackImportCommitResult,
@@ -62,6 +62,9 @@ export async function preflightFeedbackImport(
   const fieldMapping = resolveCsvImportFieldMapping(parsed.headers);
   errors.push(...fieldMapping.errors);
   warnings.push(...fieldMapping.warnings);
+  if (parsed.rows.some(row => mappedCell(row, fieldMapping.fieldMap, "closed_at"))) {
+    warnings.push({ field: "closed_at", message: "导入的问题统一进入待分诊，原完成时间不会写入。" });
+  }
 
   if (parsed.rows.length === 0) {
     errors.push({ message: "CSV 没有数据行" });
@@ -280,6 +283,9 @@ async function createImportedFeedbackIssue(
     id: feedbackId,
     teamId: input.actor.teamId,
     projectId,
+    itemKind: input.record.itemKind ?? "feedback",
+    startDate: input.record.startDate ?? null,
+    dueDate: input.record.dueDate ?? null,
     title: input.record.title,
     description: input.record.description,
     stage: "triage",
@@ -365,6 +371,9 @@ async function existingFeedbackRecords(database: FeedbackTransferDatabase, teamI
         assigneeUserId: feedback.assigneeUserId,
         description: feedback.description,
         id: feedback.id,
+        itemKind: feedback.itemKind,
+        startDate: feedback.startDate,
+        dueDate: feedback.dueDate,
         impact: feedback.impact,
         priority: feedback.priority,
         projectId: feedback.projectId,

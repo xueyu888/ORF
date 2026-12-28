@@ -1,12 +1,14 @@
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { SQL } from "drizzle-orm";
 import {
   activeIssueStages,
   gitLabIssueSearch,
+  issueDateSortFields,
   issueDueWindow,
   resolveIssueTerms,
   parseFeedbackIssueListQuery,
   priorityRank,
+  type FeedbackIssueDatePosition,
   type FeedbackIssueListFilters,
   type FeedbackIssueListState,
   type FeedbackIssueSortKey,
@@ -23,6 +25,10 @@ import {
 import type { FeedbackListViewer, FeedbackQueryDirectory, FeedbackRow } from "./types";
 
 export function feedbackListOrderBy(sort: FeedbackIssueSortKey) {
+  const dates = issueDateSortFields(sort);
+  if (dates) {
+    return [...dates.map(field => sql`${feedback[field]} asc nulls last`), asc(feedback.issueNumber)];
+  }
   if (sort === "manual") {
     return [sql`${feedback.sortOrder} asc nulls last`, desc(feedback.issueNumber), desc(feedback.id)];
   }
@@ -35,7 +41,21 @@ export function feedbackListOrderBy(sort: FeedbackIssueSortKey) {
   return [desc(feedback.updatedAt), desc(feedback.createdAt), desc(feedback.id)];
 }
 
+export function feedbackDateCursorCondition(
+  cursorRow: FeedbackIssueDatePosition, dates: NonNullable<ReturnType<typeof issueDateSortFields>>,
+) {
+  // PostgreSQL row comparisons stop on NULL. Walk the same NULLS LAST keys from the unique tie-breaker.
+  return dates.reduceRight<SQL>((later, field) => {
+    const column = feedback[field];
+    const value = cursorRow[field];
+    return value === null ? and(isNull(column), later)!
+      : or(isNull(column), sql`${column} > ${value}`, and(eq(column, value), later))!;
+  }, sql`${feedback.issueNumber} > ${cursorRow.issueNumber}`);
+}
+
 export function feedbackListCursorCondition(cursorRow: FeedbackRow, sort: FeedbackIssueSortKey): SQL<unknown> {
+  const dates = issueDateSortFields(sort);
+  if (dates) return feedbackDateCursorCondition(cursorRow, dates);
   if (sort === "manual") {
     const later = sql`(${feedback.issueNumber}, ${feedback.id}) < (${cursorRow.issueNumber}, ${cursorRow.id})`;
     if (cursorRow.sortOrder === null) return and(isNull(feedback.sortOrder), later)!;
@@ -89,16 +109,21 @@ export function feedbackListConditions(
   const parsedQuery = parseFeedbackIssueListQuery(filters.query);
   if (parsedQuery.issueNumbers.length) conditions.push(inArray(feedback.issueNumber, parsedQuery.issueNumbers));
   const { today, through } = issueDueWindow(new Date());
-  pushCondition(conditions, or(...parsedQuery.dueTerms.map(term => {
-    if (term === "none") return isNull(feedback.dueDate);
-    if (term === "soon") return sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} between ${today} and ${through}`;
-    if (term === "overdue") return sql`${feedback.stage} <> 'closed' and ${feedback.dueDate} < ${today}`;
-    return sql`false`;
-  })));
   conditions.push(...feedbackListTextConditions(parsedQuery.text));
   const resolved = resolveIssueTerms(filters, parsedQuery, directory, viewer?.id);
   if (resolved.unknown) conditions.push(sql`false`);
   for (const term of resolved.groups) {
+    if (term.field === "startDate" || term.field === "dueDate" || term.field === "closedAt") {
+      const column = feedback[term.field];
+      const match = or(...term.matches.map(value => {
+        if (value === "set") return isNotNull(column);
+        if (value === "none") return isNull(column);
+        if (value === "soon") return sql`${feedback.stage} <> 'closed' and ${column} between ${today} and ${through}`;
+        return sql`${feedback.stage} <> 'closed' and ${column} < ${today}`;
+      })) ?? sql`false`;
+      conditions.push(term.negated ? sql`(${match}) is not true` : match);
+      continue;
+    }
     if (term.field === "causeCategories") {
       const exists = or(...term.matches.filter(value => value !== null).map(feedbackCauseTermCondition)) ?? sql`false`;
       conditions.push(term.negated ? sql`not ${exists}` : exists);
