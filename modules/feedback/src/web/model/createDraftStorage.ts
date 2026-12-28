@@ -20,7 +20,6 @@ const storedDraft = z.object({
   causes: z.array(z.string()).optional(),
   cause: z.string().optional(),
   priority: feedbackPrioritySchema.nullable().default(null),
-  itemKind: createFeedbackBodySchema.shape.itemKind,
   startDate: z.preprocess(value => value === "" ? undefined : value, createFeedbackBodySchema.shape.startDate),
   dueDate: z.string().default(""),
   createIntent: feedbackCreateIntentSchema.optional().catch(undefined),

@@ -125,7 +125,6 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   formData.set("causeCategories", JSON.stringify(input.causeCategories));
   if (input.stage) formData.set("stage", input.stage);
   if (input.createIntent) formData.set("createIntent", input.createIntent);
-  if (input.itemKind) formData.set("itemKind", input.itemKind);
   if (input.startDate !== undefined) formData.set("startDate", input.startDate ?? "");
   if (input.dueDate) formData.set("dueDate", input.dueDate);
   if (input.impact) formData.set("impact", input.impact);

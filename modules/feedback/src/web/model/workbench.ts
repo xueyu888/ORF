@@ -1,8 +1,8 @@
 import type { FeedbackBulkInput, FeedbackIssueReadModelData, FeedbackPriority, FeedbackStage, FeedbackWebIssue } from "../../contracts";
 import { isActiveFeedbackHuman } from "../../contracts/membership";
-import { feedbackItemKindValues, feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
+import { feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
 import { feedbackStageLabel } from "../../contracts/labels";
-import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, issueQueryQualifiers, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
+import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
 import { issueFiltersFromView, issueSavedFiltersSchema, type IssueSavedView, type IssueViewInput } from "../../contracts/issueViews";
 import { parseHiddenColumns } from "./columns";
 import { feedbackIssueListFilterQueryFromSearchParams, feedbackIssueListUrlStateFromSearchParams } from "./issueListViewState";
@@ -53,11 +53,6 @@ export function workbenchLocation(pathname: string, search: URLSearchParams, pro
   const views: readonly FeedbackIssueListState[] = personal ? personalViews : triage ? triageViews : ["all", "open", "closed"];
   const view = resolveIssueView(search, personal || triage ? views : undefined);
   const params = withChanges(search, { state: null, view, ...(projectId ? { project: projectId } : {}) });
-  // Only the route needs an explicit "all". The API and saved views omit unrestricted filters.
-  if (projectId && params.get("kind") !== "all" && !feedbackItemKindValues.some(kind => kind === params.get("kind"))
-    && !issueQueryQualifiers(params.get("q") ?? "").some(term => term.qualifier === "kind")) {
-    params.set("kind", "task");
-  }
   const filters = feedbackIssueListUrlStateFromSearchParams(params);
   const normalized = new URLSearchParams(feedbackIssueListFilterQueryFromSearchParams(params));
   normalized.delete("state");

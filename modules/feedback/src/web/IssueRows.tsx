@@ -90,17 +90,19 @@ const IssueRow = memo(function IssueRow({
   const projectButton = !hidden.has("project") && <button {...trigger("project", `项目 · ${projectName ?? "无"}`)}>
     {projectName ? <span><ProjectMark id={issue.projectId!} size={12} /><span>{projectName}</span></span> : <Layers size={13} className="iw-hint" />}
   </button>;
+  const visibleDates = dateFields.filter(field => !hidden.has(field));
   const dates = <div className="iw-dates">
-    {dateFields.map(field => {
-      if (hidden.has(field)) return null;
+    {visibleDates.map(field => {
       const date = issueDateValue(issue, field);
       const empty = field === "closedAt" ? "未完成" : "未设置";
       const name = issueFieldLabels[field];
+      const compact = field === "dueDate" && visibleDates.length === 1;
+      const display = date === due.today ? "今天" : date.slice(5).replace("-", "/");
       return <button key={field} {...trigger(field, name + " · " + (date || empty))}
         disabled={!canEditIssueField(issue, field)} data-due={field === "dueDate" ? urgency : undefined}>
         {field === "closedAt" && !date ? empty : <>
-          <span>{name.slice(0, 2)}</span>
-          {date ? date === due.today ? "今天" : date.slice(5).replace("-", "/") : "—"}
+          {compact ? <CalendarDays size={13} className={date ? undefined : "iw-hint"} /> : <span>{name.slice(0, 2)}</span>}
+          {display || (compact ? null : "—")}
         </>}
       </button>;
     })}
@@ -185,13 +187,12 @@ type GroupsProps = VirtualRowsOptions & Omit<RowProps, "item" | "active" | "sele
   activeId?: string;
   collapse: (key: string) => void;
   selectedIds: Set<string>;
-  projectId?: string;
   move: (issue: FeedbackWebIssue, action: MoveAction) => void;
   reorderInColumn: (dragged: FeedbackWebIssue, target: FeedbackWebIssue, position: BoardDropPosition) => void;
 };
 
 export function IssueRows({
-  groups, activeId, selectedIds, ungrouped, collapse, projectId,
+  groups, activeId, selectedIds, ungrouped, collapse,
   scrollContainerRef, scrollToIndexRef, initialScrollTop, move, reorderInColumn, ...row
 }: GroupsProps) {
   const [drop, setDrop] = useState<BoardDrop>();
@@ -307,7 +308,7 @@ export function IssueRows({
     <>
       {virtual.topSpacer > 0 && <div className="iw-virtual-spacer" aria-hidden="true" style={{ height: virtual.topSpacer }} />}
       {virtual.sections.map(({ group, showHeader, items: visibleItems }) => {
-        const { name, key, stage, priority, projectId: groupProject, assigneeUserId, items, folded } = group;
+        const { name, key, stage, priority, assigneeUserId, items, folded } = group;
         const content = !folded && <div key={key} className="iw-items">
           {visibleItems.map((item) => (
             <IssueRow key={item.feedback.id} {...row} item={item}
@@ -328,7 +329,7 @@ export function IssueRows({
                 <strong>{name}</strong><span>{items.length}</span>
               </button>
               <button type="button" className="iw-control" title="新建问题" aria-label={`新建问题 · ${name}`}
-                onClick={() => openIssueComposer({ stage, projectId: projectId ?? groupProject, priority, assigneeUserId })}><Plus size={15} /></button>
+                onClick={() => openIssueComposer({ stage, priority, assigneeUserId })}><Plus size={15} /></button>
             </header>}
             {content}
           </section>

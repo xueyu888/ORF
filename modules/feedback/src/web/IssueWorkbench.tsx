@@ -1,5 +1,5 @@
 import { CircleAlert, ListChecks, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useOptimistic, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { activeIssueStages, emptyFeedbackIssueListProjection, feedbackIssueListEffectiveSort, issueDueWindow } from "../contracts/issueList";
 import { feedbackIssueHref } from "../contracts/links";
@@ -106,11 +106,17 @@ export function IssueWorkbench({ projectId }: { projectId?: string }) {
 
 function WorkbenchRoute({ session, projectId }: { session: FeedbackWebSession; projectId?: string }) {
   const { pathname } = useLocation();
-  const [params, setParams] = useSearchParams();
+  const [search, setParams] = useSearchParams();
+  // Consecutive display changes must compose even while the router is rendering the first one.
+  const [params, preview] = useOptimistic(search);
   const state = workbenchLocation(pathname, params, projectId);
   const savedId = params.get("saved");
   const views = useSavedViews(Boolean(savedId), session.currentUser?.id);
-  const update = (changes: QueryChanges) => setParams(withChanges(params, { state: null, view: state.view, ...changes }), { replace: !("kind" in changes) });
+  const update = (changes: QueryChanges) => startTransition(() => {
+    const next = withChanges(params, { state: null, view: state.view, ...changes });
+    preview(next);
+    setParams(next, { replace: true });
+  });
   const showViews = savedId && (savedId === "1" || !(params.has("state") || params.has("view")));
   return (
     <div className="issue-workbench">
@@ -615,15 +621,14 @@ function WorkbenchContent({ state, session, update, saved }: {
           {!ready && !error && <IssueSkeleton />}
           {ready && !visible.length && !board && (
             <div className="iw-quiet"><ListChecks size={28} />
-              {projectId && state.filters.kind === "task" && !list.counts.all && !activeFilters(state).length
-                ? "还没有项目任务，点击新建规划下一步任务（历史反馈不会默认混入此处）"
+              {projectId && !list.counts.all && !activeFilters(state).length ? "还没有项目问题，点击新建规划下一步工作"
                 : triage && !list.counts.triage && state.view === "triage" ? "待分诊已清空" : "没有符合条件的问题"}
             </div>
           )}
           {ready && (visible.length > 0 || board) && <IssueRows order={order}
             quick={setQuick} hidden={columns.hidden} groups={groups} activeId={active?.id} selectedIds={selected} ungrouped={ungrouped}
             collapse={(key) => setCollapsed((current) => toggleMembership(current, key))}
-            projectId={projectId} board={board} now={now} due={due} move={move}
+            board={board} now={now} due={due} move={move}
             reorderInColumn={reorderInColumn}
             scrollContainerRef={container}
             initialScrollTop={position?.top}

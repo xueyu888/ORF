@@ -682,7 +682,6 @@ function feedbackActivityLabel(entry: FeedbackWebActivityItem, userById: Readonl
       changes.push(`${payload.event === "merged" ? "合并了" : "关联了"} GitLab ${payload.displayRef}`);
     }
     if ("nextTitle" in payload) changes.push("修改了标题");
-    if ("nextItemKind" in payload) changes.push(payload.nextItemKind === "task" ? "改为项目任务" : "改为问题反馈");
     if ("nextPriority" in payload) changes.push(payload.nextPriority ? `将优先级设为 ${String(payload.nextPriority).toUpperCase()}` : "清除了优先级");
     if ("nextStartDate" in payload) changes.push(payload.nextStartDate ? `将开始时间设为 ${payload.nextStartDate}` : "清除了开始时间");
     if ("nextDueDate" in payload) changes.push(payload.nextDueDate ? `将预期时间设为 ${payload.nextDueDate}` : "清除了预期时间");

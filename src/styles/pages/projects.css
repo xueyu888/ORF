@@ -140,6 +140,7 @@
 .pj-title button { padding: 0 6px; flex: none; justify-content: center; }
 .pj-overview > p, .pj-progress p { line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pj-meta { flex-wrap: wrap; }
+.pj-meta button { font-size: inherit; padding-inline: 6px; }
 .pj-meta, .pj-progress > div { font-size: var(--orf-text-xs); color: var(--orf-text-secondary); }
 .pj-meta .pj-date { border-left: 1px solid var(--orf-border); padding-left: 12px; margin-left: 6px; }
 .pj-latest {
@@ -259,7 +260,7 @@
   font-weight: var(--orf-weight-medium);
   font-size: var(--orf-text-xs);
 }
-.pj-repo-tags, .pj-overview-repos {
+.pj-repo-tags {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -468,7 +469,7 @@
 }
 @container projects (max-width: 560px) {
   .pj-overview .pj-title { flex-wrap: wrap; gap: 4px 6px; }
-  .pj-title h1 { flex: 1 1 140px; margin-inline: 2px auto; }
+  .pj-title h1 { flex: 1 1 80px; margin-inline: 2px auto; }
   .pj-title .pj-status { margin-left: 0; }
   .pj-title-actions { margin-left: auto; }
 }

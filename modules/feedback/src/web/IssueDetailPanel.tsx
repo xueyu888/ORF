@@ -40,7 +40,7 @@ import { copyIssue, copyIssueBranch } from "./IssueQuickMenu";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
 import { linearStatusLabel } from "./model/linearStatus";
 import { bulkActionPatch } from "./model/issueEdits";
-import { dateFields, feedbackIssueThreads, issueDateValue, issueKindLabels } from "./model/issue";
+import { dateFields, feedbackIssueThreads, issueDateValue } from "./model/issue";
 import { registerIssueCommandContext, type IssueCommandActionId } from "./model/issueCommandContext";
 import { prefetchIssueDetail } from "./model/issueDetailCache";
 import { feedbackIssueParticipants } from "./model/issueMetadata";
@@ -416,7 +416,6 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
 
   const properties = (
     <div className="issue-properties">
-      {row("itemKind", <Layers size={15} />, issueKindLabels[value.itemKind])}
       {row("stage", stageGlyph, stageLabel)}
       {row("priority", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
       {row(

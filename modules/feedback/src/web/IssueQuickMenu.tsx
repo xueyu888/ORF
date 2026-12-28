@@ -6,7 +6,6 @@ import { feedbackIssueHref, issueGitBranchName, type FeedbackWebIssue } from "..
 import { canAddChild, newChild } from "./IssueChildren";
 import { IssueChoices, IssuePicker, canBulkEdit, canEditIssueField, issueFieldLabels, type IssueField } from "./IssueProperties";
 import { useFeedbackWebHost } from "./runtime";
-import { issueKindLabels } from "./model/issue";
 import { fieldShortcuts } from "./shortcuts";
 
 export async function copyIssue(issue: FeedbackWebIssue, link: boolean, notify: (text: string) => void) {
@@ -34,7 +33,7 @@ export async function copyIssueBranch(
 export type QuickTarget = { anchor: HTMLElement; issue: FeedbackWebIssue; point?: { x: number; y: number } };
 const fields = {
   stage: CircleDashed, assignee: UserRound, priority: Flag, labels: Tag, project: Layers, milestone: Milestone,
-  itemKind: Layers, startDate: CalendarDays, dueDate: CalendarDays, closedAt: CalendarDays,
+  startDate: CalendarDays, dueDate: CalendarDays, closedAt: CalendarDays,
 };
 export function IssueQuickMenu({ target, close, edit, select, selection, assignToMe }: {
   target: QuickTarget;
@@ -53,7 +52,7 @@ export function IssueQuickMenu({ target, close, edit, select, selection, assignT
     const Icon = fields[field];
     const shortcut = fieldShortcuts.find(item => item.field === field);
     return { value: field, label: shortcut?.label ?? "设置" + issueFieldLabels[field],
-      hint: field === "itemKind" ? issueKindLabels[issue.itemKind] : shortcut?.key.toUpperCase(), icon: <Icon size={15} /> };
+      hint: shortcut?.key.toUpperCase(), icon: <Icon size={15} /> };
   });
   return <IssuePicker title={selected ? `已选 ${selection.length} 项` : issue.issueKey} anchor={anchor} point={point} onClose={close}>
     <IssueChoices options={[

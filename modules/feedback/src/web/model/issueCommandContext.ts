@@ -8,7 +8,6 @@ export type IssueCommandActionId =
   | "labels"
   | "project"
   | "milestone"
-  | "itemKind"
   | "startDate"
   | "dueDate"
   | "closedAt"

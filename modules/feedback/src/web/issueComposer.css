@@ -112,14 +112,14 @@
 }
 
 .issue-compose-template:is(:hover, [aria-expanded="true"]) {
-  background: var(--orf-bg-row-hover);
+  background-color: var(--orf-bg-row-hover);
   color: var(--orf-text-primary);
 }
 
 .issue-compose-properties button:not(:disabled):hover,
 .issue-compose-saved button:hover,
 .issue-compose-actions button:hover {
-  background: var(--orf-bg-row-hover);
+  background-color: var(--orf-bg-row-hover);
   color: var(--orf-text-primary);
 }
 
@@ -179,17 +179,22 @@
 
 .issue-compose-properties button,
 .issue-compose-files button {
-  border: 1px solid var(--orf-border);
   font-variant-numeric: tabular-nums;
   min-width: 0;
   max-width: 156px;
   padding-inline: 8px;
 }
 
-.issue-compose-properties button[data-filled="true"] {
-  color: var(--orf-text-primary);
-  background: var(--orf-surface-control);
+.issue-compose-properties { row-gap: 0; }
+.issue-compose-properties button[data-filled="true"] { color: var(--orf-text-primary); }
+.issue-compose-properties > button {
+  border-block: 6px solid transparent;
+  border-radius: var(--orf-radius-xs) / calc(6px + var(--orf-radius-xs));
+  background-color: var(--orf-surface-subtle);
+  background-clip: padding-box;
 }
+.issue-compose-dates { display: flex; flex-basis: 100%; gap: inherit; }
+.issue-compose-dates button { flex-basis: 140px; }
 
 .issue-compose-properties button:disabled { cursor: default; }
 .issue-compose-properties button > span:last-child,
@@ -211,26 +216,6 @@
 .issue-compose-files button:hover { color: var(--orf-danger-text); }
 .issue-compose-files :is(img, svg) { flex-shrink: 0; }
 .issue-compose-files img { width: 28px; height: 28px; object-fit: cover; }
-
-.issue-kind {
-  display: inline-flex;
-  flex: none;
-  background: var(--orf-surface-control);
-  border-radius: var(--orf-radius-sm);
-  padding: 2px;
-}
-.issue-kind button {
-  min-width: 44px;
-  min-height: 44px;
-  padding-inline: 10px;
-  border-radius: var(--orf-radius-xs);
-  color: var(--orf-text-secondary);
-}
-.issue-kind button[aria-pressed="true"] {
-  background: var(--orf-surface-elevated);
-  color: var(--orf-accent-text);
-  box-shadow: var(--orf-shadow-xs);
-}
 
 .issue-compose [role=alert],
 .issue-compose-saved {
@@ -292,7 +277,6 @@
   min-width: var(--orf-touch-target-size);
   min-height: var(--orf-touch-target-size);
 }
-.issue-compose-properties button:has(.lucide-calendar-days) { flex-basis: 46%; }
 
 @media (max-width: 960px) {
   .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header { top: 9px; right: 5px; }

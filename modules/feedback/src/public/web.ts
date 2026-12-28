@@ -48,7 +48,7 @@ function CreateFromLink() {
     // Wait for the shell composer to subscribe, including on a direct page load.
     const frame = requestAnimationFrame(() => {
       const projectId = params.get("project") ?? undefined;
-      openIssueComposer({ projectId });
+      openIssueComposer();
       navigate(projectId ? `/issues?project=${encodeURIComponent(projectId)}` : "/issues", { replace: true });
     });
     return () => cancelAnimationFrame(frame);

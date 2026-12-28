@@ -20,7 +20,6 @@ function describeTerm(term: Term, projects: readonly FeedbackWebProject[], label
     return matches.map(key => key === null ? empty : names[key]).join("或") || "未知选项";
   }
   switch (field) {
-    case "itemKind": return describe(filterNames.kind, enumName(filterOptions.kind, ""));
     case "startDate":
     case "closedAt":
     case "dueDate": {

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, ChevronLeft, Search } from "lucide-react";
 import {
-  feedbackItemKindSchema,
-  feedbackItemKindValues,
   issueLocalDate,
   offsetIssueDate,
   feedbackPrioritySchema,
@@ -21,7 +19,7 @@ import {
 } from "./api";
 import { useFeedbackAssigneeOptions, useFeedbackReferenceOptions } from "./hooks";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { dateFieldNames, issueDateValue, issueKindLabels, type DateField } from "./model/issue";
+import { dateFieldNames, issueDateValue, type DateField } from "./model/issue";
 import { invalidateCachedIssue } from "./model/issueDetailCache";
 import { bulkActionPatch, bulkSummary, metadataPatch, milestonesToClear, undoInput, undoLabelChange, undoMetadata, type IssueEdit } from "./model/issueEdits";
 import { enqueueIssueWrite, runSerializedBulkWrite } from "./model/issueWriteQueue";
@@ -37,7 +35,6 @@ export const issueFieldLabels = {
   stage: "状态",
   priority: "优先级",
   assignee: "负责人",
-  itemKind: "类型",
   ...dateFieldNames,
   project: "项目",
   milestone: "里程碑",
@@ -197,7 +194,7 @@ export function canEditIssueField(issue: FeedbackWebIssue, field: IssueField) {
 }
 
 export function canBulkEdit(issues: FeedbackWebIssue[], field: IssueField) {
-  if (field === "milestone" || field === "itemKind") return false;
+  if (field === "milestone") return false;
   if (field === "closedAt" && issues.some(issue => issue.stage !== "closed")) return false;
   return issues.some(issue => canEditIssueField(issue, field));
 }
@@ -444,18 +441,6 @@ export function IssuePropertyMenu({
               }}
             />
           ))}
-          {field === "itemKind" && !multiple && (
-            <IssueChoices options={feedbackItemKindValues.map(value => ({
-              value, label: issueKindLabels[value], selected: value === issue.itemKind,
-            }))} onPick={value => {
-              const itemKind = feedbackItemKindSchema.parse(value);
-              if (itemKind === issue.itemKind) return onClose(false);
-              applyOptimistic(
-                expectedVersion => updateFeedbackMetadata(issue.id, { expectedVersion, itemKind }),
-                item => ({ ...item, itemKind }),
-              );
-            }} />
-          )}
           {field === "priority" && (
             <IssueChoices
               options={[...feedbackPriorityValues, null].map((priority) => ({

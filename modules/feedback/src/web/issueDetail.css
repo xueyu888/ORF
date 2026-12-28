@@ -369,6 +369,7 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 .issue-property {
   display: grid;
   grid-template-columns: 65px 20px minmax(0, 1fr);
+  font-variant-numeric: tabular-nums;
   align-items: center;
   min-height: var(--orf-touch-target-size);
   min-width: 0;

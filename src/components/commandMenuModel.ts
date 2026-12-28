@@ -143,7 +143,6 @@ const issueCommandMeta: Record<
     keywords: "milestone 里程碑",
     label: "设置里程碑",
   },
-  itemKind: { icon: Layers, keywords: "kind task feedback 任务 反馈", label: "设置类型" },
   startDate: { icon: CalendarDays, keywords: "start date 日期", label: "设置开始时间" },
   closedAt: { icon: CalendarDays, keywords: "closed completed date 日期", label: "校准完成时间" },
   dueDate: {

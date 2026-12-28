@@ -40,7 +40,6 @@ function useOptions({ data }: Props) {
         ...data.projects.flatMap(project => (project.milestones ?? []).map(item => ({
           value: item.id, label: item.name, hint: project.name, icon: <Milestone size={14} />,
         })))];
-      case "kind":
       case "start":
       case "due":
       case "completed": return Object.entries(filterOptions[key]).map(([value, label]) => ({ value, label }));
@@ -60,7 +59,6 @@ function useOptions({ data }: Props) {
 export function FilterStrip(props: Props & {
   warning?: string | null;
   edit: (key: FilterChip, button: HTMLElement) => void;
-  save: (button: HTMLElement) => void;
 }) {
   const { state, update } = props;
   const options = useOptions(props);
@@ -99,12 +97,11 @@ export function FilterStrip(props: Props & {
       </div>;
     })}
     <button type="button" className="iw-control" onClick={() => update(clearFilters(state))}>清空</button>
-    <button type="button" className="iw-control" onClick={e => props.save(e.currentTarget)}>保存视图</button>
   </div>;
 }
 
 const icons = { stage: CircleDashed, priority: Flag, project: Layers, milestone: Milestone, author: UserRound, assignee: UserRound,
-  resolution: CircleDashed, label: Tag, kind: Layers, start: CalendarDays, due: CalendarDays, completed: CalendarDays, impact: Flag, q: Search };
+  resolution: CircleDashed, label: Tag, start: CalendarDays, due: CalendarDays, completed: CalendarDays, impact: Flag, q: Search };
 
 export function IssueFilters(props: Props & { initial?: FilterChip; search?: boolean; close: () => void }) {
   const { state, update, close } = props;
@@ -127,7 +124,7 @@ export function IssueFilters(props: Props & { initial?: FilterChip; search?: boo
   return <div className="issue-picker">
     {key && <button type="button" onClick={() => { setKey(undefined); setNegated(false); }}><ChevronLeft size={14} />{filterNames[key]}</button>}
     {!key ? <IssueChoices searchable options={(Object.keys(filterNames) as Dimension[])
-      .filter(name => !state.projectId || (name !== "project" && name !== "kind")).map(value => {
+      .filter(name => !state.projectId || name !== "project").map(value => {
         const Icon = icons[value];
         return { value, label: value === "q" ? "搜索问题或输入查询语句" : filterNames[value], icon: <Icon size={15} />, hint: "›" };
       })} onPick={name => setKey(name as Dimension)}

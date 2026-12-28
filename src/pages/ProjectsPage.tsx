@@ -53,7 +53,7 @@ function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats"
   const summary = parts.map(([count, name]) => `${name} ${count}`).join(" · ");
   return <div className="pj-stats">
     <div className="pj-rate">
-      <span>项目任务解决比例</span>
+      <span>已采纳问题解决比例</span>
       <strong>{stats.resolutionRate === null ? "—" :
         `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong>
       <span className="pj-triage">待分诊 {stats.triage}</span>
@@ -147,7 +147,7 @@ export default function ProjectsPage() {
     <div className="pj-scroll">
       {error && <div role="alert">{error}</div>}
       {list.length > 0 && <div className="pj-columns">
-        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>项目任务解决比例</span>
+        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>已采纳问题解决比例</span>
       </div>}
       {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
         <div className="pj-name"><ProjectMark id={p.id} size={22} />
@@ -246,10 +246,10 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
     const controller = new AbortController();
     const { signal } = controller;
     setActivityError("");
-    const query = new URLSearchParams({ project: project.id, kind: "task", sort: "updated-desc", limit: "20" });
+    const query = new URLSearchParams({ project: project.id, sort: "updated-desc", limit: "20" });
     void apiJson<FeedbackIssueReadModelData>(`/api/issues?${query}`, { signal })
       .then((result) => { if (!signal.aborted) setIssues(result.feedback); })
-      .catch(() => { if (!signal.aborted) setActivityError("暂时无法加载任务动态"); });
+      .catch(() => { if (!signal.aborted) setActivityError("暂时无法加载问题动态"); });
     return () => controller.abort();
   }, [projects, project.id, tab]);
 
@@ -343,8 +343,11 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       <div className="pj-meta">
         <Lead id={project.leadUserId} />
         <span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span>
+        {isAdmin && !boundRepos.length && <button type="button" onClick={() => openModal("gitlab")}>
+          <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
+        </button>}
       </div>
-      {boundRepos.length > 0 ? (
+      {boundRepos.length > 0 && (
         <section className="pj-gitlab-health" data-health={overallSyncHealth} aria-label="GitLab 同步健康状态">
           <div className="pj-gitlab-health-head">
             <span className="pj-gitlab-health-title">
@@ -422,13 +425,7 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
             })}
           </ul>
         </section>
-      ) : isAdmin ? (
-        <div className="pj-overview-repos">
-          <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
-            <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
-          </button>
-        </div>
-      ) : null}
+      )}
       <section className="pj-latest">
         <div><span>最新项目进展</span>{canMaintain && <button type="button" onClick={() => openModal("progress")}><Plus size={14} />发布进展</button>}</div>
         {latest && progress(latest)}
@@ -449,9 +446,9 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       <h3>进展记录</h3>
       {updates?.map(progress)}
       {!updates?.length && <p>{progressMessage}</p>}
-      <h3>最近更新的项目任务</h3>
+      <h3>最近更新的问题</h3>
       {activityError ? <p role="alert">{activityError}</p> : !issues?.length &&
-        <p>{issues ? "暂无任务动态" : "正在加载任务动态…"}</p>}
+        <p>{issues ? "暂无问题动态" : "正在加载问题动态…"}</p>}
       {issues?.map((issue) => (
         <Link
           key={issue.id}
