@@ -312,6 +312,7 @@ export function ChatThreadPanel({
         feedbackItems={feedbackItems}
         focusSignal={composerFocusSignal}
         mentionableUsers={users}
+        onAttachmentPreview={onAttachmentPreview}
         onDraftStateChange={onDraftStateChange}
         onEditLatest={editLatestOwnThreadMessage}
         onReactToLatest={reactToLatestThreadMessage}

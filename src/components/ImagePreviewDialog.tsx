@@ -2,7 +2,13 @@ import { ChevronLeft, ChevronRight, Download, RotateCcw, X, ZoomIn, ZoomOut } fr
 import { type CSSProperties, type PointerEvent, type WheelEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ImageCopyButton } from "./ImageCopyButton";
-import { isImeComposingEvent, lockBodyScroll, registerOverlayEscape } from "./primitives/overlayUtils";
+import {
+  captureActiveElement,
+  isImeComposingEvent,
+  lockBodyScroll,
+  registerOverlayEscape,
+  trapFocusInContainer,
+} from "./primitives/overlayUtils";
 
 export type ImagePreview = {
   alt: string;
@@ -188,7 +194,6 @@ export function ImagePreviewDialog({
     }
     setDragging(false);
   };
-  useEffect(() => registerOverlayEscape(() => onCloseRef.current()), []);
 
   useEffect(() => {
     const handlePreviewKeyDown = (event: KeyboardEvent) => {
@@ -221,10 +226,23 @@ export function ImagePreviewDialog({
   }, [navigation]);
 
   useEffect(() => {
-    dialogRef.current?.focus();
+    const dialog = dialogRef.current;
+    const trigger = captureActiveElement();
     const unlockScroll = lockBodyScroll();
+    const unregisterEscape = registerOverlayEscape(() => onCloseRef.current());
+    dialog?.focus({ preventScroll: true });
     return () => {
+      unregisterEscape();
       unlockScroll();
+      if (
+        trigger instanceof HTMLButtonElement
+        && trigger.isConnected
+        && !trigger.matches(":disabled")
+        && !trigger.closest("[inert], [aria-disabled='true']")
+        && (document.activeElement === document.body || dialog?.contains(document.activeElement))
+      ) {
+        trigger.focus({ preventScroll: true });
+      }
     };
   }, []);
 
@@ -236,6 +254,11 @@ export function ImagePreviewDialog({
     setNaturalSize(imagePreviewNaturalSize(preview));
     setFitSize(null);
   }, [previewIdentity]);
+
+  useEffect(() => {
+    // Reaching an image or zoom limit can disable the focused button and drop focus to body.
+    if (document.activeElement === document.body) dialogRef.current?.focus({ preventScroll: true });
+  }, [navigation?.canGoNext, navigation?.canGoPrevious, zoom]);
 
   useEffect(() => {
     const element = imageViewportRef.current;
@@ -285,11 +308,12 @@ export function ImagePreviewDialog({
         aria-modal="true"
         ref={dialogRef}
         tabIndex={-1}
+        onKeyDown={(event) => trapFocusInContainer(event, dialogRef.current)}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="orf-image-preview-toolbar">
           <span>{preview.label}</span>
-          <div className="orf-image-preview-actions" aria-label="图片查看工具">
+          <div className="orf-image-preview-actions orf-image-preview-adjustments" aria-label="图片翻页与缩放">
             {navigation && (
               <>
                 <button type="button" onClick={goToPrevious} disabled={!navigation.canGoPrevious} title="上一张图片" aria-label="上一张图片">
@@ -311,6 +335,8 @@ export function ImagePreviewDialog({
             <button type="button" onClick={resetZoom} disabled={zoom === 1} title="重置缩放" aria-label="重置缩放">
               <RotateCcw className="h-4 w-4" />
             </button>
+          </div>
+          <div className="orf-image-preview-actions" aria-label="图片查看工具">
             <ImageCopyButton fallbackMimeType={preview.mimeType} sourceUrl={copySourceUrl} />
             {downloadUrl && (
               <a href={downloadUrl} download={downloadFileName} title="下载图片" aria-label="下载图片">

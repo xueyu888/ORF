@@ -18,6 +18,7 @@ import {
   reconcileFeedLatestWindow,
 } from "../src/features/chat/chatModels";
 import { attachmentNativeVideoContentType, attachmentPreviewKind } from "../src/domain/attachmentPreviewKind";
+import { fetchChatAttachmentTextPreview } from "../src/features/chat/preview/chatAttachmentTextPreview";
 import { chatRealtimeReconciliationScope } from "../src/features/chat/chatRealtimeReconciliation";
 import {
   chatFeedViewportModeAfterScroll,
@@ -144,6 +145,72 @@ test("attachment preview kind keeps markdown renderable and unsafe text download
   assert.equal(attachmentPreviewKind({ fileName: "recording.mp4", mimeType: "application/octet-stream" }), "video");
   assert.equal(attachmentNativeVideoContentType({ fileName: "recording.mp4", mimeType: "application/octet-stream" }), "video/mp4");
   assert.equal(attachmentPreviewKind({ fileName: "spoof.mp4", mimeType: "text/html" }), "download");
+});
+
+test("chat text previews request the first 512 KiB and drop only an incomplete trailing UTF-8 character", async (t) => {
+  const contentUrl = "/api/chat/attachments/example/content";
+  const signal = new AbortController().signal;
+  const prefix = "a".repeat(524283);
+  const bytes = new TextEncoder().encode(prefix + "中文");
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, contentUrl);
+    assert.equal(init.signal, signal);
+    assert.equal(init.credentials, "include");
+    assert.equal(init.cache, "no-store");
+    assert.equal(new Headers(init.headers).get("Range"), "bytes=0-524287");
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 524284));
+        controller.enqueue(bytes.subarray(524284, 524288));
+        controller.close();
+      },
+    }), { status: 206, headers: { "Content-Range": "bytes 0-524287/524289" } });
+  });
+  const preview = await fetchChatAttachmentTextPreview({ contentUrl, fileSize: bytes.length }, signal);
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.text, prefix + "中");
+});
+
+test("chat text previews cancel an oversized full response even when Range is ignored", async (t) => {
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(524290).fill(97));
+    },
+    cancel() { cancelled = true; },
+  })));
+  const preview = await fetchChatAttachmentTextPreview({ contentUrl: "/large", fileSize: 524290 }, new AbortController().signal);
+  assert.equal(cancelled, true);
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.text.length, 524288);
+});
+
+test("chat text previews detect another chunk after exactly 512 KiB without length headers", async (t) => {
+  const prefix = "a".repeat(524287);
+  const bytes = new TextEncoder().encode(prefix + "文");
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.subarray(0, 524288));
+      controller.enqueue(bytes.subarray(524288));
+    },
+    cancel() { cancelled = true; },
+  })));
+  const preview = await fetchChatAttachmentTextPreview({ contentUrl: "/chunked", fileSize: 524288 }, new AbortController().signal);
+  assert.equal(cancelled, true);
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.text, prefix);
+});
+
+test("chat text previews retain a complete 512 KiB file and reject failed downloads", async (t) => {
+  const text = "a".repeat(524285) + "文";
+  const signal = new AbortController().signal;
+  t.mock.method(globalThis, "fetch", async (url: string) => url === "/full"
+    ? new Response(text, { status: 206, headers: { "Content-Range": "bytes 0-524287/524288" } })
+    : new Response("Forbidden", { status: 403 }));
+  const preview = await fetchChatAttachmentTextPreview({ contentUrl: "/full", fileSize: 524288 }, signal);
+  assert.deepEqual(preview, { text, truncated: false });
+  await assert.rejects(fetchChatAttachmentTextPreview({ contentUrl: "/failed", fileSize: 1 }, signal), /403/);
 });
 
 test("chat recovery exposes connected, reconciling and ready as one explicit state chain", () => {

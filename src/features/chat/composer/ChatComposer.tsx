@@ -2,19 +2,15 @@ import { clsx } from "clsx";
 import {
   BarChart3,
   CheckCheck,
-  FileVideo,
-  FileText,
   LockKeyhole,
   Loader2,
   Paperclip,
-  RotateCcw,
   Send,
-  X,
 } from "lucide-react";
 import { type ChangeEvent, type DragEvent, type Ref, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { formatPastedFeedbackLinks } from "@orf/feedback-module/contracts";
 import { IconButton } from "../../../components/ui";
-import { attachmentPreviewKind } from "../../../domain/attachmentPreviewKind";
 import { uploadChatAttachment } from "../../../state/apiClient";
 import { useAuthSession } from "../../../state/contexts";
 import type { ChatUser } from "../../../types/orf";
@@ -42,6 +38,8 @@ import {
   emptyDraft,
   parseStoredDraft,
 } from "../feed/chatModels";
+import type { ChatAttachmentPreviewHandler } from "../preview/chatAttachmentPreview";
+import { ChatPendingAttachments } from "./ChatPendingAttachments";
 import { ChatDraftEditor } from "./ChatDraftEditor";
 import { ChatPollComposer } from "../polls/ChatPollComposer";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
@@ -56,6 +54,7 @@ type ChatComposerProps = {
   textReferences?: readonly ChatFeedbackReference[];
   focusSignal?: number;
   mentionableUsers: ChatUser[];
+  onAttachmentPreview: ChatAttachmentPreviewHandler;
   onDraftStateChange?: (channelId: string, hasComposerDraft: boolean) => void;
   onCreatePoll?: (input: ChatPollCreateInput) => Promise<void>;
   onEditLatest?: () => void;
@@ -69,30 +68,6 @@ type ChatComposerProps = {
   rootMessageId?: string | null;
 };
 
-function PendingThumbnail({ source }: { source: File | string }) {
-  // Keep the local preview during upload. Reopened drafts may only have a server URL.
-  const [initialSource] = useState(source);
-  const imageRef = useRef<HTMLImageElement>(null);
-  useEffect(() => {
-    const image = imageRef.current;
-    const file = initialSource;
-    if (!image || typeof file === "string") return;
-    const url = URL.createObjectURL(file);
-    image.src = url;
-    return () => URL.revokeObjectURL(url);
-  }, [initialSource]);
-  return (
-    <img
-      ref={imageRef}
-      className="orf-chat-pending-thumbnail"
-      src={typeof initialSource === "string" ? initialSource : undefined}
-      alt=""
-      width={56}
-      height={56}
-    />
-  );
-}
-
 export function ChatComposer({
   attachmentMaxBytes,
   channelId,
@@ -103,6 +78,7 @@ export function ChatComposer({
   textReferences,
   focusSignal,
   mentionableUsers,
+  onAttachmentPreview,
   onDraftStateChange,
   onCreatePoll,
   onEditLatest,
@@ -116,6 +92,7 @@ export function ChatComposer({
   parentMessageId,
 }: ChatComposerProps) {
   const { authUserId } = useAuthSession();
+  const { pathname } = useLocation();
   const activeUserId = (currentUserId ?? authUserId)?.trim() || null;
   const draftStorageSuffix = useMemo(
     () => (activeUserId ? chatDraftStorageSuffix(activeUserId, channelId, rootMessageId) : null),
@@ -168,42 +145,6 @@ export function ChatComposer({
     }
     const nextItems = updater(attachmentDraftCacheRef.current.get(targetDraftStorageKey) ?? []);
     attachmentDraftCacheRef.current.set(targetDraftStorageKey, nextItems);
-  };
-  const uploadProgressLabel = (item: ChatAttachmentDraftItem) => {
-    if (item.status !== "uploading") return "";
-    if (item.progress.percent === null) return "上传中";
-    const percent = Math.round(item.progress.percent);
-    return `${Math.max(0, Math.min(99, percent))}%`;
-  };
-  const uploadSpeedLabel = (bytesPerSecond: number | null) => (
-    bytesPerSecond === null
-      ? "速度计算中"
-      : bytesPerSecond < 1024
-        ? `${Math.max(1, Math.round(bytesPerSecond))} B/s`
-        : `${formatFileSize(bytesPerSecond)}/s`
-  );
-  const uploadedByteLabel = (item: ChatAttachmentDraftItem) => {
-    if (item.status !== "uploading") return formatFileSize(item.fileSize);
-    const loadedBytes = item.fileSize > 0 ? Math.min(item.fileSize, item.progress.loadedBytes) : item.progress.loadedBytes;
-    return `${formatFileSize(loadedBytes)} / ${formatFileSize(item.fileSize)}`;
-  };
-  const attachmentMetaLabel = (item: ChatAttachmentDraftItem) => {
-    if (item.status === "uploading") {
-      return `${uploadedByteLabel(item)} · ${uploadSpeedLabel(item.progress.bytesPerSecond)}`;
-    }
-    if (item.status === "failed") {
-      return `${formatFileSize(item.fileSize)} · ${item.error}`;
-    }
-    return formatFileSize(item.fileSize);
-  };
-  const attachmentStatusLabel = (item: ChatAttachmentDraftItem) => {
-    if (item.status === "uploading") return uploadProgressLabel(item);
-    if (item.status === "failed") return "失败";
-    return "已上传";
-  };
-  const uploadProgressTitle = (item: ChatAttachmentDraftItem) => {
-    if (item.status !== "uploading") return "";
-    return `${item.fileName} 上传进度：${uploadedByteLabel(item)}，${uploadSpeedLabel(item.progress.bytesPerSecond)}`;
   };
 
   useEffect(() => {
@@ -404,56 +345,14 @@ export function ChatComposer({
       onDragOver={handleDragOver}
       onDrop={handleDrop}
     >
-      {attachmentItems.length > 0 && (
-        <div className="orf-chat-pending-attachments">
-          {attachmentItems.map((item) => {
-            const kind = item.status === "uploaded" ? item.attachment.previewKind : attachmentPreviewKind(item);
-            const FileIcon = kind === "video" ? FileVideo : FileText;
-            return (
-              <span
-                className={clsx(
-                  "orf-chat-pending-attachment",
-                  item.status === "failed" && "orf-chat-pending-attachment-failed",
-                )}
-                key={item.clientId}
-                title={item.status === "uploading" ? uploadProgressTitle(item) : item.fileName}
-              >
-                {kind === "image" && (
-                  <PendingThumbnail source={item.status === "uploaded" ? item.attachment.contentUrl : item.file} />
-                )}
-                <span className="orf-chat-pending-attachment-main">
-                  {kind !== "image" && <FileIcon className="h-4 w-4" />}
-                  <span className="orf-chat-pending-attachment-name">{item.fileName}</span>
-                  <small>{attachmentStatusLabel(item)}</small>
-                </span>
-                <span className="orf-chat-pending-attachment-actions">
-                  {item.status === "failed" && (
-                    <button type="button" onClick={() => retryUpload(item)} title="重试上传" aria-label="重试上传">
-                      <RotateCcw className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                  <button type="button" onClick={() => removeAttachment(item.clientId)} title="移除附件" aria-label="移除附件">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </span>
-                <span className="orf-chat-pending-attachment-meta">{attachmentMetaLabel(item)}</span>
-                {item.status === "uploading" && (
-                  <span
-                    className="orf-chat-pending-attachment-progress"
-                    data-indeterminate={item.progress.percent === null ? "true" : "false"}
-                    role="progressbar"
-                    aria-label={`${item.fileName} 上传进度`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={item.progress.percent === null ? undefined : Math.round(item.progress.percent)}
-                  >
-                    <span style={{ width: item.progress.percent === null ? undefined : `${Math.max(2, Math.min(100, item.progress.percent))}%` }} />
-                  </span>
-                )}
-              </span>
-            );
-          })}
-        </div>
+      {draftState.key === draftStorageKey && attachmentItems.length > 0 && (
+        <ChatPendingAttachments
+          key={`${pathname}:${draftStorageKey}`}
+          items={attachmentItems}
+          onAttachmentPreview={onAttachmentPreview}
+          onRemove={removeAttachment}
+          onRetry={retryUpload}
+        />
       )}
       {error && <div className="orf-chat-composer-error">{error}</div>}
       {pollComposerOpen && onCreatePoll && (

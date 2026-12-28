@@ -9,7 +9,7 @@ export type ChatAttachmentImagePreviewState = Extract<ChatAttachmentPreviewState
 export type ChatAttachmentPreviewHandler = (
   attachment: ChatAttachment,
   messageAttachments: readonly ChatAttachment[],
-) => void;
+) => void | (() => void);
 
 export function createChatAttachmentPreviewState(
   messageAttachments: readonly ChatAttachment[],

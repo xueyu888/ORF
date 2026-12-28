@@ -135,6 +135,8 @@ export function ChatPage() {
       return;
     }
     setAttachmentPreview(preview);
+    // A card unmounting later must never close a newer preview.
+    return () => setAttachmentPreview((current) => current === preview ? null : current);
   }, [openImagePreview]);
 
   const mobileViewport = useChatMobileViewport();

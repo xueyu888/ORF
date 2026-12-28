@@ -2208,15 +2208,51 @@ button.orf-chat-image-attachment {
   width: min(360px, 100%);
   max-width: 100%;
   grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 6px;
-  row-gap: 4px;
+  gap: 3px;
   align-items: center;
   border: 1px solid var(--orf-border);
   border-radius: var(--orf-radius-md);
   background: var(--orf-surface-control);
   color: var(--orf-text-secondary);
-  padding: 7px 7px 7px 9px;
+  padding: 3px;
   font-size: var(--orf-text-xs);
+}
+
+.orf-chat-pending-attachment-failed {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.orf-chat-pending-attachment-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--orf-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  align-items: center;
+}
+
+.orf-chat-pending-attachment-preview {
+  cursor: pointer;
+  transition: background var(--orf-duration-fast) var(--orf-ease-standard);
+}
+
+.orf-chat-pending-attachment-preview:hover,
+.orf-chat-pending-attachment-preview:focus-visible,
+.orf-chat-pending-action:hover {
+  background: var(--orf-accent-soft);
+  color: var(--orf-accent-text);
+}
+
+.orf-chat-pending-attachment-preview:focus-visible,
+.orf-chat-pending-action:focus-visible {
+  outline: 2px solid var(--orf-accent-border);
+  outline-offset: 1px;
 }
 
 .orf-chat-pending-attachment-main {
@@ -2248,7 +2284,7 @@ button.orf-chat-image-attachment {
 }
 
 .orf-chat-pending-attachment-meta {
-  grid-column: -3;
+  grid-column: -2;
   min-width: 0;
   overflow: hidden;
   color: var(--orf-text-muted);
@@ -2295,15 +2331,7 @@ button.orf-chat-image-attachment {
   background: var(--orf-danger-bg);
 }
 
-.orf-chat-pending-attachment-actions {
-  display: inline-flex;
-  grid-column: -2;
-  grid-row: 1 / span 2;
-  align-items: center;
-  gap: 3px;
-}
-
-.orf-chat-pending-attachment-actions button {
+.orf-chat-pending-action {
   display: inline-flex;
   width: 30px;
   height: 30px;
@@ -2318,13 +2346,8 @@ button.orf-chat-image-attachment {
     color var(--orf-duration-fast) var(--orf-ease-standard);
 }
 
-.orf-chat-pending-attachment-actions button:hover {
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-}
-
-.orf-chat-pending-attachment:has(.orf-chat-pending-thumbnail) {
-  grid-template-columns: 56px minmax(0, 1fr) auto;
+.orf-chat-pending-attachment-body:has(.orf-chat-pending-thumbnail) {
+  grid-template-columns: 56px minmax(0, 1fr);
 }
 
 .orf-chat-pending-thumbnail {
@@ -3426,6 +3449,24 @@ button.orf-chat-image-attachment {
   line-height: 1.55;
 }
 
+.orf-chat-attachment-truncated {
+  margin-bottom: 16px;
+  padding: 8px 12px;
+  border: 1px solid var(--orf-accent-border);
+  border-radius: var(--orf-radius-md);
+  background: var(--orf-accent-soft);
+  color: var(--orf-text-primary);
+  font-size: var(--orf-text-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.orf-chat-attachment-truncated a {
+  color: var(--orf-accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .orf-chat-attachment-text-preview pre {
   margin: 0;
   white-space: pre-wrap;
@@ -4154,6 +4195,15 @@ button.orf-chat-image-attachment {
   .orf-chat-composer,
   .orf-chat-thread-panel > .orf-chat-composer {
     padding: 6px 8px max(10px, var(--orf-chat-safe-bottom));
+  }
+
+  .orf-chat-pending-attachment-preview {
+    min-height: var(--orf-touch-target-size, 44px);
+  }
+
+  .orf-chat-pending-action {
+    width: var(--orf-touch-target-size, 44px);
+    height: var(--orf-touch-target-size, 44px);
   }
 
   .orf-chat-right-panel > :not(.orf-chat-right-header, .orf-chat-thread-panel) {

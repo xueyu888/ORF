@@ -177,6 +177,7 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             quoteRef={quoteRef}
             textReferences={props.textReferences}
             mentionableUsers={props.activeMentionableUsers}
+            onAttachmentPreview={props.onAttachmentPreview}
             onDraftStateChange={props.onDraftStateChange}
             onCreatePoll={props.onCreatePoll}
             onEditLatest={props.onEditLatest}

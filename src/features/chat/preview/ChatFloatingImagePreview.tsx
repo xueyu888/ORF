@@ -34,6 +34,7 @@ import {
 import { useChatImageWindowController } from "./useChatImageWindowController";
 
 type ChatFloatingImagePreviewContextValue = {
+  closeImagePreview: () => void;
   openImagePreview: (preview: ChatAttachmentImagePreviewState) => void;
 };
 type ChatFloatingImagePreviewSession = {
@@ -71,7 +72,7 @@ export function ChatFloatingImagePreviewProvider({ children }: { children: React
       preview: selectChatAttachmentPreviewImage(current.preview, index),
     } : current);
   }, []);
-  const value = useMemo(() => ({ openImagePreview }), [openImagePreview]);
+  const value = useMemo(() => ({ closeImagePreview, openImagePreview }), [closeImagePreview, openImagePreview]);
 
   return (
     <ChatFloatingImagePreviewContext.Provider value={value}>

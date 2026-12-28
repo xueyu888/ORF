@@ -8,6 +8,11 @@ import { attachmentNativeVideoContentType } from "../../../domain/attachmentPrev
 import type { ChatMessage, ChatUser } from "../../../types/orf";
 import { OrfRichTextMarkdownViewer } from "../../rich-text/OrfRichTextMarkdownViewer";
 import type { ChatAttachmentFilePreviewState } from "../preview/chatAttachmentPreview";
+import {
+  type ChatAttachmentTextPreview,
+  chatAttachmentTextPreviewKiB,
+  fetchChatAttachmentTextPreview,
+} from "../preview/chatAttachmentTextPreview";
 import { formatFileSize } from "../feed/chatFormat";
 import { ChatUserPicker } from "./ChatUserPicker";
 
@@ -203,7 +208,6 @@ export function AttachmentPreview({
   preview: ChatAttachmentFilePreviewState;
 }) {
   const { attachment } = preview;
-  const textPreview = useChatAttachmentTextPreview(attachment);
   const videoContentType = attachmentNativeVideoContentType(attachment);
 
   return (
@@ -239,26 +243,8 @@ export function AttachmentPreview({
         </div>
       ) : attachment.previewKind === "pdf" ? (
         <iframe src={attachment.contentUrl} title={attachment.fileName} />
-      ) : attachment.previewKind === "markdown" ? (
-        <div className="orf-chat-attachment-preview-body orf-chat-attachment-markdown-preview">
-          {textPreview.status === "loading" ? (
-            <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
-          ) : textPreview.status === "ready" ? (
-            <OrfRichTextMarkdownViewer body={textPreview.text} />
-          ) : (
-            <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
-          )}
-        </div>
-      ) : attachment.previewKind === "text" ? (
-        <div className="orf-chat-attachment-preview-body orf-chat-attachment-text-preview">
-          {textPreview.status === "loading" ? (
-            <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
-          ) : textPreview.status === "ready" ? (
-            <pre>{textPreview.text}</pre>
-          ) : (
-            <AttachmentDownloadFallback attachment={attachment} message={textPreview.message} />
-          )}
-        </div>
+      ) : attachment.previewKind === "markdown" || attachment.previewKind === "text" ? (
+        <AttachmentTextPreview key={attachment.contentUrl} attachment={attachment} />
       ) : (
         <AttachmentDownloadFallback attachment={attachment} />
       )}
@@ -266,32 +252,51 @@ export function AttachmentPreview({
   );
 }
 
-function useChatAttachmentTextPreview(attachment: ChatAttachmentFilePreviewState["attachment"]) {
+function AttachmentTextPreview({ attachment }: Pick<ChatAttachmentFilePreviewState, "attachment">) {
+  const textPreview = useChatAttachmentTextPreview(attachment);
+  return (
+    <div className={`orf-chat-attachment-preview-body orf-chat-attachment-${attachment.previewKind}-preview`}>
+      {textPreview.status === "loading" ? (
+        <div className="orf-chat-attachment-preview-empty"><Loader2 className="h-5 w-5 animate-spin" /> 加载预览</div>
+      ) : textPreview.status === "error" ? (
+        <AttachmentDownloadFallback attachment={attachment} message="预览加载失败，请下载附件查看" />
+      ) : (
+        <>
+          {textPreview.truncated && (
+            <div className="orf-chat-attachment-truncated" role="status">
+              文件较大，仅预览前 {chatAttachmentTextPreviewKiB} KiB。
+              <a href={attachment.contentUrl} download={attachment.fileName}>下载完整版</a>
+            </div>
+          )}
+          {attachment.previewKind === "markdown" ? (
+            <OrfRichTextMarkdownViewer body={textPreview.text} />
+          ) : (
+            <pre>{textPreview.text}</pre>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function useChatAttachmentTextPreview({ contentUrl, fileSize }: ChatAttachmentFilePreviewState["attachment"]) {
   type TextPreviewState =
-    | { status: "idle"; message?: undefined; text?: undefined }
-    | { status: "loading"; message?: undefined; text?: undefined }
-    | { status: "ready"; message?: undefined; text: string }
-    | { status: "error"; message: string; text?: undefined };
-  const [state, setState] = useState<TextPreviewState>({ status: "idle" });
+    | { status: "loading" }
+    | ({ status: "ready" } & ChatAttachmentTextPreview)
+    | { status: "error" };
+  const [state, setState] = useState<TextPreviewState>({ status: "loading" });
 
   useEffect(() => {
-    if (attachment.previewKind !== "markdown" && attachment.previewKind !== "text") {
-      setState({ status: "idle" });
-      return undefined;
-    }
     const controller = new AbortController();
-    setState({ status: "loading" });
-    fetch(attachment.contentUrl, { cache: "no-store", credentials: "include", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`Chat attachment preview failed with ${response.status}`);
-        setState({ status: "ready", text: await response.text() });
+    fetchChatAttachmentTextPreview({ contentUrl, fileSize }, controller.signal)
+      .then((preview) => {
+        if (!controller.signal.aborted) setState({ status: "ready", ...preview });
       })
-      .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
-        setState({ status: "error", message: "预览加载失败，请下载附件查看" });
+      .catch(() => {
+        if (!controller.signal.aborted) setState({ status: "error" });
       });
     return () => controller.abort();
-  }, [attachment.contentUrl, attachment.previewKind]);
+  }, [contentUrl, fileSize]);
 
   return state;
 }

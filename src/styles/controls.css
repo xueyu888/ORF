@@ -496,7 +496,7 @@
 
 .orf-image-preview-toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   min-width: 0;
@@ -1690,18 +1690,25 @@
   }
 
   .orf-image-preview-toolbar {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     min-height: 0;
   }
 
-  .orf-image-preview-actions {
-    width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
+  .orf-image-preview-adjustments {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-content: space-evenly;
+    flex-wrap: wrap;
+    gap: 2px;
   }
 
-  .orf-image-preview-actions::-webkit-scrollbar,
+  .orf-image-preview-counter,
+  .orf-image-preview-zoom-value {
+    min-width: 0;
+    white-space: nowrap;
+  }
+
   .orf-image-preview-side-navigation {
     display: none;
   }
