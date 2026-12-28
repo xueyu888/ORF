@@ -135,7 +135,7 @@ flowchart LR
 - 解绑与清理分两个短事务。先校验并提交解绑，再按需清理。清理与同团队、同实例、同仓库的绑定操作互斥。若复查发现已重绑，则跳过清理。否则反馈模块锁定截至解绑提交时的候选镜像，复核保护条件后只删除 ORF 记录。清理失败不回滚解绑。
 - DELETE 返回仓库列表 `repositories`、实际清理数 `cleanedIssueCount` 和跳过数 `skippedIssueCount`。未启用清理或已重绑时两项计数均为 0。已清理的 Issue 在同仓库重绑后重新导入时，按新绑定的创建时间生成新的 ORF 问题 ID。
 
-预览和清理只考虑 `item_kind=feedback` 且 `local_revision=0` 的纯镜像。以下任一情况均保留问题。
+清理纯镜像要求 `local_revision=0`。预览和执行时，符合以下任一条件的问题均保留。
 
 - 有本地编辑、开始日期、截止日、子问题或由 ORF 发起的同步评论。无 `source` 的元数据、阶段变更或关系增删活动均受保护，元数据活动不要求有 `changedFields`。
 - 位于关联、重复或阻塞关系（`feedback_relations`）任一端，或有人工解除的外部关联（`dismissed_at` 非空）。
