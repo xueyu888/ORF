@@ -16,11 +16,15 @@ export function parseHiddenColumns(value: string | null) {
 }
 
 export function useIssueColumns(userId: string, override: Column[] | undefined, update: (changes: { hiddenColumns: string }) => void, projectId?: string) {
-  const key = "orf.issue.columns." + encodeURIComponent(userId);
+  const legacyKey = "orf.issue.columns." + encodeURIComponent(userId);
+  const key = "orf.issue.columns.v2." + encodeURIComponent(userId);
   const [personal, setHidden] = useState(() => {
     const defaults: Column[] = ["startDate", "closedAt"];
-    try { return new Set(parseHiddenColumns(localStorage.getItem(key)) ?? defaults); }
-    catch { return new Set(defaults); }
+    try {
+      const saved = parseHiddenColumns(localStorage.getItem(key));
+      // Only v2 can distinguish explicitly showing every column from a pre-schedule empty string.
+      return new Set(saved ?? [...defaults, ...(parseHiddenColumns(localStorage.getItem(legacyKey)) ?? [])]);
+    } catch { return new Set(defaults); }
   });
   const hidden = override ? new Set(override) : projectId ? new Set(personal).add("project") : personal;
   function toggle(id: Column) {

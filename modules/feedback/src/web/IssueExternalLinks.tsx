@@ -41,20 +41,42 @@ const pipelineLabels: Record<FeedbackExternalPipelineStatus, string> = {
   canceled: "已取消",
 };
 
-const collapsedCommitLimit = 2;
+const collapsedLinkLimit = 2;
 
-function isBadgeDotPipeline(status?: FeedbackExternalPipelineStatus | null): status is "success" | "failed" | "running" {
-  return status === "success" || status === "failed" || status === "running";
+type MergeWarning = { label: string; conflict?: true };
+
+function mergeWarning(status: FeedbackExternalLink["mergeStatus"]): MergeWarning | undefined {
+  switch (status) {
+    case "conflict":
+    case "cannot_be_merged": return { label: "存在合并冲突", conflict: true };
+    case "need_rebase": return { label: "需要变基" };
+    case "not_approved": return { label: "等待审批" };
+    case "discussions_not_resolved": return { label: "讨论未解决" };
+    case "needs_attention":
+    case "blocked_status": return { label: "需要处理" };
+  }
+}
+
+function summarizeRequests(links: readonly FeedbackExternalLink[]) {
+  const requests = links.filter(link => link.linkKind === "merge_request").map(link => {
+    const warning = mergeWarning(link.mergeStatus);
+    const rank = link.pipelineStatus === "failed" || warning?.conflict ? 0
+      : warning ? 1
+      : link.pipelineStatus === "running" || link.pipelineStatus === "pending" || link.isDraft ? 2
+      : link.state === "opened" ? 3 : link.state === "merged" ? 4 : 5;
+    return { link, warning, rank };
+  }).sort((a, b) => a.rank - b.rank);
+  return { requests, attentionCount: requests.filter(item => item.rank <= 1).length };
 }
 
 function CodeBadge({
   link,
   extra = 0,
-  showPipelineDot = false,
+  summary,
 }: {
   link: FeedbackExternalLink;
   extra?: number;
-  showPipelineDot?: boolean;
+  summary?: { warning?: string; critical: boolean; attentionCount: number };
 }) {
   const status = link.state === "opened" && link.isDraft ? "draft" : link.state;
   const { Icon, label } = linkStates[status];
@@ -63,27 +85,34 @@ function CodeBadge({
     <span
       className="issue-code-badge"
       data-state={status}
-      title={["GitLab", link.repoPath, link.displayRef, label, pipelineLabel, link.title].filter(Boolean).join(" · ")}
+      title={["GitLab", link.repoPath, link.displayRef, label, pipelineLabel, summary?.warning, link.title,
+        summary?.attentionCount ? `${summary.attentionCount} 个合并请求需处理` : ""].filter(Boolean).join(" · ")}
     >
       <Icon size={14} aria-hidden />
       <span>{link.displayRef}</span>
       <span className="issue-code-label">{label}</span>
-      {showPipelineDot && isBadgeDotPipeline(link.pipelineStatus) && (
-        <i className="issue-code-pipeline-dot" data-pipeline={link.pipelineStatus} aria-hidden />
+      {summary && link.pipelineStatus && (
+        <i className="issue-code-pipeline-dot" data-pipeline={link.pipelineStatus} role="img"
+          aria-label={pipelineLabel} />
       )}
+      {summary && summary.attentionCount > 0 && <AlertTriangle size={13} className="issue-code-warning"
+        data-critical={summary.critical} role="img" aria-label={summary.warning ?? pipelineLabel} />}
       {extra > 0 && <span>+{extra}</span>}
     </span>
   );
 }
 
 export function IssueMergeRequestBadge({ links }: { links?: readonly FeedbackExternalLink[] }) {
-  const requests = links?.filter((link) => link.linkKind === "merge_request");
-  return requests?.length ? <CodeBadge link={requests[0]} extra={requests.length - 1} showPipelineDot /> : null;
+  const { requests, attentionCount } = summarizeRequests(links ?? []);
+  const [first] = requests;
+  if (!first) return null;
+  return <CodeBadge link={first.link} extra={requests.length - 1}
+    summary={{ warning: first.warning?.label, critical: first.rank === 0, attentionCount }} />;
 }
 
 export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLinksProps) {
   const { notify } = useFeedbackWebHost().useSession();
-  const [commitsExpanded, setCommitsExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [unlinkingId, setUnlinkingId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -94,12 +123,12 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
 
   if (!links?.length) return null;
 
-  const mergeRequests = links.filter((link) => link.linkKind === "merge_request");
-  const commits = links.filter((link) => link.linkKind === "commit");
-  const hiddenCommitCount = !commitsExpanded && commits.length > collapsedCommitLimit
-    ? commits.length - collapsedCommitLimit
-    : 0;
-  const visibleCommits = hiddenCommitCount > 0 ? commits.slice(0, collapsedCommitLimit) : commits;
+  const { requests, attentionCount } = summarizeRequests(links);
+  const commits = links.filter(link => link.linkKind === "commit");
+  const limit = Math.max(collapsedLinkLimit, attentionCount);
+  const remaining = links.length - limit;
+  const visibleRequests = expanded ? requests : requests.slice(0, limit);
+  const visibleCommits = expanded ? commits : commits.slice(0, limit - visibleRequests.length);
   const allowUnlink = Boolean(canUnlink && feedbackId);
 
   async function handleCopyBranch(link: FeedbackExternalLink) {
@@ -149,15 +178,19 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
   return (
     <section className="issue-code" aria-label="GitLab 代码关联">
       <h3>
-        代码关联 <small>GitLab · {links.length}</small>
+        代码关联
+        <small>{[
+          requests.length && `${requests.length} 个合并请求`,
+          commits.length && `${commits.length} 个提交`,
+        ].filter(Boolean).join(" · ")}</small>
+        {attentionCount > 0 && <span className="issue-code-attention">{attentionCount} 个需处理</span>}
       </h3>
 
-      {mergeRequests.length > 0 && (
+      {visibleRequests.length > 0 && (
         <ul className="issue-code-mr-list">
-          {mergeRequests.map((link) => {
+          {visibleRequests.map(({ link, warning }) => {
             const label = link.title || link.repoPath || link.displayRef;
             const hasUrl = /^https?:\/\//i.test(link.url);
-            const hasConflict = link.mergeStatus === "cannot_be_merged";
             const showClosing = Boolean(link.hasClosingKeyword && link.state !== "merged" && link.state !== "closed");
             const showApprovals = link.approvalCount != null;
             const approvalsMet = link.approvalsRequired != null && link.approvalsRequired > 0
@@ -172,7 +205,7 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
               link.updatedAt ? issueTime(link.updatedAt) : "",
             ].filter(Boolean).join(" · ");
             const hasChips = Boolean(
-              link.branchName || link.pipelineStatus || showApprovals || hasConflict || showClosing,
+              link.branchName || link.pipelineStatus || showApprovals || warning || showClosing,
             );
 
             return (
@@ -194,6 +227,33 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
 
                 {hasChips && (
                   <div className="issue-code-mr-chips">
+                    {link.pipelineStatus && (
+                      <span
+                        className="issue-code-pipeline"
+                        data-pipeline={link.pipelineStatus}
+                        title={`CI 流水线：${pipelineLabels[link.pipelineStatus]}`}
+                      >
+                        <i className="issue-code-pipeline-dot" data-pipeline={link.pipelineStatus} aria-hidden />
+                        <span>CI {pipelineLabels[link.pipelineStatus]}</span>
+                      </span>
+                    )}
+
+                    {showApprovals && (
+                      <span className="issue-code-approvals" data-approved={approvalsMet ? "true" : "false"}>
+                        {approvalsMet && <Check size={12} aria-hidden />}{approvalText}
+                      </span>
+                    )}
+
+                    {warning && (
+                      <span className="issue-code-warning" data-critical={warning.conflict} role="status">
+                        <AlertTriangle size={12} aria-hidden />
+                        {warning.label}
+                      </span>
+                    )}
+
+                    {showClosing && (
+                      <span className="issue-code-closing">合并自动关闭</span>
+                    )}
                     {link.branchName && (
                       <span className="issue-code-branch" title={link.targetBranch ? `${link.branchName} → ${link.targetBranch}` : link.branchName}>
                         <GitBranch size={12} aria-hidden />
@@ -212,34 +272,6 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
                         </button>
                       </span>
                     )}
-
-                    {link.pipelineStatus && (
-                      <span
-                        className="issue-code-pipeline"
-                        data-pipeline={link.pipelineStatus}
-                        title={`CI 流水线：${pipelineLabels[link.pipelineStatus]}`}
-                      >
-                        <i className="issue-code-pipeline-dot" data-pipeline={link.pipelineStatus} aria-hidden />
-                        <span>CI {pipelineLabels[link.pipelineStatus]}</span>
-                      </span>
-                    )}
-
-                    {showApprovals && (
-                      <span className="issue-code-approvals" data-approved={approvalsMet ? "true" : "false"}>
-                        {approvalsMet && <Check size={12} aria-hidden />}{approvalText}
-                      </span>
-                    )}
-
-                    {hasConflict && (
-                      <span className="issue-code-conflict" role="status">
-                        <AlertTriangle size={12} aria-hidden />
-                        存在合并冲突
-                      </span>
-                    )}
-
-                    {showClosing && (
-                      <span className="issue-code-closing">合并自动关闭</span>
-                    )}
                   </div>
                 )}
 
@@ -250,51 +282,36 @@ export function IssueExternalLinks({ links, feedbackId, canUnlink }: ExternalLin
         </ul>
       )}
 
-      {commits.length > 0 && (
-        <div className="issue-code-commits">
-          <ul className="issue-code-commit-list">
-            {visibleCommits.map((link) => {
-              const details = [link.repoPath, link.branchName, link.authorName].filter(Boolean).join(" · ");
-              const label = link.title || link.repoPath || link.displayRef;
-              return (
-                <li key={link.id} className="issue-code-commit-row">
-                  <CodeBadge link={link} />
-                  <div className="issue-code-commit-main">
-                    {/^https?:\/\//i.test(link.url) ? (
-                      <a href={link.url} target="_blank" rel="noreferrer">
-                        {label} <ArrowUpRight size={13} aria-hidden />
-                      </a>
-                    ) : (
-                      <span>{label}</span>
-                    )}
-                    {details && <small>{details}</small>}
-                  </div>
-                  {unlinkButton(link)}
-                </li>
-              );
-            })}
-          </ul>
-          {commits.length > collapsedCommitLimit && (
-            <button
-              type="button"
-              className="issue-control issue-code-commits-toggle"
-              aria-expanded={commitsExpanded}
-              onClick={() => setCommitsExpanded((value) => !value)}
-            >
-              {commitsExpanded ? (
-                <>
-                  <ChevronUp size={13} aria-hidden />
-                  收起提交
-                </>
-              ) : (
-                <>
-                  <ChevronDown size={13} aria-hidden />
-                  展开其余 {hiddenCommitCount} 条提交
-                </>
-              )}
-            </button>
-          )}
-        </div>
+      {visibleCommits.length > 0 && (
+        <ul className="issue-code-commit-list">
+          {visibleCommits.map((link) => {
+            const details = [link.repoPath, link.branchName, link.authorName].filter(Boolean).join(" · ");
+            const label = link.title || link.repoPath || link.displayRef;
+            return (
+              <li key={link.id} className="issue-code-commit-row">
+                <CodeBadge link={link} />
+                <div className="issue-code-commit-main">
+                  {/^https?:\/\//i.test(link.url) ? (
+                    <a href={link.url} target="_blank" rel="noreferrer">
+                      {label} <ArrowUpRight size={13} aria-hidden />
+                    </a>
+                  ) : (
+                    <span>{label}</span>
+                  )}
+                  {details && <small>{details}</small>}
+                </div>
+                {unlinkButton(link)}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {remaining > 0 && (
+        <button type="button" className="issue-control issue-code-toggle" aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}>
+          {expanded ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
+          {expanded ? "收起关联" : `展开其余 ${remaining} 条关联`}
+        </button>
       )}
     </section>
   );

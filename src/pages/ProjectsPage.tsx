@@ -1,8 +1,13 @@
-import { Activity, AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, CalendarDays, CheckCircle2, ChevronRight, Clock, File, FolderKanban, GitBranch, Layers, Milestone, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpRight, Ban, CalendarDays,
+  CheckCircle2, ChevronRight, CircleHelp, CircleX, Clock, Ellipsis, FolderKanban, GitBranch,
+  Pencil, Plus, RefreshCw, ScanLine, Trash2, type LucideIcon,
+} from "lucide-react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { FeedbackIssueReadModelData } from "@orf/feedback-module/contracts";
-import { Dialog } from "../components/primitives/Dialog";
+import { projectTab, projectTabs } from "../components/appShellBreadcrumb";
+import { Dialog, Popover, Tabs } from "../components/primitives";
 import { SelectMenu } from "../components/SelectMenu";
 import { UserAvatar } from "../components/UserAvatar";
 import { feedbackWebContribution } from "../feedback/feedbackWebContribution";
@@ -24,47 +29,111 @@ import "../styles/pages/projects.css";
 
 const { ProjectIssues, IssueStageGlyph } = feedbackWebContribution;
 const filters = { active: "活跃", all: "全部", archived: "已归档" };
-const tabs = [
-  { id: "issues", label: "问题", icon: Layers },
-  { id: "milestones", label: "里程碑", icon: Milestone },
-  { id: "resources", label: "资源", icon: File },
-  { id: "activity", label: "动态", icon: Activity },
-];
+type ProjectTab = typeof projectTabs[number]["value"];
 
 function Lead({ id }: { id: string | null }) {
   const { members } = useDirectory();
+  if (!id) return null;
   const lead = members.find((member) => member.id === id);
-  return <span className="pj-lead">
-    {lead && <UserAvatar name={lead.name} avatarUrl={lead.avatarUrl} size="sm" frame={false} />}
-    {lead?.name ?? (id ? "原负责人" : "未指定")}
-  </span>;
+  const name = lead?.name ?? "原负责人";
+  return <div className="pj-lead" role="group" title={name} aria-label={`负责人 ${name}`}>
+    {lead && <UserAvatar name={name} avatarUrl={lead.avatarUrl} size="sm" frame={false} aria-hidden />}
+    <span>{name}</span>
+  </div>;
 }
 
 function Status({ project }: { project: ProjectWithStats }) {
-  return <span className="pj-status"><ProjectStatusGlyph status={project.status} />
-    {project.archivedAt ? "已归档" : projectStatusLabel[project.status]}</span>;
+  return <span className="pj-status">
+    {project.archivedAt ? <Archive size={14} /> : <ProjectStatusGlyph status={project.status} />}
+    {project.archivedAt ? "已归档" : projectStatusLabel[project.status]}
+  </span>;
 }
 
-function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats">) {
-  const parts = [
-    [stats.resolved, "已解决", "success-text"], [stats.pendingVerification, "待验证", "info-text"],
-    [stats.inProgress, "处理中", "warning-text"], [stats.todo, "待办", "border-strong"],
-  ] as const;
-  const summary = parts.map(([count, name]) => `${name} ${count}`).join(" · ");
-  return <div className="pj-stats">
-    <div className="pj-rate">
-      <span>已采纳问题解决比例</span>
-      <strong>{stats.resolutionRate === null ? "—" :
-        `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong>
-      <span className="pj-triage">待分诊 {stats.triage}</span>
-    </div>
-    <div className="pj-bar" title={summary} aria-label={summary} role="img">
-      {parts.map(([count, name, tone]) => count > 0 &&
-        <i key={name} style={{ flex: count, background: `var(--orf-${tone})` }} />)}
-    </div>
-    <small>阻塞 {stats.blocked} · 无法解决 {stats.cannotResolve}
-      {stats.unspecified > 0 && ` · 历史未注明 ${stats.unspecified}`}</small>
+type Stats = ProjectWithStats["issueStats"];
+
+function resolutionProgress({ resolutionRate, adoptedTotal }: Stats) {
+  if (resolutionRate === null || !Number.isFinite(resolutionRate) || resolutionRate < 0) return null;
+  const rate = Math.min(1, resolutionRate);
+  return { percent: `${Math.round(100 * rate)}%`, resolved: Math.round(adoptedTotal * rate) };
+}
+
+function ResolutionProgress({ stats }: { stats: Stats }) {
+  const progress = resolutionProgress(stats);
+  const summary = progress
+    ? `已采纳问题解决比例 ${progress.resolved} / ${stats.adoptedTotal} · ${progress.percent}`
+    : "暂无解决比例";
+  const stages = ([
+    ["已解决", stats.resolved], ["待验证", stats.pendingVerification],
+    ["处理中", stats.inProgress], ["待办", stats.todo],
+  ] as const).filter(([, count]) => count > 0).map(([label, count]) => `${label} ${count}`);
+  const details = stages.length ? `${summary}\n阶段分布 · ${stages.join(" · ")}` : summary;
+  return <div className="pj-rate" title={details} aria-label={details} role="img">
+    {progress && <span className="pj-bar"><i style={{ width: progress.percent }} /></span>}
+    {progress?.percent ?? "—"}
   </div>;
+}
+
+const riskItems = [
+  { field: "triage", label: "待分诊", icon: ScanLine },
+  { field: "blocked", label: "阻塞", icon: Ban },
+  { field: "cannotResolve", label: "无法解决", icon: CircleX },
+  { field: "unspecified", label: "历史未注明", icon: CircleHelp },
+] as const;
+
+function Risks({ stats }: { stats: Stats }) {
+  return riskItems.map(({ field, label, icon: Icon }) => stats[field] > 0 && (
+    <span className="pj-risk" key={field} role="img" aria-label={`${label} ${stats[field]}`} data-risk={field} title={`${label} ${stats[field]}`}>
+      <Icon size={13} aria-hidden /><span>{label}</span>{stats[field]}
+    </span>
+  ));
+}
+
+type ProjectAction = {
+  label: string;
+  icon: LucideIcon;
+  run: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+};
+
+function ProjectMenu({ label, actions, disabled }: { label: string; actions: ProjectAction[]; disabled?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  return <>
+    <button type="button" ref={anchor} disabled={disabled} className="pj-more" aria-label={label} title={label}
+      aria-expanded={open} aria-haspopup="menu" aria-controls={open ? id : undefined}
+      onClick={() => setOpen(!open)}
+      onKeyDown={event => {
+        if (event.key === "ArrowDown") { event.preventDefault(); setOpen(true); }
+      }}>
+      <Ellipsis size={17} />
+    </button>
+    <Popover align="end" anchorRef={anchor} open={open} onClose={() => setOpen(false)} role="presentation">
+      <div className="pj-menu" id={id} role="menu" aria-label={label}
+        onKeyDown={event => {
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+          if (!items.length) return;
+          const index = items.findIndex(item => item === document.activeElement);
+          const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+            : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+          items[next].focus();
+        }}>
+        {actions.map(({ label, icon: Icon, run, disabled, danger }, index) =>
+          <button key={label} type="button" role="menuitem" disabled={disabled} data-danger={danger}
+            data-autofocus={index === 0} onClick={() => {
+              anchor.current?.focus({ preventScroll: true });
+              setOpen(false);
+              run();
+            }}>
+            <Icon size={15} />{label}
+          </button>)}
+      </div>
+    </Popover>
+  </>;
 }
 
 export default function ProjectsPage() {
@@ -77,7 +146,6 @@ export default function ProjectsPage() {
   const [saving, setSaving] = useState(false);
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [unboundRepoCount, setUnboundRepoCount] = useState(0);
-  const [gitlabGroupPath, setGitlabGroupPath] = useState("develop");
   const filter = params.get("filter") ?? "active";
   const [archive, setArchive] = useState<ProjectWithStats[] | null>(null);
   const [error, setError] = useState("");
@@ -99,7 +167,6 @@ export default function ProjectsPage() {
       .then((res) => {
         if (controller.signal.aborted) return;
         setUnboundRepoCount(res.data.unboundCount);
-        setGitlabGroupPath(res.data.groupPath || "develop");
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -109,7 +176,7 @@ export default function ProjectsPage() {
     projects.filter((project) => project.status === "active");
   const project = projects.find((item) => item.id === projectId) ?? archive?.find((item) => item.id === projectId);
   const loading = !projectsLoaded || (loadArchive && !archive && !error);
-  if (projectId) return project ? <ProjectOverview key={`${currentUser?.id}-${project.id}`} project={project} /> :
+  if (projectId) return project ? <ProjectDetail key={`${currentUser?.id}-${project.id}`} project={project} /> :
     <div className="pj-empty">{loading ? "正在加载项目…" : error || "项目不存在或不可见"}<Link to="/projects">查看全部项目</Link></div>;
 
   async function create(event: FormEvent<HTMLFormElement>) {
@@ -119,7 +186,7 @@ export default function ProjectsPage() {
     setSaving(true);
     const created = await createProject({ name });
     setSaving(false);
-    if (created) navigate(`/projects/${created.id}`, { replace: true });
+    if (created) navigate(`/projects/${encodeURIComponent(created.id)}`, { replace: true });
   }
 
   return <section className="pj-root">
@@ -129,7 +196,8 @@ export default function ProjectsPage() {
         onClick={() => setParams({ filter: key })}>{label}{key === filter && <small>{list.length}</small>}</button>)}
       <div className="pj-filter-actions">
         {isAdmin && (
-          <button type="button" className="pj-action" title="从 GitLab 纳管" aria-label="从 GitLab 纳管" onClick={() => setOnboardOpen(true)}>
+          <button type="button" className="pj-action" title={unboundRepoCount ? `GitLab 有 ${unboundRepoCount} 个未纳管仓库` : "从 GitLab 纳管"}
+            aria-label="从 GitLab 纳管" onClick={() => setOnboardOpen(true)}>
             <GitBranch size={14} /><span>从 GitLab 纳管</span>
             {unboundRepoCount > 0 && <span className="pj-unbound-pill">+{unboundRepoCount}</span>}
           </button>
@@ -138,39 +206,24 @@ export default function ProjectsPage() {
           onClick={() => setParams({ filter, new: "1" })}><Plus size={15} /><span>新建项目</span></button>}
       </div>
     </header>
-    {isAdmin && unboundRepoCount > 0 && (
-      <div className="pj-discovery-bar">
-        <span><GitBranch size={14} aria-hidden />在 GitLab <code>{gitlabGroupPath}</code> 群组发现 <strong>{unboundRepoCount}</strong> 个尚未纳管的仓库</span>
-        <button type="button" onClick={() => setOnboardOpen(true)}>批量纳管仓库</button>
-      </div>
-    )}
     <div className="pj-scroll">
       {error && <div role="alert">{error}</div>}
       {list.length > 0 && <div className="pj-columns">
-        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>已采纳问题解决比例</span>
+        <span>项目</span><span>状态</span><span>负责人</span><span>已采纳问题解决比例</span><span>目标日期</span>
       </div>}
-      {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
-        <div className="pj-name"><ProjectMark id={p.id} size={22} />
-          <div>
-            <strong>{p.name}</strong>
-            <p>{p.summary || "尚未填写交付说明"}</p>
-            {Boolean(p.gitlabRepositories?.length) && (
-              <div className="pj-repo-tags">
-                {p.gitlabRepositories!.slice(0, 3).map((repo) => (
-                  <span key={`${repo.instanceKey}:${repo.gitlabProjectId}`} className="pj-repo-tag">
-                    <GitBranch size={11} aria-hidden />{repo.gitlabProjectPath}
-                  </span>
-                ))}
-                {p.gitlabRepositories!.length > 3 && <span className="pj-repo-tag">+{p.gitlabRepositories!.length - 3}</span>}
-              </div>
-            )}
+      {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${encodeURIComponent(p.id)}`}>
+        <div className="pj-name">
+          <ProjectMark id={p.id} size={18} />
+          <div className="pj-copy">
+            <strong title={p.name}>{p.name}</strong>
+            {p.summary?.trim() && <p>{p.summary}</p>}
           </div>
+          <Risks stats={p.issueStats} />
         </div>
         <Status project={p} />
         <Lead id={p.leadUserId} />
-        <span className="pj-date"><CalendarDays size={14} />{p.targetDate || "未设日期"}</span>
-        <Distribution {...p} />
-        <ChevronRight className="pj-chevron" size={15} />
+        <ResolutionProgress stats={p.issueStats} />
+        {p.targetDate && <time className="pj-date">{p.targetDate}</time>}
       </Link>)}
       {!list.length && !error && <div className="pj-empty"><FolderKanban size={32} strokeWidth={1.25} />
         {loading ? "加载中…" : filter === "archived" ? "还没有归档的项目" : filter === "active" ? "暂无进行中的项目" : "还没有项目"}</div>}
@@ -194,7 +247,7 @@ export default function ProjectsPage() {
   </section>;
 }
 
-function ProjectOverview({ project }: { project: ProjectWithStats }) {
+function ProjectDetail({ project }: { project: ProjectWithStats }) {
   const { isAdmin, currentUser } = useAuthSession();
   const { members, refreshProjects, projects } = useDirectory();
   const { notify } = useUiFeedbackActions();
@@ -210,7 +263,18 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const [progressError, setProgressError] = useState("");
   const [activityError, setActivityError] = useState("");
   const [issues, setIssues] = useState<FeedbackIssueReadModelData["feedback"] | null>(null);
-  const tab = params.get("tab") ?? "issues";
+  const tab = projectTab(params).value;
+  const syncSection = useRef<HTMLElement>(null);
+  function tabParams(id: ProjectTab) {
+    const next = new URLSearchParams(params);
+    next.set("tab", id);
+    return next;
+  }
+
+  useEffect(() => {
+    if (location.hash === "#gitlab") syncSection.current?.scrollIntoView({ block: "nearest" });
+  }, [location]);
+
   const canMaintain = isAdmin || currentUser?.id === project.leadUserId;
   const endpoint = `/api/projects/${encodeURIComponent(project.id)}`;
   const latest = updates?.[0];
@@ -231,7 +295,10 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
     }
     setModal(next);
   }
+
+  const showUpdates = tab === "overview" || tab === "activity";
   useEffect(() => {
+    if (!showUpdates) return;
     const controller = new AbortController();
     const { signal } = controller;
     setProgressError("");
@@ -239,7 +306,7 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       .then((response) => { if (!signal.aborted) setUpdates(response.updates); })
       .catch(() => { if (!signal.aborted) setProgressError("暂时无法读取项目进展"); });
     return () => controller.abort();
-  }, [endpoint, projects]);
+  }, [endpoint, projects, showUpdates]);
 
   useEffect(() => {
     if (tab !== "activity") return;
@@ -324,31 +391,44 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
   const progressMessage = progressError || (updates ? "还没有发布进展" : "正在加载进展…");
 
   const archiveAction = project.archivedAt ? "恢复项目" : "归档项目";
+  const manageActions: ProjectAction[] = [
+    { label: "编辑项目", icon: Pencil, run: () => openModal("edit") },
+  ];
+  if (isAdmin) manageActions.push(
+    { label: "管理 GitLab 仓库", icon: GitBranch, run: () => openModal("gitlab") },
+    { label: archiveAction, icon: project.archivedAt ? ArchiveRestore : Archive, run: () => openModal("archive") },
+  );
+  const publish = canMaintain && <button type="button" className="pj-publish" onClick={() => openModal("progress")}>
+    <Plus size={14} />发布进展
+  </button>;
+  const syncHint = `GitLab 同步${syncLabel}，查看仓库详情`;
   return <section className="pj-root">
-    <header className="pj-overview">
-      <div className="pj-title">
-        <ProjectMark id={project.id} size={22} />
-        <h1 title={project.name}>{project.name}</h1>
-        <Status project={project} />
-        {canMaintain && (
-          <div className="pj-title-actions">
-            <button type="button" onClick={() => openModal("edit")} aria-label="编辑项目" title="编辑项目"><Pencil size={15} /></button>
-            {isAdmin && <button type="button" onClick={() => openModal("gitlab")} aria-label="管理 GitLab 仓库" title="管理 GitLab 仓库"><GitBranch size={15} /></button>}
-            {isAdmin && <button type="button" onClick={() => openModal("archive")} aria-label={archiveAction} title={archiveAction}>
-              {project.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}</button>}
-          </div>
-        )}
-      </div>
-      <p>{project.summary || "尚未填写交付说明"}</p>
+    <header className="pj-title">
+      <ProjectMark id={project.id} size={18} />
+      <h1 title={project.name}>{project.name}</h1>
+      <Status project={project} />
+      <Lead id={project.leadUserId} />
+      {boundRepos.length > 0 && <Link className="pj-sync" data-health={overallSyncHealth}
+        aria-label={syncHint} title={syncHint} to={`?${tabParams("overview")}#gitlab`}>
+        <SyncIcon size={15} />{hasSyncError && <span>同步异常</span>}
+      </Link>}
+      {canMaintain && <ProjectMenu label="管理项目" actions={manageActions} />}
+    </header>
+    <Tabs className="pj-tabs" ariaLabel="项目视图" variant="underline" items={projectTabs}
+      value={tab} onChange={id => setParams(tabParams(id))} />
+    {tab === "overview" && <section className="pj-overview pj-scroll">
       <div className="pj-meta">
         <Lead id={project.leadUserId} />
-        <span className="pj-date"><CalendarDays size={14} />{project.targetDate ?? "未设目标日期"}</span>
-        {isAdmin && !boundRepos.length && <button type="button" onClick={() => openModal("gitlab")}>
-          <GitBranch size={12} aria-hidden />绑定 GitLab 仓库
+        {project.targetDate && <span className="pj-date"><CalendarDays size={14} />目标日期 {project.targetDate}</span>}
+        <ResolutionProgress stats={project.issueStats} />
+        <Risks stats={project.issueStats} />
+        {isAdmin && !boundRepos.length && <button type="button" className="pj-repo-action" onClick={() => openModal("gitlab")}>
+          <GitBranch size={13} aria-hidden />绑定 GitLab 仓库
         </button>}
       </div>
+      {project.summary?.trim() && <p>{project.summary}</p>}
       {boundRepos.length > 0 && (
-        <section className="pj-gitlab-health" data-health={overallSyncHealth} aria-label="GitLab 同步健康状态">
+        <section id="gitlab" ref={syncSection} className="pj-gitlab-health" data-health={overallSyncHealth} aria-label="GitLab 同步健康状态">
           <div className="pj-gitlab-health-head">
             <span className="pj-gitlab-health-title">
               <GitBranch size={13} aria-hidden />
@@ -427,25 +507,19 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
         </section>
       )}
       <section className="pj-latest">
-        <div><span>最新项目进展</span>{canMaintain && <button type="button" onClick={() => openModal("progress")}><Plus size={14} />发布进展</button>}</div>
+        <header><h3>最新项目进展</h3>{publish}</header>
         {latest && progress(latest)}
         {(!latest || progressError) && <p role={progressError ? "alert" : "status"}>{progressMessage}</p>}
       </section>
-    </header>
-    <nav className="pj-tabs">
-      {tabs.map(({ id, label, icon: Icon }) => <button key={id} aria-pressed={tab === id} onClick={() => {
-        const next = new URLSearchParams(params);
-        next.set("tab", id);
-        setParams(next);
-      }}><Icon size={15} />{label}</button>)}
-    </nav>
-    {tab === "milestones" ? <ProjectMilestones endpoint={endpoint + "/milestones"} canMaintain={canMaintain} /> :
-      tab === "resources" ? <div className="pj-scroll pj-content">
+    </section>}
+    {tab === "milestones" && <ProjectMilestones endpoint={endpoint + "/milestones"} canMaintain={canMaintain} />}
+    {tab === "resources" && <div className="pj-scroll pj-content">
       <RelatedResourcesPanel contextId={project.id} contextType="project" title="项目资源" canEdit notify={notify} />
-    </div> : tab === "activity" ? <div className="pj-scroll pj-content">
-      <h3>进展记录</h3>
+    </div>}
+    {tab === "activity" && <div className="pj-scroll pj-content">
+      <header><h3>进展记录</h3>{publish}</header>
       {updates?.map(progress)}
-      {!updates?.length && <p>{progressMessage}</p>}
+      {(!updates?.length || progressError) && <p role={progressError ? "alert" : "status"}>{progressMessage}</p>}
       <h3>最近更新的问题</h3>
       {activityError ? <p role="alert">{activityError}</p> : !issues?.length &&
         <p>{issues ? "暂无问题动态" : "正在加载问题动态…"}</p>}
@@ -460,7 +534,8 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
           <span>{issue.title}</span><time>{issue.updatedAt.slice(0, 10)}</time>
         </Link>
       ))}
-    </div> : <div className="pj-issues"><ProjectIssues projectId={project.id} /></div>}
+    </div>}
+    {tab === "issues" && <div className="pj-issues"><ProjectIssues projectId={project.id} /></div>}
     <Dialog open={!!modal && modal !== "gitlab"} title={modal === "edit" ? "编辑交付信息" : modal === "progress" ? "发布项目进展" : archiveAction}
       onClose={() => setModal(null)} size="sm">
       <form onSubmit={save} className="pj-form">
@@ -601,25 +676,25 @@ function ProjectMilestones({ endpoint, canMaintain }: { endpoint: string; canMai
       <Link to={`?tab=issues&q=${encodeURIComponent("milestone:" + item.id)}`} title="查看关联问题">
         <strong>{item.name} <ChevronRight size={14} /></strong>
         {item.description && <p>{item.description}</p>}
-        <span className="pj-date"><CalendarDays size={14} />{item.targetDate || "未设目标日期"}
+        {(item.targetDate || item.archivedAt) && <span className="pj-date">
+          {item.targetDate && <><CalendarDays size={14} />{item.targetDate}</>}
           {item.archivedAt && <small>已归档</small>}
-        </span>
+        </span>}
       </Link>
-      <Distribution issueStats={item.issueStats} />
-      {canMaintain && <div role="group" aria-label={item.name + "操作"}>
-        <button disabled={saving || !index} aria-label="上移" title="上移"
-          onClick={() => void save(item, { sortOrder: items[index - 1].sortOrder })}><ArrowUp size={15} /></button>
-        <button disabled={saving || index === items.length - 1} aria-label="下移" title="下移"
-          onClick={() => void save(item, { sortOrder: items[index + 1].sortOrder })}><ArrowDown size={15} /></button>
-        <button disabled={saving} aria-label="编辑里程碑" title="编辑里程碑"
-          onClick={() => setDialog({ mode: "edit", item })}><Pencil size={15} /></button>
-        <button disabled={saving} aria-label={item.archivedAt ? "恢复里程碑" : "归档里程碑"} title={item.archivedAt ? "恢复里程碑" : "归档里程碑"}
-          onClick={() => void save(item, { archived: !item.archivedAt })}>
-          {item.archivedAt ? <ArchiveRestore size={15} /> : <Archive size={15} />}
-        </button>
-        <button disabled={saving} aria-label="删除里程碑" title="删除里程碑"
-          onClick={() => setDialog({ mode: "delete", item })}><Trash2 size={15} /></button>
-      </div>}
+      <div className="pj-milestone-stats">
+        <ResolutionProgress stats={item.issueStats} />
+        <Risks stats={item.issueStats} />
+      </div>
+      {canMaintain && <ProjectMenu label={`管理里程碑 ${item.name}`} disabled={saving} actions={[
+        { label: "编辑里程碑", icon: Pencil, run: () => setDialog({ mode: "edit", item }) },
+        { label: "上移", icon: ArrowUp, disabled: !index,
+          run: () => void save(item, { sortOrder: items[index - 1].sortOrder }) },
+        { label: "下移", icon: ArrowDown, disabled: index === items.length - 1,
+          run: () => void save(item, { sortOrder: items[index + 1].sortOrder }) },
+        { label: item.archivedAt ? "恢复里程碑" : "归档里程碑", icon: item.archivedAt ? ArchiveRestore : Archive,
+          run: () => void save(item, { archived: !item.archivedAt }) },
+        { label: "删除里程碑", icon: Trash2, danger: true, run: () => setDialog({ mode: "delete", item }) },
+      ]} />}
     </article>)}
     <Dialog open={!!dialog && canMaintain} title={title} onClose={() => !saving && setDialog(undefined)} size="sm">
       <form className="pj-form" onSubmit={submit}>

@@ -1,5 +1,7 @@
 import {
+  Ban,
   CalendarDays,
+  Check,
   CircleDashed,
   Copy,
   Flag,
@@ -10,17 +12,19 @@ import {
   Plus,
   Tag,
   UserCheck,
+  UserPlus,
   UserRound,
+  X,
   type LucideIcon,
 } from "lucide-react";
-import type { IssueCommandActionId, IssueCommandContextValue } from "../feedback/feedbackWebContribution";
+import { feedbackWebContribution, type IssueCommandActionId, type IssueCommandContextValue } from "../feedback/feedbackWebContribution";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { quickActions, quickPages, type NavigationPageItem, type QuickActionId } from "../config/navigation";
 import type { RegisteredWebModuleCommandItem } from "../config/webModuleRegistry";
 import type { AppearanceMode } from "../features/appearance/appearanceMode";
 import type { WorkbenchLocation, WorkbenchNavigationStack } from "../features/workbench-navigation";
-import type { OrfUser } from "../types/orf";
-import { breadcrumb } from "./appShellBreadcrumb";
+import type { OrfProject, OrfUser } from "../types/orf";
+import { breadcrumb, projectTab } from "./appShellBreadcrumb";
 
 export type CommandPaletteGroupId = "issueContext" | "recent" | "pages" | "actions" | "feedback";
 
@@ -86,6 +90,7 @@ export type BuildCommandPaletteInput = {
   readonly currentUser: OrfUser | null;
   readonly issueContext?: IssueCommandContextValue | null;
   readonly lastLocation: WorkbenchLocation | null;
+  readonly projects?: readonly Pick<OrfProject, "id" | "name">[];
   readonly query: string;
   readonly storedStack: WorkbenchNavigationStack;
   readonly webModuleCommandItems: readonly RegisteredWebModuleCommandItem[];
@@ -94,6 +99,19 @@ export type BuildCommandPaletteInput = {
 
 const defaultRecentLimit = 5;
 
+export function commandShortcut(key: string, shift = false) {
+  const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+  return mac ? `⌘${shift ? "⇧" : ""}${key}` : `Ctrl+${shift ? "Shift+" : ""}${key}`;
+}
+
+const triageCommandIcons = {
+  triageAccept: Check,
+  triageAcceptAndAssign: UserPlus,
+  triageDecline: X,
+  triageDuplicate: Ban,
+} as const;
+
+// Menu order is independent of the order in which a view grants actions.
 const issueCommandMeta: Record<
   IssueCommandActionId,
   {
@@ -103,6 +121,22 @@ const issueCommandMeta: Record<
     readonly label: string;
   }
 > = {
+  ...(Object.fromEntries(
+    feedbackWebContribution.triageCommands.map((command) => [
+      command.action,
+      {
+        ...(command.key ? { badge: command.key } : {}),
+        icon: triageCommandIcons[command.action],
+        keywords: command.keywords,
+        label: command.label,
+      },
+    ]),
+  ) as Record<typeof feedbackWebContribution.triageCommands[number]["action"], {
+    readonly badge?: string;
+    readonly icon: LucideIcon;
+    readonly keywords: string;
+    readonly label: string;
+  }>),
   assignToMe: {
     badge: "I",
     icon: UserCheck,
@@ -151,13 +185,13 @@ const issueCommandMeta: Record<
     label: "设置预期时间",
   },
   copyBranch: {
-    badge: "⌘⇧.",
+    badge: commandShortcut(".", true),
     icon: GitBranch,
     keywords: "git branch checkout 分支 复制分支名",
     label: "复制 Git 分支名",
   },
   copyKey: {
-    badge: "⌘⇧C",
+    badge: commandShortcut("C", true),
     icon: Copy,
     keywords: "copy key id 编号 复制编号",
     label: "复制问题编号",
@@ -224,13 +258,7 @@ export function cycleActiveItemId(
 export function buildCommandPaletteSections(input: BuildCommandPaletteInput): CommandPaletteSections {
   const normalizedQuery = normalizeQuery(input.query);
   const issueContextCandidates = buildIssueContextCommandItems(input.issueContext);
-  const recentCandidates = buildRecentCommandItems({
-    currentHref: input.currentHref,
-    currentUser: input.currentUser,
-    lastLocation: input.lastLocation,
-    storedStack: input.storedStack,
-    workbenchStack: input.workbenchStack,
-  });
+  const recentCandidates = buildRecentCommandItems(input);
 
   const pageCandidates = buildPageCommandItems(input.currentUser);
   const actionCandidates = buildActionCommandItems(input);
@@ -276,13 +304,11 @@ function buildIssueContextCommandItems(
   if (!issueContext || issueContext.availableActions.length === 0) {
     return [];
   }
-  const seen = new Set<IssueCommandActionId>();
+  const available = new Set(issueContext.availableActions);
   const items: CommandPaletteIssueActionItem[] = [];
-  for (const action of issueContext.availableActions) {
-    if (seen.has(action)) continue;
-    seen.add(action);
+  for (const action of Object.keys(issueCommandMeta) as IssueCommandActionId[]) {
+    if (!available.has(action)) continue;
     const meta = issueCommandMeta[action];
-    if (!meta) continue;
     items.push({
       badge: meta.badge,
       groupId: "issueContext",
@@ -303,15 +329,10 @@ function buildRecentCommandItems({
   currentHref,
   currentUser,
   lastLocation,
+  projects,
   storedStack,
   workbenchStack,
-}: {
-  currentHref: string | null;
-  currentUser: OrfUser | null;
-  lastLocation: WorkbenchLocation | null;
-  storedStack: WorkbenchNavigationStack;
-  workbenchStack: WorkbenchNavigationStack;
-}): CommandPaletteNavigateItem[] {
+}: BuildCommandPaletteInput): CommandPaletteNavigateItem[] {
   const rawLocations: WorkbenchLocation[] = [
     ...[...workbenchStack.back].reverse(),
     ...workbenchStack.forward,
@@ -346,7 +367,7 @@ function buildRecentCommandItems({
   const items: CommandPaletteNavigateItem[] = [];
   for (const location of orderedLocations) {
     if (location.routeKey === "archive") continue;
-    const resolved = resolveRecentLocationItem(location, currentUser);
+    const resolved = resolveRecentLocationItem(location, currentUser, projects);
     if (resolved) {
       items.push(resolved);
     }
@@ -357,6 +378,7 @@ function buildRecentCommandItems({
 function resolveRecentLocationItem(
   location: WorkbenchLocation,
   currentUser: OrfUser | null,
+  projects: BuildCommandPaletteInput["projects"],
 ): CommandPaletteNavigateItem | null {
   let parsedUrl: URL;
   try {
@@ -409,7 +431,9 @@ function resolveRecentLocationItem(
     };
   }
 
-  const fallbackBreadcrumb = breadcrumb(pathname);
+  const project = location.routeKey === "projects" && projects?.find(item =>
+    pathname === `/projects/${encodeURIComponent(item.id)}`);
+  const fallbackBreadcrumb = project ? `${project.name} / ${projectTab(parsedUrl.searchParams).label}` : breadcrumb(pathname);
   const customTitle = location.title?.trim();
   const label = customTitle && customTitle !== "ORF Flow" && fallbackBreadcrumb === pathname
     ? customTitle

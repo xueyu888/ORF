@@ -46,6 +46,7 @@ export function IssueQuickMenu({ target, close, edit, select, selection, assignT
   const { notify } = useFeedbackWebHost().useSession();
   const { issue, anchor, point } = target;
   const selected = selection.length > 0;
+  const modifier = /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "⌘⇧" : "Ctrl+Shift+";
   const options = (Object.keys(fields) as IssueField[]).filter(field => selected
     ? canBulkEdit(selection, field)
     : canEditIssueField(issue, field)).map(field => {
@@ -56,13 +57,13 @@ export function IssueQuickMenu({ target, close, edit, select, selection, assignT
   });
   return <IssuePicker title={selected ? `已选 ${selection.length} 项` : issue.issueKey} anchor={anchor} point={point} onClose={close}>
     <IssueChoices options={[
+      { value: "select", label: selected ? "取消选择" : "多选", hint: "X", icon: <CheckSquare size={15} /> },
       ...options,
       ...assignToMe ? [{ value: "assignToMe", label: "指派给我", hint: "I", icon: <UserCheck size={15} /> }] : [],
       ...!selected && canAddChild(issue) ? [{ value: "child", label: "添加子问题", icon: <Plus size={15} /> }] : [],
-      { value: "select", label: selected ? "取消选择" : "多选", icon: <CheckSquare size={15} /> },
       ...selected ? [] : [
-        { value: "copy", label: "复制编号 " + issue.issueKey, hint: "⌘⇧C", icon: <Copy size={15} /> },
-        { value: "branch", label: "复制 Git 分支名", hint: "⌘⇧.", icon: <GitBranch size={15} /> },
+        { value: "copy", label: "复制编号 " + issue.issueKey, hint: modifier + "C", icon: <Copy size={15} /> },
+        { value: "branch", label: "复制 Git 分支名", hint: modifier + ".", icon: <GitBranch size={15} /> },
         { value: "link", label: "复制链接", icon: <Link2 size={15} /> },
         { value: "open", label: "新标签页打开", icon: <ExternalLink size={15} /> },
       ],

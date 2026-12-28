@@ -68,7 +68,10 @@ function clamp(value: number, min: number, max: number) {
 
 export function deriveWorkspaceContentOpacity(preferences: VisualMaterialPreferences, highContrast: boolean) {
   if (preferences.reduceTransparency || highContrast) return 1;
-  return clamp(0.56 + 0.385 * preferences.overlayStrength + (0.64 - preferences.exposure) * 0.14, 0.66, 0.98);
+  // Only the translucent part of a dense surface follows the wallpaper controls.
+  // Keep the full slider responsive, including the first quarter at normal exposure.
+  const strength = 0.66 + 0.285 * preferences.overlayStrength;
+  return clamp(strength + (0.64 - preferences.exposure) * 0.14, 0.66, 0.98);
 }
 
 type FrameColors = Pick<ReturnType<typeof deriveColorTheme>, "canvas" | "primary" | "secondary">;

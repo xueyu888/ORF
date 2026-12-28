@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, ChevronLeft, Search } from "lucide-react";
 import {
+  feedbackCommandResolutionValues,
   issueLocalDate,
   offsetIssueDate,
   feedbackPrioritySchema,
@@ -26,6 +27,7 @@ import { enqueueIssueWrite, runSerializedBulkWrite } from "./model/issueWriteQue
 import {
   isLinearStatusActive,
   LINEAR_STATUS_OPTIONS,
+  linearStatusLabel,
   linearStatusOptionsForIssue,
   type LinearStatusOption,
 } from "./model/linearStatus";
@@ -180,7 +182,7 @@ type MenuProps = {
   duplicate?: boolean;
   labels?: readonly string[];
   projects?: readonly FeedbackWebProject[];
-  inline?: boolean;
+  backToProperties?: () => void;
   triageAssign?: boolean;
 };
 
@@ -199,6 +201,55 @@ export function canBulkEdit(issues: FeedbackWebIssue[], field: IssueField) {
   return issues.some(issue => canEditIssueField(issue, field));
 }
 
+// The shared list also serves creation, which exposes fewer closing resolutions.
+const additionalResolutions = feedbackCommandResolutionValues
+  .filter(resolution => !LINEAR_STATUS_OPTIONS.some(option => option.resolution === resolution))
+  .map((resolution): LinearStatusOption => ({
+    value: `closed:${resolution}`, stage: "closed", resolution,
+    label: linearStatusLabel({ stage: "closed", resolution }),
+  }));
+
+export type IssueCloseWarning = { parentCount: number; openChildren: number };
+
+export function issueCloseWarning(issues: readonly FeedbackWebIssue[], stage: FeedbackWebIssue["stage"]): IssueCloseWarning | undefined {
+  if (stage !== "closed") return;
+  let parentCount = 0;
+  let openChildren = 0;
+  for (const item of issues) {
+    const open = item.subIssueStats?.open ?? 0;
+    if (item.stage === "closed" || open <= 0 || !canEditIssueField(item, "stage")) continue;
+    parentCount++;
+    openChildren += open;
+  }
+  if (parentCount) return { parentCount, openChildren };
+}
+
+export function IssueCloseDialog({ warning, title, subtitle, confirmLabel, onClose, onConfirm }: {
+  warning: IssueCloseWarning;
+  title: string;
+  subtitle: string;
+  confirmLabel: string;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const { Dialog } = useFeedbackWebHost().components;
+  return (
+    <Dialog open size="lg" title={title} subtitle={subtitle} bodyClassName="issue-close-confirm" onClose={onClose}
+      footer={<>
+        <button type="button" className="issue-control" data-autofocus="true" onClick={onClose}>取消</button>
+        <button type="button" className="issue-control issue-primary" onClick={onConfirm}>{confirmLabel}</button>
+      </>}>
+      {warning.parentCount} 个父问题还有 {warning.openChildren} 个未关闭的子问题。关闭父问题不会自动关闭子问题。
+    </Dialog>
+  );
+}
+
+type StatusChange = { option: LinearStatusOption; duplicateTargetFeedbackId?: string };
+type StatusStep =
+  | { type: "select" }
+  | { type: "duplicate" }
+  | ({ type: "confirm"; warning: IssueCloseWarning } & StatusChange);
+
 export function IssuePropertyMenu({
   issues,
   field,
@@ -206,11 +257,11 @@ export function IssuePropertyMenu({
   duplicate,
   labels,
   projects: directory,
-  onClose,
+  onClose: dismiss,
   bulk,
   point,
   onBulkSaved,
-  inline,
+  backToProperties,
   triageAssign,
 }: MenuProps) {
   const host = useFeedbackWebHost();
@@ -222,7 +273,18 @@ export function IssuePropertyMenu({
   const multiple = Boolean(bulk);
   const editableCount = issues.filter((item) => canEditIssueField(item, field)).length;
   const [move, setMove] = useState<{ projectId: string | null; count: number }>();
-  const [duplicateStep, setDuplicateStep] = useState(() => !multiple && field === "stage" && Boolean(duplicate));
+  const [statusStep, setStatusStep] = useState<StatusStep>(() => ({
+    type: !multiple && duplicate ? "duplicate" : "select",
+  }));
+
+  function onClose(saved?: boolean) {
+    dismiss(saved);
+    if (!anchor) return;
+    // An outside click may already have moved focus to the next control.
+    window.requestAnimationFrame(() => {
+      if (anchor.isConnected && document.activeElement === document.body) anchor.focus({ preventScroll: true });
+    });
+  }
 
   function applyOptimistic(
     execute: (expectedVersion: number) => Promise<FeedbackEditReceipt>,
@@ -307,19 +369,24 @@ export function IssuePropertyMenu({
   }
 
   function applyStatus(option: LinearStatusOption, duplicateTargetFeedbackId?: string) {
-    if (!issue) return;
-    if (multiple) {
-      return void applyBulk({ type: "setStatus", stage: option.stage, resolution: option.resolution });
-    }
-    if (option.resolution === "duplicate" && !duplicateStep && duplicateTargetFeedbackId === undefined) {
-      setDuplicateStep(true);
+    if (!issue || busy.current) return;
+    if (!multiple && option.resolution === "duplicate" && statusStep.type === "select") {
+      setStatusStep({ type: "duplicate" });
       return;
     }
-    if (!duplicateTargetFeedbackId && isLinearStatusActive(issue, option)) {
+    if (!multiple && !duplicateTargetFeedbackId && isLinearStatusActive(issue, option)) {
       onClose(false);
       return;
     }
+    const change = { option, duplicateTargetFeedbackId };
+    const warning = issueCloseWarning(multiple ? issues : [issue], option.stage);
+    if (warning) return setStatusStep({ type: "confirm", ...change, warning });
+    submitStatus(change);
+  }
+
+  function submitStatus({ option, duplicateTargetFeedbackId }: StatusChange) {
     const { stage, resolution } = option;
+    if (multiple) return void applyBulk({ type: "setStatus", stage, resolution });
     const transition = {
       type: "set_status" as const,
       stage,
@@ -334,6 +401,15 @@ export function IssuePropertyMenu({
   }
 
   if (!issue) return null;
+  if (statusStep.type === "confirm") {
+    const resetStatus = () => setStatusStep({ type: "select" });
+    return <IssueCloseDialog warning={statusStep.warning}
+      title={multiple ? "批量关闭问题？" : `关闭 ${issue.issueKey}？`}
+      subtitle={`${multiple ? `已选 ${issues.length} 个问题` : issue.title} · 改为「${statusStep.option.label}」`}
+      confirmLabel={multiple ? "确认批量关闭" : "确认关闭"}
+      onClose={duplicate ? () => onClose() : resetStatus}
+      onConfirm={() => { resetStatus(); submitStatus(statusStep); }} />;
+  }
   const availableProjects = directory ?? projects;
   const milestones = availableProjects.find((project) => project.id === issue.projectId)?.milestones ?? [];
 
@@ -396,10 +472,10 @@ export function IssuePropertyMenu({
     );
   }
 
-  const { ProjectMark } = host.components;
+  const { ProjectMark, Sheet } = host.components;
   const title = triageAssign
     ? "采纳并指派"
-    : duplicateStep
+    : statusStep.type === "duplicate"
       ? "标记重复"
       : issueFieldLabels[field] + (multiple ? ` · ${editableCount}/${issues.length} 项可编辑` : "");
   const blocked = "当前没有可用操作";
@@ -413,18 +489,18 @@ export function IssuePropertyMenu({
       ...(present ? [{ value: "-" + label, label: "移除 · " + label, icon }] : []),
     ];
   });
-  const statusOptions = multiple ? LINEAR_STATUS_OPTIONS : linearStatusOptionsForIssue(issue);
-  const duplicateStatus = statusOptions[statusOptions.length - 1] ?? LINEAR_STATUS_OPTIONS[LINEAR_STATUS_OPTIONS.length - 1];
+  const statusOptions = [...(multiple ? LINEAR_STATUS_OPTIONS : linearStatusOptionsForIssue(issue)), ...additionalResolutions];
+  const duplicateStatus = statusOptions.find(option => option.resolution === "duplicate");
 
   const body = (
     <>
       {(multiple ? !canBulkEdit(issues, field) : !editableCount) ? <small>{blocked}</small> : (
         <fieldset disabled={pending}>
-          {field === "stage" && (duplicateStep ? (
+          {field === "stage" && (statusStep.type === "duplicate" && duplicateStatus ? (
             <DuplicateTargetPicker
               issue={issue}
               canGoBack={!duplicate}
-              onBack={() => setDuplicateStep(false)}
+              onBack={() => setStatusStep({ type: "select" })}
               onConfirm={(targetId) => applyStatus(duplicateStatus, targetId)}
             />
           ) : (
@@ -533,11 +609,17 @@ export function IssuePropertyMenu({
     </>
   );
 
-  if (inline) {
+  if (backToProperties) {
     return (
-      <div className="issue-picker issue-picker-inline" onClick={(event) => event.stopPropagation()} aria-label={title}>
-        {body}
-      </div>
+      <Sheet open side="bottom" title={title} ariaLabel={title} closeLabel="关闭问题属性"
+        initialFocus="panel" onClose={() => onClose()}
+        headerActions={<button type="button" className="issue-control" onClick={backToProperties}>
+          <ChevronLeft size={15} />返回属性
+        </button>}>
+        <div className="issue-picker issue-picker-inline" onClick={event => event.stopPropagation()} aria-label={title}>
+          {body}
+        </div>
+      </Sheet>
     );
   }
   if (!anchor) return null;

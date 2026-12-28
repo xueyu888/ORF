@@ -1,3 +1,35 @@
+.iw-chips, .iw-chip, .iw-chip button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.iw-chips {
+  flex: none;
+  padding: 5px 16px;
+  white-space: nowrap;
+  flex-wrap: wrap;
+  max-height: min(28dvh, 180px);
+  overflow: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--orf-border-subtle);
+}
+.iw-chip {
+  flex: none;
+  gap: 0;
+  border-radius: var(--orf-radius-sm);
+  font-size: var(--orf-text-xs);
+  color: var(--orf-text-muted);
+  background: var(--orf-surface-control);
+}
+.iw-chip button { min-height: 26px; padding-inline: 6px; border-radius: inherit; justify-content: center; }
+.iw-chip button:hover { background: var(--orf-surface-control-hover); }
+.iw-chip b {
+  color: var(--orf-text-primary);
+  font-weight: var(--orf-weight-medium);
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .iw-chip .iw-operator {
   border-radius: 0;
   cursor: pointer;
@@ -26,11 +58,13 @@
 }
 .iw-operator-options button { flex: 1; justify-content: center; }
 
-@media (max-width: 960px) {
-  .iw-operator-options button {
+@media (pointer: coarse), (max-width: 768px) {
+  .iw-chips { padding: 2px 8px; gap: 3px; }
+  .iw-chip button { padding-inline: 3px; }
+  .iw-operator-options button, .iw-chips button {
     min-height: var(--orf-touch-target-size);
     min-width: var(--orf-touch-target-size);
     justify-content: center;
   }
-  .iw-chips .iw-chip b { max-width: 32vw; }
+  .iw-chips .iw-chip b { max-width: min(28vw, 15ch); }
 }

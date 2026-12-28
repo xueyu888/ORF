@@ -9,7 +9,8 @@
   overflow: hidden;
   border: 0;
   --orf-material-solid: var(--orf-surface-canvas);
-  background: color-mix(in srgb, var(--orf-material-tint) var(--orf-material-tint-opacity), transparent);
+  --orf-window-tint: color-mix(in srgb, var(--orf-material-tint) var(--orf-material-tint-opacity), transparent);
+  background: var(--orf-window-tint);
   pointer-events: none;
 }
 
@@ -23,29 +24,64 @@
   background: var(--orf-material-solid);
 }
 
-.orf-main-content,
-.orf-skin-preview-frame {
-  --orf-workspace-content-bg: color-mix(in srgb, var(--orf-surface-panel-solid) var(--orf-content-opacity, 100%), transparent);
+/* A zero tint must not put mobile navigation directly on the image. */
+.orf-adaptive-material-layer[data-material-role="topbar"][data-material-transparency="adaptive"] {
+  background: color-mix(in srgb, var(--orf-material-solid) 84%, var(--orf-window-tint));
 }
 
-/* Floating surfaces share one filter even if the same element has multiple component classes. */
-.orf-primitive-sheet,
-.orf-primitive-popover,
-.orf-select-popover,
-.orf-date-popover,
-.orf-command-palette-dialog,
-.orf-mobile-bottom-nav,
-.orf-client-update-notice,
-.orf-toast-card {
-  -webkit-backdrop-filter: var(--orf-filter-override, blur(22px) saturate(1.12));
-  backdrop-filter: var(--orf-filter-override, blur(22px) saturate(1.12));
+/* Preserve the opaque end of the control. At low settings soften the slope
+   so that even a black/white image behind a selected row stays readable. */
+.orf-main-content, .orf-skin-preview-frame {
+  --orf-content-opacity: 100%;
+  --orf-queue-tint: color-mix(in srgb, var(--orf-surface-panel-solid) 62%, var(--orf-surface-canvas));
+  --orf-queue-opacity: max(var(--orf-content-opacity), 61% + var(--orf-content-opacity) * .35);
+  --orf-workspace-content-bg: color-mix(in srgb, var(--orf-queue-tint) var(--orf-queue-opacity), transparent);
+  --orf-workspace-reading-bg: color-mix(in srgb, var(--orf-surface-panel-solid) 56%, transparent);
 }
 
-/* Opaque roles and filter suppression must change together, including portals outside the shell. */
+/* Preview and standalone detail both cover the queue once, across both columns. */
+.issue-detail-layout {
+  background: var(--orf-workspace-reading-bg);
+}
+
+/* Keep semantic hues, with extra contrast for selected rows over extreme images.
+   Resolve the source colors on the parent before applying them to the workspace. */
+.orf-app-shell[data-issue-workspace="true"] {
+  --orf-workspace-muted: color-mix(in srgb, var(--orf-text-muted) 50%, var(--orf-text-secondary));
+  --orf-workspace-secondary: color-mix(in srgb, var(--orf-text-secondary) 80%, var(--orf-text-primary));
+  --orf-workspace-selection: color-mix(in srgb, var(--orf-accent-soft) 60%, var(--orf-surface-panel-solid));
+  --orf-workspace-link: color-mix(in srgb, var(--orf-link-text) 50%, var(--orf-text-primary));
+  --orf-workspace-marker: color-mix(in srgb, var(--orf-marker-text) 60%, var(--orf-text-primary));
+  --orf-workspace-success: color-mix(in srgb, var(--orf-success-text) 60%, var(--orf-text-primary));
+  --orf-workspace-danger: color-mix(in srgb, var(--orf-danger-text) 60%, var(--orf-text-primary));
+  --orf-workspace-warning: color-mix(in srgb, var(--orf-warning-text) 60%, var(--orf-text-primary));
+  --orf-workspace-info: color-mix(in srgb, var(--orf-info-text) 60%, var(--orf-text-primary));
+}
+.orf-app-shell[data-issue-workspace="true"] .orf-main-content[data-page-skin="false"] {
+  --orf-text-muted: var(--orf-workspace-muted);
+}
+.orf-app-shell[data-issue-workspace="true"] .orf-main-content {
+  --orf-text-faint: var(--orf-text-muted);
+  --orf-neutral-text: var(--orf-text-secondary);
+  --orf-link-text: var(--orf-workspace-link);
+  --orf-link-hover: color-mix(in srgb, var(--orf-link-text) 80%, var(--orf-text-primary));
+  --orf-accent-text: var(--orf-link-text);
+  --orf-marker-text: var(--orf-workspace-marker);
+  --orf-success-text: var(--orf-workspace-success);
+  --orf-danger-text: var(--orf-workspace-danger);
+  --orf-warning-text: var(--orf-workspace-warning);
+  --orf-info-text: var(--orf-workspace-info);
+}
+.orf-app-shell[data-issue-workspace="true"] .orf-main-content[data-page-skin="true"] {
+  --orf-text-secondary: var(--orf-workspace-secondary);
+  --orf-accent-soft: var(--orf-workspace-selection);
+}
+
+/* Floating surfaces already use opaque floating/modal tokens. Blurring pixels
+   behind them adds work without changing the rendered surface. */
 :root[data-orf-display-contrast="high"] {
   --orf-opaque-panel: var(--orf-surface-panel-solid);
   --orf-opaque-control: var(--orf-surface-control-solid);
-  --orf-opaque-floating: var(--orf-surface-elevated);
   --orf-filter-override: none;
 }
 
@@ -57,7 +93,6 @@
   :root {
     --orf-opaque-panel: var(--orf-surface-panel-solid);
     --orf-opaque-control: var(--orf-surface-control-solid);
-    --orf-opaque-floating: var(--orf-surface-elevated);
     --orf-filter-override: none;
   }
 
@@ -70,7 +105,6 @@
   :root {
     --orf-opaque-panel: var(--orf-surface-panel-solid);
     --orf-opaque-control: var(--orf-surface-control-solid);
-    --orf-opaque-floating: var(--orf-surface-elevated);
     --orf-filter-override: none;
   }
 

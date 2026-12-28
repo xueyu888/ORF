@@ -3,12 +3,12 @@ import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   feedbackImpactLabel, feedbackIssueHref, feedbackNumberFromKey, feedbackPriorityValues, feedbackResolutionLabel,
-  canNegateIssueFilter, feedbackStageLabel, feedbackStageValues, type FeedbackIssueReadModelData,
+  canNegateIssueFilter, feedbackStageValues, type FeedbackIssueReadModelData,
 } from "../contracts";
 import { IssueChoices, priorityNames, type Choice } from "./IssueProperties";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import { type activeFilters, freeQuery, editFilter, clearFilters, isDateFilter, filterNames, filterOptions, type Dimension, type FilterChip } from "./model/filters";
-import type { QueryChanges, WorkbenchLocation } from "./model/workbench";
+import { stageName, type QueryChanges, type WorkbenchLocation } from "./model/workbench";
 import { useFeedbackWebHost } from "./runtime";
 
 type Props = {
@@ -27,7 +27,7 @@ function useOptions({ data }: Props) {
         icon: <IssuePriorityGlyph priority={priority} />,
       }));
       case "stage": return feedbackStageValues.map(stage => ({
-        value: stage, label: feedbackStageLabel[stage], icon: <IssueStageGlyph stage={stage} />,
+        value: stage, label: stageName(stage), icon: <IssueStageGlyph stage={stage} />,
       }));
       case "resolution": return Object.entries(feedbackResolutionLabel).map(([value, label]) => ({
         value, label, icon: <IssueStageGlyph stage="closed" resolution={value as keyof typeof feedbackResolutionLabel} />,
@@ -57,6 +57,7 @@ function useOptions({ data }: Props) {
 }
 
 export function FilterStrip(props: Props & {
+  mobile: boolean;
   warning?: string | null;
   edit: (key: FilterChip, button: HTMLElement) => void;
 }) {
@@ -64,10 +65,13 @@ export function FilterStrip(props: Props & {
   const options = useOptions(props);
   const { chips, warning } = props;
   const switched = useRef<FilterChip | null>(null);
+  const [expanded, setExpanded] = useState(false);
   if (!chips.length) return null;
+  const collapsible = props.mobile && chips.length > 1;
+  const visible = collapsible && !expanded ? chips.slice(0, 1) : chips;
   return <div className="iw-chips" aria-label="当前筛选">
     {warning && <span role="status" className="iw-filter-warning" title={warning}>{warning}</span>}
-    {chips.map(item => {
+    {visible.map(item => {
       const { key, value, negated } = item;
       const option = options(key).find(choice => choice.value === value);
       const label = option?.label ?? value;
@@ -96,6 +100,8 @@ export function FilterStrip(props: Props & {
           onClick={() => update(editFilter(state, key, null, negated, item))}><X size={12} /></button>
       </div>;
     })}
+    {collapsible && <button type="button" className="iw-control" aria-expanded={expanded}
+      onClick={() => setExpanded(!expanded)}>{expanded ? "收起" : `另 ${chips.length - 1} 项`}</button>}
     <button type="button" className="iw-control" onClick={() => update(clearFilters(state))}>清空</button>
   </div>;
 }
@@ -118,6 +124,7 @@ export function IssueFilters(props: Props & { initial?: FilterChip; search?: boo
     } else {
       const selected = props.chips.find(item => item.key === key && item.negated === negated && item.value === value);
       update(editFilter(state, key, selected ? null : value, negated, selected));
+      if (selected && selected.id === props.initial?.id) close();
     }
   };
 

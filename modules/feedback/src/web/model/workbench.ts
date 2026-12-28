@@ -1,20 +1,26 @@
 import type { FeedbackBulkInput, FeedbackIssueReadModelData, FeedbackPriority, FeedbackStage, FeedbackWebIssue } from "../../contracts";
 import { isActiveFeedbackHuman } from "../../contracts/membership";
 import { feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
-import { feedbackStageLabel } from "../../contracts/labels";
 import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
 import { issueFiltersFromView, issueSavedFiltersSchema, type IssueSavedView, type IssueViewInput } from "../../contracts/issueViews";
 import { parseHiddenColumns } from "./columns";
+import { linearStatusLabel } from "./linearStatus";
 import { feedbackIssueListFilterQueryFromSearchParams, feedbackIssueListUrlStateFromSearchParams } from "./issueListViewState";
 
 export const personalViews = ["assigned", "verification", "my_created", "my_subscribed"] as const;
-const triageViews = ["triage", "legacy_review"] as const;
+export const triageViews = ["triage", "legacy_review"] as const;
+export const issueViews = ["all", "open", "closed"] as const;
 export const viewNames: Record<FeedbackIssueListState, string> = {
   assigned: "我负责的", verification: "待我验证", my_created: "我创建的", my_subscribed: "我关注的",
   all: "全部", open: "未关闭", closed: "已关闭", triage: "待分诊", legacy_review: "存量复核", unread: "未读",
 };
 
-export const groupingNames = { stage: "阶段", priority: "优先级", project: "项目", assignee: "负责人", none: "不分组" };
+export function stageName(stage: FeedbackStage) {
+  return stage === "closed" ? viewNames.closed : linearStatusLabel({ stage, resolution: null });
+}
+
+const boardGroups = { stage: "阶段", priority: "优先级", project: "项目", assignee: "负责人" };
+export const groupingNames = { ...boardGroups, none: "不分组" };
 type Grouping = keyof typeof groupingNames;
 export type QueryChanges = Record<string, string | null>;
 
@@ -50,7 +56,7 @@ export function resolveIssueView(search: URLSearchParams, allowed?: readonly Fee
 export function workbenchLocation(pathname: string, search: URLSearchParams, projectId?: string) {
   const personal = pathname === "/my-issues";
   const triage = pathname === "/triage";
-  const views: readonly FeedbackIssueListState[] = personal ? personalViews : triage ? triageViews : ["all", "open", "closed"];
+  const views: readonly FeedbackIssueListState[] = personal ? personalViews : triage ? triageViews : issueViews;
   const view = resolveIssueView(search, personal || triage ? views : undefined);
   const params = withChanges(search, { state: null, view, ...(projectId ? { project: projectId } : {}) });
   const filters = feedbackIssueListUrlStateFromSearchParams(params);
@@ -61,8 +67,10 @@ export function workbenchLocation(pathname: string, search: URLSearchParams, pro
   normalized.delete("q");
   normalized.delete("sort");
   const groupName = params.get("group");
-  const group = groupName && Object.hasOwn(groupingNames, groupName) ? groupName as Grouping : "stage";
   const board = params.get("layout") === "board";
+  const groupOptions = board ? boardGroups : groupingNames;
+  const group: Grouping = groupName && Object.hasOwn(groupOptions, groupName)
+    ? groupName as Grouping : triage && !board ? "none" : "stage";
   const showTriage = params.get("triageColumn");
   const triageColumn = view === "triage" ? "show" : showTriage === "show" || showTriage === "hide" ? showTriage : "auto";
   const split = params.has("split") ? params.get("split") === "1" : triage && !board;
@@ -78,7 +86,7 @@ export function workbenchLocation(pathname: string, search: URLSearchParams, pro
     queryText: filters.query, sortKey: filters.sort,
   };
   return {
-    board, filters, group, hiddenColumns, params, personal, projectId, query, save, split, triage, triageColumn, view, views,
+    board, filters, group, groupOptions, hiddenColumns, params, personal, projectId, query, save, split, triage, triageColumn, view, views,
     insights: params.get("insights") === "1",
     title: personal ? "我的工作" : triage ? "分诊" : projectId ? "问题" : "全部问题",
   };
@@ -95,19 +103,29 @@ export type IssueGroup = {
   projectId?: string | null;
 };
 
+// Keep the row within the neighbouring column where possible. Empty columns have no focus target.
+export function adjacentBoardIssue(groups: IssueGroup[], currentId: string, step: -1 | 1) {
+  let row = -1;
+  const column = groups.findIndex(group => {
+    row = group.items.findIndex(item => item.feedback.id === currentId);
+    return row >= 0;
+  });
+  if (column < 0) return;
+  for (let i = column + step; groups[i]; i += step) {
+    const { items } = groups[i];
+    if (items.length) return items[Math.min(row, items.length - 1)].feedback;
+  }
+}
+
 export function issueGroups(
   items: FeedbackIssueListItem[], group: Grouping, board: boolean, triageColumn: string,
   directory?: Pick<FeedbackIssueReadModelData, "projects" | "users">, projectId?: string,
 ): IssueGroup[] {
-  if (group === "none") {
-    if (!board) return [{ key: "none", name: "全部问题", items }];
-    group = "stage";
-  }
+  if (group === "none") return [{ key: "none", name: "全部问题", items }];
   const groups = new Map<string, IssueGroup>();
   if (group === "stage") {
     for (const stage of ["triage", ...feedbackBaseStageValues] as const) {
-      const name = feedbackStageLabel[stage];
-      groups.set(stage, { key: stage, stage, name, items: [] });
+      groups.set(stage, { key: stage, stage, name: stageName(stage), items: [] });
     }
   } else if (group === "priority") {
     for (const priority of [...feedbackPriorityValues, null]) {
@@ -158,6 +176,59 @@ export function groupAction(group: IssueGroup): MoveAction {
   if (group.priority !== undefined) return { type: "setPriority", priority: group.priority };
   if (group.projectId !== undefined) return { type: "setProject", projectId: group.projectId };
   return { type: "setAssignee", assigneeUserId: group.assigneeUserId ?? null };
+}
+
+export type ListPosition = {
+  top: number;
+  left: number;
+  columns: number[];
+  collapsed: Set<string>;
+  selected: Set<string>;
+  active?: string;
+};
+
+const listPositions = new Map<string, ListPosition>();
+
+function historyKey(userId: string, locationKey: string) {
+  return `${userId}/${locationKey}`;
+}
+
+function returnPrefix(userId: string) {
+  return `${userId}:return:`;
+}
+
+function returnKey(userId: string, sourcePath: string) {
+  return `${returnPrefix(userId)}${sourcePath}`;
+}
+
+function deleteSnapshot(snapshot: ListPosition) {
+  for (const [key, value] of listPositions) {
+    if (value === snapshot) listPositions.delete(key);
+  }
+}
+
+export function saveListPosition(userId: string, locationKey: string, sourcePath: string, snapshot: ListPosition) {
+  while (listPositions.size >= 24) listPositions.delete(listPositions.keys().next().value!);
+  listPositions.set(historyKey(userId, locationKey), snapshot);
+  listPositions.set(returnKey(userId, sourcePath), snapshot);
+}
+
+export function consumeListPosition(userId: string, locationKey: string, sourcePath: string): ListPosition | undefined {
+  const snapshot = listPositions.get(historyKey(userId, locationKey)) ?? listPositions.get(returnKey(userId, sourcePath));
+  if (!snapshot) return undefined;
+  deleteSnapshot(snapshot);
+  return snapshot;
+}
+
+export function clearReturnListPositions(userId: string, sourcePath?: string) {
+  if (sourcePath !== undefined) {
+    listPositions.delete(returnKey(userId, sourcePath));
+    return;
+  }
+  const prefix = returnPrefix(userId);
+  for (const key of listPositions.keys()) {
+    if (key.startsWith(prefix)) listPositions.delete(key);
+  }
 }
 
 export function optimisticItems(

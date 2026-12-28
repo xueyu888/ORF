@@ -19,7 +19,7 @@ import { IssueInbox } from "../web/IssueInbox";
 import { personalViews, resolveIssueView, viewNames } from "../web/model/workbench";
 import { IssueWorkbench } from "../web/IssueWorkbench";
 import { openIssueComposer } from "../web/compose";
-import { fieldShortcuts, issueShortcut } from "../web/shortcuts";
+import { fieldShortcuts, issueShortcut, triageCommands } from "../web/shortcuts";
 import { IssueDetailPanel } from "../web/IssueDetailPanel";
 import { FeedbackLabelsPage } from "../web/pages/FeedbackLabelsPage";
 import type { FeedbackWebUser } from "../contracts";
@@ -35,6 +35,7 @@ interface FeedbackWebContribution extends OrfWebModuleContribution<FeedbackWebCo
   readonly ProjectIssues: ComponentType<{ projectId: string }>;
   readonly openIssueComposer: typeof openIssueComposer;
   readonly fieldShortcuts: typeof fieldShortcuts;
+  readonly triageCommands: typeof triageCommands;
   readonly issueShortcut: typeof issueShortcut;
   readonly navigation: { readonly label: "问题"; readonly path: typeof feedbackRootPath };
   readonly commands: readonly OrfWebModuleCommandSearch<FeedbackWebCommandUser>[];
@@ -79,7 +80,7 @@ const feedbackPages = [
 
 const feedbackWebContribution: Omit<FeedbackWebContribution, "routes" | "IssueComposer" | "ProjectIssues" | "commands"> = {
   id: "feedback",
-  openIssueComposer, issueShortcut, fieldShortcuts, IssueStageGlyph,
+  openIssueComposer, issueShortcut, fieldShortcuts, triageCommands, IssueStageGlyph,
   personalViews: personalViews.map((key) => ({ key, label: viewNames[key] })),
   personalView: (search) => resolveIssueView(search, personalViews),
   navigation: {
@@ -151,6 +152,7 @@ export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWe
   };
 }
 export type { FeedbackWebHost } from "../web/runtime";
+export { triageCommands } from "../web/shortcuts";
 export {
   useIssueCommandContext,
   type IssueCommandActionId,

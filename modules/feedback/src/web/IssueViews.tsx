@@ -63,7 +63,7 @@ export function SavedViews({ data, savedId }: {
         })}
         {!error && !data.views?.length && (
           <div className="iw-quiet"><Bookmark size={26} />
-            {data.views ? "在问题列表选择筛选条件后，点击「保存当前视图」。" : "正在加载视图…"}
+            {data.views ? "在问题列表设置筛选条件后，选择「更多 → 保存当前视图」。" : "正在加载视图…"}
           </div>
         )}
       </div>

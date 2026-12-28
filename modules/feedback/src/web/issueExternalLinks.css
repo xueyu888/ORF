@@ -13,7 +13,12 @@
 }
 .issue-code-badge[data-state="opened"] { background: var(--orf-marker-soft); color: var(--orf-marker-text); }
 .issue-code-badge[data-state="draft"] { background: var(--orf-neutral-bg); color: var(--orf-neutral-text); }
-.issue-code-badge[data-state="closed"] { background: var(--orf-danger-bg); color: var(--orf-danger-text); }
+.issue-code-badge[data-state="merged"],
+.issue-gitlab-ext-state[data-state="opened"],
+.issue-gitlab-status[data-sync="synced"] {
+  color: color-mix(in srgb, var(--orf-success-text) 80%, var(--orf-text-primary));
+  background: var(--orf-success-bg);
+}
 
 .issue-code-pipeline-dot {
   display: inline-block;
@@ -44,15 +49,21 @@
   color: var(--orf-text-primary);
   font-size: var(--orf-text-sm);
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
 }
 .issue-code h3 {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   font-size: inherit;
   font-weight: var(--orf-weight-medium);
   margin: 0;
 }
+.issue-code-attention { color: var(--orf-danger-text); font-size: var(--orf-text-xs); }
 .issue-code small {
-  color: var(--orf-text-secondary);
+  color: var(--orf-text-muted);
   font-size: var(--orf-text-xs);
 }
 .issue-code a { color: var(--orf-accent-text); }
@@ -66,19 +77,14 @@
   padding: 0;
   display: grid;
 }
-.issue-code-mr-list { gap: 8px; }
 
 .issue-code-mr-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 9px;
-  min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-md);
-  background: color-mix(in srgb, var(--orf-surface-panel) 70%, var(--orf-surface-panel-solid));
-  overflow-wrap: anywhere;
+  gap: 3px;
+  padding-block: 6px;
 }
+.issue-code-mr-card + .issue-code-mr-card { border-top: 1px solid var(--orf-border-subtle); }
 .issue-code-mr-head {
   display: flex;
   align-items: center;
@@ -107,7 +113,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 10px;
   min-width: 0;
   font-size: var(--orf-text-xs);
 }
@@ -118,11 +124,7 @@
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  padding: 2px 4px 2px 7px;
-  border-radius: var(--orf-radius-sm);
-  border: 1px solid var(--orf-border-subtle);
-  background: var(--orf-surface-subtle);
-  color: var(--orf-text-secondary);
+  color: var(--orf-text-muted);
 }
 .issue-code-branch svg { flex: none; color: var(--orf-text-muted); }
 .issue-code-branch code {
@@ -158,52 +160,23 @@
 
 .issue-code-pipeline,
 .issue-code-approvals,
-.issue-code-conflict,
+.issue-code-warning,
 .issue-code-closing {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
-  border-radius: var(--orf-radius-pill);
-  font-size: var(--orf-text-xs);
+  color: var(--orf-text-secondary);
   font-weight: var(--orf-weight-medium);
   white-space: nowrap;
 }
-.issue-code-pipeline {
-  background: var(--orf-neutral-bg);
-  color: var(--orf-neutral-text);
+.issue-code-warning { color: var(--orf-warning-text); }
+.issue-code-pipeline[data-pipeline="failed"], .issue-code-warning[data-critical="true"] { color: var(--orf-danger-text); }
+.issue-code-pipeline[data-pipeline="running"] { color: var(--orf-info-text); }
+.issue-code-pipeline[data-pipeline="pending"] { color: var(--orf-warning-text); }
+.issue-code-pipeline[data-pipeline="success"], .issue-code-approvals[data-approved="true"] {
+  color: color-mix(in srgb, var(--orf-success-text) 80%, var(--orf-text-primary));
 }
-.issue-code-pipeline[data-pipeline="failed"] {
-  background: var(--orf-danger-bg);
-  color: var(--orf-danger-text);
-}
-.issue-code-pipeline[data-pipeline="running"] {
-  background: var(--orf-info-bg);
-  color: color-mix(in srgb, var(--orf-info-text) 74%, var(--orf-text-primary));
-}
-.issue-code-pipeline[data-pipeline="pending"] {
-  background: var(--orf-warning-bg);
-  color: var(--orf-warning-text);
-}
-.issue-code-approvals {
-  background: var(--orf-surface-subtle);
-  border: 1px solid var(--orf-border-subtle);
-  color: var(--orf-text-secondary);
-}
-.issue-code-approvals[data-approved="true"] { border-color: var(--orf-success-border); }
-.issue-code-conflict {
-  background: var(--orf-danger-bg);
-  border: 1px solid var(--orf-danger-border);
-  color: var(--orf-danger-text);
-}
-.issue-code-closing {
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-}
-.issue-code-commits {
-  display: grid;
-  gap: 6px;
-}
+.issue-code-closing { color: var(--orf-accent-text); }
 .issue-code-commit-row {
   display: grid;
   align-items: center;
@@ -215,13 +188,7 @@
 }
 .issue-code-commit-main { min-width: 0; }
 .issue-code-commit-main small { display: block; }
-.issue-code-commits-toggle {
-  justify-self: start;
-  border: 1px solid var(--orf-border-subtle);
-  background: var(--orf-surface-subtle);
-  color: var(--orf-text-secondary);
-  padding-inline: 10px;
-}
+.issue-code-toggle { justify-self: start; color: var(--orf-text-secondary); }
 
 .iw-board .issue-code-label { display: none; }
 @media (max-width: 700px) {
@@ -267,10 +234,8 @@
   gap: 6px;
   max-width: 100%;
   min-width: 0;
-  margin-block: 8px 2px;
-  padding: 2px 8px;
-  border-radius: var(--orf-radius-pill);
-  background: var(--orf-surface-subtle);
+  margin-block: 6px 0;
+  vertical-align: middle;
   color: var(--orf-text-secondary);
   font-size: var(--orf-text-xs);
   line-height: 1.4;
@@ -399,193 +364,18 @@
 .issue-gitlab-conflict-diff span { color: var(--orf-text-muted); display: block; margin-bottom: 2px; }
 .issue-gitlab-conflict-diff p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--orf-text-primary); }
 
-/* Unified timeline header & channel filters */
-.issue-discussion-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  margin: 24px 0 12px;
-}
-.issue-discussion-head h3 {
-  margin: 0;
-  font-size: var(--orf-text-sm);
-}
-:is(.issue-discussion-filters, .issue-composer-channels) {
-  min-width: 0;
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--orf-radius-sm);
-  background: var(--orf-surface-control);
-  border: 1px solid var(--orf-border-subtle);
-}
-:is(.issue-discussion-filters, .issue-composer-channels) button {
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: 5px;
-  min-height: var(--issue-touch-size, 28px);
-  min-width: var(--issue-touch-size, 0px);
-  padding-inline: 8px;
-  border-radius: var(--orf-radius-xs);
-  color: var(--orf-text-secondary);
-  font-size: var(--orf-text-xs);
-  font-weight: var(--orf-weight-medium);
-  white-space: nowrap;
-  transition: background-color var(--orf-duration-fast), color var(--orf-duration-fast);
-}
-:is(.issue-discussion-filters, .issue-composer-channels) button:hover {
-  color: var(--orf-text-primary);
-  background: var(--orf-bg-row-hover);
-}
-:is(.issue-discussion-filters, .issue-composer-channels) button[aria-pressed="true"] {
-  color: var(--orf-text-primary);
-  background: var(--orf-surface-elevated);
-  box-shadow: inset 0 0 0 1px var(--orf-border), var(--orf-shadow-xs);
-}
-.issue-discussion-filters small {
-  color: var(--orf-text-secondary);
-  font-size: var(--orf-text-2xs);
-  font-variant-numeric: tabular-nums;
-}
-.issue-discussion-empty {
-  margin: 4px 0 12px;
-  padding-inline-start: 28px;
-  font-size: var(--orf-text-xs);
-  color: var(--orf-text-muted);
-}
-
-/* Inline chronological GitLab note cards */
-.issue-timeline-gitlab-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--orf-accent-soft);
-  border: 1px solid var(--orf-accent-border);
-  color: var(--orf-accent-text);
-  flex: none;
-}
-.issue-discussion .issue-timeline-gitlab-main {
-  border-color: var(--orf-accent-border);
-  background: color-mix(in srgb, var(--orf-accent-soft) 36%, var(--orf-surface-panel));
-}
-.issue-timeline-gitlab-header {
-  flex-wrap: wrap;
-  gap: 6px 8px;
-}
-.issue-timeline-channel-badge,
-.issue-timeline-delivery-badge,
-.issue-timeline-internal-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: var(--orf-radius-pill);
-  font-size: var(--orf-text-xs);
-  font-weight: var(--orf-weight-medium);
-  white-space: nowrap;
-}
-.issue-timeline-channel-badge {
-  background: var(--orf-accent-soft);
-  color: var(--orf-accent-text);
-}
-.issue-timeline-internal-badge {
-  background: var(--orf-surface-subtle);
-  color: var(--orf-text-secondary);
-}
-.issue-timeline-delivery-badge {
-  background: var(--orf-surface-panel);
-  color: var(--orf-text-secondary);
-}
-.issue-code-badge[data-state="merged"],
-.issue-code-pipeline[data-pipeline="success"],
-.issue-code-approvals[data-approved="true"],
-.issue-gitlab-ext-state[data-state="opened"],
-.issue-gitlab-status[data-sync="synced"],
-.issue-timeline-delivery-badge[data-delivery="synced"] {
-  color: color-mix(in srgb, var(--orf-success-text) 80%, var(--orf-text-primary));
-  background: var(--orf-success-bg);
-}
-.issue-timeline-delivery-badge[data-delivery="pending"] { color: var(--orf-warning-text); background: var(--orf-warning-bg); }
-.issue-timeline-delivery-badge[data-delivery="failed"],
-.issue-timeline-delivery-badge[data-delivery="uncertain"] { color: var(--orf-danger-text); background: var(--orf-danger-bg); }
-.issue-timeline-retry-btn { margin-left: auto; border: 1px solid var(--orf-border); }
-
-/* Unified dual-channel composer */
-.feedback-issue-composer[data-channel="gitlab"] {
-  border-color: color-mix(in srgb, var(--orf-warning-text) 48%, var(--orf-border));
-  background: color-mix(in srgb, var(--orf-warning-bg) 24%, var(--orf-surface-panel));
-}
-.feedback-issue-composer:focus-within { box-shadow: var(--orf-focus-ring); }
-.feedback-issue-composer[data-channel="gitlab"]:focus-within {
-  border-color: var(--orf-warning-text);
-  box-shadow: 0 0 0 3px var(--orf-warning-bg);
-}
-.issue-composer-channel-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--orf-border-subtle);
-  background: var(--orf-surface-subtle);
-  border-radius: calc(var(--orf-radius-md) - 1px) calc(var(--orf-radius-md) - 1px) 0 0;
-}
-.issue-composer-channel-bar[data-channel="gitlab"] {
-  background: color-mix(in srgb, var(--orf-warning-bg) 55%, var(--orf-surface-panel-solid));
-  border-bottom-color: var(--orf-warning-border);
-}
-.issue-composer-channel-bar[data-channel="gitlab"] .issue-composer-channels button[aria-pressed="true"] {
-  color: var(--orf-warning-text);
-}
-.issue-composer-public-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: var(--orf-radius-pill);
-  background: var(--orf-surface-elevated);
-  border: 1px solid var(--orf-warning-border);
-  color: var(--orf-warning-text);
-  font-size: var(--orf-text-xs);
-  font-weight: var(--orf-weight-medium);
-}
-.issue-composer-private-badge,
-.issue-composer-unbound-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: var(--orf-text-xs);
-  color: var(--orf-text-secondary);
-}
-
 @container detail (max-width: 620px) {
   .issue-gitlab-conflict-diff { grid-template-columns: minmax(0, 1fr); }
   .issue-gitlab-conflict-actions .issue-control { flex: 1 1 auto; }
   .issue-gitlab-retry { margin-left: 0; }
   .issue-code-mr-head { gap: 6px; }
-  .issue-code-commits-toggle { width: 100%; justify-content: center; }
-  :is(.issue-discussion-filters, .issue-composer-channels) { width: 100%; }
-  .issue-discussion-filters button { flex: 1 1 auto; gap: 4px; padding-inline: 4px; }
-  .issue-composer-channels button { flex: 1 0 auto; }
-}
-
-@container detail (max-width: 370px) {
-  .issue-discussion-filters button { flex-basis: 45%; }
-  .issue-code-mr-card { padding: 8px 10px 10px; }
+  .issue-code-toggle { width: 100%; }
 }
 
 :is(.issue-gitlab-origin, .issue-code-mr-title, .issue-code-commit-main) a {
   min-height: var(--issue-touch-size);
 }
 @media (max-width: 960px) {
-  .issue-gitlab-chip-strip { padding-block: 0; }
   .issue-code-commit-main a {
     display: inline-flex;
     align-items: center;

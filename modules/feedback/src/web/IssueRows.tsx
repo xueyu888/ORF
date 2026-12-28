@@ -7,9 +7,9 @@ import { memo, useRef, useState, type HTMLAttributes, type PointerEvent } from "
 import type { FeedbackIssueListItem, FeedbackWebIssue } from "../contracts";
 import { feedbackLifecycleLabel } from "../contracts/labels";
 import { feedbackIssueHref } from "../contracts/links";
-import { dateFields, issueDateValue, issueTime } from "./model/issue";
-import { groupAction, type MoveAction } from "./model/workbench";
-import { canBulkEdit, canEditIssueField, issueFieldLabels, type IssueField } from "./IssueProperties";
+import { dateFields, issueDateValue, issueTime, type DateField } from "./model/issue";
+import { groupAction, stageName, type MoveAction } from "./model/workbench";
+import { IssuePicker, canBulkEdit, canEditIssueField, issueFieldLabels, type IssueField } from "./IssueProperties";
 import { columnNames, type Column } from "./model/columns";
 import type { QuickTarget } from "./IssueQuickMenu";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
@@ -18,23 +18,26 @@ import { openIssueComposer } from "./compose";
 
 export type EditSelection = {
   anchor: HTMLElement;
-  field: IssueField;
   issues: FeedbackWebIssue[];
-  duplicate?: boolean;
-  bulk?: boolean;
   point?: QuickTarget["point"];
-};
+} & (
+  | { field: IssueField; mode?: "bulk" }
+  | { field: "stage"; mode: "duplicate" }
+  | { field: "assignee"; mode: "triageAssign" }
+);
 
 export type BoardDropPosition = "before" | "after";
 
 type RowProps = {
   hidden: Set<Column>;
+  focus: (id: string) => void;
   hover: (id?: string) => void;
   quick: (target: QuickTarget) => void;
   item: FeedbackIssueListItem;
   selected: boolean;
   active: boolean;
-  board: boolean;
+  layout: VirtualRowsOptions["layout"];
+  selecting: boolean;
   now: number;
   due: { today: string; through: string };
   order: ManualOrder | undefined;
@@ -45,7 +48,7 @@ type RowProps = {
 };
 
 const IssueRow = memo(function IssueRow({
-  item, hidden, hover, quick, selected, active, board, now, due, order,
+  item, hidden, focus, hover, quick, selected, active, layout, selecting, now, due, order,
   dropPosition, toggle, open, edit,
 }: RowProps) {
   const { UserAvatar, ProjectMark } = useFeedbackWebHost().components;
@@ -65,72 +68,80 @@ const IssueRow = memo(function IssueRow({
     aria-checked={selected} onClick={event => toggle(id, event.shiftKey)}>
     <span>{selected && <Check size={12} strokeWidth={2.5} />}</span>
   </button>;
-  const priorityButton = !hidden.has("priority") && <button {...trigger("priority", `优先级 · ${priority?.toUpperCase() ?? "无"} (P)`)}>
-    <IssuePriorityGlyph priority={priority} />
+  const board = layout === "board";
+  const queue = layout === "queue";
+  const priorityIcon = !hidden.has("priority") && (layout === "list" || priority) && <IssuePriorityGlyph priority={priority} />;
+  const priorityButton = priorityIcon && <button {...trigger("priority", `优先级 · ${priority?.toUpperCase() ?? "无"} (P)`)}>
+    {priorityIcon}
   </button>;
   const keyLabel = !hidden.has("key") && <span className="iw-key">{issueKey}</span>;
-  const stageButton = <button {...trigger("stage", `状态 · ${feedbackLifecycleLabel(issue)} (S)`)}>
-    <IssueStageGlyph stage={stage} resolution={resolution} />
-  </button>;
-  const badges = <>
-    <IssueGitLabSourceBadge sync={issue.gitlabSync} />
-    <IssueMergeRequestBadge links={issue.externalLinks} />
-    {Boolean(issue.subIssueStats?.total) && <a className="iw-progress" title="查看子问题"
+  const stageIcon = <IssueStageGlyph stage={stage} resolution={resolution} />;
+  const stageButton = <button {...trigger("stage", `状态 · ${resolution ? feedbackLifecycleLabel(issue) : stageName(stage)} (S)`)}>{stageIcon}</button>;
+  const mr = issue.externalLinks?.some(link => link.linkKind === "merge_request") &&
+    <IssueMergeRequestBadge key="mr" links={issue.externalLinks} />;
+  const source = issue.gitlabSync && <IssueGitLabSourceBadge key="source" sync={issue.gitlabSync} />;
+  const stats = issue.subIssueStats;
+  const count = stats && stats.total > 0 && <><CornerDownRight size={13} />{stats.resolved}/{stats.total}</>;
+  const progress = count && (queue ? <span key="progress" className="iw-progress">{count}</span>
+    : <a key="progress" className="iw-progress" title="查看子问题"
       href={feedbackIssueHref(issueKey) + "#sub-issues"} onClick={event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         open(issue, true, "#sub-issues");
-      }}><CornerDownRight size={13} />{issue.subIssueStats?.resolved}/{issue.subIssueStats?.total}</a>}
-  </>;
+      }}>{count}</a>);
   const more = <button className="iw-more iw-control" aria-label={issueKey + " 更多操作"} type="button"
     onClick={event => quick({ issue, anchor: event.currentTarget })}><Ellipsis size={17} /></button>;
-  const labelButton = !hidden.has("labels") && <button {...trigger("labels", `标签 · ${labels.map((label) => label.name).join("、") || "添加"} (L)`)}>
-    {labels.length ? labels.slice(0, 2).map((label) => <span key={label.key}><LabelDot name={label.name} />{label.name}</span>) : <Tag size={13} className="iw-hint" />}
-  </button>;
-  const projectButton = !hidden.has("project") && <button {...trigger("project", `项目 · ${projectName ?? "无"}`)}>
-    {projectName ? <span><ProjectMark id={issue.projectId!} size={12} /><span>{projectName}</span></span> : <Layers size={13} className="iw-hint" />}
-  </button>;
-  const visibleDates = dateFields.filter(field => !hidden.has(field));
-  const dates = <div className="iw-dates">
-    {visibleDates.map(field => {
-      const date = issueDateValue(issue, field);
-      const empty = field === "closedAt" ? "未完成" : "未设置";
-      const name = issueFieldLabels[field];
-      const compact = field === "dueDate" && visibleDates.length === 1;
-      const display = date === due.today ? "今天" : date.slice(5).replace("-", "/");
-      return <button key={field} {...trigger(field, name + " · " + (date || empty))}
-        disabled={!canEditIssueField(issue, field)} data-due={field === "dueDate" ? urgency : undefined}>
-        {field === "closedAt" && !date ? empty : <>
-          {compact ? <CalendarDays size={13} className={date ? undefined : "iw-hint"} /> : <span>{name.slice(0, 2)}</span>}
-          {display || (compact ? null : "—")}
-        </>}
-      </button>;
-    })}
-  </div>;
+  const labelContent = !hidden.has("labels") && labels.length > 0 && labels.slice(0, layout === "list" ? 2 : 1).map(label =>
+    <span key={label.key}><LabelDot name={label.name} />{label.name}</span>);
+  const label = labelContent && (queue ? <span key="labels" className="iw-labels">{labelContent}</span>
+    : <button key="labels" {...trigger("labels", `标签 · ${labels.map(label => label.name).join("、")} (L)`)}>
+      {labelContent}
+    </button>);
+  const projectContent = !hidden.has("project") && projectName && issue.projectId &&
+    <span><ProjectMark id={issue.projectId} size={12} /><span>{projectName}</span></span>;
+  const project = projectContent && (queue ? <span key="project" className="iw-project">{projectContent}</span>
+    : <button key="project" {...trigger("project", `项目 · ${projectName}`)}>{projectContent}</button>);
+  function dateMark(field: DateField) {
+    const date = issueDateValue(issue, field);
+    if (hidden.has(field) || !date) return null;
+    const name = issueFieldLabels[field];
+    const display = date === due.today ? "今天" : date.slice(5).split("-").map(Number).join("/");
+    const title = name + " · " + date;
+    const risk = field === "dueDate" ? urgency : undefined;
+    const mark = <>{field === "dueDate" ? <CalendarDays size={13} /> : <span>{name.slice(0, 2)}</span>}{display}</>;
+    return queue
+      ? <span key={field} className={`iw-${field}`} title={title} aria-label={title} data-due={risk}>{mark}</span>
+      : <button key={field} {...trigger(field, title)} disabled={!canEditIssueField(issue, field)} data-due={risk}>{mark}</button>;
+  }
+  const avatar = !hidden.has("assignee") && issue.assigneeUserId &&
+    <UserAvatar name={assigneeName} avatarUrl={assigneeAvatarUrl} frame={false} className="iw-avatar" />;
   const assigneeButton = !hidden.has("assignee") && <button {...trigger("assignee", `负责人 · ${assigneeName} (A)`)}>
-    {issue.assigneeUserId
-      ? <UserAvatar name={assigneeName} avatarUrl={assigneeAvatarUrl} frame={false} className="iw-avatar" />
-      : <UserRound size={15} />}
+    {avatar || <UserRound size={15} />}
   </button>;
-  const time = !hidden.has("time") && <time dateTime={lastActivityAt} title={new Date(lastActivityAt).toLocaleString("zh-CN")}>{issueTime(lastActivityAt, now)}</time>;
-  const heading = <div className="iw-heading">
-    <a className="iw-title" draggable={false} title={issue.title} href={feedbackIssueHref(issueKey)}
-      onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-        event.preventDefault();
-        open(issue);
-      }}><span>{issue.title}</span></a>
-    {!board && badges}
-  </div>;
+  const time = !hidden.has("time") && <time key="time" dateTime={lastActivityAt} title={new Date(lastActivityAt).toLocaleString("zh-CN")}>{issueTime(lastActivityAt, now)}</time>;
+  const link = {
+    draggable: false, title: issue.title, href: feedbackIssueHref(issueKey),
+    onClick: (event: React.MouseEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      open(issue, event.detail === 0);
+    },
+  };
+  const heading = <div className="iw-heading"><a className="iw-title" {...link}>{issue.title}</a></div>;
+  const handle = order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>;
+  const dates = board ? [] : dateFields.map(dateMark).filter(Boolean);
 
   return (
     <article className="iw-row" data-issue={id} data-selected={selected} data-active={active}
       data-drop-position={dropPosition}
       tabIndex={-1} draggable={board} data-unread={issue.unread}
+      onFocus={event => {
+        if (!active && event.target.matches(":focus-visible")) focus(id);
+      }}
       onMouseEnter={() => hover(id)} onMouseLeave={() => hover()}
       onClickCapture={event => {
         if (!(event.shiftKey || event.ctrlKey || event.metaKey)) return;
-        if ((event.target as Element).closest("button, a:not(.iw-title), input, label")) return;
+        if ((event.target as Element).closest("button, a:not(.iw-title, .iw-queue-link), input, label")) return;
         event.preventDefault();
         event.stopPropagation();
         toggle(id, event.shiftKey);
@@ -144,19 +155,35 @@ const IssueRow = memo(function IssueRow({
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, a, label, input, .iw-board-grip")) open(issue);
       }}>
-      {board ? <>
+      {queue ? <>
+        {handle}{selecting && check}
+        <a className="iw-queue-link" {...link}>
+          <span className="iw-heading">{priorityIcon}<span className="iw-title">{issue.title}</span>{time}{avatar}</span>
+          <span className="iw-queue-meta">
+            {stageIcon}{keyLabel}{dates}
+            {[mr, source, progress, project, label].filter(Boolean).slice(0, dates.length ? 1 : 2)}
+          </span>
+        </a>
+        {!selecting && more}
+      </> : board ? <>
         <div className="iw-card-header">
           <span className="iw-board-grip" aria-hidden="true"><GripVertical size={16} /></span>
-          {keyLabel}{time}{check}{more}{assigneeButton}
+          {keyLabel}{priorityButton}{check}{more}{assigneeButton}
         </div>
         {heading}
         <div className="iw-card-meta">
-          {stageButton}{priorityButton}{labelButton}{projectButton}{badges}{dates}
+          {stageButton}
+          {[mr, urgency && dateMark("dueDate"), source, progress, project, label,
+            !urgency && dateMark("dueDate"), dateMark("startDate"), dateMark("closedAt"), time].filter(Boolean).slice(0, 2)}
         </div>
       </> : <>
-        {order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>}
-        {check}{priorityButton}{keyLabel}{stageButton}{heading}{more}
-        {labelButton}{projectButton}{dates}{assigneeButton}{time}
+        {handle}{check}{heading}{more}
+        <div className="iw-metadata">
+          {priorityButton}{keyLabel}{stageButton}
+          <div className="iw-signals">{mr}{source}{progress}</div>
+          {label}{project}<div className="iw-dates">{dates}</div>{assigneeButton}
+        </div>
+        {time}
       </>}
     </article>
   );
@@ -183,7 +210,7 @@ function resolveBoardDrop(group: HTMLElement, target: Element, y: number, dragge
   if (anchor) return { column, card: { id: anchor.dataset.issue!, position: next ? "before" : "after" } };
 }
 
-type GroupsProps = VirtualRowsOptions & Omit<RowProps, "item" | "active" | "selected" | "dropPosition"> & {
+type GroupsProps = VirtualRowsOptions & Omit<RowProps, "item" | "active" | "selected" | "selecting" | "dropPosition"> & {
   activeId?: string;
   collapse: (key: string) => void;
   selectedIds: Set<string>;
@@ -193,16 +220,16 @@ type GroupsProps = VirtualRowsOptions & Omit<RowProps, "item" | "active" | "sele
 
 export function IssueRows({
   groups, activeId, selectedIds, ungrouped, collapse,
-  scrollContainerRef, scrollToIndexRef, initialScrollTop, move, reorderInColumn, ...row
+  scrollContainerRef, scrollToIssueRef, initialScrollTop, move, reorderInColumn, ...row
 }: GroupsProps) {
+  const board = row.layout === "board";
   const [drop, setDrop] = useState<BoardDrop>();
   const dragged = useRef<string | undefined>(undefined);
   const edge = useRef(0);
 
   const virtual = useVirtualRows({
-    // Mobile date columns can wrap without changing the scroll container's size.
-    columnKey: [...row.hidden].join(","),
-    groups, ungrouped, enabled: !row.board && !row.order, scrollContainerRef, scrollToIndexRef, initialScrollTop,
+    layout: row.layout,
+    groups, ungrouped, enabled: !board && !row.order, scrollContainerRef, scrollToIssueRef, initialScrollTop,
   });
 
   function clearDrag() {
@@ -255,7 +282,7 @@ export function IssueRows({
   }
 
   function boardHandlers(key: string): HTMLAttributes<HTMLElement> | undefined {
-    if (!row.board) return;
+    if (!board) return;
     return {
       onDragStart: event => {
         const id = (event.target as Element).closest<HTMLElement>(".iw-row")?.dataset.issue;
@@ -313,7 +340,7 @@ export function IssueRows({
           {visibleItems.map((item) => (
             <IssueRow key={item.feedback.id} {...row} item={item}
               dropPosition={drop?.card?.id === item.feedback.id ? drop.card.position : undefined}
-              active={activeId === item.feedback.id} selected={selectedIds.has(item.feedback.id)} />
+              active={activeId === item.feedback.id} selecting={selectedIds.size > 0} selected={selectedIds.has(item.feedback.id)} />
           ))}
           {!items.length && <div className="iw-quiet">暂无问题</div>}
         </div>;
@@ -322,14 +349,14 @@ export function IssueRows({
           <section key={key} className="iw-group" data-column={key} data-drop={drop?.column === key && !drop.card}
             {...boardHandlers(key)}>
             {showHeader && <header>
-              <button type="button" disabled={row.board} aria-expanded={!folded} onClick={() => collapse(key)}>
-                {!row.board && (folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />)}
+              <button type="button" disabled={board} aria-expanded={!folded} onClick={() => collapse(key)}>
+                {!board && (folded ? <ChevronRight size={14} /> : <ChevronDown size={14} />)}
                 {stage ? <IssueStageGlyph stage={stage} size={15} />
                   : priority !== undefined ? <IssuePriorityGlyph priority={priority} size={15} /> : <CircleDashed size={14} />}
                 <strong>{name}</strong><span>{items.length}</span>
               </button>
               <button type="button" className="iw-control" title="新建问题" aria-label={`新建问题 · ${name}`}
-                onClick={() => openIssueComposer({ stage, priority, assigneeUserId })}><Plus size={15} /></button>
+                onClick={() => openIssueComposer({ stage, priority, assigneeUserId, projectId: group.projectId })}><Plus size={15} /></button>
             </header>}
             {content}
           </section>
@@ -345,21 +372,34 @@ export function IssueSelection({ issues, clear, edit }: {
   clear: () => void;
   edit: (selection: EditSelection) => void;
 }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement>();
+  const primary = [
+    ["stage", "状态", "S", CircleDashed], ["assignee", "指派", "A", UserRound], ["priority", "优先级", "P", ChevronDown],
+  ] as const;
+  const secondary = [
+    ["labels", "标签", "L", Tag], ["project", "项目", "", Layers], ...dateFields.map(field => [field, columnNames[field], "", CalendarDays] as const),
+  ] as const;
+  function action([field, label, key, Icon]: (typeof primary | typeof secondary)[number]) {
+    return <button type="button" key={field} data-field={field} className="iw-control" aria-label={label}
+      disabled={!canBulkEdit(issues, field)}
+      onClick={event => {
+        edit({ field, mode: "bulk", issues, anchor: anchor ?? event.currentTarget });
+        setAnchor(undefined);
+      }}>
+      <Icon size={14}/>{label}{key && <kbd>{key}</kbd>}
+    </button>;
+  }
   return (
     <div className="iw-selection" role="toolbar" aria-label="批量操作">
       <strong>已选 {issues.length} 项</strong>
-      {([
-        ["stage", "状态", "S", CircleDashed], ["assignee", "指派", "A", UserRound], ["priority", "优先级", "P", ChevronDown],
-        ["labels", "标签", "L", Tag], ["project", "项目", "", Layers], ...dateFields.map(field => [field, columnNames[field], "", CalendarDays] as const),
-      ] as const).map(([field, label, key, Icon]) => (
-        <button type="button" key={field} data-field={field} className="iw-control" aria-label={label}
-          disabled={!canBulkEdit(issues, field)}
-          onClick={(event) => edit({ field, bulk: true, issues, anchor: event.currentTarget })}>
-          <Icon size={14}/>{label}{key && <kbd>{key}</kbd>}
-        </button>
-      ))}
+      {primary.map(action)}
+      <div className="iw-secondary">{secondary.map(action)}</div>
+      <button type="button" className="iw-control iw-bulk-more" aria-label="更多批量操作" aria-expanded={Boolean(anchor)}
+        onClick={event => setAnchor(event.currentTarget)}>更多</button>
       <button type="button" aria-label="清除选择" className="iw-control" onClick={clear}><X size={15} /></button>
+      {anchor && <IssuePicker title="更多批量操作" anchor={anchor} onClose={() => setAnchor(undefined)}>
+        {secondary.map(action)}
+      </IssuePicker>}
     </div>
   );
 }
-

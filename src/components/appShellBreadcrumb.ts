@@ -1,6 +1,19 @@
 import { isLegacyArchiveLink } from "@orf/contracts/types/orf";
 import { registeredWebModules, webModuleBreadcrumb } from "../config/webModuleRegistry";
 
+const projectIssues = { value: "issues", label: "问题" } as const;
+export const projectTabs = [
+  { value: "overview", label: "概览" },
+  projectIssues,
+  { value: "milestones", label: "里程碑" },
+  { value: "activity", label: "进展" },
+  { value: "resources", label: "资源" },
+] as const;
+
+export function projectTab(params: URLSearchParams) {
+  return projectTabs.find(tab => tab.value === params.get("tab")) ?? projectIssues;
+}
+
 function webModuleTitleMap() {
   return Object.fromEntries(registeredWebModules.flatMap((module) => {
     const segment = module.navigation.path.split("/").filter(Boolean)[0];
@@ -32,8 +45,8 @@ export function breadcrumb(pathname: string) {
   }
 
   if (isLegacyArchiveLink(pathname)) return "历史归档";
-  if (pathname === "/projects") return "全部项目";
-  if (pathname.startsWith("/projects/")) return "项目 / 交付概览";
+  if (/^\/projects\/?$/.test(pathname)) return "全部项目";
+  if (pathname.startsWith("/projects/")) return "项目";
 
   if (/^\/chat(?:\/.*)?\/?$/.test(pathname)) {
     return "聊天";

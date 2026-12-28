@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from "react";
 
 export type IssueCommandActionId =
+  | "triageAccept"
+  | "triageAcceptAndAssign"
+  | "triageDecline"
+  | "triageDuplicate"
   | "assignToMe"
   | "stage"
   | "assignee"

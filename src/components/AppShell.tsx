@@ -8,6 +8,7 @@ import { Sidebar } from "./Sidebar";
 import { VisualBackgroundSlot } from "./VisualBackgroundSlot";
 import { Button } from "./ui";
 import { CommandMenu, commandSearchPlaceholder } from "./CommandMenu";
+import { commandShortcut } from "./commandMenuModel";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { isImeComposingEvent } from "./primitives/overlayUtils";
 import { Toasts } from "./Toasts";
@@ -70,6 +71,10 @@ import {
 
 const shellMainMinimumWidthPx = 640;
 const { IssueComposer, issueShortcut, openIssueComposer } = feedbackWebContribution;
+
+function createIssue() {
+  openIssueComposer();
+}
 
 function clampShellSidebarWidth(width: number, viewportWidth: number) {
   const { min, max } = sidebarLayoutLimits.expandedWidthPx;
@@ -168,8 +173,6 @@ function AppShellFrame() {
   const currentUserId = currentUser?.id ?? null;
   const counts = useIssueCounts(currentUserId);
   const canCreateFeedback = webModuleCanCreate("feedback", currentUser);
-  const projectId = location.pathname.match(/^\/projects\/([^/]+)/)?.[1];
-  const createIssue = useCallback(() => openIssueComposer({ projectId }), [projectId]);
   const { open: navigate, registerPageViewport } = useWorkbenchNavigation();
   const pageScrollRef = useRef<HTMLDivElement>(null);
   const pageFlowRef = useRef<HTMLDivElement>(null);
@@ -431,7 +434,7 @@ function AppShellFrame() {
 
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [canCreateFeedback, createIssue, updateWorkbenchZoomPreference]);
+  }, [canCreateFeedback, updateWorkbenchZoomPreference]);
 
   useEffect(() => {
     const handleOpenClientUpdateCenter = (event: Event) => {
@@ -482,13 +485,12 @@ function AppShellFrame() {
 
   const savedIndex = shellDisplayPath === "/issues" && new URLSearchParams(location.search).get("saved") === "1";
   const titleParts = (savedIndex ? "已保存视图" : breadcrumb(shellDisplayPath)).split(" / ");
-  const contentOpacity = pageSelection && pageBackgroundScene === "page_feedback_background"
-    ? deriveWorkspaceContentOpacity(pageSelection.material, highContrast)
-    : 1;
   const shellStyle = {
-    "--orf-content-opacity": `${contentOpacity * 100}%`,
     "--orf-sidebar-width": `${visibleSidebarWidth}px`,
   } as CSSProperties;
+  const contentStyle = pageSelection && pageBackgroundScene === "page_feedback_background"
+    ? { "--orf-content-opacity": `${deriveWorkspaceContentOpacity(pageSelection.material, highContrast) * 100}%` } as CSSProperties
+    : undefined;
 
   return (
     <ChatFloatingImagePreviewProvider>
@@ -547,7 +549,7 @@ function AppShellFrame() {
                       >
                         <Search className="orf-topbar-search-icon" aria-hidden="true" />
                         <span className="orf-search-trigger-label">{commandSearchPlaceholder}</span>
-                        <kbd className="orf-search-trigger-kbd">{/Mac/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>
+                        <kbd className="orf-search-trigger-kbd">{commandShortcut("K")}</kbd>
                       </button>
                     </div>
                     {attentionState.count > 0 && (
@@ -603,6 +605,7 @@ function AppShellFrame() {
               <ClientUpdateNotice />
               <main
                 className="orf-main-content"
+                style={contentStyle}
                 data-page-scene={pageBackgroundScene ?? "none"}
                 data-page-skin={pageSelection ? "true" : "false"}
               >
@@ -624,7 +627,7 @@ function AppShellFrame() {
           <IssueComposer key={currentUserId} />
           {help && <ShortcutHelp close={() => setHelp(false)} />}
           <CommandMenu
-            onCreateIssue={openTemplates => openIssueComposer({ projectId, openTemplates })}
+            onCreateIssue={openTemplates => openTemplates ? openIssueComposer({ openTemplates }) : createIssue()}
             onShowShortcuts={() => setHelp(true)}
             open={commandOpen}
             onClose={() => setCommandOpen(false)}

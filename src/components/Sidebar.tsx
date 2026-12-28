@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, NavLink, useLocation, useSearchParams } from "react-router-dom";
+import { Link, NavLink, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import brandLogo from "../assets/brand/orf-mark.png";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { navItems } from "../config/navigation";
@@ -14,10 +14,12 @@ import { ProjectMark } from "../features/projects/ProjectGlyphs";
 import { preloadRouteExperience } from "../routing/routePreload";
 import { useAttentionRealtime, useAuthSession, useDirectory } from "../state/contexts";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { commandShortcut } from "./commandMenuModel";
 import { registerOverlayEscape } from "./primitives/overlayUtils";
 import { Avatar } from "./ui";
 
 const navByPath = new Map(navItems.map((item) => [item.path, item]));
+const projectsFoldKey = "orf.sidebar.projectsCollapsed.v1";
 const sidebarGroups = [
   { title: "个人焦点", paths: ["/inbox", "/my-issues"] },
   { title: "团队问题", paths: ["/triage", "/issues", "/issues?saved=1"] },
@@ -49,8 +51,21 @@ export function Sidebar({
   const location = useLocation();
   const [params] = useSearchParams();
   const [expanded, setExpanded] = useState(false);
+  const [projectsCollapsed, setProjectsCollapsed] = useState(() => {
+    try { return window.localStorage.getItem(projectsFoldKey) === "1"; }
+    catch { return false; }
+  });
+  const currentProject = useMatch("/projects/:projectId")?.params.projectId;
+  const visibleProjects = collapsed ? [] : projects.filter(project =>
+    project.id === currentProject || (!projectsCollapsed && project.status === "active"));
+  function toggleProjects() {
+    setProjectsCollapsed(!projectsCollapsed);
+    try { window.localStorage.setItem(projectsFoldKey, projectsCollapsed ? "0" : "1"); }
+    catch { /* Storage may be disabled. The current window still remembers the choice. */ }
+  }
   const showPersonalViews = expanded && !collapsed;
   const personalView = location.pathname === "/my-issues" ? feedbackWebContribution.personalView(params) : null;
+  const savedActive = location.pathname === "/issues" && params.has("saved");
   const badges = new Map([["/inbox", counts.inbox], ["/triage", counts.triage], ["/chat", chatUnreadSummary.totalUnreadCount]]);
   const system = navByPath.get("/system");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -114,7 +129,7 @@ export function Sidebar({
         </button>
         <button type="button" className="orf-sidebar-toggle orf-sidebar-icon" onClick={onSearch}
           aria-label="搜索问题、项目、频道、资源或命令" aria-haspopup="dialog" aria-expanded={searchOpen}
-          aria-keyshortcuts="Control+k Meta+k" title={/Mac/.test(navigator.platform) ? "搜索 (⌘K)" : "搜索 (Ctrl K)"}>
+          aria-keyshortcuts="Control+k Meta+k" title={`搜索 (${commandShortcut("K")})`}>
           <Search size={16} />
         </button>
         {onCreateIssue && (
@@ -129,14 +144,19 @@ export function Sidebar({
         {sidebarGroups.map(({ title, paths }) => (
           <section key={title} className="orf-sidebar-section">
             <div className="orf-sidebar-group-title">
-              {title}
+              {title === "项目" ? (
+                <button type="button" className="orf-projects-toggle" aria-expanded={!projectsCollapsed}
+                  title={projectsCollapsed ? "展开项目" : "折叠项目"} onClick={toggleProjects}>
+                  <ChevronRight size={13} />{title}
+                </button>
+              ) : title}
               {title === "项目" && currentUser?.role === "admin" && (
-                <NavLink to="/projects?new=1" aria-label="新建项目" title="新建项目"><Plus size={15} /></NavLink>
+                <Link to="/projects?new=1" aria-label="新建项目" title="新建项目"><Plus size={15} /></Link>
               )}
             </div>
             <div className="orf-sidebar-group-list">
-              {title === "项目" && !collapsed && projects.filter((project) => project.status === "active").map((project) => (
-                <NavLink key={project.id} to={`/projects/${project.id}`} title={project.name}
+              {title === "项目" && visibleProjects.map((project) => (
+                <NavLink key={project.id} to={`/projects/${encodeURIComponent(project.id)}`} title={project.name}
                   className={({ isActive }) => `orf-sidebar-link orf-sidebar-link-${isActive ? "active" : "inactive"}`}>
                   <ProjectMark id={project.id} size={14} />
                   <span className="truncate">{project.name}</span>
@@ -147,17 +167,23 @@ export function Sidebar({
                 if (!item || !canShowFrontendPath(currentUser, path.split("?")[0])) return null;
                 const mine = path === "/my-issues";
                 const saved = path.includes("?");
-                const verifyTarget = mine && !showPersonalViews && counts.verification > 0;
+                const showVerification = mine && !showPersonalViews && counts.verification > 0;
                 return (
                   <div className="orf-nav-entry" key={path}>
                     <SidebarLink
                       item={item}
-                      to={verifyTarget ? "/my-issues?view=verification" : item.path}
-                      count={verifyTarget ? counts.verification : badges.get(path)}
-                      countLabel={verifyTarget ? `待我验证 ${counts.verification} 条` : undefined}
-                      active={saved ? params.has("saved") : path === "/issues" && params.has("saved") ? false : undefined}
+                      count={badges.get(path)}
+                      active={saved ? savedActive : path === "/issues" && savedActive ? false : undefined}
+                      end={path === "/projects" && visibleProjects.some(project => project.id === currentProject)}
                       onIntent={() => void preloadRouteExperience(path, { userId: currentUser?.id })}
                     />
+                    {showVerification && (
+                      <Link className="orf-verification-link" to="/my-issues?view=verification"
+                        aria-label={`待我验证 ${counts.verification} 条`} title="待我验证"
+                        aria-current={personalView === "verification" ? "page" : undefined}>
+                        <SidebarBadge count={counts.verification} />
+                      </Link>
+                    )}
                     {mine && !collapsed && <>
                       <button type="button" className="orf-nav-expand" aria-label="我的工作子视图"
                         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><ChevronRight size={14} /></button>
@@ -271,25 +297,24 @@ function SidebarBadge({ count }: { count: number }) {
 
 function SidebarLink({
   item,
-  to = item.path,
+  end,
   active,
   onIntent,
   count = 0,
-  countLabel,
 }: {
   item: (typeof navItems)[number];
-  to?: string;
+  end?: boolean;
   active?: boolean;
   onIntent?: () => void;
   count?: number;
-  countLabel?: string;
 }) {
   const { label } = item;
-  const ariaLabel = count > 0 ? `${label}，${countLabel ?? `${count} 条`}` : label;
+  const ariaLabel = count > 0 ? `${label}，${count} 条` : label;
   return (
     <NavLink
-      end={item.path === "/projects"}
-      to={to}
+      end={end}
+      to={item.path}
+      aria-current={active === false ? false : "page"}
       title={ariaLabel}
       aria-label={ariaLabel}
       onMouseEnter={onIntent}

@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 
 export const persistentMaterialRoles = ["topbar", "workspace"] as const;
-export const surfaceMaterialRoles = ["content", "floating", "modal"] as const;
+export const surfaceMaterialRoles = ["content", "reading", "floating", "modal"] as const;
 export const materialRoles = [...persistentMaterialRoles, ...surfaceMaterialRoles] as const;
 
 export type PersistentMaterialRole = (typeof persistentMaterialRoles)[number];

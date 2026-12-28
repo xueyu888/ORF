@@ -4,6 +4,7 @@ import type { FeedbackStage, FeedbackWebUser, IssueInsights } from "../contracts
 import { issueLocalDate } from "../contracts/issueList";
 import { apiJson } from "./api";
 import { IssueStageGlyph } from "./IssueGlyphs";
+import { stageName } from "./model/workbench";
 
 const series = [
   { key: "created", title: "新增", color: "var(--orf-info-text)" },
@@ -42,13 +43,13 @@ function ActivityTrend({ insights }: { insights: IssueInsights }) {
 
 function StageMetric({ stage, name, count, note }: {
   stage: FeedbackStage;
-  name: string;
+  name?: string;
   count: number;
   note: string;
 }) {
   return (
     <article>
-      <header><IssueStageGlyph stage={stage} />{name}</header>
+      <header><IssueStageGlyph stage={stage} />{name ?? stageName(stage)}</header>
       <strong>{count}</strong>
       <span>{note}</span>
     </article>
@@ -84,8 +85,8 @@ export function IssueInsightsPanel({ query, revision, users }: {
     <section className="iw-insights" aria-label="洞察">
       <div className="iw-metrics">
         <StageMetric stage="triage" name="待分诊积压" count={triage.count} note={`平均停留 ${duration(triage.averageHours)}`} />
-        <StageMetric stage="in_progress" name="处理中" count={inProgress.count} note={`${inProgress.stalledOver7Days} 个超过 7 天无动态`} />
-        <StageMetric stage="pending_verification" name="待验证" count={pendingVerification.count}
+        <StageMetric stage="in_progress" count={inProgress.count} note={`${inProgress.stalledOver7Days} 个超过 7 天无动态`} />
+        <StageMetric stage="pending_verification" count={pendingVerification.count}
           note={`平均等待 ${duration(pendingVerification.averageHours)}${pendingVerification.measuredCount < pendingVerification.count ? `（${pendingVerification.measuredCount} 条有效）` : ""}`} />
         <ActivityTrend insights={data} />
       </div>
@@ -94,7 +95,7 @@ export function IssueInsightsPanel({ query, revision, users }: {
         {workload.map(({ userId, todo, inProgress, pendingVerification }) => {
           const sum = todo + inProgress + pendingVerification;
           return (
-            <span key={userId} title={`待办 ${todo} · 处理中 ${inProgress} · 待验证 ${pendingVerification}`}>
+            <span key={userId} title={`待办 ${todo} · ${stageName("in_progress")} ${inProgress} · 待验证 ${pendingVerification}`}>
               <span>{names.get(userId) || "未知成员"}</span><b>{sum}</b>
               <i><i style={{ width: `${100 * sum / max}%` }} /></i>
             </span>

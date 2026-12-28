@@ -68,6 +68,7 @@ import { isImeComposingEvent, trapFocusInContainer, useModalOverlay } from "./pr
 export const commandSearchPlaceholder = "搜索问题、项目、频道或资源…";
 const mobileSheetMediaQuery = "(max-width: 640px)";
 const immediateIssueCommandActions = new Set<IssueCommandActionId>([
+  "triageAccept",
   "assignToMe",
   "copyBranch",
   "copyKey",
@@ -290,6 +291,7 @@ export function CommandMenu({
       currentUser,
       issueContext,
       lastLocation,
+      projects,
       query,
       storedStack,
       webModuleCommandItems,
@@ -303,6 +305,7 @@ export function CommandMenu({
     currentUser,
     issueContext,
     open,
+    projects,
     query,
     webModuleCommandItems,
     workbenchNavigation.stack,
@@ -650,9 +653,9 @@ export function CommandMenu({
                             {item.badge && (
                               <span className="orf-command-palette-item-badge">{item.badge}</span>
                             )}
-                            <span className="orf-text-muted orf-status-tag orf-command-menu-item-type">
+                            {item.kind !== "issueAction" && <span className="orf-text-muted orf-status-tag orf-command-menu-item-type">
                               {commandTypeDisplayLabel(item.type)}
-                            </span>
+                            </span>}
                             <span className="orf-command-palette-item-enter" aria-hidden="true">
                               <CornerDownLeft className="orf-command-palette-enter-icon" />
                             </span>

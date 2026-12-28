@@ -10,7 +10,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useState } from "react";
-import { NavLink, useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { canShowFrontend, canShowFrontendPath } from "../config/frontendVisibility";
 import { navItems } from "../config/navigation";
 import { useAppearanceMode, type AppearanceMode } from "../features/appearance/appearanceMode";
@@ -24,6 +24,7 @@ import { Avatar } from "./ui";
 const coreBottomNavConfig = [
   { shortLabel: "收件箱", path: "/inbox" },
   { shortLabel: "问题", path: "/my-issues" },
+  { shortLabel: "项目", path: "/projects" },
   { shortLabel: "聊天", path: "/chat" },
   { shortLabel: "日志", path: "/work-logs" },
 ] as const;
@@ -38,6 +39,24 @@ const coreBottomNavItems = coreBottomNavConfig
   .filter((item): item is NonNullable<typeof item> => item !== undefined);
 
 const secondaryWorkspaceNavItems = navItems.filter((item) => !coreBottomNavPaths.has(item.path));
+
+function mobileDestination({ pathname, search, state }: ReturnType<typeof useLocation>) {
+  // Keep the current queue on reselection. Details opened from a queue carry its exact URL.
+  if (/^\/(?:my-issues|issues|triage|feedback)\/?$/.test(pathname)) {
+    return { module: "/my-issues", to: pathname + search };
+  }
+  if (/^\/(?:issues|feedback)\//.test(pathname)) {
+    const origin = state?.issueReturn;
+    if (typeof origin === "string") {
+      if (/^\/projects\/[^/?#\\]+\/?(?:[?#]|$)/.test(origin)) return { module: "/projects", to: origin };
+      if (/^\/inbox\/?(?:[?#]|$)/.test(origin)) return { module: "/inbox", to: origin };
+      if (/^\/(?:my-issues|issues|triage)\/?(?:[?#]|$)/.test(origin)) return { module: "/my-issues", to: origin };
+    }
+    return { module: "/my-issues", to: "/issues" };
+  }
+  const root = "/" + pathname.split("/")[1];
+  return { module: root, to: root };
+}
 
 export function MobileBottomNav({
   inboxCount,
@@ -69,9 +88,9 @@ export function MobileBottomNav({
     return null;
   }
 
-  const issuePage = /^\/(?:my-issues|issues|triage|feedback)(?:\/|$)/.test(location.pathname);
-  const isSecondaryRouteActive = !issuePage && (visibleSecondaryItems.some((item) => location.pathname.startsWith(item.path))
-    || location.pathname.startsWith("/settings"));
+  const destination = mobileDestination(location);
+  const isSecondaryRouteActive = destination.module === "/settings"
+    || visibleSecondaryItems.some((item) => item.path === destination.module);
   const attentionBadgeText = attentionState.count > 99 ? "99+" : String(attentionState.count);
   const avatarPreview = currentUser?.avatarUrl
     ? { alt: `${currentUser.name} 头像`, label: `${currentUser.name} 头像`, src: currentUser.avatarUrl }
@@ -91,32 +110,32 @@ export function MobileBottomNav({
     <>
       <nav className="orf-mobile-bottom-nav" aria-label="移动端导航">
         {visibleCoreItems.map((item) => {
+          const active = destination.module === item.path;
+          const to = active ? destination.to : item.path;
           const badgeCount = item.path === "/chat"
             ? chatUnreadSummary.totalUnreadCount
             : item.path === "/inbox" ? inboxCount : 0;
           const badgeText = badgeCount > 99 ? "99+" : String(badgeCount);
           const ariaLabel = badgeCount > 0
-            ? (item.path === "/chat" ? `${item.label}，${badgeCount} 条未读` : `${item.label}，${badgeCount} 条待处理`)
-            : item.label;
+            ? (item.path === "/chat" ? `${item.shortLabel}，${badgeCount} 条未读` : `${item.shortLabel}，${badgeCount} 条待处理`)
+            : item.shortLabel;
           return (
-            <NavLink
+            <Link
               key={item.path}
-              to={item.path}
+              to={to}
+              aria-current={active ? "page" : undefined}
               aria-label={ariaLabel}
-              onTouchStart={() => preloadRoute(item.path)}
-              onMouseEnter={() => preloadRoute(item.path)}
-              onFocus={() => preloadRoute(item.path)}
-              className={({ isActive }) => [
-                "orf-mobile-bottom-nav-item",
-                isActive || (item.path === "/my-issues" && issuePage) ? "is-active" : "",
-              ].join(" ")}
+              onTouchStart={() => preloadRoute(to)}
+              onMouseEnter={() => preloadRoute(to)}
+              onFocus={() => preloadRoute(to)}
+              className={`orf-mobile-bottom-nav-item${active ? " is-active" : ""}`}
             >
               <span className="orf-mobile-bottom-nav-icon" aria-hidden="true">
                 <item.icon className="h-5 w-5" />
                 {badgeCount > 0 && <span className="orf-mobile-bottom-nav-badge">{badgeText}</span>}
               </span>
               <span className="orf-mobile-bottom-nav-label">{item.shortLabel}</span>
-            </NavLink>
+            </Link>
           );
         })}
         <button
@@ -206,7 +225,9 @@ export function MobileBottomNav({
             <h3 className="orf-mobile-more-section-title">工作区</h3>
             <div className="orf-mobile-more-workspace-grid">
               {visibleSecondaryItems.map((item) => {
-                const active = location.pathname.startsWith(item.path);
+                const active = item.path.includes("?")
+                  ? location.pathname + location.search === item.path
+                  : location.pathname === item.path || location.pathname.startsWith(item.path + "/");
                 return (
                   <button
                     key={item.path}

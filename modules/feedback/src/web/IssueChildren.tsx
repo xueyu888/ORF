@@ -248,11 +248,11 @@ function IssueChildrenContent({
 
   return (
     <section ref={section} className="issue-children" aria-label="子问题">
-      <header>
+      {(stats.total > 0 || adding) && <header>
         子问题 <b>{stats.resolved} / {stats.total}</b>
         {stats.total > 0 && <progress aria-label="子问题解决比例" max={stats.total} value={stats.resolved} />}
         {issue.stage === "closed" && stats.open > 0 && <small>仍有 {stats.open} 项未关闭</small>}
-      </header>
+      </header>}
       {issue.subIssues?.map((child) => {
         const childAssignee = child.assigneeUserId ? usersById.get(child.assigneeUserId) : undefined;
         const priorityLabel = child.priority
@@ -272,7 +272,7 @@ function IssueChildrenContent({
             </button>
             <Link
               to={feedbackIssueHref(child.issueKey)}
-              state={{ issueReturn: location.pathname + location.search }}
+              state={{ issueReturn: feedbackIssueHref(issue.issueKey), issueReturnLabel: issue.issueKey }}
             >
               <b>{child.issueKey}</b>
               <span>{child.title}</span>
@@ -394,7 +394,7 @@ function IssueChildrenContent({
           )}
         </div>
       ) : (
-        <button ref={addButton} type="button" className="issue-control" onClick={() => setAdding("quick")}>
+        <button ref={addButton} type="button" className="issue-control issue-add-child" onClick={() => setAdding("quick")}>
           <Plus size={15} />添加子问题
         </button>
       ))}
