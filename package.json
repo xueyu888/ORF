@@ -1,6 +1,6 @@
 {
   "name": "orf",
-  "version": "0.1.55",
+  "version": "0.1.56",
   "private": true,
   "description": "ORF project management tool built from ORF documentation.",
   "bin": {
