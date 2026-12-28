@@ -18,6 +18,7 @@ import {
 import {
   closingFeedbackIssueIdsFromText,
   closingGitLabNativeIidsFromText,
+  extractOrfAttachmentIds,
   gitLabNativeIidFromBranch,
   gitLabNativeIidsFromText,
   issueGitBranchName,
@@ -324,6 +325,32 @@ test("GitLab description normalization strips private ORF attachment tokens and 
   // R2-P2-05: Markdown without ORF attachments must remain 100% verbatim (including trailing spaces & blank lines).
   const plainMarkdown = "first  \nsecond\n\n\n```ts\nconst x = 1;  \n```\nthird";
   assert.equal(normalizeDescriptionForGitLab(plainMarkdown), plainMarkdown);
+});
+
+test("GitLab sync resolves only live image and file references, including when code shows the same tokens", () => {
+  const image = "![截图](orf-attachment:shot)";
+  const file = "[日志](orf-attachment:log)";
+  const examples = [
+    "示例 `" + image + " " + file + "`",
+    "```markdown\n" + file + "\n![样例](orf-attachment:example)\n```",
+    "    " + image + "\n    [样例](orf-attachment:example-file)",
+  ].join("\n\n");
+  const local = [examples, "前" + image + "后", file, "结束"].join("\n\n");
+  const uploadedImage = "![截图](/uploads/a/shot.png)";
+  const uploadedFile = "[日志](/uploads/b/log.txt)";
+  const uploads = new Map([["shot", uploadedImage], ["log", uploadedFile]]);
+
+  assert.deepEqual(extractOrfAttachmentIds(examples), []);
+  assert.deepEqual(extractOrfAttachmentIds(local + "\n" + image), ["shot", "log"]);
+  assert.equal(normalizeDescriptionForGitLab(local), examples + "\n\n前后\n\n结束");
+  assert.equal(
+    normalizeDescriptionForGitLab(local, uploads),
+    [examples, "前" + uploadedImage + "后", uploadedFile, "结束"].join("\n\n"),
+  );
+  assert.equal(
+    mergeRemoteDescriptionPreservingOrfAttachments(local, "新正文 " + uploadedImage, uploads),
+    "新正文 " + image + "\n\n" + file,
+  );
 });
 
 test("GitLab instanceKey and origin verification strictly distinguish root, sibling, and nested sub-path deployments", () => {

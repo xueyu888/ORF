@@ -1,4 +1,4 @@
-import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import { replaceEffectiveOrfAttachmentReferences } from "@orf/rich-text";
 import type { FeedbackChatSourceRef, FeedbackPriority, FeedbackStage } from "../contracts";
 import { apiJson, apiRequest, createFeedback, type CreateFeedbackInput } from "./api";
 
@@ -37,7 +37,7 @@ export type IssueChatDraft = {
 export async function getChatDraft(messageId: string, signal: AbortSignal) {
   const source = await apiJson<IssueChatDraft>(`/api/chat/messages/${encodeURIComponent(messageId)}/issue-draft`, { signal, cache: "no-store" });
   // Attachments require separate consent. Never carry chat-only attachment references into an issue.
-  return { ...source, draft: { ...source.draft, description: replaceOrfAttachmentMarkdownTokens(source.draft.description, () => "").trim() } };
+  return { ...source, draft: { ...source.draft, description: replaceEffectiveOrfAttachmentReferences(source.draft.description, () => "").trim() } };
 }
 
 async function copyChatFiles(source: IssueChatDraft, signal: AbortSignal) {

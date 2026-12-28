@@ -326,9 +326,7 @@ export function WorkLogsPage() {
               targetId: commentTarget.id,
               targetType: commentTarget.type,
             });
-            return upload
-              ? { markdown: upload.markdown, previewUrl: upload.attachment.contentUrl }
-              : null;
+            return upload?.attachment ?? null;
           }}
           targetId={commentTarget.id}
           targetTitle={commentTarget.title}

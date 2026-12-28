@@ -161,6 +161,29 @@ export function decodeInlineCodeContent(content: string, width: number) {
   return width > 1 && hasInlineCodePadding(content) ? content.slice(1, -1) : content;
 }
 
+export function encodeInlineCodeContent(content: string, width = 1) {
+  if (!content) return "";
+  const pad = content.startsWith("`") || content.endsWith("`") || hasInlineCodePadding(content);
+  // ORF's single-tick parser preserves surrounding spaces. Use a wider
+  // delimiter when padding is needed so ORF and CommonMark both round-trip.
+  let size = pad ? Math.max(width, 2) : width;
+  if (content.includes("`")) {
+    const conflicts = new Set<number>();
+    for (let i = 0; i < content.length;) {
+      if (content[i] !== "`") {
+        i++;
+        continue;
+      }
+      const start = i;
+      i = skipBacktickRun(content, start);
+      if (i - start >= size) conflicts.add(i - start);
+    }
+    while (conflicts.has(size)) size++;
+  }
+  const delimiter = "`".repeat(size);
+  return delimiter + (pad ? " " + content + " " : content) + delimiter;
+}
+
 export function scanMarkdownLinkAt(
   input: string,
   openBracketIndex: number,
@@ -260,7 +283,7 @@ function encodeBusinessTokenBracketsOnly(value: string) {
   return output + value.slice(cursor);
 }
 
-function serializeMarkdownLinkHref(rawHref: string): string | null {
+export function serializeMarkdownLinkHref(rawHref: string): string | null {
   const safeHref = normalizeSafeOrfRichTextHref(rawHref);
   if (!safeHref) return null;
   let encoded = hasBalancedParens(safeHref)
@@ -391,11 +414,14 @@ export function escapeOrfMarkdownLiteralText(value: string) {
   return output;
 }
 
+export const orfWhitespaceEntityPattern = /&#(9|32|160|12288);/g;
+
 // Portable-Markdown escaper for degraded mention labels and attachment alts:
 // extends `escapeOrfMarkdownLiteralText` to neutralize explicit `<br>` breaks and bare autolink prefixes
 // (`http(s)://`, `www.`, `/feedback/`) so clipboard projection never synthesizes links or line breaks.
 export function escapeOrfMarkdownPortableText(value: string) {
   return escapeOrfMarkdownLiteralText(value)
+    .replace(orfWhitespaceEntityPattern, "\\$&")
     .replace(/<(?=[bB][rR][ \t]*\/?>)/g, "\\<")
     .replace(/(?<![A-Za-z0-9])(https?):\/\//gi, "$1\\://")
     .replace(/(?<![A-Za-z0-9])(www)\./gi, "$1\\.")

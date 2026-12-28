@@ -95,7 +95,8 @@ test("issue discussion is a pure comment composer without embedded follow-up con
   assert.doesNotMatch(discussionSource, /data-follow-up-command-active/);
   assert.match(discussionSource, /readIssueCommentDraft/);
   assert.match(discussionSource, /writeIssueCommentDraft/);
-  assert.match(discussionSource, /clearIssueCommentDraft/);
+  assert.match(discussionSource, /completeIssueCommentRequest/);
+  assert.match(draftStorageSource, /clearIssueCommentDraftIfMatches/);
   assert.match(draftStorageSource, /\bsessionStorage\b/);
 });
 
@@ -434,6 +435,14 @@ test("clearIssueCommentDraftIfMatches clears identical drafts and preserves newe
   assert.equal(clearIssueCommentDraftIfMatches(scope, "  第二条正在输入的评论  "), true);
   assert.equal(readIssueCommentDraft(scope), "");
 
+  writeIssueCommentDraft(scope, "上传后的评论");
+  const failed = beginIssueCommentRequest(scope, "上传后的评论")!;
+  finishIssueCommentRequest(scope, failed);
+  assert.equal(readIssueCommentDraft(scope), "上传后的评论");
+  const retry = beginIssueCommentRequest(scope, "上传后的评论")!;
+  assert.equal(completeIssueCommentRequest(scope, retry, "上传后的评论"), true);
+  assert.equal(readIssueCommentDraft(scope), "");
+
   // GitLab comment clientRequestId persists across component unmounts for identical text and rotates on edit.
   const glScope = { teamId: "team-1", userId: "user-draft-1", feedbackId: "fb-1", channel: "gitlab" as const };
   writeIssueCommentDraft(glScope, "发送给 GitLab 的回复");
@@ -472,6 +481,19 @@ test("clearIssueCommentDraftIfMatches clears identical drafts and preserves newe
   finishIssueCommentRequest(liveScope, req1);
   unsub();
   clearIssueCommentDraftIfMatches(liveScope, "评论A");
+});
+
+test("a receipt releases claimed uploads from a newer session draft even after leaving the issue", () => {
+  const scope = { teamId: "team", userId: "user", feedbackId: "file-race", channel: "internal" as const };
+  const file = "![甲](orf-attachment:submitted)";
+  const newer = "下一条 ![乙](orf-attachment:new) 和示例 `" + file + "`";
+  writeIssueCommentDraft(scope, file);
+  const id = beginIssueCommentRequest(scope, file)!;
+  writeIssueCommentDraft(scope, file + newer);
+  assert.equal(completeIssueCommentRequest(scope, id, file), false);
+  assert.equal(readIssueCommentDraft(scope), newer);
+  assert.equal(isIssueCommentRequestInFlight(scope), false);
+  clearIssueCommentDraftIfMatches(scope, newer);
 });
 
 test("patchCachedIssueAtVersion patches exact versions, invalidates stale caches, and skips newer caches", (t) => {

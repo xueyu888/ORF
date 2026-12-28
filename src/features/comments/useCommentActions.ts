@@ -1,20 +1,17 @@
 import { useMemo } from "react";
-import { apiJson } from "../../state/api/httpClient";
-import { getCommentMentionableUsers, uploadCommentAttachment } from "../../state/api/commentApi";
+import {
+  addComment,
+  deleteCommentMessage,
+  getCommentMentionableUsers,
+  updateCommentMessage,
+  updateCommentThreadStatus,
+  uploadCommentAttachment,
+  type CommentInput,
+  type CommentMutationResponse,
+} from "../../state/api/commentApi";
 import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../state/authSessionGuard";
 import type { CommentStatus, CommentTargetType, CommentThread } from "../../types/orf";
 import { commentMutationFailureMessage } from "./commentMutationFailureMessage";
-
-type CommentMutationResponse = { ok: boolean; commentThread: CommentThread | null };
-type CommentInput = {
-  targetType: CommentTargetType;
-  targetId: string;
-  targetTitle: string;
-  body: string;
-  parentMessageId?: string;
-  replyToMessageId?: string;
-  replyToAuthor?: string;
-};
 
 interface CommentActionOptions {
   applyCommentThread?: (commentThread: CommentThread) => void;
@@ -36,11 +33,11 @@ export function useCommentActions({
   onFailed,
 }: CommentActionOptions) {
   return useMemo(() => {
-    async function mutate(path: string, init: RequestInit, success: string, failure: string, deletedFrom?: string) {
+    async function mutate(request: () => Promise<CommentMutationResponse>, success: string, failure: string, deletedFrom?: string) {
       const session = getActiveAuthSessionSnapshot();
       let response: CommentMutationResponse;
       try {
-        response = await apiJson<CommentMutationResponse>(path, init);
+        response = await request();
       } catch (error) {
         if (isAuthSessionSnapshotCurrent(session)) {
           notify(commentMutationFailureMessage(error, failure));
@@ -58,12 +55,7 @@ export function useCommentActions({
     }
 
     return {
-      addComment: (input: CommentInput) => mutate(
-        "/api/comments",
-        { method: "POST", body: JSON.stringify(input) },
-        "评论已添加",
-        "评论添加失败",
-      ),
+      addComment: (input: CommentInput) => mutate(() => addComment(input), "评论已添加", "评论添加失败"),
       loadCommentMentionableUsers,
       async uploadCommentAttachment(input: { file: File; targetId: string; targetType: CommentTargetType }) {
         const session = getActiveAuthSessionSnapshot();
@@ -76,20 +68,17 @@ export function useCommentActions({
         }
       },
       updateCommentThreadStatus: (threadId: string, status: CommentStatus) => mutate(
-        `/api/comments/${encodeURIComponent(threadId)}/status`,
-        { method: "PATCH", body: JSON.stringify({ status }) },
+        () => updateCommentThreadStatus(threadId, status),
         status === "resolved" ? "评论已解决" : "评论已重新打开",
         "评论状态更新失败",
       ),
-      updateCommentMessage: (threadId: string, messageId: string, body: string) => mutate(
-        `/api/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
-        { method: "PATCH", body: JSON.stringify({ body }) },
+      updateCommentMessage: (threadId: string, messageId: string, body: string, expectedBody?: string) => mutate(
+        () => updateCommentMessage(threadId, messageId, body, expectedBody),
         "评论已更新",
         "评论更新失败",
       ),
       deleteCommentMessage: (threadId: string, messageId: string) => mutate(
-        `/api/comments/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
-        { method: "DELETE" },
+        () => deleteCommentMessage(threadId, messageId),
         "评论已删除",
         "评论删除失败",
         threadId,

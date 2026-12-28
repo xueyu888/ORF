@@ -1,11 +1,12 @@
 import { ChevronRight, GitBranch, Lock, MessageSquareShare, Pencil, RefreshCw, Reply, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useSearchParams } from "react-router-dom";
 import { feedbackClosedAtSchema, feedbackStageLabel, issueLocalDate } from "../contracts";
 import type {
   FeedbackGitLabNoteRecord,
   FeedbackIssueReadModelData,
   FeedbackWebActivityItem,
+  FeedbackWebAttachment,
   FeedbackWebCommentMessage,
   FeedbackWebCommentThread,
   FeedbackWebIssue,
@@ -20,7 +21,6 @@ import {
 import { FeedbackButton } from "./components/controls";
 import {
   beginIssueCommentRequest,
-  clearIssueCommentDraftIfMatches,
   completeIssueCommentRequest,
   finishIssueCommentRequest,
   isIssueCommentRequestInFlight,
@@ -35,7 +35,6 @@ import { runSerializedIssueWrite } from "./model/issueWriteQueue";
 import { feedbackIssueThreads, issueTime } from "./model/issue";
 import {
   feedbackIssueTimelineEntries,
-  feedbackTimelineFilterCounts,
   feedbackTimelineRows,
   feedbackTransitionNote,
   filterFeedbackTimelineRows,
@@ -46,17 +45,18 @@ import {
 } from "./model/timeline";
 import {
   useFeedbackWebHost,
-  type FeedbackCommentDraft,
-  type FeedbackCommentDraftMode,
-  type FeedbackCommentMentionUser,
   type FeedbackImagePreview,
 } from "./runtime";
 
-const timelineFilterTabs: ReadonlyArray<{ id: FeedbackTimelineFilter; label: string }> = [
-  { id: "all", label: "全部" },
-  { id: "internal", label: "内部讨论" },
-  { id: "gitlab", label: "GitLab" },
-  { id: "activity", label: "变更记录" },
+type ReplyTarget =
+  | { type: "default" }
+  | { rootMessageId: string; targetAuthor: string; targetMessageId: string; type: "reply" };
+
+const timelineFilters: Array<{ value: FeedbackTimelineFilter; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "internal", label: "内部评论" },
+  { value: "gitlab", label: "GitLab 评论" },
+  { value: "activity", label: "变更记录" },
 ];
 
 const noteDeliveryLabel: Record<FeedbackGitLabNoteRecord["deliveryState"], string> = {
@@ -66,8 +66,7 @@ const noteDeliveryLabel: Record<FeedbackGitLabNoteRecord["deliveryState"], strin
   uncertain: "状态待核实",
 };
 
-const emptyMentionUsersById = new Map<string, FeedbackCommentMentionUser>();
-const emptyMentionableUsers: FeedbackCommentMentionUser[] = [];
+const emptyMentionUsersById = new Map<string, FeedbackWebUser>();
 
 export function IssueDiscussion({ feedback, feedbackData }: {
   feedback: FeedbackWebIssue;
@@ -77,9 +76,9 @@ export function IssueDiscussion({ feedback, feedbackData }: {
   const host = useFeedbackWebHost();
   const {
     CommentBodyText,
-    CommentDraftFields,
-    CommentInlineEditor,
+    CommentEditor,
     ImagePreviewDialog,
+    SelectMenu,
     UserAvatar,
   } = host.components;
   const {
@@ -113,38 +112,16 @@ export function IssueDiscussion({ feedback, feedbackData }: {
     channel: "gitlab",
   }), [currentUser?.id, feedback.id, feedbackData.teamId]);
 
-  const activeDraftScope = effectiveChannel === "gitlab" ? gitlabDraftScope : internalDraftScope;
-  const activeDraftKey = issueCommentDraftKey(activeDraftScope)
-    ?? `${effectiveChannel}:${currentUser?.id ?? "anon"}:${feedback.id}`;
-
-  function loadDraft() {
-    const stored = readIssueCommentDraft(activeDraftScope);
-    return stored ? host.commentDraft.fromStoredBody(stored, usersById) : host.commentDraft.empty();
-  }
-  const [slot, setSlot] = useState(() => ({ key: activeDraftKey, draft: loadDraft() }));
-  const draft = slot.key === activeDraftKey ? slot.draft : loadDraft();
-  const setDraft = (value: FeedbackCommentDraft) => setSlot({ key: activeDraftKey, draft: value });
-  if (slot.key !== activeDraftKey) setDraft(draft);
-  const [draftMode, setDraftMode] = useState<FeedbackCommentDraftMode>({ type: "default" });
-  const [internalSubmitting, setInternalSubmitting] = useState(false);
-  const [gitlabSubmitting, setGitlabSubmitting] = useState(() => isIssueCommentRequestInFlight(gitlabDraftScope));
+  const [draftMode, setDraftMode] = useState<ReplyTarget>({ type: "default" });
   const [retryingNoteId, setRetryingNoteId] = useState<string | null>(null);
-  const [editState, setEditState] = useState<{ draft: FeedbackCommentDraft; messageId: string; threadId: string } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<FeedbackImagePreview | null>(null);
-  const [mentionableUsers, setMentionableUsers] = useState<FeedbackCommentMentionUser[]>([]);
+  const [mentionableUsers, setMentionableUsers] = useState<FeedbackWebUser[]>([]);
 
   const composerRef = useRef<HTMLDivElement>(null);
   const commentElementRefs = useRef(new Map<string, HTMLElement>());
   const loadMentionableUsersRef = useRef(loadCommentMentionableUsers);
   loadMentionableUsersRef.current = loadCommentMentionableUsers;
-  const internalSubmittingRef = useRef(false);
-  const activeDraftKeyRef = useRef(activeDraftKey);
-  const latestSerializedDraftRef = useRef("");
-  useLayoutEffect(() => {
-    activeDraftKeyRef.current = activeDraftKey;
-    latestSerializedDraftRef.current = host.commentDraft.serialize(draft);
-  }, [activeDraftKey, draft, host.commentDraft]);
-
   const threads = useMemo(() => feedbackIssueThreads(feedbackData.comments, feedback.id), [feedback.id, feedbackData.comments]);
   const entries = useMemo(() => feedbackCommentEntries(threads), [threads]);
   const gitlabNotes = feedback.gitlabNotes;
@@ -152,10 +129,10 @@ export function IssueDiscussion({ feedback, feedbackData }: {
     () => feedbackTimelineRows(feedbackIssueTimelineEntries(feedback.activity, entries, gitlabNotes)),
     [entries, feedback.activity, gitlabNotes],
   );
-  const filterCounts = useMemo(() => feedbackTimelineFilterCounts(timelineRows), [timelineRows]);
+  const filter = isGitLabIssue || timelineFilter === "internal" ? timelineFilter : "all";
   const visibleRows = useMemo(
-    () => (isGitLabIssue ? filterFeedbackTimelineRows(timelineRows, timelineFilter) : timelineRows),
-    [isGitLabIssue, timelineFilter, timelineRows],
+    () => filter === "all" ? timelineRows : filterFeedbackTimelineRows(timelineRows, filter),
+    [filter, timelineRows],
   );
 
   const linkedCommentId = useMemo(() => searchParams.get("comment")?.trim() || null, [searchParams]);
@@ -172,7 +149,7 @@ export function IssueDiscussion({ feedback, feedbackData }: {
 
   const uploadFeedbackCommentAttachment = async (file: File) => {
     const upload = await uploadCommentAttachment({ file, targetId: feedback.id, targetType: "feedback" });
-    return upload ? { markdown: upload.markdown, previewUrl: upload.attachment.contentUrl } : null;
+    return upload?.attachment ?? null;
   };
 
   useEffect(() => {
@@ -180,24 +157,8 @@ export function IssueDiscussion({ feedback, feedbackData }: {
   }, [repoBound]);
 
   useEffect(() => {
-    const syncGitLabStore = () => {
-      setGitlabSubmitting(isIssueCommentRequestInFlight(gitlabDraftScope));
-      if (effectiveChannel !== "gitlab" || activeDraftKeyRef.current !== activeDraftKey) return;
-      const stored = readIssueCommentDraft(gitlabDraftScope);
-      if (stored.trim() !== latestSerializedDraftRef.current.trim()) {
-        setDraft(stored ? host.commentDraft.fromStoredBody(stored, usersById) : host.commentDraft.empty());
-      }
-    };
-    const unsubscribe = subscribeIssueCommentDraft(gitlabDraftScope, syncGitLabStore);
-    syncGitLabStore();
-    return unsubscribe;
-  }, [activeDraftKey, effectiveChannel, gitlabDraftScope, host.commentDraft, usersById]);
-
-  useEffect(() => {
-    if (editState && !entries.some((entry) => entry.message.id === editState.messageId)) {
-      setEditState(null);
-    }
-  }, [editState, entries]);
+    if (editingId && !entries.some((entry) => entry.message.id === editingId)) setEditingId(null);
+  }, [editingId, entries]);
 
   useEffect(() => {
     if (!linkedCommentMessageId) return;
@@ -228,96 +189,42 @@ export function IssueDiscussion({ feedback, feedbackData }: {
   }, [feedbackTargetId]);
 
   const readOnly = !feedback.capabilities.canView;
-  const submitting = effectiveChannel === "gitlab" ? gitlabSubmitting : internalSubmitting;
 
-  const handleDraftChange = (nextDraft: FeedbackCommentDraft) => {
-    if (activeDraftKeyRef.current !== activeDraftKey) return;
-    const serialized = host.commentDraft.serialize(nextDraft);
-    latestSerializedDraftRef.current = serialized;
-    setDraft(nextDraft);
-    writeIssueCommentDraft(activeDraftScope, serialized);
-  };
-
-  const handleSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (activeDraftKeyRef.current !== activeDraftKey) return;
-    const submittedSerialized = host.commentDraft.serialize(draft);
-    const submittedTrimmed = submittedSerialized.trim();
-    if (!submittedTrimmed) {
-      notify(effectiveChannel === "gitlab" ? "请填写回复内容" : "请填写评论内容");
-      return;
-    }
-
-    const submittedFeedbackId = feedback.id;
-    const submittedDraftKey = activeDraftKey;
-    const submittedDraftScope = activeDraftScope;
-
-    if (effectiveChannel === "gitlab") {
-      if (!repoBound || gitlabSubmitting) return;
-      const clientRequestId = beginIssueCommentRequest(submittedDraftScope, submittedTrimmed);
-      if (!clientRequestId) return;
-      setGitlabSubmitting(true);
-      try {
-        await postIssueGitLabNote(submittedFeedbackId, submittedTrimmed, clientRequestId);
-        const cleared = completeIssueCommentRequest(submittedDraftScope, clientRequestId, submittedSerialized);
-        if (
-          cleared
-          && activeDraftKeyRef.current === submittedDraftKey
-          && latestSerializedDraftRef.current.trim() === submittedTrimmed
-        ) {
-          latestSerializedDraftRef.current = "";
-          setDraft(host.commentDraft.empty());
-        }
-        notify("已提交，正在同步至 GitLab");
-        refreshFeedbackIssueData();
-      } catch (error) {
-        finishIssueCommentRequest(submittedDraftScope, clientRequestId);
-        notify(feedbackMutationFailureMessage(error, "发送到 GitLab 失败"));
-      } finally {
-        if (activeDraftKeyRef.current === submittedDraftKey) {
-          setGitlabSubmitting(isIssueCommentRequestInFlight(submittedDraftScope));
-        }
-      }
-      return;
-    }
-
-    if (internalSubmittingRef.current) return;
-    internalSubmittingRef.current = true;
-    setInternalSubmitting(true);
+  const handleSubmit = async (scope: IssueCommentDraftScope, body: string) => {
+    const gitlab = scope.channel === "gitlab";
+    if (gitlab && !repoBound) return false;
+    const requestId = beginIssueCommentRequest(scope, body);
+    if (!requestId) return false;
     try {
-      await runSerializedIssueWrite({
-        userId: currentUser?.id,
-        issueId: submittedFeedbackId,
-        issueKey: feedback.issueKey,
-        baseVersion: feedback.version,
-        kind: "latest",
-        execute: (expectedVersion) => submitFeedbackFollowUp(submittedFeedbackId, {
-          expectedVersion,
-          comment: {
-            body: submittedTrimmed,
-            ...(draftMode.type === "reply" ? {
-              parentMessageId: draftMode.rootMessageId,
-              ...(draftMode.targetMessageId !== draftMode.rootMessageId ? { replyToMessageId: draftMode.targetMessageId } : {}),
-            } : {}),
-          },
-        }),
-      });
-      refreshFeedbackIssueData();
-      clearIssueCommentDraftIfMatches(submittedDraftScope, submittedSerialized);
-      setDraftMode((current) => current === draftMode ? { type: "default" } : current);
-      if (
-        activeDraftKeyRef.current === submittedDraftKey
-        && latestSerializedDraftRef.current.trim() === submittedTrimmed
-      ) {
-        latestSerializedDraftRef.current = "";
-        setDraft(host.commentDraft.empty());
+      if (gitlab) {
+        await postIssueGitLabNote(feedback.id, body, requestId);
+      } else {
+        await runSerializedIssueWrite({
+          userId: currentUser?.id,
+          issueId: feedback.id,
+          issueKey: feedback.issueKey,
+          baseVersion: feedback.version,
+          kind: "latest",
+          execute: (expectedVersion) => submitFeedbackFollowUp(feedback.id, {
+            expectedVersion,
+            comment: {
+              body,
+              ...(draftMode.type === "reply" ? {
+                parentMessageId: draftMode.rootMessageId,
+                ...(draftMode.targetMessageId !== draftMode.rootMessageId ? { replyToMessageId: draftMode.targetMessageId } : {}),
+              } : {}),
+            },
+          }),
+        });
       }
-      notify("评论已发布");
+      completeIssueCommentRequest(scope, requestId, body);
+      refreshFeedbackIssueData();
+      notify(gitlab ? "已提交，正在同步至 GitLab" : "评论已发布");
+      return true;
     } catch (error) {
-      notify(feedbackMutationFailureMessage(error, "评论发布失败"));
-    } finally {
-      internalSubmittingRef.current = false;
-      setInternalSubmitting(false);
+      finishIssueCommentRequest(scope, requestId);
+      notify(feedbackMutationFailureMessage(error, gitlab ? "发送到 GitLab 失败" : "评论发布失败"));
+      return false;
     }
   };
 
@@ -336,12 +243,12 @@ export function IssueDiscussion({ feedback, feedbackData }: {
   }
 
   const focusComposer = () => {
-    composerRef.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus({ preventScroll: true });
+    composerRef.current?.querySelector<HTMLElement>('.orf-comment-composer:not([hidden]) [contenteditable="true"]')?.focus({ preventScroll: true });
     composerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
   const startReply = (message: FeedbackWebCommentMessage) => {
-    setEditState(null);
+    setEditingId(null);
     setComposerChannel("internal");
     setDraftMode({
       type: "reply",
@@ -352,69 +259,24 @@ export function IssueDiscussion({ feedback, feedbackData }: {
     window.requestAnimationFrame(focusComposer);
   };
 
-  const startEdit = (entry: FeedbackTimelineCommentEntry) => {
-    setEditState({
-      draft: host.commentDraft.fromStoredBody(entry.message.body, mentionUsersById),
-      messageId: entry.message.id,
-      threadId: entry.thread.id,
-    });
-  };
-
-  const updateEditDraft = (messageId: string, nextDraft: FeedbackCommentDraft) => {
-    setEditState((current) => (current?.messageId === messageId ? { ...current, draft: nextDraft } : current));
-  };
-
-  const submitEdit = async (event: FormEvent, messageId: string) => {
-    event.preventDefault();
-    if (!editState || editState.messageId !== messageId) return;
-    const body = host.commentDraft.serialize(editState.draft).trim();
-    if (!body) return;
-    const ok = await updateCommentMessage(editState.threadId, editState.messageId, body);
-    if (!ok) return;
-    refreshFeedbackIssueData();
-    setEditState((current) => current === editState ? null : current);
-  };
-
-  const composerPlaceholder = effectiveChannel === "gitlab"
-    ? "回复至 GitLab…"
-    : draftMode.type === "reply"
-      ? `回复 ${draftMode.targetAuthor}…`
-      : isGitLabIssue
-        ? "添加内部评论…"
-        : "添加评论…";
-
-  const composerSubmitLabel = effectiveChannel === "gitlab"
-    ? (submitting ? "发送中…" : "发送到 GitLab")
-    : submitting
-      ? "正在发布"
-      : draftMode.type === "reply"
-        ? "发送回复"
-        : isGitLabIssue
-          ? "发布内部评论"
-          : "发布评论";
+  const composerPlaceholder = draftMode.type === "reply"
+    ? "回复 " + draftMode.targetAuthor + "…"
+    : isGitLabIssue ? "添加内部评论…" : "添加评论…";
+  const composerSubmitLabel = draftMode.type === "reply" ? "发送回复" : isGitLabIssue ? "发布内部评论" : "发布评论";
 
   return (
     <section className="issue-discussion">
-      {isGitLabIssue ? (
-        <header className="issue-discussion-head">
-          <h3>动态与讨论</h3>
-          <div className="issue-discussion-filters" role="group" aria-label="时间线筛选">
-            {timelineFilterTabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                aria-pressed={timelineFilter === tab.id}
-                onClick={() => setTimelineFilter(tab.id)}
-              >
-                <span>{tab.label}</span>
-                <small>{filterCounts[tab.id]}</small>
-              </button>
-            ))}
-          </div>
-        </header>
-      ) : (
-        <h3>动态与评论</h3>
-      )}
+      <header className="issue-discussion-head">
+        <h3>{isGitLabIssue ? "动态与讨论" : "动态与评论"}</h3>
+        {timelineRows.length > 0 && (
+          <SelectMenu<FeedbackTimelineFilter>
+            ariaLabel="时间线筛选"
+            value={filter}
+            options={isGitLabIssue ? timelineFilters : [timelineFilters[0], { value: "internal", label: "仅评论" }]}
+            onChange={setTimelineFilter}
+          />
+        )}
+      </header>
 
       <div className="feedback-issue-timeline">
         {visibleRows.map((item) => {
@@ -425,15 +287,16 @@ export function IssueDiscussion({ feedback, feedbackData }: {
               <article
                 key={`gitlab:${note.id}`}
                 ref={(element) => registerFeedbackCommentElement(commentElementRefs)(note.id, element)}
-                className={`feedback-issue-comment-card issue-timeline-gitlab-card${note.id === linkedCommentMessageId ? " feedback-issue-comment-card-linked" : ""}`}
+                className={`feedback-issue-comment-card${note.id === linkedCommentMessageId ? " feedback-issue-comment-card-linked" : ""}`}
+                data-comment-message-id={note.id}
                 data-source={note.source}
                 data-delivery={note.deliveryState}
               >
                 <span className="issue-timeline-gitlab-avatar" aria-hidden="true">
                   <GitBranch size={13} />
                 </span>
-                <div className="feedback-issue-comment-main issue-timeline-gitlab-main">
-                  <div className="feedback-issue-comment-header issue-timeline-gitlab-header">
+                <div className="feedback-issue-comment-main">
+                  <div className="feedback-issue-comment-header">
                     <strong>{note.authorName || "GitLab 用户"}</strong>
                     <span className="issue-timeline-channel-badge" data-source={note.source}>
                       {note.source === "orf" ? "ORF → GitLab" : "GitLab"}
@@ -484,7 +347,7 @@ export function IssueDiscussion({ feedback, feedbackData }: {
               key={`${thread.id}:${message.id}`}
               ref={(element) => registerFeedbackCommentElement(commentElementRefs)(message.id, element)}
             >
-              <UserAvatar avatarUrl={message.authorAvatarUrl} className="feedback-avatar-32" frame={false} name={message.author} />
+              <UserAvatar avatarUrl={message.authorAvatarUrl} frame={false} name={message.author} />
               <div className="feedback-issue-comment-main">
                 <div className="feedback-issue-comment-header">
                   <strong>{message.author}</strong>
@@ -492,7 +355,7 @@ export function IssueDiscussion({ feedback, feedbackData }: {
                   <time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString()}>{issueTime(message.createdAt)}</time>
                   {!readOnly && <div className="feedback-issue-comment-actions">
                     {canManageFeedbackComment(message, currentUser, canManageAllComments) && (
-                      <FeedbackButton type="button" size="sm" variant="ghost" onClick={() => startEdit({ message, thread })}>
+                      <FeedbackButton type="button" size="sm" variant="ghost" onClick={() => setEditingId(message.id)}>
                         <Pencil aria-hidden="true" />
                         编辑
                       </FeedbackButton>
@@ -504,16 +367,25 @@ export function IssueDiscussion({ feedback, feedbackData }: {
                   </div>}
                 </div>
                 <div className="feedback-issue-comment-body">
-                  {!readOnly && editState?.messageId === message.id ? (
-                    <CommentInlineEditor
-                      currentUserId={currentUser?.id ?? ""}
-                      draft={editState.draft}
-                      mentionableUsers={mentionableUsers}
-                      onCancel={() => setEditState(null)}
-                      onDraftChange={(nextDraft) => updateEditDraft(message.id, nextDraft)}
-                      onSubmit={(event) => submitEdit(event, message.id)}
-                      onUploadAttachment={uploadFeedbackCommentAttachment}
-                    />
+                  {!readOnly && editingId === message.id ? (
+                    <Suspense fallback={null}>
+                      <CommentEditor
+                        initialBody={message.body}
+                        attachments={message.attachments}
+                        currentUserId={currentUser?.id ?? ""}
+                        mentionableUsers={mentionableUsers}
+                        placeholder="编辑评论…"
+                        submitLabel="保存评论"
+                        onCancel={() => setEditingId(null)}
+                        onSubmit={async (body, expectedBody) => {
+                          const ok = await updateCommentMessage(thread.id, message.id, body, expectedBody);
+                          if (ok) refreshFeedbackIssueData();
+                          return ok;
+                        }}
+                        onSuccess={() => setEditingId(null)}
+                        onUploadAttachment={uploadFeedbackCommentAttachment}
+                      />
+                    </Suspense>
                   ) : (
                     <>
                       {message.replyToAuthor && <span className="orf-comment-reply-prefix">回复{message.replyToAuthor}: </span>}
@@ -538,23 +410,15 @@ export function IssueDiscussion({ feedback, feedbackData }: {
           );
         })}
 
-        {isGitLabIssue && visibleRows.length === 0 && (
-          <p className="issue-discussion-empty">
-            {timelineFilter === "gitlab"
-              ? "暂无 GitLab 讨论记录。"
-              : timelineFilter === "internal"
-                ? "暂无团队内部讨论。"
-                : timelineFilter === "activity"
-                  ? "暂无属性变更记录。"
-                  : "暂无动态与讨论。"}
-          </p>
+        {visibleRows.length === 0 && filter !== "all" && (
+          <p className="issue-discussion-empty">{filter === "activity" ? "暂无变更记录" : "暂无评论"}</p>
         )}
       </div>
 
       {!readOnly && (
         <div ref={composerRef} className="feedback-issue-composer" data-channel={effectiveChannel}>
           {isGitLabIssue && (
-            <div className="issue-composer-channel-bar" data-channel={effectiveChannel}>
+            <div className="issue-composer-channel-bar">
               {repoBound ? (
                 <>
                   <div className="issue-composer-channels" role="group" aria-label="回复通道">
@@ -572,19 +436,15 @@ export function IssueDiscussion({ feedback, feedbackData }: {
                       onClick={() => setComposerChannel("gitlab")}
                     >
                       <MessageSquareShare size={12} aria-hidden="true" />
-                      回复至 GitLab
+                      同步到 GitLab
                     </button>
                   </div>
-                  {effectiveChannel === "gitlab" ? (
-                    <span className="issue-composer-public-badge" role="status">
-                      GitLab 上能查看此问题的人都能看到回复
-                    </span>
-                  ) : (
-                    <span className="issue-composer-private-badge">仅团队内部可见</span>
-                  )}
+                  <span role="status">
+                    {effectiveChannel === "gitlab" ? "能查看此 GitLab 问题的人都能看到回复" : "仅团队内部可见"}
+                  </span>
                 </>
               ) : (
-                <span className="issue-composer-unbound-hint">
+                <span>
                   <Lock size={12} aria-hidden="true" />
                   仓库已解绑，仅可添加内部评论
                 </span>
@@ -592,44 +452,85 @@ export function IssueDiscussion({ feedback, feedbackData }: {
             </div>
           )}
 
-          <form className="orf-comment-composer" onSubmit={handleSubmit}>
-            <UserAvatar
-              avatarUrl={currentUser?.avatarUrl}
-              className="orf-comment-avatar"
-              frame={false}
-              name={currentUser?.name ?? "User"}
-            />
-            <div className="orf-comment-composer-main">
-              <span className="orf-comment-author-name">{currentUser?.name ?? "User"}</span>
-              {effectiveChannel === "internal" && draftMode.type === "reply" && (
-                <button
-                  type="button"
-                  className="orf-comment-draft-target"
-                  aria-label={`取消回复 ${draftMode.targetAuthor}`}
-                  onClick={() => setDraftMode({ type: "default" })}
-                >
-                  <span>{`回复 ${draftMode.targetAuthor}`}</span>
-                  <X size={14} aria-hidden="true" />
-                </button>
-              )}
+          {(repoBound ? [internalDraftScope, gitlabDraftScope] : [internalDraftScope]).map(scope => (
+            <div
+              key={issueCommentDraftKey(scope) ?? scope.channel + ":" + feedback.id}
+              className="orf-comment-composer"
+              hidden={scope.channel !== effectiveChannel}
+            >
+              <UserAvatar
+                avatarUrl={currentUser?.avatarUrl}
+                className="orf-comment-avatar"
+                frame={false}
+                name={currentUser?.name ?? "User"}
+              />
+              <div className="orf-comment-composer-main">
+                <span className="orf-comment-author-name">{currentUser?.name ?? "User"}</span>
+                {scope.channel === "internal" && draftMode.type === "reply" && (
+                  <button
+                    type="button"
+                    className="orf-comment-draft-target"
+                    aria-label={"取消回复 " + draftMode.targetAuthor}
+                    onClick={() => setDraftMode({ type: "default" })}
+                  >
+                    <span>回复 {draftMode.targetAuthor}</span>
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <Suspense fallback={null}>
+                <DiscussionInput
+                  scope={scope}
+                  mentionableUsers={scope.channel === "internal" ? mentionableUsers : undefined}
+                  placeholder={scope.channel === "gitlab" ? "回复至 GitLab…" : composerPlaceholder}
+                  submitLabel={scope.channel === "gitlab" ? "发送到 GitLab" : composerSubmitLabel}
+                  onSubmit={body => handleSubmit(scope, body)}
+                  onSuccess={scope.channel === "internal"
+                    ? () => setDraftMode(current => current === draftMode ? { type: "default" } : current)
+                    : undefined}
+                  onUploadAttachment={uploadFeedbackCommentAttachment}
+                />
+              </Suspense>
             </div>
-            <CommentDraftFields
-              key={activeDraftKey}
-              currentUserId={currentUser?.id ?? ""}
-              draft={draft}
-              idleHint="Ctrl/⌘ + Enter 发送"
-              mentionableUsers={effectiveChannel === "gitlab" ? emptyMentionableUsers : mentionableUsers}
-              onDraftChange={handleDraftChange}
-              onUploadAttachment={uploadFeedbackCommentAttachment}
-              placeholder={composerPlaceholder}
-              submitLabel={composerSubmitLabel}
-              submitOnEnter={false}
-            />
-          </form>
+          ))}
         </div>
       )}
       {imagePreview && <ImagePreviewDialog preview={imagePreview} onClose={() => setImagePreview(null)} />}
     </section>
+  );
+}
+
+function DiscussionInput({ scope, ...props }: {
+  scope: IssueCommentDraftScope;
+  mentionableUsers?: FeedbackWebUser[];
+  placeholder: string;
+  submitLabel: string;
+  onSubmit: (body: string) => Promise<boolean>;
+  onSuccess?: () => void;
+  onUploadAttachment: (file: File) => Promise<FeedbackWebAttachment | null>;
+}) {
+  const { CommentEditor } = useFeedbackWebHost().components;
+  // When returning to an issue mid-request, restore the draft after its receipt.
+  const [initialBody, setInitialBody] = useState(() =>
+    isIssueCommentRequestInFlight(scope) ? null : readIssueCommentDraft(scope));
+  useEffect(() => {
+    if (initialBody !== null) return;
+    const restore = () => {
+      if (!isIssueCommentRequestInFlight(scope)) setInitialBody(readIssueCommentDraft(scope));
+    };
+    const unsubscribe = subscribeIssueCommentDraft(scope, restore);
+    restore();
+    return unsubscribe;
+  }, [scope, initialBody]);
+
+  if (initialBody === null) return <span role="status">发送中…</span>;
+  return (
+    <CommentEditor
+      {...props}
+      initialBody={initialBody}
+      currentUserId={scope.userId ?? ""}
+      onBodyChange={body => writeIssueCommentDraft(scope, body)}
+    />
   );
 }
 

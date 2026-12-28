@@ -1,3 +1,4 @@
+import { decodeOrfMarkdownToDocument, encodeOrfDocumentToMarkdown } from "@orf/rich-text/document";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import fastify from "fastify";
@@ -1627,10 +1628,10 @@ it("GitLab 代码关联读取不再依赖旧脱敏规则或 authorized_rule_ids 
 });
 
 it("首次编辑和冲突后继续编辑使用相同的正文归一化，更新基线时保留本地输入", () => {
-  const codec = { fromStoredBody: (body: string) => body.trim(), serialize: (value: unknown) => String(value) };
-  const original = createDescriptionDraft(codec, " 首版 ", 1);
-  const rebased = createDescriptionDraft(codec, " 新版 ", 2, original.body);
+  const canonical = (body: string) => encodeOrfDocumentToMarkdown(decodeOrfMarkdownToDocument(body));
+  const original = createDescriptionDraft(canonical("\n首版\n"), 1);
+  const rebased = createDescriptionDraft(canonical("\n新版\n"), 2, original.body);
   assert.deepEqual(original, { initial: "首版", version: 1, body: "首版" });
   assert.deepEqual(rebased, { initial: "新版", version: 2, body: "首版" });
-  assert.equal(createDescriptionDraft(codec, " 新版 ", 2, "").body, "");
+  assert.equal(createDescriptionDraft(canonical("\n新版\n"), 2, "").body, "");
 });

@@ -1,5 +1,5 @@
 import { clsx } from "clsx";
-import { Bold, Check, Code, Heading3, ImagePlus, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, Quote, Strikethrough, Unlink, X } from "lucide-react";
+import { Bold, Check, Code, Heading3, Italic, Link as LinkIcon, List, ListOrdered, Quote, Strikethrough, Unlink, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -24,22 +24,19 @@ import {
   inferOrfTextChange,
   isOrfMarkdownCodePosition,
   type OrfTextChange,
-  nextOrfBlockMarkdownInsert,
+  type OrfTextReferenceRange,
   replaceOrfEditorText,
   replaceOrfMarkdownRange,
   type OrfRichTextLineMarkdownKind,
   type OrfRichTextTextRange,
 } from "./orfRichTextEditorModel";
 import {
-  type OrfAttachmentReference,
   normalizeOrfMarkdownLineEndings,
   orfMentionMarkdown,
   orfRichTextHasMeaningfulContent,
   orfRichTextMentionLabel,
-  parseOrfAttachmentMarkdownToken,
   resolveOrfMarkdownLinkSelection,
 } from "./orfRichTextMarkdown";
-import type { OrfRichTextDraftRange } from "./orfRichTextDraft";
 import { normalizePastedOrfRichText } from "./orfRichTextClipboard";
 
 export type OrfRichTextMentionUser = {
@@ -67,22 +64,6 @@ type MentionRange = {
   to: number;
 };
 
-export type OrfRichTextImageUploadResult = {
-  markdown: string;
-  previewUrl?: string | null;
-};
-export type OrfRichTextAttachmentUploadResult = OrfRichTextImageUploadResult;
-
-export type OrfRichTextAttachmentInsert = {
-  range: {
-    from: number;
-    to: number;
-  };
-  reference: OrfAttachmentReference;
-  text: string;
-  upload: OrfRichTextAttachmentUploadResult;
-};
-
 export type OrfRichTextEditorActions = {
   focus: () => void;
   focusEnd: () => void;
@@ -104,36 +85,24 @@ export type OrfRichTextEditorProps = {
   currentUserId: string;
   disabled?: boolean;
   excludeCurrentUserFromMentions?: boolean;
-  formatAttachmentText?: (reference: OrfAttachmentReference, upload: OrfRichTextAttachmentUploadResult) => string;
   footer?: ReactNode;
   formatMentionText?: (user: OrfRichTextMentionUser, label: string) => string;
   idleHint?: string;
   mentionPlainTextUserIds?: ReadonlySet<string>;
   mentionableUsers: OrfRichTextMentionUser[];
-  onBusyChange?: (busy: boolean) => void;
   onChange: (markdown: string, changes: readonly OrfTextChange[]) => void;
-  referenceRanges?: readonly OrfRichTextDraftRange[];
+  referenceRanges?: readonly OrfTextReferenceRange[];
   onEditorInteract?: () => void;
-  onErrorChange?: (message: string) => void;
-  onAttachmentInsert?: (insert: OrfRichTextAttachmentInsert) => void;
   onFilesInsert?: (files: File[]) => boolean | void;
   onKeyDown?: (event: KeyboardEvent, actions: OrfRichTextEditorActions) => boolean | void;
   onMentionInsert?: (insert: OrfRichTextMentionInsert) => void;
   onSubmitRequest?: () => void;
-  onUploadAttachment?: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
-  onUploadImage?: (file: File) => Promise<OrfRichTextImageUploadResult | null>;
   placeholder: string;
   submitOnEnter?: boolean;
   toolbarControls?: ReactNode;
   transformPastedText?: (text: string) => string;
   value: string;
 };
-
-const supportedImageTypes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
-
-function isImageFile(file: File) {
-  return file.type.startsWith("image/") && (supportedImageTypes.has(file.type) || file.type === "");
-}
 
 function mentionRangeForMarkdown(markdown: string, cursor: number): MentionRange | null {
   const prefix = markdown.slice(0, cursor);
@@ -185,23 +154,17 @@ export function OrfRichTextEditor({
   currentUserId,
   disabled = false,
   excludeCurrentUserFromMentions = true,
-  formatAttachmentText,
   footer,
   formatMentionText,
   idleHint,
   mentionPlainTextUserIds,
   mentionableUsers,
-  onBusyChange,
   onChange,
   onEditorInteract,
-  onErrorChange,
-  onAttachmentInsert,
   onFilesInsert,
   onKeyDown,
   onMentionInsert,
   onSubmitRequest,
-  onUploadAttachment,
-  onUploadImage,
   placeholder,
   referenceRanges,
   submitOnEnter = true,
@@ -210,37 +173,28 @@ export function OrfRichTextEditor({
   value: rawValue,
 }: OrfRichTextEditorProps) {
   const value = useMemo(() => normalizeOrfMarkdownLineEndings(rawValue), [rawValue]);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const linkInputRef = useRef<HTMLInputElement | null>(null);
   const mentionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const beforeInputRange = useRef<OrfRichTextTextRange | null>(null);
   const suppressEditorInteractFocusRef = useRef(false);
   const disabledRef = useRef(disabled);
-  const formatAttachmentTextRef = useRef(formatAttachmentText);
   const formatMentionTextRef = useRef(formatMentionText);
   const markdownRef = useRef(value);
   const lastAppliedMarkdownRef = useRef(value);
   const mentionPlainTextUserIdsRef = useRef(mentionPlainTextUserIds);
-  const onBusyChangeRef = useRef(onBusyChange);
   const onChangeRef = useRef(onChange);
-  const onErrorChangeRef = useRef(onErrorChange);
-  const onAttachmentInsertRef = useRef(onAttachmentInsert);
   const onFilesInsertRef = useRef(onFilesInsert);
   const onKeyDownRef = useRef(onKeyDown);
   const onMentionInsertRef = useRef(onMentionInsert);
   const onSubmitRequestRef = useRef(onSubmitRequest);
-  const onUploadAttachmentRef = useRef(onUploadAttachment);
-  const onUploadImageRef = useRef(onUploadImage);
   const submitOnEnterRef = useRef(submitOnEnter);
   const transformPastedTextRef = useRef(transformPastedText);
-  const uploadAttachmentRef = useRef<(file: File) => void>(() => undefined);
   const [markdown, setMarkdown] = useState(value);
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null);
   const [selectionRange, setSelectionRange] = useState<OrfRichTextTextRange>({ from: 0, to: 0 });
   const [selectedMentionIndex, setSelectedMentionIndex] = useState(0);
   const [linkDraft, setLinkDraft] = useState<{ error: string; open: boolean; url: string }>({ error: "", open: false, url: "" });
-  const [uploadingAttachment, setUploadingAttachment] = useState(false);
 
   const filteredMentionUsers = useMemo(() => {
     return listVisibleMentionUsers({
@@ -253,12 +207,7 @@ export function OrfRichTextEditor({
 
   const activeBlockState = useMemo(() => getOrfRichTextBlockState(markdown, selectionRange), [markdown, selectionRange]);
   const activeBlockKind = activeBlockState.kind;
-  const uploadButtonLabel = onUploadAttachment ? "添加图片或附件" : "添加图片";
-  const footerHint = uploadingAttachment
-    ? "附件上传中..."
-    : activeBlockKind === "paragraph"
-      ? idleHint
-      : activeBlockState.label;
+  const footerHint = activeBlockKind === "paragraph" ? idleHint : activeBlockState.label;
 
   const resizeAutoGrowTextarea = useCallback(() => {
     if (!autoGrow) return;
@@ -375,24 +324,8 @@ export function OrfRichTextEditor({
   }, [disabled]);
 
   useEffect(() => {
-    onBusyChangeRef.current = onBusyChange;
-  }, [onBusyChange]);
-
-  useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
-
-  useEffect(() => {
-    onErrorChangeRef.current = onErrorChange;
-  }, [onErrorChange]);
-
-  useEffect(() => {
-    formatAttachmentTextRef.current = formatAttachmentText;
-  }, [formatAttachmentText]);
-
-  useEffect(() => {
-    onAttachmentInsertRef.current = onAttachmentInsert;
-  }, [onAttachmentInsert]);
 
   useEffect(() => {
     onFilesInsertRef.current = onFilesInsert;
@@ -413,14 +346,6 @@ export function OrfRichTextEditor({
   useEffect(() => {
     onSubmitRequestRef.current = onSubmitRequest;
   }, [onSubmitRequest]);
-
-  useEffect(() => {
-    onUploadAttachmentRef.current = onUploadAttachment;
-  }, [onUploadAttachment]);
-
-  useEffect(() => {
-    onUploadImageRef.current = onUploadImage;
-  }, [onUploadImage]);
 
   useEffect(() => {
     submitOnEnterRef.current = submitOnEnter;
@@ -452,63 +377,6 @@ export function OrfRichTextEditor({
   useEffect(() => {
     if (autoFocus && !disabled) focusSelection(markdownRef.current.length);
   }, [autoFocus, disabled, focusSelection]);
-
-  const uploadAttachment = useCallback(async (file: File, selectionOverride?: OrfRichTextTextRange) => {
-    if (disabledRef.current) return;
-    const uploadAttachmentHandler = onUploadAttachmentRef.current;
-    const uploadImageHandler = onUploadImageRef.current;
-    const uploadHandler = uploadAttachmentHandler ?? uploadImageHandler;
-    if (!uploadHandler) return;
-    if (!uploadAttachmentHandler && !isImageFile(file)) {
-      onErrorChangeRef.current?.("只能上传 PNG、JPEG、GIF 或 WebP 图片");
-      return;
-    }
-
-    setUploadingAttachment(true);
-    onBusyChangeRef.current?.(true);
-    onErrorChangeRef.current?.("");
-    try {
-      const original = markdownRef.current;
-      const upload = await uploadHandler(file);
-      const attachment = upload ? parseOrfAttachmentMarkdownToken(upload.markdown) : null;
-      if (!upload || !attachment) {
-        onErrorChangeRef.current?.(uploadAttachmentHandler ? "附件上传失败" : "图片上传失败");
-        return;
-      }
-      const attachmentText = formatAttachmentTextRef.current?.(attachment, upload) ?? upload.markdown;
-      const range = selectionOverride && original === markdownRef.current ? selectionOverride : textRangeForTextarea(textareaRef.current);
-      const next = nextOrfBlockMarkdownInsert(markdownRef.current, range, attachmentText);
-      emitMarkdown(next.markdown, next.selection, [{
-        ...range, insertedLength: next.markdown.length - markdownRef.current.length + range.to - range.from,
-      }]);
-      onAttachmentInsertRef.current?.({
-        range: next.insertedRange,
-        reference: attachment,
-        text: attachmentText,
-        upload,
-      });
-      return { from: next.selection, to: next.selection };
-    } finally {
-      setUploadingAttachment(false);
-      onBusyChangeRef.current?.(false);
-    }
-  }, [emitMarkdown]);
-
-  useEffect(() => {
-    uploadAttachmentRef.current = (file: File) => {
-      void uploadAttachment(file);
-    };
-  }, [uploadAttachment]);
-
-  const uploadAttachments = useCallback(async (files: File[]) => {
-    let selection = textRangeForTextarea(textareaRef.current);
-    for (const file of files.filter((item) => item.size > 0)) {
-      const nextSelection = await uploadAttachment(file, selection);
-      if (nextSelection) {
-        selection = nextSelection;
-      }
-    }
-  }, [uploadAttachment]);
 
   const wrapInlineMarkdown = useCallback((prefix: string, suffix = prefix) => {
     const range = textRangeForTextarea(textareaRef.current);
@@ -623,19 +491,7 @@ export function OrfRichTextEditor({
     if (filesHandled) {
       event.preventDefault();
       event.stopPropagation();
-      return;
     }
-    if (files.length > 0 && onUploadAttachmentRef.current) {
-      event.preventDefault();
-      event.stopPropagation();
-      void uploadAttachments(files);
-      return;
-    }
-    const image = files.find(isImageFile);
-    if (!image || !onUploadImageRef.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    uploadAttachmentRef.current(image);
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -643,17 +499,6 @@ export function OrfRichTextEditor({
     const filesHandled = files.length > 0 ? onFilesInsertRef.current?.(files) : false;
     if (filesHandled) {
       event.preventDefault();
-      return;
-    }
-    if (files.length > 0 && onUploadAttachmentRef.current) {
-      event.preventDefault();
-      void uploadAttachments(files);
-      return;
-    }
-    const image = files.find(isImageFile);
-    if (image && onUploadImageRef.current) {
-      event.preventDefault();
-      uploadAttachmentRef.current(image);
       return;
     }
     const text = event.clipboardData?.getData("text/plain") ?? "";
@@ -794,25 +639,6 @@ export function OrfRichTextEditor({
         <ToolbarButton disabled={disabled} label="链接" onClick={openLinkEditor}>
           <LinkIcon className="h-4 w-4" />
         </ToolbarButton>
-        {(onUploadAttachment || onUploadImage) && (
-          <>
-            <ToolbarButton disabled={disabled || uploadingAttachment} label={uploadButtonLabel} onClick={() => fileInputRef.current?.click()}>
-              {onUploadAttachment ? <Paperclip className="h-4 w-4" /> : <ImagePlus className="h-4 w-4" />}
-            </ToolbarButton>
-            <input
-              ref={fileInputRef}
-              accept={onUploadAttachment ? undefined : "image/gif,image/jpeg,image/png,image/webp"}
-              className="hidden"
-              multiple={Boolean(onUploadAttachment)}
-              type="file"
-              onChange={(event) => {
-                const files = Array.from(event.target.files ?? []);
-                event.target.value = "";
-                if (files.length > 0) void uploadAttachments(files);
-              }}
-            />
-          </>
-        )}
         {toolbarControls}
       </div>
       {linkDraft.open && (

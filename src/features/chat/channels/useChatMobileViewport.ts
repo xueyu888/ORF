@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useState } from "react";
+import { keyboardInset } from "../../../hooks/visualViewport";
 
 export const chatMobileViewportQuery = "(max-width: 960px)";
 
@@ -35,10 +36,7 @@ export function useChatKeyboardInset(pageRef: RefObject<HTMLElement | null>, ena
     const viewport = window.visualViewport;
     if (!enabled || !page || !viewport) return;
     const sync = () => {
-      const inset = viewport.scale === 1
-        ? Math.max(0, Math.round(window.innerHeight - viewport.height - viewport.offsetTop))
-        : 0;
-      page.style.setProperty("--orf-chat-keyboard-inset", `${inset}px`);
+      page.style.setProperty("--orf-chat-keyboard-inset", `${keyboardInset(viewport)}px`);
     };
     sync();
     viewport.addEventListener("resize", sync);

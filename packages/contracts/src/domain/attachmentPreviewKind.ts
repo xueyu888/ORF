@@ -42,3 +42,7 @@ function extensionFromAttachmentPreviewFileName(fileName: string) {
   const match = /\.([A-Za-z0-9]{1,16})$/.exec(leafName);
   return match?.[1]?.toLowerCase() ?? "";
 }
+
+export function commentAttachmentContentUrl(id: string) {
+  return `/api/comments/attachments/${encodeURIComponent(id)}/content`;
+}

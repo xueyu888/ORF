@@ -1,3 +1,5 @@
+import { effectiveOrfAttachmentIds, replaceEffectiveOrfAttachmentReferences } from "@orf/rich-text";
+
 export type IssueCommentDraftChannel = "internal" | "gitlab";
 
 export type IssueCommentDraftScope = {
@@ -232,9 +234,7 @@ export function completeIssueCommentRequest(
   const normalized = submittedBody.trim();
   if (!draftKey) return true;
 
-  if (inFlightRequests.get(draftKey) === requestId) {
-    inFlightRequests.delete(draftKey);
-  }
+  if (inFlightRequests.get(draftKey) !== requestId) return false;
 
   const requestKey = pendingRequestKey(draftKey);
   const existingRequest = readPendingRequest(requestKey);
@@ -244,17 +244,21 @@ export function completeIssueCommentRequest(
     && existingRequest.body === normalized,
   );
 
-  let clearedDraft = false;
-  if (matchesRequest) {
-    removePendingRequest(requestKey);
-    const storedDraft = readIssueCommentDraft(scope);
-    if (!storedDraft || storedDraft === submittedBody || storedDraft.trim() === normalized) {
-      removeDraftBody(draftKey);
-      clearedDraft = true;
+  if (matchesRequest) removePendingRequest(requestKey);
+  const clearedDraft = matchesRequest && clearIssueCommentDraftIfMatches(scope, submittedBody);
+  if (!clearedDraft) {
+    // The author may have navigated away before the receipt. The session draft
+    // must also relinquish consumed uploads, independently of the editor view.
+    const sent = effectiveOrfAttachmentIds(submittedBody);
+    if (sent.size) {
+      const stored = readIssueCommentDraft(scope);
+      const remaining = replaceEffectiveOrfAttachmentReferences(stored, (ref, token) =>
+        ref.kind === "attached" && sent.has(ref.attachmentId) ? "" : token);
+      if (remaining !== stored) writeIssueCommentDraft(scope, remaining);
     }
   }
 
-  notifyDraftListeners(draftKey);
+  finishIssueCommentRequest(scope, requestId);
   return clearedDraft;
 }
 
@@ -320,7 +324,6 @@ function clearIssueCommentDraft(scope: IssueCommentDraftScope): void {
 
   removeDraftBody(key);
   removePendingRequest(pendingRequestKey(key));
-  notifyDraftListeners(key);
 }
 
 export function clearIssueCommentDraftIfMatches(
@@ -330,18 +333,12 @@ export function clearIssueCommentDraftIfMatches(
   const stored = readIssueCommentDraft(scope);
   if (!stored) {
     const key = issueCommentDraftKey(scope);
-    if (key) {
-      const requestKey = pendingRequestKey(key);
-      const existingRequest = readPendingRequest(requestKey);
-      if (existingRequest && existingRequest.body === submittedBody.trim()) {
-        removePendingRequest(requestKey);
-      }
+    if (key && readPendingRequest(pendingRequestKey(key))?.body === submittedBody.trim()) {
+      removePendingRequest(pendingRequestKey(key));
     }
     return true;
   }
-  if (stored === submittedBody || stored.trim() === submittedBody.trim()) {
-    clearIssueCommentDraft(scope);
-    return true;
-  }
-  return false;
+  if (stored.trim() !== submittedBody.trim()) return false;
+  clearIssueCommentDraft(scope);
+  return true;
 }

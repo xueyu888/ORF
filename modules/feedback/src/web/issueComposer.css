@@ -1,23 +1,23 @@
 .orf-primitive-dialog:has(.issue-compose) {
-  width: min(600px, 100%);
+  --compose-padding: 20px;
+  --compose-action: 32px;
+  --compose-footer-gap: 10px;
+  --compose-safe: 0px;
+  width: min(680px, 100%);
   font-size: var(--orf-text-sm);
 }
-
 .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header {
-  position: absolute;
-  z-index: 2;
-  right: 14px;
-  top: 12px;
-  padding: 0;
   border: none;
+  padding: 10px 12px 0 var(--compose-padding);
 }
-
-.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-heading {
-  display: none;
+.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-title {
+  color: var(--orf-text-secondary);
+  font-size: var(--orf-text-sm);
+  font-weight: var(--orf-weight-medium);
 }
-
-.orf-primitive-dialog-body.issue-compose {
-  padding: 14px 20px 18px;
+.orf-primitive-dialog-body.issue-compose { padding: 8px var(--compose-padding) 16px; }
+.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-footer {
+  padding: var(--compose-footer-gap) var(--compose-padding);
 }
 
 .issue-compose fieldset {
@@ -27,8 +27,6 @@
   margin: 0;
 }
 
-.issue-compose-options,
-.issue-compose-context,
 .issue-compose-actions,
 .issue-compose-actions button,
 .issue-compose-properties,
@@ -36,48 +34,11 @@
 .issue-compose-saved,
 .issue-compose-saved button,
 .issue-compose-source :is(div, strong),
-.issue-compose-files,
-.issue-compose-files button,
 .issue-compose-source label,
 .issue-compose-actions label {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.issue-compose-options {
-  padding-inline-end: 44px;
-  justify-content: space-between;
-  min-height: 28px;
-}
-
-.issue-compose-context {
-  min-width: 0;
-  gap: 5px;
-  color: var(--orf-text-muted);
-  font-size: var(--orf-text-xs);
-}
-
-.issue-compose-context > span,
-.issue-compose-context > strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.issue-compose-context > strong {
-  color: var(--orf-text-secondary);
-  font-weight: var(--orf-weight-medium);
-  flex-shrink: 0;
-}
-
-.issue-compose-context svg {
-  flex-shrink: 0;
-}
-
-.issue-compose-key {
-  font-family: var(--orf-font-mono);
-  flex-shrink: 0;
 }
 
 .issue-compose-properties button,
@@ -96,26 +57,6 @@
   transition: background var(--orf-duration-fast) var(--orf-ease-standard), color var(--orf-duration-fast) var(--orf-ease-standard);
 }
 
-.issue-compose-template {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  justify-content: center;
-  flex: none;
-  min-height: 28px;
-  padding-inline: 8px;
-  border: 1px solid var(--orf-border);
-  border-radius: var(--orf-radius-xs);
-  color: var(--orf-text-secondary);
-  font-size: var(--orf-text-xs);
-  cursor: pointer;
-}
-
-.issue-compose-template:is(:hover, [aria-expanded="true"]) {
-  background-color: var(--orf-bg-row-hover);
-  color: var(--orf-text-primary);
-}
-
 .issue-compose-properties button:not(:disabled):hover,
 .issue-compose-saved button:hover,
 .issue-compose-actions button:hover {
@@ -123,14 +64,14 @@
   color: var(--orf-text-primary);
 }
 
-.issue-compose .issue-compose-title {
+.orf-primitive-dialog-body.issue-compose input.issue-compose-title {
   display: block;
-  margin: 12px 0 0;
+  margin: 0;
   width: 100%;
   padding: 0;
-  min-height: 30px;
+  min-height: 36px;
   color: var(--orf-text-primary);
-  font-size: 18px;
+  font-size: var(--orf-text-xl);
   font-weight: var(--orf-weight-semibold);
   letter-spacing: -.015em;
   background: transparent;
@@ -140,82 +81,37 @@
 }
 
 .issue-compose :is(input, textarea)::placeholder { color: var(--orf-text-faint); }
-:is(.issue-compose, .issue-editor) .orf-rich-text-editor,
-:is(.issue-compose, .issue-editor) .orf-rich-text-editor:focus-within:has(textarea.orf-rich-text-editor-content:focus) {
-  border: none;
-  background: transparent;
-  box-shadow: none;
-}
-
-.issue-compose .orf-rich-text-editor-content {
-  min-height: 96px;
-  max-height: 36dvh;
+.issue-compose .orf-editor-page {
+  --orf-editor-max-height: 36dvh;
   padding: 6px 0;
   font-size: var(--orf-text-base);
 }
+.issue-compose .orf-editor-page .ProseMirror { min-height: 110px; }
 
-:is(.issue-compose, .issue-editor) .orf-rich-text-toolbar {
-  order: 2;
-  padding: 3px 0;
-  border: none;
-  gap: 1px;
-}
-
-:is(.issue-compose, .issue-editor) .orf-rich-text-tool-button {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--orf-radius-xs);
-}
-
-:is(.issue-compose, .issue-editor) .orf-rich-text-tool-button svg { width: 14px; height: 14px; }
-:is(.issue-compose, .issue-editor) .orf-rich-text-footer:has(.orf-comment-hint:empty) { display: none; }
-:is(.issue-compose, .issue-editor) .orf-rich-text-footer { order: 3; }
-
-.issue-compose-properties,
-.issue-compose-files {
-  margin-top: 14px;
-  flex-wrap: wrap;
-}
-
-.issue-compose-properties button,
-.issue-compose-files button {
+.issue-compose-properties { margin-top: 14px; }
+.issue-compose-properties button {
   font-variant-numeric: tabular-nums;
   min-width: 0;
   max-width: 156px;
-  padding-inline: 8px;
+  height: 28px;
+  gap: 4px;
+  padding-inline: 6px;
+  color: var(--orf-text-muted);
+  border-radius: var(--orf-radius-sm);
 }
-
-.issue-compose-properties { row-gap: 0; }
-.issue-compose-properties button[data-filled="true"] { color: var(--orf-text-primary); }
-.issue-compose-properties > button {
-  border-block: 6px solid transparent;
-  border-radius: var(--orf-radius-xs) / calc(6px + var(--orf-radius-xs));
-  background-color: var(--orf-surface-subtle);
-  background-clip: padding-box;
+.issue-compose-properties button[data-compact="true"] { flex: none; }
+.issue-compose-properties button[data-filled="true"] {
+  color: var(--orf-text-primary);
+  background: var(--orf-surface-subtle);
 }
-.issue-compose-dates { display: flex; flex-basis: 100%; gap: inherit; }
-.issue-compose-dates button { flex-basis: 140px; }
-
+.issue-compose-properties button > :is(svg, i) { flex: none; }
 .issue-compose-properties button:disabled { cursor: default; }
-.issue-compose-properties button > span:last-child,
-.issue-compose-files button span {
+.issue-compose-properties button > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .issue-compose-properties .issue-compose-avatar { width: 16px; height: 16px; min-width: 16px; font-size: 10px; }
-
-.issue-compose-files button {
-  border-radius: var(--orf-radius-xs);
-  min-height: 28px;
-  color: var(--orf-text-muted);
-  font-size: var(--orf-text-xs);
-  cursor: pointer;
-  background: var(--orf-surface-control);
-}
-.issue-compose-files button:hover { color: var(--orf-danger-text); }
-.issue-compose-files :is(img, svg) { flex-shrink: 0; }
-.issue-compose-files img { width: 28px; height: 28px; object-fit: cover; }
 
 .issue-compose [role=alert],
 .issue-compose-saved {
@@ -241,7 +137,20 @@
 .issue-compose-source p { margin-block: 6px; max-height: 112px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .issue-compose-source div { gap: 4px 14px; flex-wrap: wrap; }
 
-.issue-compose-actions { width: 100%; justify-content: end; gap: 10px; }
+.issue-compose-actions {
+  width: 100%;
+  gap: 2px;
+  white-space: nowrap;
+}
+.issue-compose-actions label { margin-left: auto; margin-right: 10px; min-height: var(--compose-action); }
+.issue-compose-actions button:not(:last-child) {
+  width: var(--compose-action);
+  min-height: var(--compose-action);
+  flex: none;
+  justify-content: center;
+  padding: 0;
+}
+
 .issue-compose-actions label, .issue-compose-source label { font-size: var(--orf-text-xs); color: var(--orf-text-secondary); cursor: pointer; }
 .issue-compose-actions input, .issue-compose-source input { accent-color: var(--orf-accent); margin: 0; }
 .issue-compose-actions input[role="switch"] {
@@ -265,42 +174,73 @@
 }
 .issue-compose-actions input[role="switch"]:checked { background-color: var(--orf-accent); }
 .issue-compose-actions input[role="switch"]:checked::before { background: var(--orf-on-accent); transform: translateX(12px); }
-.issue-compose-actions button { padding-inline: 12px; min-height: 32px; font-size: var(--orf-text-sm); }
-.issue-compose-actions button:last-child { color: var(--orf-on-accent); background: var(--orf-accent); }
+.issue-compose-actions button:last-child {
+  min-height: var(--compose-action);
+  padding-inline: 12px;
+  gap: 10px;
+  border-radius: var(--orf-radius-sm);
+  font-size: var(--orf-text-sm);
+  color: var(--orf-on-accent);
+  background: var(--orf-accent);
+}
 .issue-compose-actions button:last-child:hover { background: var(--orf-accent-hover); }
 .issue-compose-actions button:disabled { opacity: .65; cursor: wait; }
 .issue-compose-actions kbd { font: inherit; font-size: var(--orf-text-2xs); }
 
-.orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-close,
-.issue-compose :is(button, .issue-compose-title, .issue-compose-source label),
-.issue-compose-actions :is(button, label) {
-  min-width: var(--orf-touch-target-size);
-  min-height: var(--orf-touch-target-size);
-}
-
 @media (max-width: 960px) {
-  .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header { top: 9px; right: 5px; }
-  .orf-primitive-dialog-body.issue-compose { padding: 10px 14px; }
-  .issue-compose .orf-rich-text-editor-content { font-size: 16px; min-height: 100px; }
-  :is(.issue-compose, .issue-editor) .orf-rich-text-tool-button { width: 44px; height: 44px; }
-  .issue-compose-actions input[role="switch"] {
-    width: var(--orf-touch-target-size);
-    height: var(--orf-touch-target-size);
-    border: solid transparent;
-    border-width: 14px 8px;
-    background-clip: padding-box;
+  .orf-primitive-dialog:has(.issue-compose) {
+    --compose-action: 44px;
+    --compose-footer-gap: 6px;
+    --compose-padding: 14px;
+    bottom: calc(var(--compose-inset, 0px) / 2);
+    max-height: min(86dvh, calc(var(--compose-height, 100dvh) - 32px));
   }
+  .orf-primitive-dialog:has(.issue-compose) .orf-primitive-dialog-header { padding: 0 6px 0 var(--compose-padding); }
+  .orf-primitive-dialog-body.issue-compose { padding-block: 0 14px; }
+  .issue-compose .orf-editor-page { font-size: 16px; }
+  .issue-compose .orf-editor-page .ProseMirror { min-height: clamp(72px, 14dvh, 100px); }
+  .issue-compose-properties { flex-wrap: wrap; }
+  .issue-compose-properties button { height: var(--compose-action); max-width: 100%; padding-inline: 8px; }
+  .issue-compose-source label, .issue-compose-saved button { min-height: 44px; }
   .issue-compose-actions kbd { display: none; }
-  .issue-compose-actions { justify-content: space-between; }
-  .issue-compose-actions label { margin-right: auto; }
 }
 
 @media (max-width: 640px) {
-  .orf-primitive-dialog:has(.issue-compose) { border-radius: var(--orf-radius-sheet) var(--orf-radius-sheet) 0 0; }
-  .issue-compose-template svg { display: none; }
-  .issue-compose-properties button { flex: 1 0 28%; justify-content: center; max-width: none; }
+  .orf-primitive-dialog:has(.issue-compose) {
+    --compose-safe: max(0px, var(--orf-safe-bottom) - var(--compose-inset, 0px));
+    bottom: var(--compose-inset, 0px);
+    max-height: calc(var(--compose-height, 100dvh) - max(12px, var(--orf-safe-top)));
+    padding-bottom: var(--compose-safe);
+  }
+  .issue-compose-properties button { max-width: calc(50% - 3px); }
+  .issue-compose-actions { gap: 0; }
+  .issue-compose-actions label { margin-right: 8px; }
+  .issue-compose-actions button:last-child { padding-inline: 10px; }
+}
 
-  .issue-compose-context { flex-wrap: wrap; }
+/* The keyboard toolbar and draft status share a slot. Focus changes never move
+   submit underneath the finger between touchstart and click. */
+.orf-primitive-dialog:has(.issue-compose-dock) .orf-primitive-dialog-footer {
+  gap: var(--compose-footer-gap);
+  padding-bottom: 0;
+}
+.issue-compose-dock {
+  display: grid;
+  width: 100%;
+  min-height: calc(var(--orf-editor-touch-height, 54px) - var(--compose-safe));
+  align-items: center;
+  color: var(--orf-text-muted);
+}
+.issue-compose-dock .issue-compose-saved { margin: 0; }
+.issue-compose-dock small { font-size: var(--orf-text-xs); }
+@media (pointer: coarse), (max-width: 768px) {
+  .orf-primitive-dialog:has(.issue-compose .orf-editor[data-active="true"]) .issue-compose-dock {
+    visibility: hidden;
+  }
+}
+
+@media (max-width: 350px) {
+  .orf-primitive-dialog:has(.issue-compose) { --compose-padding: 10px; --compose-action: 40px; }
 }
 
 .issue-templates small { color: var(--orf-text-muted); font-size: var(--orf-text-xs); }

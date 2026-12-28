@@ -1,27 +1,59 @@
 .issue-description {
+  --issue-action-height: var(--issue-touch-size, 28px);
+  --issue-edit-space: calc(var(--issue-action-height) + 4px);
   position: relative;
-  margin-block: 18px 28px;
-  min-height: 36px;
-  color: var(--orf-text-secondary);
+  margin-block: 14px calc(var(--issue-edit-space) + 4px);
+  min-height: 2lh;
+  color: var(--orf-text-primary);
   font-size: var(--orf-content-font-size);
   line-height: 1.7;
 }
 .issue-description[data-editable="true"] { cursor: text; }
 .issue-description-empty { margin: 0; color: var(--orf-text-muted); }
-.issue-description .issue-edit { position: absolute; inset: 0 0 auto auto; }
-.issue-description:has(.issue-edit, .issue-editor) { padding-inline-end: 36px; }
-.issue-description :is(.orf-rich-text-markdown-paragraph, .orf-rich-text-editor-content) {
-  font: inherit;
+.issue-description .issue-edit { position: absolute; inset: 0 0 auto auto; color: var(--orf-text-muted); }
+.issue-description:has(.issue-edit), .issue-editor .orf-editor-page { padding-inline-end: var(--issue-edit-space); }
+.issue-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
   padding: 0;
+  margin: 0;
+  border: 0;
+  font: inherit;
+  color: inherit;
 }
-.issue-description .orf-rich-text-editor-content { max-height: 54dvh; }
-.issue-description .orf-rich-text-editor-content:focus-visible { box-shadow: 0 1px var(--orf-accent-border); }
-.issue-description .issue-editor footer { flex-wrap: wrap; justify-content: flex-end; margin-top: 8px; }
-.issue-description .issue-editor footer small {
+.issue-description :is(.orf-rich-text-markdown-paragraph, .orf-editor-page) {
+  font: inherit;
+  color: inherit;
+}
+.issue-description .orf-rich-text-markdown-heading { line-height: max(1.25em, 1lh); margin-bottom: 0; }
+.issue-description :is(.orf-rich-text-markdown-paragraph, .orf-rich-text-markdown-heading, .orf-rich-text-markdown-list)
+  + :is(.orf-rich-text-markdown-paragraph, .orf-rich-text-markdown-list) {
+  margin-top: 1lh;
+}
+.issue-editor .orf-editor-page {
+  --orf-editor-max-height: max(54dvh, var(--issue-read-height, 0px));
+}
+.issue-editor .orf-editor-page .ProseMirror { min-height: 2lh; }
+/* Reserve the reading footprint until the first edit. */
+.issue-editor[data-unchanged="true"] .orf-editor-page {
+  --orf-editor-max-height: var(--issue-read-height, 54dvh);
+  min-height: var(--issue-read-height, 2lh);
+}
+.issue-editor footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-block: 4px calc(-1 * var(--issue-edit-space));
+}
+.issue-editor footer small {
+  min-width: 0;
   margin-inline-end: auto;
   font-size: var(--orf-text-xs);
   color: var(--orf-text-muted);
 }
+.issue-editor footer .issue-control { flex: none; }
 .issue-description .issue-conflict {
   margin-block: 8px;
   border-radius: var(--orf-radius-sm);
@@ -31,10 +63,5 @@
 .issue-description .issue-conflict summary { cursor: pointer; }
 
 @media (max-width: 960px) {
-  .issue-description { font-size: max(16px, var(--orf-content-font-size)); }
-  [data-desktop-chrome="false"] .issue-description:has(.issue-edit, .issue-editor) {
-    padding-inline-end: calc(var(--orf-touch-target-size) + 4px);
-    min-height: var(--orf-touch-target-size);
-  }
-  .issue-description .issue-editor .orf-rich-text-editor-content { font-size: inherit; }
+  .issue-description { margin-top: 8px; font-size: max(16px, var(--orf-content-font-size)); }
 }

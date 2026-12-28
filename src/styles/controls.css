@@ -476,7 +476,7 @@
 .orf-image-preview-backdrop {
   position: fixed;
   inset: 0;
-  z-index: var(--orf-layer-floating);
+  z-index: var(--orf-layer-modal);
   display: grid;
   min-width: 0;
   background: rgba(6, 10, 16, 0.86);

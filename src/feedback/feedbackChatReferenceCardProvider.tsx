@@ -19,7 +19,7 @@ import {
 import { z } from "zod";
 import { CircleDot, MessageSquare, Paperclip } from "lucide-react";
 import type { ChatMessage } from "../types/orf";
-import { replaceOrfAttachmentMarkdownTokens } from "../features/rich-text/orfRichTextMarkdown";
+import { collectEffectiveOrfReferences } from "@orf/rich-text";
 import type {
   ChatReferenceCardAttachment,
   ChatReferenceCardBodyBlock,
@@ -95,23 +95,13 @@ function assigneeName(data: FeedbackReferenceCardData) {
   return data.users.find((user) => user.id === assigneeUserId)?.name ?? "未知处理人";
 }
 
-function feedbackReferenceAttachmentCount(
-  reference: ChatIssueReference,
-  data: FeedbackReferenceCardData,
-) {
-  return reference.kind === "comment"
-    ? (data.comment?.attachments?.length ?? 0)
-    : data.feedback.reportAttachments.length;
-}
-
 function FeedbackReferenceBadge({
+  attachmentCount,
   data,
-  reference,
 }: {
+  attachmentCount: number;
   data: FeedbackReferenceCardData;
-  reference: ChatIssueReference;
 }) {
-  const attachmentCount = feedbackReferenceAttachmentCount(reference, data);
   return (
     <>
       <span className="orf-chat-feedback-reference-status">{feedbackLifecycleLabel(data.feedback)}</span>
@@ -163,64 +153,48 @@ function feedbackReferenceAttachments(
   }));
 }
 
-function addAttachmentSection(
-  blocks: ChatReferenceCardBodyBlock[],
-  attachments: FeedbackReferenceCardData["feedback"]["reportAttachments"],
-) {
-  if (attachments.length === 0) return;
-  blocks.push({
-    attachments: feedbackReferenceAttachments(attachments),
-    title: "附件",
-    type: "attachments",
-  });
-}
-
-function feedbackReferenceBodyWithoutListedAttachments(
-  bodyMarkdown: string,
-  attachments: FeedbackReferenceCardData["feedback"]["reportAttachments"],
-) {
-  const listedAttachmentIds = new Set(attachments.map((attachment) => attachment.id));
-  return replaceOrfAttachmentMarkdownTokens(bodyMarkdown, (reference, token) => (
-    reference.kind === "attached" && listedAttachmentIds.has(reference.attachmentId) ? "" : token
-  )).trim();
-}
-
-function feedbackReferenceBodyBlocks(
+function feedbackReferenceContent(
   reference: ChatIssueReference,
   data: FeedbackReferenceCardData,
-): ChatReferenceCardBodyBlock[] {
-  const blocks: ChatReferenceCardBodyBlock[] = [];
-  if (reference.kind === "comment") {
-    const attachments = data.comment?.attachments ?? [];
-    const body = feedbackReferenceBodyWithoutListedAttachments(data.comment?.body ?? "", attachments);
-    if (body) {
-      blocks.push({ bodyMarkdown: body, title: "回复内容", type: "section" });
-    }
-    addAttachmentSection(blocks, attachments);
-    return blocks;
-  }
-
-  if (reference.kind !== "feedback" || reference.payloadType !== "created") return blocks;
-
-  const description = feedbackReferenceBodyWithoutListedAttachments(
-    data.feedback.description,
-    data.feedback.reportAttachments,
+) {
+  const isComment = reference.kind === "comment";
+  const { source, attachments: matches } = collectEffectiveOrfReferences(
+    isComment ? data.comment?.body ?? "" : data.feedback.description,
   );
-  if (description) {
-    blocks.push({ bodyMarkdown: description, title: "原始报告", type: "section" });
+  const referenced = new Set(matches.flatMap(({ reference }) => reference.kind === "attached" ? [reference.attachmentId] : []));
+  const attachments = isComment
+    ? data.comment?.attachments ?? []
+    : data.feedback.reportAttachments.filter(({ id }) => referenced.has(id));
+  const blocks: ChatReferenceCardBodyBlock[] = [];
+  if (isComment || (reference.kind === "feedback" && reference.payloadType === "created")) {
+    const listed = new Set(attachments.map(({ id }) => id));
+    let cursor = 0;
+    let bodyMarkdown = "";
+    for (const { index, token, reference } of matches) {
+      if (reference.kind !== "attached" || !listed.has(reference.attachmentId)) continue;
+      bodyMarkdown += source.slice(cursor, index);
+      cursor = index + token.length;
+    }
+    bodyMarkdown += source.slice(cursor);
+    if (bodyMarkdown.trim()) {
+      blocks.push({ bodyMarkdown, title: isComment ? "回复内容" : "原始报告", type: "section" });
+    }
+    if (attachments.length) {
+      blocks.push({ attachments: feedbackReferenceAttachments(attachments), title: "附件", type: "attachments" });
+    }
   }
-  addAttachmentSection(blocks, data.feedback.reportAttachments);
-  return blocks;
+  return { attachmentCount: attachments.length, blocks };
 }
 
 function feedbackReferenceModel(
   reference: ChatIssueReference,
   data: FeedbackReferenceCardData,
 ): ChatReferenceCardModel {
+  const { attachmentCount, blocks } = feedbackReferenceContent(reference, data);
   return {
     action: { href: feedbackReferenceHref(reference), label: feedbackReferenceActionLabel(reference) },
-    badge: <FeedbackReferenceBadge data={data} reference={reference} />,
-    body: feedbackReferenceBodyBlocks(reference, data),
+    badge: <FeedbackReferenceBadge attachmentCount={attachmentCount} data={data} />,
+    body: blocks,
     className: reference.kind === "issue" ? "orf-chat-issue-card" : "orf-chat-feedback-reference-card",
     eyebrow: reference.kind === "comment" ? `回复 · ${data.feedback.issueKey}` : data.feedback.issueKey,
     icon: feedbackReferenceIcon(reference),

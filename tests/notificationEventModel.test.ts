@@ -348,6 +348,18 @@ test("comment notification content quotes text around image previews", () => {
   assert.deepEqual(commentNotificationImageAttachmentIdsFromMetadata(content.metadata), ["image-1"]);
 });
 
+test("评论通知保留代码里的附件字面文本，只展示正文有效图片", () => {
+  const token = "![截图](orf-attachment:sample)";
+  const photo = "![照片](orf-attachment:photo)";
+  const content = buildCommentNotificationContent({
+    summary: "收到评论",
+    attachments: ["sample", "photo"].map((id) => ({ id, fileName: id + ".png", mimeType: "image/png" })),
+    commentBody: ["    " + token, "`" + photo + "`", "```", token, "```", photo].join("\n"),
+  });
+  assert.deepEqual(commentNotificationImageAttachmentIdsFromMetadata(content.metadata), ["photo"]);
+  assert.equal(content.body, ["收到评论", "", ">     " + token, "> `" + photo + "`", "> ```", "> " + token, "> ```", "", photo].join("\n"));
+});
+
 test("retired notification kinds only open the archive and cannot publish new events", () => {
   for (const kind of [
     "objective.published",

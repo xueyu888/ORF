@@ -1,6 +1,6 @@
-import { ArrowLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileText, FileVideo, MoreHorizontal, Pencil, Reply, Send, Trash2, X } from "lucide-react";
-import type { FormEvent, MutableRefObject, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronRight, Download, ExternalLink, File as FileIcon, FileText, FileVideo, MoreHorizontal, Pencil, Reply, Trash2, X } from "lucide-react";
+import type { MutableRefObject } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
 import { Link } from "react-router-dom";
 import { ImagePreviewDialog, type ImagePreview } from "../../components/ImagePreviewDialog";
@@ -9,19 +9,10 @@ import { IconButton } from "../../components/ui";
 import { UserAvatar } from "../../components/UserAvatar";
 import { useDraggableFloating } from "../../hooks/useDraggableFloating";
 import type { CommentAttachment, CommentMessage, CommentTargetType, CommentThread, OrfUser } from "../../types/orf";
-import { OrfRichTextDraftEditor } from "../rich-text/OrfRichTextDraftEditor";
 import {
   type OrfAttachmentReference,
   type OrfMentionReference,
 } from "../rich-text/orfRichTextMarkdown";
-import {
-  type OrfRichTextDraft,
-  createEmptyOrfRichTextDraft,
-  orfRichTextDraftFromStoredMarkdown,
-  orfRichTextDraftHasMeaningfulContent,
-  serializeOrfRichTextDraft,
-} from "../rich-text/orfRichTextDraft";
-import type { OrfRichTextAttachmentUploadResult } from "../rich-text/OrfRichTextEditor";
 import {
   OrfRichTextMarkdownViewer,
   type OrfRichTextAttachmentPlacement,
@@ -41,7 +32,7 @@ type CommentEntry = {
 
 export type CommentMentionUser = Pick<OrfUser, "avatarUrl" | "email" | "id" | "name" | "role" | "status">;
 
-export type CommentDraft = OrfRichTextDraft;
+const CommentEditor = lazy(() => import("./CommentEditor"));
 
 export type CommentDraftMode =
   | { type: "default" }
@@ -75,20 +66,19 @@ export function CommentPanel({
   currentUserAvatarUrl?: string | null;
   currentUserId: string;
   focusedCommentId?: string | null;
-  onAddComment: (body: string, replyInput?: CommentReplyInput) => void;
+  onAddComment: (body: string, replyInput?: CommentReplyInput) => Promise<boolean>;
   onClose: () => void;
   onDeleteComment: (threadId: string, messageId: string) => void;
   onLoadMentionableUsers: (input: { targetId: string; targetType: CommentTargetType }) => Promise<CommentMentionUser[]>;
-  onUpdateComment: (threadId: string, messageId: string, body: string) => void;
-  onUploadAttachment: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
+  onUpdateComment: (threadId: string, messageId: string, body: string, expectedBody: string) => Promise<boolean>;
+  onUploadAttachment: (file: File) => Promise<CommentAttachment | null>;
   targetId: string;
   targetTitle: string;
   targetType: CommentTargetType;
   threads: CommentThread[];
 }) {
-  const [draft, setDraft] = useState<CommentDraft>(() => emptyCommentDraft());
   const [draftMode, setDraftMode] = useState<CommentDraftMode>({ type: "default" });
-  const [editState, setEditState] = useState<{ draft: CommentDraft; messageId: string; threadId: string } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [activeRootMessageId, setActiveRootMessageId] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<ImagePreview | null>(null);
   const [mentionableUsers, setMentionableUsers] = useState<CommentMentionUser[]>([]);
@@ -147,7 +137,6 @@ export function CommentPanel({
     if (activeRootMessageId && !rootEntries.some((entry) => entry.message.id === activeRootMessageId)) {
       setActiveRootMessageId(null);
       setDraftMode({ type: "default" });
-      setDraft(emptyCommentDraft());
     }
   }, [activeRootMessageId, rootEntries]);
 
@@ -156,10 +145,10 @@ export function CommentPanel({
   }, [targetId, targetType]);
 
   useEffect(() => {
-    if (editState && !commentEntries.some((entry) => entry.message.id === editState.messageId)) {
-      setEditState(null);
+    if (editingId && !commentEntries.some((entry) => entry.message.id === editingId)) {
+      setEditingId(null);
     }
-  }, [commentEntries, editState]);
+  }, [commentEntries, editingId]);
 
   const focusedId = focusedCommentId?.trim();
   const focusedEntry = focusedId ? commentEntryForFocusId(commentEntries, focusedId) : null;
@@ -170,9 +159,8 @@ export function CommentPanel({
   useEffect(() => {
     if (!focusedMessageId) return;
     setSelectedMessageId(focusedMessageId);
-    setEditState(null);
+    setEditingId(null);
     setDraftMode({ type: "default" });
-    setDraft(emptyCommentDraft());
     setActiveRootMessageId(focusedRootId ?? null);
 
     const frameId = window.requestAnimationFrame(() => {
@@ -184,14 +172,9 @@ export function CommentPanel({
 
   const resetDraft = () => {
     setDraftMode({ type: "default" });
-    setDraft(emptyCommentDraft());
   };
 
-  const handleSubmit = (event: FormEvent) => {
-    event.preventDefault();
-    const value = serializeCommentDraft(draft).trim();
-    if (!value) return;
-
+  const handleSubmit = (value: string) => {
     const replyInput =
       draftMode.type === "reply"
         ? {
@@ -203,29 +186,26 @@ export function CommentPanel({
           ? { parentMessageId: activeRootEntry.message.id }
           : undefined;
 
-    onAddComment(value, replyInput);
-
-    resetDraft();
+    return onAddComment(value, replyInput);
   };
 
   const handleReply = (rootMessageId: string, message: CommentMessage) => {
     setSelectedMessageId(message.id);
-    setEditState(null);
+    setEditingId(null);
     setDraftMode({ type: "reply", rootMessageId, targetMessageId: message.id, targetAuthor: message.author });
-    setDraft(emptyCommentDraft());
   };
 
-  const handleEdit = (threadId: string, message: CommentMessage) => {
+  const handleEdit = (message: CommentMessage) => {
     setSelectedMessageId(message.id);
     resetDraft();
-    setEditState({ draft: commentDraftFromStoredBody(message.body, mentionUsersById), messageId: message.id, threadId });
+    setEditingId(message.id);
   };
 
   const handleDelete = (threadId: string, messageId: string) => {
     const deletingRoot = rootEntries.some((entry) => entry.message.id === messageId);
     if (deletingRoot && activeRootMessageId === messageId) setActiveRootMessageId(null);
     if (selectedMessageId === messageId) setSelectedMessageId(null);
-    if (editState?.messageId === messageId) setEditState(null);
+    if (editingId === messageId) setEditingId(null);
     if (draftMode.type === "reply" && (draftMode.rootMessageId === messageId || draftMode.targetMessageId === messageId)) {
       resetDraft();
     }
@@ -235,20 +215,34 @@ export function CommentPanel({
   const openReplyDetail = (entry: CommentEntry) => {
     setActiveRootMessageId(entry.message.id);
     setSelectedMessageId(entry.message.id);
-    setEditState(null);
+    setEditingId(null);
     resetDraft();
   };
-  const updateEditDraft = (messageId: string, draft: CommentDraft) => {
-    setEditState((current) => (current?.messageId === messageId ? { ...current, draft } : current));
-  };
-  const submitEdit = (event: FormEvent, messageId: string) => {
-    event.preventDefault();
-    if (!editState || editState.messageId !== messageId) return;
-    const value = serializeCommentDraft(editState.draft).trim();
-    if (!value) return;
-    onUpdateComment(editState.threadId, editState.messageId, value);
-    setEditState(null);
-  };
+
+  const renderMessage = (entry: CommentEntry) => (
+    <CommentMessageRow
+      key={entry.message.id}
+      entry={entry}
+      canManageAllComments={canManageAllComments}
+      currentMember={currentMember}
+      currentUserId={currentUserId}
+      editing={editingId === entry.message.id}
+      mentionUsersById={mentionUsersById}
+      mentionableUsers={mentionableUsers}
+      selected={selectedMessageId === entry.message.id}
+      showReplyEntry={!activeRootEntry}
+      onOpenImage={setImagePreview}
+      onSelect={setSelectedMessageId}
+      onReply={message => handleReply(message.parentMessageId ?? message.id, message)}
+      onEnterReplies={() => openReplyDetail(entry)}
+      onEdit={handleEdit}
+      onCancelEdit={() => setEditingId(null)}
+      onSubmitEdit={onUpdateComment}
+      onUploadAttachment={onUploadAttachment}
+      onDelete={handleDelete}
+      onRegisterElement={registerCommentMessageElement(messageElementRefs)}
+    />
+  );
 
   return (
     <>
@@ -271,52 +265,11 @@ export function CommentPanel({
                   <span>回复详情</span>
                 </div>
                 <div className="orf-comment-fixed-root">
-                  <CommentMessageRow
-                    entry={activeRootEntry}
-                    canManageAllComments={canManageAllComments}
-                    currentMember={currentMember}
-                    currentUserId={currentUserId}
-                    editDraft={editState?.messageId === activeRootEntry.message.id ? editState.draft : null}
-                    mentionUsersById={mentionUsersById}
-                    mentionableUsers={mentionableUsers}
-                    selected={selectedMessageId === activeRootEntry.message.id}
-                    onOpenImage={setImagePreview}
-                    onSelect={setSelectedMessageId}
-                    onReply={(message) => handleReply(activeRootEntry.message.id, message)}
-                    onEdit={handleEdit}
-                    onCancelEdit={() => setEditState(null)}
-                    onEditDraftChange={(draft) => updateEditDraft(activeRootEntry.message.id, draft)}
-                    onSubmitEdit={(event) => submitEdit(event, activeRootEntry.message.id)}
-                    onUploadAttachment={onUploadAttachment}
-                    onDelete={handleDelete}
-                    onRegisterElement={registerCommentMessageElement(messageElementRefs)}
-                  />
+                  {renderMessage(activeRootEntry)}
                 </div>
                 {replyEntries.length > 0 ? (
                   <div className="orf-comment-message-list">
-                    {replyEntries.map((entry) => (
-                      <CommentMessageRow
-                        key={`${entry.threadId}:${entry.message.id}`}
-                        entry={entry}
-                        canManageAllComments={canManageAllComments}
-                        currentMember={currentMember}
-                        currentUserId={currentUserId}
-                        editDraft={editState?.messageId === entry.message.id ? editState.draft : null}
-                        mentionUsersById={mentionUsersById}
-                        mentionableUsers={mentionableUsers}
-                        selected={selectedMessageId === entry.message.id}
-                        onOpenImage={setImagePreview}
-                        onSelect={setSelectedMessageId}
-                        onReply={(message) => handleReply(activeRootEntry.message.id, message)}
-                        onEdit={handleEdit}
-                        onCancelEdit={() => setEditState(null)}
-                        onEditDraftChange={(draft) => updateEditDraft(entry.message.id, draft)}
-                        onSubmitEdit={(event) => submitEdit(event, entry.message.id)}
-                        onUploadAttachment={onUploadAttachment}
-                        onDelete={handleDelete}
-                        onRegisterElement={registerCommentMessageElement(messageElementRefs)}
-                      />
-                    ))}
+                    {replyEntries.map(renderMessage)}
                   </div>
                 ) : (
                   <div className="orf-comment-empty-state">暂无回复</div>
@@ -324,49 +277,36 @@ export function CommentPanel({
               </div>
             ) : rootEntries.length > 0 ? (
               <div className="orf-comment-message-list">
-                {rootEntries.map((entry) => (
-                  <CommentMessageRow
-                    key={`${entry.threadId}:${entry.message.id}`}
-                    entry={entry}
-                    canManageAllComments={canManageAllComments}
-                    currentMember={currentMember}
-                    currentUserId={currentUserId}
-                    editDraft={editState?.messageId === entry.message.id ? editState.draft : null}
-                    mentionUsersById={mentionUsersById}
-                    mentionableUsers={mentionableUsers}
-                    selected={selectedMessageId === entry.message.id}
-                    showReplyEntry
-                    onOpenImage={setImagePreview}
-                    onSelect={setSelectedMessageId}
-                    onReply={(message) => handleReply(entry.message.id, message)}
-                    onEnterReplies={() => openReplyDetail(entry)}
-                    onEdit={handleEdit}
-                    onCancelEdit={() => setEditState(null)}
-                    onEditDraftChange={(draft) => updateEditDraft(entry.message.id, draft)}
-                    onSubmitEdit={(event) => submitEdit(event, entry.message.id)}
-                    onUploadAttachment={onUploadAttachment}
-                    onDelete={handleDelete}
-                    onRegisterElement={registerCommentMessageElement(messageElementRefs)}
-                  />
-                ))}
+                {rootEntries.map(renderMessage)}
               </div>
             ) : (
               <div className="orf-comment-empty-state">暂无评论</div>
             )}
           </div>
-          <CommentComposer
-            currentMember={currentMember}
-            currentUserAvatarUrl={currentUserAvatarUrl}
-            currentUserId={currentUserId}
-            defaultReplyAuthor={activeRootEntry?.message.author}
-            draft={draft}
-            mentionableUsers={mentionableUsers}
-            mode={draftMode}
-            onCancelMode={resetDraft}
-            onDraftChange={setDraft}
-            onSubmit={handleSubmit}
-            onUploadAttachment={onUploadAttachment}
-          />
+          <div className="orf-comment-composer">
+            <PersonAvatar avatarUrl={currentUserAvatarUrl} name={currentMember} />
+            <div className="orf-comment-composer-main">
+              <span className="orf-comment-author-name">{currentMember}</span>
+              {draftMode.type === "reply" && (
+                <button type="button" className="orf-comment-draft-target" onClick={resetDraft}>
+                  <span>回复 {draftMode.targetAuthor}</span>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <Suspense fallback={null}>
+              <CommentEditor
+                key={draftMode.type === "reply" ? "reply:" + draftMode.targetMessageId : activeRootMessageId}
+                currentUserId={currentUserId}
+                mentionableUsers={mentionableUsers}
+                placeholder={draftMode.type === "reply" ? "回复 " + draftMode.targetAuthor + "..." : activeRootEntry ? "添加回复..." : "添加评论..."}
+                submitLabel={draftMode.type === "reply" || activeRootEntry ? "发送回复" : "发送评论"}
+                onSubmit={handleSubmit}
+                onSuccess={resetDraft}
+                onUploadAttachment={onUploadAttachment}
+              />
+            </Suspense>
+          </div>
         </div>
       </aside>
       {imagePreview && <ImagePreviewDialog preview={imagePreview} onClose={() => setImagePreview(null)} />}
@@ -394,14 +334,13 @@ function CommentMessageRow({
   canManageAllComments,
   currentMember,
   currentUserId,
-  editDraft,
+  editing,
   entry,
   mentionUsersById,
   mentionableUsers,
   onCancelEdit,
   onDelete,
   onEdit,
-  onEditDraftChange,
   onEnterReplies,
   onOpenImage,
   onRegisterElement,
@@ -415,21 +354,20 @@ function CommentMessageRow({
   canManageAllComments: boolean;
   currentMember: string;
   currentUserId: string;
-  editDraft: CommentDraft | null;
+  editing: boolean;
   entry: CommentEntry;
   mentionUsersById: Map<string, CommentMentionUser>;
   mentionableUsers: CommentMentionUser[];
   onCancelEdit: () => void;
   onDelete: (threadId: string, messageId: string) => void;
-  onEdit: (threadId: string, message: CommentMessage) => void;
-  onEditDraftChange: (draft: CommentDraft) => void;
+  onEdit: (message: CommentMessage) => void;
   onEnterReplies?: () => void;
   onOpenImage: (preview: ImagePreview) => void;
   onRegisterElement: (messageId: string, element: HTMLElement | null) => void;
   onReply: (message: CommentMessage) => void;
   onSelect: (messageId: string) => void;
-  onSubmitEdit: (event: FormEvent) => void;
-  onUploadAttachment: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
+  onSubmitEdit: (threadId: string, messageId: string, body: string, expectedBody: string) => Promise<boolean>;
+  onUploadAttachment: (file: File) => Promise<CommentAttachment | null>;
   selected: boolean;
   showReplyEntry?: boolean;
 }) {
@@ -501,7 +439,7 @@ function CommentMessageRow({
                 type="button"
                 onClick={() => {
                   setMoreActionsOpen(false);
-                  onEdit(threadId, message);
+                  onEdit(message);
                 }}
               />
             )}
@@ -538,23 +476,28 @@ function CommentMessageRow({
             )}
           </div>
         </div>
-        {editDraft ? (
-          <CommentInlineEditor
-            currentUserId={currentUserId}
-            draft={editDraft}
-            mentionableUsers={mentionableUsers}
-            onCancel={onCancelEdit}
-            onDraftChange={onEditDraftChange}
-            onSubmit={onSubmitEdit}
-            onUploadAttachment={onUploadAttachment}
-          />
+        {editing ? (
+          <Suspense fallback={null}>
+            <CommentEditor
+              initialBody={message.body}
+              attachments={message.attachments}
+              currentUserId={currentUserId}
+              mentionableUsers={mentionableUsers}
+              placeholder="编辑评论..."
+              submitLabel="保存评论"
+              onCancel={onCancelEdit}
+              onSubmit={(body, expectedBody) => onSubmitEdit(threadId, message.id, body, expectedBody)}
+              onSuccess={onCancelEdit}
+              onUploadAttachment={onUploadAttachment}
+            />
+          </Suspense>
         ) : (
-          <div className="orf-comment-body" onDoubleClick={(event) => { event.stopPropagation(); if (canManageMessage) onEdit(threadId, message); }}>
+          <div className="orf-comment-body" onDoubleClick={(event) => { event.stopPropagation(); if (canManageMessage) onEdit(message); }}>
             {message.replyToAuthor && <span className="orf-comment-reply-prefix">回复{message.replyToAuthor}: </span>}
             <CommentBodyText attachments={message.attachments ?? []} body={message.body} mentionUsersById={mentionUsersById} onOpenImage={onOpenImage} />
           </div>
         )}
-        {!editDraft && showReplyEntry && entry.replyCount > 0 && (
+        {!editing && showReplyEntry && entry.replyCount > 0 && (
           <button type="button" className="orf-comment-reply-count" onClick={(event) => { event.stopPropagation(); onEnterReplies?.(); }}>
             共 {entry.replyCount} 条回复
             <ChevronRight className="h-3.5 w-3.5" />
@@ -570,11 +513,13 @@ export function CommentBodyText({
   body,
   mentionUsersById,
   onOpenImage,
+  onToggleTaskItem,
 }: {
   attachments: CommentAttachment[];
   body: string;
-  mentionUsersById: Map<string, CommentMentionUser>;
-  onOpenImage: (preview: ImagePreview) => void;
+  mentionUsersById: ReadonlyMap<string, { name: string; email?: string | null }>;
+  onOpenImage: (preview: { alt: string; downloadUrl: string; label: string; src: string }) => void;
+  onToggleTaskItem?: (taskIndex: number) => void;
 }) {
   const attachmentsById = new Map(attachments.map((attachment) => [attachment.id, attachment]));
   const renderMention = (reference: OrfMentionReference, key: string) => {
@@ -634,6 +579,7 @@ export function CommentBodyText({
   return (
     <OrfRichTextMarkdownViewer
       body={body}
+      onToggleTaskItem={onToggleTaskItem}
       enableTitleAutolinks
       renderAttachment={renderAttachment}
       renderLink={(href, children, key) => (
@@ -809,201 +755,6 @@ function CommentFileAttachmentCard({
     <figure className="orf-comment-attachment orf-comment-file-attachment">
       {content}
     </figure>
-  );
-}
-
-export function emptyCommentDraft(): CommentDraft {
-  return createEmptyOrfRichTextDraft();
-}
-
-export function commentDraftFromStoredBody(body: string, usersById?: ReadonlyMap<string, { name: string }>): CommentDraft {
-  return orfRichTextDraftFromStoredMarkdown(body, { usersById });
-}
-
-export function serializeCommentDraft(draft: CommentDraft) {
-  return serializeOrfRichTextDraft(draft);
-}
-
-export function CommentDraftFields({
-  allowEmptySubmit = false,
-  autoFocus = false,
-  autoGrow = false,
-  cancelLabel = "取消",
-  currentUserId,
-  draft,
-  footerActions,
-  idleHint,
-  mentionableUsers,
-  onCancel,
-  onDraftChange,
-  onUploadAttachment,
-  placeholder,
-  showSubmitButton = true,
-  submitOnEnter = true,
-  submitLabel,
-}: {
-  allowEmptySubmit?: boolean;
-  autoFocus?: boolean;
-  autoGrow?: boolean;
-  cancelLabel?: string;
-  currentUserId: string;
-  draft: CommentDraft;
-  footerActions?: ReactNode;
-  idleHint?: string;
-  mentionableUsers: CommentMentionUser[];
-  onCancel?: () => void;
-  onDraftChange: (draft: CommentDraft) => void;
-  onUploadAttachment: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
-  placeholder: string;
-  showSubmitButton?: boolean;
-  submitOnEnter?: boolean;
-  submitLabel: string;
-}) {
-  const fieldRef = useRef<HTMLDivElement | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [uploadError, setUploadError] = useState("");
-  const draftHasContent = orfRichTextDraftHasMeaningfulContent(draft);
-  const submitDraftFromEditor = () => {
-    if (uploadingImage) return;
-    fieldRef.current?.closest("form")?.requestSubmit();
-  };
-
-  return (
-    <div ref={fieldRef} className="orf-comment-rich-text-field">
-      <OrfRichTextDraftEditor
-        autoFocus={autoFocus}
-        autoGrow={autoGrow}
-        currentUserId={currentUserId}
-        draft={draft}
-        idleHint={uploadError || (idleHint ?? "Enter 发送，Shift + Enter 换行")}
-        mentionableUsers={mentionableUsers}
-        onBusyChange={setUploadingImage}
-        onDraftChange={(nextDraft) => {
-          setUploadError("");
-          onDraftChange(nextDraft);
-        }}
-        onErrorChange={setUploadError}
-        onSubmitRequest={submitDraftFromEditor}
-        onUploadAttachment={onUploadAttachment}
-        placeholder={placeholder}
-        submitOnEnter={submitOnEnter}
-        footer={
-          <>
-            {footerActions}
-            {onCancel && (
-              <IconButton icon={X} label={cancelLabel} size="sm" type="button" onClick={onCancel} />
-            )}
-            {showSubmitButton && (
-              <IconButton
-                className="orf-comment-send-button"
-                type="submit"
-                icon={Send}
-                label={submitLabel}
-                size="sm"
-                variant="primary"
-                disabled={(!draftHasContent && !allowEmptySubmit) || uploadingImage}
-              />
-            )}
-          </>
-        }
-      />
-    </div>
-  );
-}
-
-export function CommentInlineEditor({
-  currentUserId,
-  draft,
-  mentionableUsers,
-  onCancel,
-  onDraftChange,
-  onSubmit,
-  onUploadAttachment,
-}: {
-  currentUserId: string;
-  draft: CommentDraft;
-  mentionableUsers: CommentMentionUser[];
-  onCancel: () => void;
-  onDraftChange: (draft: CommentDraft) => void;
-  onSubmit: (event: FormEvent) => void;
-  onUploadAttachment: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
-}) {
-  return (
-    <form className="orf-comment-inline-editor" onClick={(event) => event.stopPropagation()} onDoubleClick={(event) => event.stopPropagation()} onSubmit={onSubmit}>
-      <CommentDraftFields
-        autoFocus
-        cancelLabel="取消编辑"
-        currentUserId={currentUserId}
-        draft={draft}
-        mentionableUsers={mentionableUsers}
-        onCancel={onCancel}
-        onDraftChange={onDraftChange}
-        onUploadAttachment={onUploadAttachment}
-        placeholder="编辑评论..."
-        submitLabel="保存评论"
-      />
-    </form>
-  );
-}
-
-export function CommentComposer({
-  allowEmptySubmit,
-  currentMember,
-  currentUserAvatarUrl,
-  currentUserId,
-  defaultReplyAuthor,
-  draft,
-  footerActions,
-  mentionableUsers,
-  mode,
-  onCancelMode,
-  onDraftChange,
-  onSubmit,
-  onUploadAttachment,
-  submitLabel: submitLabelOverride,
-}: {
-  allowEmptySubmit?: boolean;
-  currentMember: string;
-  currentUserAvatarUrl?: string | null;
-  currentUserId: string;
-  defaultReplyAuthor?: string;
-  draft: CommentDraft;
-  footerActions?: ReactNode;
-  mentionableUsers: CommentMentionUser[];
-  mode: CommentDraftMode;
-  onCancelMode: () => void;
-  onDraftChange: (draft: CommentDraft) => void;
-  onSubmit: (event: FormEvent) => void;
-  onUploadAttachment: (file: File) => Promise<OrfRichTextAttachmentUploadResult | null>;
-  submitLabel?: string;
-}) {
-  const placeholder = mode.type === "reply" ? `回复 ${mode.targetAuthor}...` : defaultReplyAuthor ? "添加回复..." : "添加评论...";
-  const submitLabel = submitLabelOverride ?? (mode.type === "reply" || defaultReplyAuthor ? "发送回复" : "发送评论");
-
-  return (
-    <form className="orf-comment-composer" onSubmit={onSubmit}>
-      <PersonAvatar avatarUrl={currentUserAvatarUrl} name={currentMember} />
-      <div className="orf-comment-composer-main">
-        <span className="orf-comment-author-name">{currentMember}</span>
-        {mode.type === "reply" && (
-          <button type="button" className="orf-comment-draft-target" onClick={onCancelMode}>
-            <span>{`回复 ${mode.targetAuthor}`}</span>
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </div>
-      <CommentDraftFields
-        allowEmptySubmit={allowEmptySubmit}
-        currentUserId={currentUserId}
-        draft={draft}
-        footerActions={footerActions}
-        mentionableUsers={mentionableUsers}
-        onDraftChange={onDraftChange}
-        onUploadAttachment={onUploadAttachment}
-        placeholder={placeholder}
-        submitLabel={submitLabel}
-      />
-    </form>
   );
 }
 

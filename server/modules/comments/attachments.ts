@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
 import { and, eq, gt, inArray, isNull, lt } from "drizzle-orm";
 import type { db } from "../../db/client";
-import { attachmentNativeVideoContentType, attachmentPreviewKind } from "@orf/contracts/domain/attachmentPreviewKind";
+import { attachmentNativeVideoContentType, attachmentPreviewKind, commentAttachmentContentUrl } from "@orf/contracts/domain/attachmentPreviewKind";
 import type { CommentAttachment, CommentAttachmentPreviewKind, CommentTargetType } from "@orf/contracts/types/orf";
 import { commentAttachments } from "../../db/schema";
 import {
@@ -44,18 +44,6 @@ function makeCommentAttachmentId() {
   return `catt_${Date.now()}_${nextAttachmentIdCounter()}_${randomUUID()}`;
 }
 
-function commentAttachmentContentUrl(id: string) {
-  return `/api/comments/attachments/${encodeURIComponent(id)}/content`;
-}
-
-function commentAttachmentDownloadUrl(id: string) {
-  return `/api/comments/attachments/${encodeURIComponent(id)}/content?disposition=attachment`;
-}
-
-function commentAttachmentPreviewUrl(id: string) {
-  return `/api/comments/attachments/${encodeURIComponent(id)}/content?disposition=inline`;
-}
-
 function normalizeMimeType(value: string) {
   return value.split(";")[0]?.trim().toLowerCase() ?? "";
 }
@@ -76,13 +64,13 @@ export function commentAttachmentDto(row: CommentAttachmentRow | CommentAttachme
   const previewKind = commentAttachmentPreviewKind(row);
   return {
     contentUrl: commentAttachmentContentUrl(row.id),
-    downloadUrl: commentAttachmentDownloadUrl(row.id),
+    downloadUrl: commentAttachmentContentUrl(row.id) + "?disposition=attachment",
     id: row.id,
     fileName: row.fileName,
     mimeType: row.mimeType,
     fileSize: row.fileSize,
     previewKind,
-    previewUrl: previewKind === "download" ? undefined : commentAttachmentPreviewUrl(row.id),
+    previewUrl: previewKind === "download" ? undefined : commentAttachmentContentUrl(row.id) + "?disposition=inline",
     width: row.width ?? undefined,
     height: row.height ?? undefined,
   };

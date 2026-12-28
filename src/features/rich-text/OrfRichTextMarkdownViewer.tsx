@@ -29,6 +29,7 @@ export type OrfRichTextAttachmentPlacement = "block" | "inline";
 export type OrfRichTextMarkdownViewerProps = {
   body: string;
   compact?: boolean;
+  onToggleTaskItem?: (taskIndex: number) => void;
   enableTitleAutolinks?: boolean;
   renderAttachment?: (
     reference: OrfAttachmentReference,
@@ -177,6 +178,7 @@ function defaultRenderAttachment(reference: OrfAttachmentReference, key: string)
 }
 
 type InlineRenderContext = Required<Pick<OrfRichTextMarkdownViewerProps, "renderPlainText">> & {
+  nextTaskAction?: () => () => void;
   renderAttachment: NonNullable<OrfRichTextMarkdownViewerProps["renderAttachment"]>;
   renderLink: NonNullable<OrfRichTextMarkdownViewerProps["renderLink"]>;
   renderMention: NonNullable<OrfRichTextMarkdownViewerProps["renderMention"]>;
@@ -309,24 +311,25 @@ function MarkdownCodeBlock({
   );
 }
 
-function MarkdownListBlock({
-  context,
-  list,
-  nodeKey,
-}: {
-  context: InlineRenderContext;
-  list: OrfMarkdownList;
-  nodeKey: string;
-}) {
+function renderMarkdownList(list: OrfMarkdownList, context: InlineRenderContext, nodeKey: string) {
   const ListTag = list.ordered ? "ol" : "ul";
   return (
-    <ListTag className={`${markdownClassNamePrefix}-list`} start={list.start && list.start !== 1 ? list.start : undefined}>
+    <ListTag key={nodeKey} className={`${markdownClassNamePrefix}-list`} start={list.start && list.start !== 1 ? list.start : undefined}>
       {list.items.map((item, index) => (
         <li
           className={item.checked === null ? undefined : `${markdownClassNamePrefix}-task-item`}
           key={`${nodeKey}:item:${index}`}
         >
-          {item.checked !== null && <input checked={item.checked} readOnly type="checkbox" />}
+          {item.checked !== null && (
+            <input
+              aria-label={item.text || "任务"}
+              checked={item.checked}
+              disabled={!context.nextTaskAction}
+              onChange={context.nextTaskAction?.()}
+              onClick={(event) => event.stopPropagation()}
+              type="checkbox"
+            />
+          )}
           {renderInlineFragments(item.text, context, `${nodeKey}:item:${index}`)}
           {item.segments.map((segment, segmentIndex) => (
             segment.kind === "continuation" ? (
@@ -334,12 +337,7 @@ function MarkdownListBlock({
                 {renderLineBreakJoined(segment.lines, context, `${nodeKey}:item:${index}:continuation:${segmentIndex}`)}
               </span>
             ) : (
-              <MarkdownListBlock
-                context={context}
-                key={`${nodeKey}:item:${index}:child:${segmentIndex}`}
-                list={segment.list}
-                nodeKey={`${nodeKey}:item:${index}:child:${segmentIndex}`}
-              />
+              renderMarkdownList(segment.list, context, `${nodeKey}:item:${index}:child:${segmentIndex}`)
             )
           ))}
         </li>
@@ -384,7 +382,7 @@ function renderMarkdownBlocks(
       );
     }
     if (block.kind === "list") {
-      return <MarkdownListBlock context={context} key={block.key} list={block.list} nodeKey={block.key} />;
+      return renderMarkdownList(block.list, context, block.key);
     }
     if (block.kind === "table") {
       const headerCount = block.table.headers.length;
@@ -394,7 +392,7 @@ function renderMarkdownBlocks(
             <thead>
               <tr>
                 {block.table.headers.map((header, index) => (
-                  <th align={block.table.alignments[index] ?? undefined} key={`${block.key}:header:${index}`}>
+                  <th style={{ textAlign: block.table.alignments[index] ?? undefined }} key={`${block.key}:header:${index}`}>
                     {renderInlineFragments(header, context, `${block.key}:header:${index}`)}
                   </th>
                 ))}
@@ -406,7 +404,7 @@ function renderMarkdownBlocks(
                 return (
                   <tr key={`${block.key}:row:${rowIndex}`}>
                     {row.map((cell, cellIndex) => (
-                      <td align={block.table.alignments[cellIndex] ?? undefined} key={`${block.key}:cell:${rowIndex}:${cellIndex}`}>
+                      <td style={{ textAlign: block.table.alignments[cellIndex] ?? undefined }} key={`${block.key}:cell:${rowIndex}:${cellIndex}`}>
                         {renderInlineFragments(cell, context, `${block.key}:cell:${rowIndex}:${cellIndex}`)}
                       </td>
                     ))}
@@ -447,6 +445,7 @@ function renderMarkdownBlocks(
 export function OrfRichTextMarkdownViewer({
   body,
   compact = false,
+  onToggleTaskItem,
   enableTitleAutolinks = false,
   renderAttachment,
   renderLink = defaultRenderLink,
@@ -458,7 +457,12 @@ export function OrfRichTextMarkdownViewer({
   const blocks = parseOrfMarkdownBlocks(body);
   if (blocks.length === 0) return null;
 
+  let taskIndex = 0;
   const context: InlineRenderContext = {
+    nextTaskAction: onToggleTaskItem && (() => {
+      const index = taskIndex++;
+      return () => onToggleTaskItem(index);
+    }),
     renderAttachment: renderAttachment ?? defaultRenderAttachment,
     renderLink,
     renderMention: renderMention ?? ((reference, key) => defaultRenderMention(reference, key, usersById)),

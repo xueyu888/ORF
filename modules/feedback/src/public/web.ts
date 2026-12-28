@@ -13,7 +13,7 @@ import {
   issuesRootPath,
 } from "../contracts/links";
 import { FeedbackWebHostProvider, type FeedbackWebHost } from "../web/runtime";
-import { IssueComposer } from "../web/IssueComposer";
+import { IssueComposer } from "../web/IssueComposerLauncher";
 import { IssueCommandResult, IssueStageGlyph } from "../web/IssueGlyphs";
 import { IssueInbox } from "../web/IssueInbox";
 import { personalViews, resolveIssueView, viewNames } from "../web/model/workbench";
@@ -150,19 +150,9 @@ export function createFeedbackWebContribution(host: FeedbackWebHost): FeedbackWe
     })),
   };
 }
-export type {
-  FeedbackCommentDraft,
-  FeedbackCommentDraftMode,
-  FeedbackCommentMentionUser,
-  FeedbackImagePreview,
-  FeedbackWebHost,
-} from "../web/runtime";
+export type { FeedbackWebHost } from "../web/runtime";
 export {
   useIssueCommandContext,
   type IssueCommandActionId,
   type IssueCommandContextValue,
 } from "../web/model/issueCommandContext";
-export type {
-  FeedbackWebAttachment,
-  FeedbackWebUser,
-} from "../contracts";

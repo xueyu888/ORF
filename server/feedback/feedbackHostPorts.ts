@@ -5,7 +5,7 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { isActiveFeedbackHuman } from "@orf/feedback-module/contracts";
 import type { createExternalLinkCommands, registerFeedbackServerModule } from "@orf/feedback-module/server";
-import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text";
+import { replaceEffectiveOrfAttachmentReferences } from "@orf/rich-text";
 import { buildCommentNotificationContent } from "../notifications/notificationEventModel";
 import { requireUserScopeContext } from "../auth/accessPolicy";
 import { db } from "../db/client";
@@ -358,7 +358,7 @@ function buildReportDescription(input: { description: string; uploads: Array<{ c
   const uploadsByClientId = new Map(input.uploads.map((upload) => [upload.clientId, upload.prepared]));
   const usedClientIds = new Set<string>();
   const missingClientIds = new Set<string>();
-  const replaced = replaceOrfAttachmentMarkdownTokens(input.description, (reference, token) => {
+  const replaced = replaceEffectiveOrfAttachmentReferences(input.description, (reference, token) => {
     if (reference.kind !== "pending") return token;
     const upload = uploadsByClientId.get(reference.pendingAttachmentId);
     if (!upload) {

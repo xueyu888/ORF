@@ -8,8 +8,14 @@
     ".": "./src/index.ts",
     "./tokens": "./src/tokens.ts",
     "./markdown": "./src/markdown.ts",
-    "./draft": "./src/draft.ts",
+    "./document": "./src/document/index.ts",
+    "./editor": "./src/editor.ts",
     "./editor-model": "./src/editorModel.ts",
     "./clipboard": "./src/clipboard.ts"
+  },
+  "dependencies": {
+    "prosemirror-model": "^1.26.0",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-transform": "^1.10.0"
   }
 }

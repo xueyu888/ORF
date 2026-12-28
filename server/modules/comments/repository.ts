@@ -11,10 +11,7 @@ import type {
   CommentThread,
   OrfUser,
 } from "@orf/contracts/types/orf";
-import {
-  matchOrfAttachmentMarkdownTokens,
-  matchOrfMentionMarkdownTokens,
-} from "@orf/rich-text";
+import { collectEffectiveOrfReferences } from "@orf/rich-text";
 import { db } from "../../db/client";
 import { commentAttachments, commentMessages, commentThreads } from "../../db/schema";
 import { registerUnitOfWork, releaseUnitOfWork } from "../../db/unitOfWork";
@@ -159,23 +156,13 @@ function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${nextIdCounter()}-${randomUUID()}`;
 }
 
-function extractCommentAttachmentIds(body: string) {
-  const ids = new Set<string>();
-  for (const match of matchOrfAttachmentMarkdownTokens(body)) {
-    if (match.reference.kind === "attached") {
-      ids.add(match.reference.attachmentId);
-    }
+function commentReferences(body: string) {
+  const { attachments, mentions } = collectEffectiveOrfReferences(body);
+  const attachmentIds = new Set<string>();
+  for (const { reference } of attachments) {
+    if (reference.kind === "attached") attachmentIds.add(reference.attachmentId);
   }
-  return Array.from(ids);
-}
-
-function extractCommentMentionUserIds(body: string) {
-  const userIds: string[] = [];
-  for (const match of matchOrfMentionMarkdownTokens(body)) {
-    const userId = match.reference.userId.trim();
-    if (userId) userIds.push(userId);
-  }
-  return Array.from(new Set(userIds));
+  return { attachmentIds, mentionedUserIds: uniqueNotificationUserIds(mentions.map(({ userId }) => userId)) };
 }
 
 function uniqueNotificationUserIds(userIds: Array<string | null | undefined>) {
@@ -190,10 +177,10 @@ async function notifyMentionedUsersOfComment(input: {
   body: string;
   commentMessageId: string;
   commentThreadId: string;
-  mentionedUserIds?: string[];
+  mentionedUserIds: string[];
   target: CommentTarget;
 }) {
-  const mentionedUserIds = input.mentionedUserIds ?? extractCommentMentionUserIds(input.body);
+  const { mentionedUserIds } = input;
   if (mentionedUserIds.length === 0) {
     return;
   }
@@ -494,7 +481,8 @@ export async function commitCommentTargetMutation(
   actor: CommentActor,
   followUp?: CommentFollowUp,
 ): Promise<CommentTargetMutationOutcome> {
-  const body = input.body.trim();
+  // Leading whitespace can be the code block marker. Only use trim to detect an empty comment.
+  const body = input.body.trim() ? input.body : "";
   if (!followUp && !body) return { status: "invalid" };
 
   const access = await authorizeCommentTarget(actor, input, "canComment");
@@ -503,8 +491,7 @@ export async function commitCommentTargetMutation(
 
   const targetTitle = target.title;
   const createdAt = nowIso();
-  const attachmentIds = body ? extractCommentAttachmentIds(body) : [];
-  const mentionedUserIds = body ? extractCommentMentionUserIds(body) : [];
+  const { attachmentIds, mentionedUserIds } = commentReferences(body);
 
   let committed;
   try {
@@ -519,7 +506,7 @@ export async function commitCommentTargetMutation(
           const committedComment = comment ? {
             ...comment,
             attachments: await bindPendingCommentAttachments(tx, {
-              ids: attachmentIds,
+              ids: [...attachmentIds],
               actorId: actor.id,
               teamId: target.storageScopeId,
               targetType: input.targetType,
@@ -771,11 +758,11 @@ export async function updateCommentThreadStatus(
 export async function updateCommentMessage(
   threadId: string,
   messageId: string,
-  body: string,
+  nextBody: string,
   actor: CommentActor,
-): Promise<CommentMutationOutcome> {
-  const nextBody = body.trim();
-  if (!nextBody) {
+  expectedBody?: string,
+): Promise<CommentMutationOutcome | { status: "conflict" }> {
+  if (!nextBody.trim()) {
     return { status: "invalid" };
   }
 
@@ -787,22 +774,24 @@ export async function updateCommentMessage(
   if (access.status !== "allowed") return access;
   const { target } = access;
 
-  const nextAttachmentIds = extractCommentAttachmentIds(nextBody);
+  const { attachmentIds: nextAttachmentIds } = commentReferences(nextBody);
   const update = await db.transaction(async (tx) => {
     const [message] = await tx
-      .select({ authorUserId: commentMessages.authorUserId })
+      .select({ authorUserId: commentMessages.authorUserId, body: commentMessages.body })
       .from(commentMessages)
       .where(and(eq(commentMessages.threadId, threadId), eq(commentMessages.id, messageId)))
       .for("update");
     if (!message) return { status: "notFound" } as const;
     if (!canManageComment(actor, message.authorUserId)) return { status: "forbidden" } as const;
+    if (expectedBody !== undefined && message.body !== expectedBody) return { status: "conflict" } as const;
 
+    const { attachmentIds: previousAttachmentIds } = commentReferences(message.body);
     const existing = await tx.select({ id: commentAttachments.id })
       .from(commentAttachments).where(eq(commentAttachments.messageId, messageId));
-    const retained = new Set(existing.map((attachment) => attachment.id));
+    const bound = new Set(existing.map((attachment) => attachment.id));
     const updatedAt = nowIso();
     await bindPendingCommentAttachments(tx, {
-      ids: nextAttachmentIds.filter((id) => !retained.has(id)),
+      ids: [...nextAttachmentIds].filter((id) => !previousAttachmentIds.has(id) && !bound.has(id)),
       actorId: actor.id,
       teamId: target.storageScopeId,
       targetType: thread.targetType,
@@ -810,7 +799,8 @@ export async function updateCommentMessage(
       messageId,
       attachedAt: updatedAt,
     });
-    const removedIds = existing.filter(({ id }) => !nextAttachmentIds.includes(id)).map(({ id }) => id);
+    // Legacy attachments may be bound only because a code sample contained their token.
+    const removedIds = [...previousAttachmentIds].filter((id) => bound.has(id) && !nextAttachmentIds.has(id));
     const removed = removedIds.length
       ? await tx.delete(commentAttachments).where(inArray(commentAttachments.id, removedIds))
           .returning({ objectKey: commentAttachments.objectKey })

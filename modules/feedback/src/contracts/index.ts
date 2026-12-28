@@ -248,7 +248,7 @@ export const feedbackTransitionInputSchema = feedbackTransitionBaseSchema.and(fe
 export const feedbackFollowUpInputSchema = z.object({
   expectedVersion: feedbackVersionSchema,
   comment: z.object({
-    body: z.string().trim().min(1),
+    body: z.string().refine((body) => body.trim().length > 0),
     parentMessageId: z.string().trim().min(1).optional(),
     replyToMessageId: z.string().trim().min(1).optional(),
   }).strict().optional(),

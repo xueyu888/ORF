@@ -23,7 +23,7 @@ import {
   orfMentionMarkdown,
   orfRichTextMentionLabel,
 } from "../../rich-text/orfRichTextMarkdown";
-import { reconcileDraftRanges } from "../../rich-text/orfRichTextDraft";
+import { reconcileDraftRanges } from "@orf/rich-text/editor-model";
 import { inferOrfTextChange, type OrfTextChange } from "../../rich-text/orfRichTextEditorModel";
 
 export type DraftMention = {

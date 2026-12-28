@@ -100,8 +100,11 @@
       "@orf/rich-text/markdown": [
         "packages/rich-text/src/markdown.ts"
       ],
-      "@orf/rich-text/draft": [
-        "packages/rich-text/src/draft.ts"
+      "@orf/rich-text/document": [
+        "packages/rich-text/src/document/index.ts"
+      ],
+      "@orf/rich-text/editor": [
+        "packages/rich-text/src/editor.ts"
       ],
       "@orf/rich-text/editor-model": [
         "packages/rich-text/src/editorModel.ts"

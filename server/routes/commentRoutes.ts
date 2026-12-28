@@ -26,24 +26,29 @@ const commentAttachmentParamsSchema = z.object({ attachmentId: z.string().min(1)
 const commentAttachmentContentQuerySchema = z.object({
   disposition: z.enum(["attachment", "inline"]).optional(),
 });
+const commentBodySchema = z.string().refine((body) => body.trim().length > 0);
 const createCommentBodySchema = z.object({
   targetType: commentTargetTypeSchema,
   targetId: z.string().min(1),
   targetTitle: z.string().trim().min(1),
-  body: z.string().trim().min(1),
+  body: commentBodySchema,
   parentMessageId: z.string().min(1).optional(),
   replyToMessageId: z.string().min(1).optional(),
   replyToAuthor: z.string().trim().min(1).optional(),
 });
 const updateCommentStatusBodySchema = z.object({ status: commentStatusSchema });
-const updateCommentMessageBodySchema = z.object({ body: z.string().trim().min(1) });
+const updateCommentMessageBodySchema = z.object({ body: commentBodySchema, expectedBody: z.string().optional() });
 const uploadCommentAttachmentFieldsSchema = z.object({
   targetId: z.string().trim().min(1),
   targetType: commentTargetTypeSchema,
 });
 const commentMentionableUsersQuerySchema = uploadCommentAttachmentFieldsSchema;
 
-function sendCommentOutcome(reply: FastifyReply, outcome: Awaited<ReturnType<typeof createComment>>) {
+function sendCommentOutcome(reply: FastifyReply, outcome: Awaited<ReturnType<typeof updateCommentMessage>>) {
+  if (outcome.status === "conflict") {
+    return reply.code(409).send({ error: "评论已被修改，请核对最新内容后再保存" });
+  }
+
   if (outcome.status === "notFound") {
     return reply.code(404).send({ error: "Comment target not found" });
   }
@@ -190,7 +195,7 @@ export function registerCommentRoutes(app: FastifyInstance) {
 
     const params = commentMessageParamsSchema.parse(request.params);
     const body = updateCommentMessageBodySchema.parse(request.body);
-    return sendCommentOutcome(reply, await updateCommentMessage(params.threadId, params.messageId, body.body, user));
+    return sendCommentOutcome(reply, await updateCommentMessage(params.threadId, params.messageId, body.body, user, body.expectedBody));
   });
 
   app.delete("/api/comments/:threadId/messages/:messageId", async (request, reply) => {

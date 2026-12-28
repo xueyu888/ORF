@@ -22,6 +22,7 @@ import {
   buildHrefCloseParenMap,
   hrefForOrfAutolink,
   normalizeSafeOrfRichTextHref,
+  orfWhitespaceEntityPattern,
   scanMarkdownLinkAt,
   skipBacktickRun,
 } from "./inlineHref";
@@ -69,10 +70,11 @@ type InlineToken =
 
 const MAX_INLINE_NESTING_DEPTH = 8;
 
-const inlineMarkdownTriggerPattern = /[\\*_~`[\]!@<hHwW/]/;
+const inlineMarkdownTriggerPattern = /[\\*_~`[\]!@<&hHwW/]/;
 const emptyOpenWraps: ReadonlyMap<number, WrapRecord[]> = new Map();
 const emptyCloseCounts: ReadonlyMap<number, number> = new Map();
 
+const whitespaceEntity = new RegExp(orfWhitespaceEntityPattern.source, "y");
 const explicitHardBreakStickyPattern = /<[bB][rR][ \t]*\/?>/y;
 const globDotStarStickyPattern = /\*\*?\.\*/y;
 
@@ -455,6 +457,19 @@ export function parseInlineInternal(
 
     while (index < lineEnd) {
       const char = input[index] ?? "";
+
+      // Preserve whitespace trimmed by headings, list markers and table columns.
+      if (char === "&" || (char === "\\" && input[index + 1] === "&")) {
+        const start = char === "&" ? index : index + 1;
+        whitespaceEntity.lastIndex = start;
+        const entity = whitespaceEntity.exec(input);
+        if (entity) {
+          pushLineText(char === "\\" ? entity[0] : String.fromCharCode(Number(entity[1])));
+          if (char === "&") meaningfulCount++;
+          index = whitespaceEntity.lastIndex;
+          continue;
+        }
+      }
 
       if (char === "\\" && index + 1 < lineEnd) {
         const next = input[index + 1];

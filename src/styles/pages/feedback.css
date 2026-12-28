@@ -18,29 +18,6 @@
   padding: 14px;
 }
 
-.feedback-issue-composer .orf-rich-text-editor-content {
-  min-height: 92px;
-}
-
-.feedback-issue-composer .orf-rich-text-footer {
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.feedback-issue-composer .orf-comment-hint {
-  flex-basis: 170px;
-  white-space: normal;
-  font-size: var(--orf-text-xs);
-}
-
-.feedback-issue-composer .orf-comment-hint:empty {
-  display: none;
-}
-
-.feedback-issue-composer .orf-comment-send-button {
-  margin-left: auto;
-}
-
 @media (max-width: 960px) {
 
   .feedback-issue-composer .orf-comment-composer {
@@ -59,9 +36,5 @@
 
   .feedback-issue-composer .orf-comment-draft-target {
     min-height: var(--orf-touch-target-size);
-  }
-
-  .orf-feedback-workbench .orf-rich-text-editor-content {
-    font-size: 16px;
   }
 }

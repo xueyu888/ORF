@@ -38,12 +38,6 @@ export type OrfRichTextEditResult = {
   selection: OrfRichTextTextRange;
 };
 
-export type OrfRichTextBlockInsertResult = {
-  insertedRange: OrfRichTextTextRange;
-  markdown: string;
-  selection: number;
-};
-
 export const ORF_RICH_TEXT_BLOCK_LABELS: Record<OrfRichTextBlockKind, string> = {
   bullet: "无序列表",
   heading: "标题",
@@ -87,21 +81,6 @@ export function isOrfMarkdownCodePosition(markdown: string, start: number) {
 export function replaceOrfMarkdownRange(markdown: string, range: OrfRichTextTextRange, value: string) {
   const normalizedRange = normalizeRange(range);
   return `${markdown.slice(0, normalizedRange.from)}${value}${markdown.slice(normalizedRange.to)}`;
-}
-
-export function nextOrfBlockMarkdownInsert(markdown: string, selection: OrfRichTextTextRange, block: string): OrfRichTextBlockInsertResult {
-  const range = normalizeRange(selection);
-  const before = markdown.slice(0, range.from);
-  const after = markdown.slice(range.to);
-  const prefix = !before.trim() ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
-  const suffix = !after.trim() ? "" : after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
-  const insertedStart = before.length + prefix.length;
-  const insertedEnd = insertedStart + block.length;
-  return {
-    insertedRange: { from: insertedStart, to: insertedEnd },
-    markdown: `${before}${prefix}${block}${suffix}${after}`,
-    selection: insertedEnd,
-  };
 }
 
 function markerForKind(kind: OrfRichTextLineMarkdownKind, orderedIndex = 1) {
@@ -247,4 +226,34 @@ export function continueOrfMarkdownListOnEnter(markdown: string, selection: OrfR
   parts.push(markdown.slice(cursor));
   const position = range.from + insert.length;
   return { changes, markdown: parts.join(""), selection: { from: position, to: position } };
+}
+
+export type OrfTextReferenceRange = {
+  end: number;
+  start: number;
+};
+
+export function reconcileDraftRanges<TReference extends OrfTextReferenceRange>(
+  nextText: string,
+  references: TReference[],
+  textForReference: (reference: TReference) => string,
+  changes: readonly OrfTextChange[],
+) {
+  // References and changes are both in source order. Consume each change once.
+  let delta = 0;
+  let index = 0;
+  const kept: TReference[] = [];
+  for (const reference of references) {
+    while (index < changes.length && changes[index]!.to <= reference.start) {
+      const change = changes[index++]!;
+      delta += change.insertedLength - (change.to - change.from);
+    }
+    if (index < changes.length && changes[index]!.from < reference.end) continue;
+    const start = reference.start + delta;
+    const end = reference.end + delta;
+    if (nextText.slice(start, end) === textForReference(reference)) {
+      kept.push(delta ? { ...reference, start, end } : reference);
+    }
+  }
+  return kept;
 }

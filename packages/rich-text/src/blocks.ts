@@ -76,9 +76,9 @@ type OffsetTrackingContext = {
 };
 
 export const MAX_LIST_NESTING_DEPTH = 8;
-const MAX_QUOTE_NESTING_DEPTH = 4;
+export const MAX_QUOTE_NESTING_DEPTH = 4;
 
-function parseFenceOpening(line: string): { fenceLength: number; language: string | null } | null {
+function parseFenceOpening(line: string, forEditing = false): { fenceLength: number; language: string | null } | null {
   let index = 0;
   let spaces = 0;
   while (index < line.length && line[index] === " " && spaces < 3) {
@@ -94,10 +94,13 @@ function parseFenceOpening(line: string): { fenceLength: number; language: strin
   const info = line.slice(index).trim();
   // CommonMark: backtick fence info string cannot contain backticks.
   if (info.includes("`")) return null;
-  const language = info.split(/\s+/)[0]?.trim();
+  const language = info.split(/\s+/)[0]?.slice(0, 24);
+  if (forEditing && language !== info) {
+    throw new RangeError("代码块含有无法无损编辑的附加信息或超过 24 个字符的语言标识");
+  }
   return {
     fenceLength,
-    language: language ? language.slice(0, 24) : null,
+    language: language || null,
   };
 }
 
@@ -511,6 +514,7 @@ function parseMarkdownTable(
   startIndex: number,
   tableSlotKey: string,
   offsetCtx: OffsetTrackingContext | null,
+  forEditing = false,
 ): { nextIndex: number; table: OrfMarkdownTable } | null {
   const headerLine = lines[startIndex] ?? "";
   const delimiterLine = lines[startIndex + 1] ?? "";
@@ -543,6 +547,9 @@ function parseMarkdownTable(
     if (!line.trim() || !line.includes("|")) break;
     const rowSplit = splitTableRowInternal(line, offsetCtx ? offsetCtx.lineStarts[index]! : 0, offsetCtx !== null);
     const rowIdx = rows.length;
+    if (forEditing && rowSplit.cells.length > headers.length) {
+      throw new RangeError(`表格第 ${rowIdx + 2} 行与表头列数不同，无法无损编辑`);
+    }
     const cells = rowSplit.cells.length > headers.length ? rowSplit.cells.slice(0, headers.length) : rowSplit.cells;
     rows.push(cells);
     if (offsetCtx && rowSplit.tracked) {
@@ -586,6 +593,7 @@ function parseBlocksInternal(
   offsetCtx: OffsetTrackingContext | null,
   protectedLines?: (ProtectedLine | undefined)[],
   firstLine = 0,
+  forEditing = false,
 ): OrfMarkdownBlock[] {
   const blocks: OrfMarkdownBlock[] = [];
   let index = 0;
@@ -672,7 +680,7 @@ function parseBlocksInternal(
       continue;
     }
 
-    const fenceOpening = parseFenceOpening(line);
+    const fenceOpening = parseFenceOpening(line, forEditing);
     if (fenceOpening) {
       const opening = index;
       const content: string[] = [];
@@ -723,6 +731,7 @@ function parseBlocksInternal(
         offsetCtx ? { ...offsetCtx, lineStarts: quoteLineStarts } : null,
         protectedLines,
         blockStart,
+        forEditing,
       );
       blocks.push({ blankLineBefore, blocks: nestedBlocks, kind: "quote", key: quoteKey, lines: quoteLines });
       keyIndex += 1;
@@ -730,7 +739,7 @@ function parseBlocksInternal(
     }
 
     const tableKey = `${keyPrefix}table:${keyIndex}`;
-    const table = parseMarkdownTable(lines, index, tableKey, offsetCtx);
+    const table = parseMarkdownTable(lines, index, tableKey, offsetCtx, forEditing);
     if (table) {
       blocks.push({ blankLineBefore, kind: "table", key: tableKey, table: table.table });
       keyIndex += 1;
@@ -791,9 +800,9 @@ function serializeSingleBlockShape(block: OrfMarkdownBlock): string {
   return block.kind;
 }
 
-export function parseOrfMarkdownBlocks(body: string): OrfMarkdownBlock[] {
+export function parseOrfMarkdownBlocks(body: string, options: { forEditing?: boolean } = {}): OrfMarkdownBlock[] {
   const lines = normalizeOrfMarkdownLineEndings(body).split("\n");
-  return parseBlocksInternal(lines, "", 0, null);
+  return parseBlocksInternal(lines, "", 0, null, undefined, 0, options.forEditing);
 }
 
 export function parseOrfMarkdownDocumentStructure(normalizedBody: string): OrfMarkdownDocumentStructure {

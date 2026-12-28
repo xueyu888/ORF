@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import React from "react";
+import { EditorState } from "prosemirror-state";
+import { ValidationError } from "prosemirror-model";
+import { history, undo } from "prosemirror-history";
+import { extractEffectiveOrfAttachmentReferences, extractEffectiveOrfMentionReferences } from "@orf/rich-text";
+import {
+  decodeOrfMarkdownToDocument, documentsSemanticallyEqual, encodeOrfDocumentToMarkdown,
+  isDocumentEmpty, orfDocumentNormalizationPlugin, orfSchema, toggleTaskItemInDocument,
+} from "@orf/rich-text/document";
 import { renderToStaticMarkup } from "react-dom/server";
 import { stripChatNotificationMarkdown } from "@orf/contracts/domain/chatNotificationPresentation";
 import { feedbackIssueBodyPreview } from "@orf/feedback-module/contracts";
@@ -28,20 +36,15 @@ import {
   type OrfInlineMarkdownNode,
 } from "../src/features/rich-text/orfRichTextMarkdown";
 import {
-  insertOrfRichTextDraftMention,
-  orfRichTextDraftFromStoredMarkdown,
-  reconcileOrfRichTextDraftText,
-  serializeOrfRichTextDraft,
-} from "../src/features/rich-text/orfRichTextDraft";
-import {
   applyOrfLineMarkdown,
   continueOrfMarkdownListOnEnter,
   editOrfEditorLink,
   getOrfRichTextBlockState,
   inferOrfTextChange,
+  type OrfTextChange,
   replaceOrfEditorText,
 } from "../src/features/rich-text/orfRichTextEditorModel";
-import { reconcileMentions } from "../src/features/chat/feed/chatModels";
+import { draftFromStoredBody, reconcileMentions, serializeDraft, type ChatDraft } from "../src/features/chat/feed/chatModels";
 import type { ChatMessage } from "../src/types/orf";
 
 test("rich text paste normalizes external ordered list markers and continuations", () => {
@@ -2486,19 +2489,32 @@ test("link edits round-trip inside real document slots without changing adjacent
   assert.equal(isSafeOrfRichTextHref("/doc\u0000a"), false);
 });
 
-test("draft edits preserve untouched IDs and disambiguate identical visible references", () => {
+function applyChatEdit(draft: ChatDraft, text: string, changes: readonly OrfTextChange[]): ChatDraft {
+  return { text, mentions: reconcileMentions(draft.text, text, draft.mentions, changes) };
+}
+
+test("document edits preserve atomic IDs even when visible labels match", () => {
+  const source = "@[张](orf-user:a)@[张](orf-user:b) ![图](orf-attachment:x)";
+  const state = EditorState.create({ doc: decodeOrfMarkdownToDocument(source) });
+  const tr = state.tr.delete(1, 2);
+  assert.equal(encodeOrfDocumentToMarkdown(tr.doc), "@[张](orf-user:b) ![图](orf-attachment:x)");
+  tr.insert(1, orfSchema.nodes.mention.create({ label: "张", userId: "new" }));
+  assert.equal(encodeOrfDocumentToMarkdown(tr.doc), "@[张](orf-user:new)@[张](orf-user:b) ![图](orf-attachment:x)");
+});
+
+test("chat draft edits preserve untouched IDs and disambiguate identical visible references", () => {
   const original = "1. @[张](orf-user:u1)\n2. ![图](orf-pending-attachment:p)\n3. @[张](orf-user:u2)";
-  const draft = orfRichTextDraftFromStoredMarkdown(original);
+  const draft = draftFromStoredBody(original, new Map());
   const quoted = applyOrfLineMarkdown(draft.text, { from: 0, to: draft.text.length }, "quote");
-  const formatted = reconcileOrfRichTextDraftText(draft, quoted.markdown, quoted.changes);
-  assert.equal(serializeOrfRichTextDraft(formatted), "> " + original.replaceAll("\n", "\n> "));
+  const formatted = applyChatEdit(draft, quoted.markdown, quoted.changes);
+  assert.equal(serializeDraft(formatted), "> " + original.replaceAll("\n", "\n> "));
   const continued = continueOrfMarkdownListOnEnter(draft.text, { from: 5, to: 5 });
   assert.ok(continued);
-  const after = reconcileOrfRichTextDraftText(draft, continued.markdown, continued.changes);
-  assert.equal(serializeOrfRichTextDraft(after), "1. @[张](orf-user:u1)\n2. \n3. ![图](orf-pending-attachment:p)\n4. @[张](orf-user:u2)");
-  const repeated = orfRichTextDraftFromStoredMarkdown("@[张](orf-user:u1)@[张](orf-user:u2)");
+  const after = applyChatEdit(draft, continued.markdown, continued.changes);
+  assert.equal(serializeDraft(after), "1. @[张](orf-user:u1)\n2. \n3. ![图](orf-pending-attachment:p)\n4. @[张](orf-user:u2)");
+  const repeated = draftFromStoredBody("@[张](orf-user:u1)@[张](orf-user:u2)", new Map());
   const changes = [inferOrfTextChange(repeated.text, "@张", 0)];
-  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(repeated, "@张", changes)), "@[张](orf-user:u2)");
+  assert.equal(serializeDraft(applyChatEdit(repeated, "@张", changes)), "@[张](orf-user:u2)");
   assert.equal(reconcileMentions(repeated.text, "@张", repeated.mentions, changes)[0]?.userId, "u2");
 });
 
@@ -2510,20 +2526,20 @@ test("switching lists replaces only markers and moves draft ranges without touch
     ["  （3） [ ] @张", "  - [ ] @张", "bullet", 2, 6, 2],
   ] as const) {
     const original = source.replace("@张", "@[张](orf-user:u)");
-    const draft = orfRichTextDraftFromStoredMarkdown(original);
+    const draft = draftFromStoredBody(original, new Map());
     const edit = applyOrfLineMarkdown(source, { from: 0, to: source.length }, kind);
     assert.equal(edit.markdown, target);
     assert.deepEqual(edit.changes, [{ from, to, insertedLength }]);
-    const moved = reconcileOrfRichTextDraftText(draft, edit.markdown, edit.changes);
-    assert.equal(serializeOrfRichTextDraft(moved), target.replace("@张", "@[张](orf-user:u)"));
+    const moved = applyChatEdit(draft, edit.markdown, edit.changes);
+    assert.equal(serializeDraft(moved), target.replace("@张", "@[张](orf-user:u)"));
   }
   const body = "- [x] @[张](orf-user:a)\n- ![图](orf-attachment:p)\n- @[张](orf-user:b)";
-  const draft = orfRichTextDraftFromStoredMarkdown(body);
+  const draft = draftFromStoredBody(body, new Map());
   const ordered = applyOrfLineMarkdown(draft.text, { from: draft.text.length, to: 0 }, "ordered");
-  const next = reconcileOrfRichTextDraftText(draft, ordered.markdown, ordered.changes);
-  assert.equal(serializeOrfRichTextDraft(next), "1. [x] @[张](orf-user:a)\n2. ![图](orf-attachment:p)\n3. @[张](orf-user:b)");
+  const next = applyChatEdit(draft, ordered.markdown, ordered.changes);
+  assert.equal(serializeDraft(next), "1. [x] @[张](orf-user:a)\n2. ![图](orf-attachment:p)\n3. @[张](orf-user:b)");
   const bullet = applyOrfLineMarkdown(next.text, ordered.selection, "bullet");
-  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(next, bullet.markdown, bullet.changes)), body);
+  assert.equal(serializeDraft(applyChatEdit(next, bullet.markdown, bullet.changes)), body);
   const nested = "- 父\r\n    + [ ] 子\r\n- 乙";
   const selected = applyOrfLineMarkdown(nested, { from: 6, to: 6 }, "ordered");
   assert.equal(selected.markdown, "- 父\r\n    1. [ ] 子\r\n- 乙");
@@ -2532,41 +2548,43 @@ test("switching lists replaces only markers and moves draft ranges without touch
 
 test("prepending an identical mention migrates both original IDs before binding the new mention", () => {
   const original = "@[张](orf-user:a) @[张](orf-user:b)";
-  const draft = orfRichTextDraftFromStoredMarkdown(original);
+  const draft = draftFromStoredBody(original, new Map());
   const typed = replaceOrfEditorText(draft.text, { from: 0, to: 0 }, "@");
-  const query = reconcileOrfRichTextDraftText(draft, typed.markdown, typed.changes);
+  const query = applyChatEdit(draft, typed.markdown, typed.changes);
   const next = replaceOrfEditorText(query.text, { from: 0, to: 1 }, "@张 ");
   assert.deepEqual(next.changes, [{ from: 0, to: 1, insertedLength: 3 }]);
-  const migrated = reconcileOrfRichTextDraftText(query, next.markdown, next.changes);
-  const bound = insertOrfRichTextDraftMention(migrated, { start: 0, end: 2, label: "张", userId: "new" });
-  assert.equal(serializeOrfRichTextDraft(bound), "@[张](orf-user:new) " + original);
+  const migrated = applyChatEdit(query, next.markdown, next.changes);
+  const bound = { ...migrated, mentions: [{ start: 0, end: 2, label: "张", userId: "new" }, ...migrated.mentions] };
+  assert.equal(serializeDraft(bound), "@[张](orf-user:new) " + original);
   const prepend = replaceOrfEditorText(draft.text, { from: 0, to: 0 }, "@张 ");
-  assert.equal(serializeOrfRichTextDraft(reconcileOrfRichTextDraftText(draft, prepend.markdown, prepend.changes)), "@张 " + original);
+  assert.equal(serializeDraft(applyChatEdit(draft, prepend.markdown, prepend.changes)), "@张 " + original);
 });
 
 test("editor link edits use the normalized replacement range and preserve surrounding draft references", () => {
   const left = "@[张](orf-user:a) ";
   const right = " @[张](orf-user:b) ![图](orf-attachment:x)";
-  let draft = orfRichTextDraftFromStoredMarkdown(left + "正文" + right);
+  let draft = draftFromStoredBody(left + "正文" + right, new Map());
   for (const [before, href, after] of [
     ["正文", "/one", "[正文](/one)"],
     ["[正文](/one)", "/two", "[正文](/two)"],
     ["[正文](/two)", null, "正文"],
   ] as const) {
-    const refs = [...draft.mentions, ...draft.attachments];
+    const refs = draft.mentions;
     const from = 3;
     const to = from + before.length;
     const next = editOrfEditorLink(draft.text, { from: from - 1, to: to + 1 }, refs, href);
     assert.ok(next.ok);
     assert.deepEqual(next.changes, [{ from, to, insertedLength: after.length }]);
-    draft = reconcileOrfRichTextDraftText(draft, next.markdown, next.changes);
-    assert.equal(serializeOrfRichTextDraft(draft), left + after + right);
+    draft = applyChatEdit(draft, next.markdown, next.changes);
+    assert.equal(serializeDraft(draft), left + after + right);
   }
-  for (const ref of [...draft.mentions, ...draft.attachments]) {
+  for (const ref of draft.mentions) {
     const cursor = ref.start + 1;
     assert.equal(editOrfEditorLink(draft.text, { from: cursor, to: cursor }, [ref], "/doc").ok, false);
     assert.equal(editOrfEditorLink(draft.text, { from: ref.end, to: ref.start }, [ref], "/doc").ok, false);
   }
+  const image = draft.text.indexOf("![图]");
+  assert.equal(editOrfEditorLink(draft.text, { from: image + 2, to: image + 2 }, [], "/doc").ok, false);
   const ref = { start: 1, end: 3 };
   for (const href of ["/doc", null]) {
     assert.equal(editOrfEditorLink("[@张](/one)", { from: 10, to: 0 }, [ref], href).ok, false);
@@ -2664,4 +2682,126 @@ test("title autolinks leave business nodes and explicit breaks outside the targe
     }));
     assert.match(html, />https:\/\/a.test<\/a>/);
   }
+});
+
+test("ORF document preserves nested tasks, marks, ordered starts, fences and inline business identities", () => {
+  const source = [
+    "# 复核", "", "3. [ ] **接口**", "  - [x] 测试", "4. 完成", "",
+    "> 原因\n>\n> > 细节", "", "---", "",
+    "正文 @[张三](orf-user:u1) 和 ![证据](orf-attachment:a1) [文档](https://example.com/a)", "",
+    "![图片](orf-pending-attachment:local-1)", "", "````ts", "  const fence = '```';  ", "", "````",
+  ].join("\n");
+  const doc = decodeOrfMarkdownToDocument(source);
+  const list = doc.child(1);
+  assert.equal(list.attrs.start, 3);
+  assert.equal(list.firstChild?.attrs.checked, false);
+  assert.equal(list.firstChild?.lastChild?.firstChild?.attrs.checked, true);
+  assert.equal(doc.lastChild?.attrs.language, "ts");
+  assert.equal(doc.lastChild?.textContent, "  const fence = '```';  \n");
+  const atoms: string[] = [];
+  doc.descendants(node => {
+    if (node.type === orfSchema.nodes.mention || node.type.name.startsWith("attachment")) {
+      atoms.push(node.type.name);
+      assert.deepEqual(Object.keys(node.attrs).sort(), node.type === orfSchema.nodes.mention ? ["label", "userId"] : ["alt", "id", "kind"]);
+    }
+  });
+  assert.deepEqual(atoms, ["mention", "attachmentInline", "attachmentBlock"]);
+  const encoded = encodeOrfDocumentToMarkdown(doc);
+  const decoded = decodeOrfMarkdownToDocument(encoded);
+  assert.ok(doc.eq(decoded));
+  assert.equal(encodeOrfDocumentToMarkdown(decoded), encoded);
+  assert.equal(isDocumentEmpty(doc), false);
+  assert.equal(isDocumentEmpty(decodeOrfMarkdownToDocument("")), true);
+  assert.equal(isDocumentEmpty(decodeOrfMarkdownToDocument("![图](orf-attachment:a)")), false);
+});
+
+test("task indices follow viewer order across quotes and nested lists without mutating the base document", () => {
+  const source = "- 普通\n- [ ] 父\n  - [x] 子\n\n> - [ ] 引用";
+  const base = decodeOrfMarkdownToDocument(source);
+  const next = toggleTaskItemInDocument(base, 1);
+  assert.equal(encodeOrfDocumentToMarkdown(next), source.replace("[x]", "[ ]"));
+  assert.ok(documentsSemanticallyEqual(toggleTaskItemInDocument(next, 1), base));
+  assert.equal(encodeOrfDocumentToMarkdown(toggleTaskItemInDocument(base, 2)), source.replace("[ ] 引用", "[x] 引用"));
+  assert.throws(() => toggleTaskItemInDocument(base, 3), RangeError);
+  const render = (onToggleTaskItem?: (i: number) => void) =>
+    renderToStaticMarkup(React.createElement(OrfRichTextMarkdownViewer, { body: source, onToggleTaskItem }));
+  assert.equal(render().match(/disabled=""/g)?.length, 3);
+  assert.doesNotMatch(render(() => {}), /disabled=/);
+});
+
+test("deleting an ASCII separator expands emphasis to the whole word in the same undo step", () => {
+  const doc = decodeOrfMarkdownToDocument("ab **cd** ef");
+  const state = EditorState.create({ doc, plugins: [history(), orfDocumentNormalizationPlugin()] });
+  let next = state.apply(state.tr.delete(3, 4));
+  assert.equal(encodeOrfDocumentToMarkdown(next.doc), "**abcd** ef");
+  assert.ok(undo(next, tr => { next = next.apply(tr); }));
+  assert.ok(next.doc.eq(doc));
+  for (const source of ["sk*xxx*ddd", "2*3*4", "ab**cd**ef"]) {
+    assert.equal(decodeOrfMarkdownToDocument(source).firstChild?.firstChild?.marks.length, 0);
+  }
+});
+
+test("an unmarked inline attachment becomes a block after the surrounding text is removed", () => {
+  const doc = decodeOrfMarkdownToDocument("a![图](orf-attachment:x)b");
+  const state = EditorState.create({ doc, plugins: [orfDocumentNormalizationPlugin()] });
+  const next = state.apply(state.tr.delete(3, 4).delete(1, 2));
+  assert.equal(next.doc.firstChild?.type, orfSchema.nodes.attachmentBlock);
+  assert.equal(encodeOrfDocumentToMarkdown(next.doc), "![图](orf-attachment:x)");
+  assert.equal(decodeOrfMarkdownToDocument("- ![图](orf-attachment:x)").firstChild?.firstChild?.firstChild?.firstChild?.type,
+    orfSchema.nodes.attachmentInline);
+});
+
+test("ORF tables keep alignment, literal pipes, hard breaks and inline attachments, rejecting truncation and merges", () => {
+  const source = "| A | B | C | D |\n| :--- | :---: | ---: | --- |\n| a\\|b | 上<br>下 | ![图](orf-attachment:x) | |";
+  const doc = decodeOrfMarkdownToDocument(source);
+  const table = doc.firstChild!;
+  assert.deepEqual(table.firstChild?.children.map(cell => cell.attrs.align), ["left", "center", "right", null]);
+  assert.equal(table.child(1).child(0).textContent, "a|b");
+  assert.equal(table.child(1).child(1).child(1).type, orfSchema.nodes.hardBreak);
+  assert.equal(table.child(1).child(2).child(0).type, orfSchema.nodes.attachmentInline);
+  assert.ok(doc.eq(decodeOrfMarkdownToDocument(encodeOrfDocumentToMarkdown(doc))));
+  assert.throws(() => decodeOrfMarkdownToDocument("| a | b |\n| --- | --- |\n| 1 | 2 | 3 |"), RangeError);
+  const { tableRow, tableCell } = orfSchema.nodes;
+  assert.throws(() => tableRow.createChecked(null, tableCell.create()), RangeError);
+  assert.throws(() => tableCell.create({ colspan: 2 }).check(), ValidationError);
+});
+
+test("effective references exclude code and escaped examples, including identical tokens in live content", () => {
+  const pair = "@[张](orf-user:u) ![图](orf-attachment:id)";
+  const source = ["    " + pair, "", "```", pair, "```", "", "`" + pair + "`", "",
+    "\\@[张](orf-user:u) \\![图](orf-attachment:id)", "", "> - " + pair, "",
+    "| A | B |", "| --- | --- |", "| " + pair + " | `" + pair + "` |", "", "![文件](orf-pending-attachment:p)"].join("\n");
+  assert.deepEqual(extractEffectiveOrfMentionReferences(source), Array(2).fill({ userId: "u", label: "张" }));
+  assert.deepEqual(extractEffectiveOrfAttachmentReferences(source), [
+    { kind: "attached", alt: "图", attachmentId: "id" }, { kind: "attached", alt: "图", attachmentId: "id" },
+    { kind: "pending", alt: "文件", pendingAttachmentId: "p" },
+  ]);
+});
+
+test("document import never trusts an external image, unsafe link, or lossy code fence", () => {
+  const doc = decodeOrfMarkdownToDocument("![外链](https://example.com/a.png) [危险](javascript:alert(1))");
+  const links: string[] = [];
+  doc.descendants(node => {
+    assert.notEqual(node.type, orfSchema.nodes.attachmentBlock);
+    assert.notEqual(node.type, orfSchema.nodes.attachmentInline);
+    for (const mark of node.marks) if (mark.type === orfSchema.marks.link) links.push(mark.attrs.href);
+  });
+  assert.deepEqual(links, ["https://example.com/a.png"]);
+  assert.match(doc.textContent, /javascript:alert/);
+  assert.throws(() => orfSchema.marks.link.create({ href: "javascript:alert(1)" }), ValidationError);
+  assert.throws(() => decodeOrfMarkdownToDocument("```ts hidden-info\ncode\n```"), RangeError);
+});
+
+test("independently constructed document retains empty blocks and distinguishes text, entities, code and breaks", () => {
+  const { doc, paragraph, heading, hardBreak, codeBlock } = orfSchema.nodes;
+  const source = doc.create(null, [
+    paragraph.create(), heading.create({ level: 6 }),
+    paragraph.create(null, hardBreak.create()),
+    paragraph.create(null, orfSchema.text("    &#32; 文字\t")),
+    codeBlock.create({ language: "txt" }, orfSchema.text("  &#32;\n\n")),
+    paragraph.create(),
+  ]);
+  const markdown = encodeOrfDocumentToMarkdown(source);
+  assert.ok(decodeOrfMarkdownToDocument(markdown).eq(source));
+  assert.equal(encodeOrfDocumentToMarkdown(doc.create(null, paragraph.create())), "");
 });

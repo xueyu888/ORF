@@ -1,156 +1,81 @@
 import {
-  CalendarDays, Check, ChevronDown, ChevronRight, CircleUserRound, FileText, Layers3,
-  MessageSquareText, Milestone, Paperclip, Tag, Trash2, X,
+  CalendarDays, Check, CircleUserRound, FileText, Layers3,
+  MessageSquareText, Milestone, Paperclip, Tag, Trash2,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useLocation, useMatch } from "react-router-dom";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  canCreateTeamFeedback,
-  feedbackIssueListStateForQueryValue,
   feedbackPriorityLabel,
   feedbackPrioritySchema,
   feedbackPriorityValues,
   feedbackStageSchema,
-  parseFeedbackIssueListQuery,
-  resolveIssueTerms,
+  issueLocalDate,
   teamFeedbackCauseOptions,
-  type FeedbackPriority,
-  type FeedbackStage,
   type FeedbackTemplate,
 } from "../contracts";
-import { matchOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import { collectEffectiveOrfReferences } from "@orf/rich-text";
+import { readIssueDocument } from "./model/issueDocument";
 import { IssueTemplateManager } from "./IssueTemplateManager";
 import { FeedbackWebApiError } from "./api";
-import { createComposedIssue, getChatDraft, onIssueComposerOpen, type IssueChatDraft, type IssueComposerInput } from "./compose";
+import { createComposedIssue, getChatDraft, type IssueChatDraft, type IssueComposerInput } from "./compose";
 import { useFeedbackAssigneeOptions } from "./hooks";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { IssueChoices, IssueDateChoices, IssuePicker } from "./IssueProperties";
+import { IssueChoices, IssueDateChoices, IssuePicker, priorityNames, useIssueMobile } from "./IssueProperties";
 import {
-  clearStoredFeedbackCreateDraft, feedbackCreateDraftStorageKey, newRequestId,
+  clearStoredFeedbackCreateDraft, composerFields, newRequestId,
   readStoredFeedbackCreateDraft, writeStoredFeedbackCreateDraft,
 } from "./model/createDraftStorage";
-import { feedbackIssueListUrlStateFromSearchParams } from "./model/issueListViewState";
+import type { ComposerContext } from "./IssueComposerLauncher";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
+import { LINEAR_STATUS_OPTIONS, linearStatusLabel } from "./model/linearStatus";
 import { useIssueDraft } from "./useIssueDraft";
 
 const labels = teamFeedbackCauseOptions();
-const myIssuesPersonalViews = new Set(["assigned", "verification", "my_created", "my_subscribed"]);
-
-const stageOrder: readonly FeedbackStage[] = ["triage", "open", "in_progress", "pending_verification", "closed"];
-
-const stageOptionLabel: Record<FeedbackStage, string> = {
-  triage: "待分诊",
-  open: "待办",
-  in_progress: "进行中",
-  pending_verification: "待验证",
-  closed: "已完成",
-};
-
-const priorityDetail: Record<FeedbackPriority, string> = {
-  p0: "紧急",
-  p1: "高",
-  p2: "中",
-  p3: "低",
-};
-
-function isAssignedMyIssuesView(pathname: string, search: string) {
-  if (pathname !== "/my-issues") return false;
-  const params = new URLSearchParams(search);
-  const requested = feedbackIssueListStateForQueryValue(params.get("view") ?? params.get("state") ?? "");
-  return !requested || requested === "assigned" || !myIssuesPersonalViews.has(requested);
-}
-
-function projectMilestone(search: string, project: FeedbackWebSession["projects"][number]) {
-  const filters = feedbackIssueListUrlStateFromSearchParams(new URLSearchParams(search));
-  const { terms } = resolveIssueTerms(filters, parseFeedbackIssueListQuery(filters.query), { projects: [project], users: [] });
-  const milestones = terms.filter(term => term.field === "milestoneId");
-  const included = milestones.filter(term => !term.negated);
-  if (included.length !== 1 || included[0].matches.length !== 1) return;
-  const [id] = included[0].matches;
-  if (id && !milestones.some(term => term.negated && term.matches.includes(id))
-    && project.milestones?.some(item => item.id === id && !item.archivedAt)) return id;
-}
-
-function resolveComposerInput(
-  input: IssueComposerInput,
-  { pathname, search, projectId, projects, userId }: {
-    pathname: string;
-    search: string;
-    projectId?: string;
-    projects: FeedbackWebSession["projects"];
-    userId: string;
-  },
-): IssueComposerInput {
-  const stage = input.stage ?? (pathname === "/triage" ? "triage" : "open");
-  if (input.parent) return { ...input, stage };
-  if (input.chatMessageId) return { ...input, stage, projectId: null, milestoneId: null };
-
-  const project = projectId && projects.find(item => item.id === projectId);
-  const assigneeUserId = input.assigneeUserId === undefined && isAssignedMyIssuesView(pathname, search)
-    ? userId : input.assigneeUserId;
-  return {
-    ...input, stage, projectId, assigneeUserId,
-    milestoneId: project && input.milestoneId === undefined ? projectMilestone(search, project) : input.milestoneId,
-  };
-}
-
-export function IssueComposer() {
-  const session = useFeedbackWebHost().useSession();
-  const { currentUser, notify, projects } = session;
-  const { pathname, search } = useLocation();
-  const projectId = useMatch("/projects/:projectId")?.params.projectId;
-  const [active, setActive] = useState<{ input: IssueComposerInput; userId: string; open: boolean } | null>(null);
-
-  useLayoutEffect(() => onIssueComposerOpen((rawInput) => {
-    if (!canCreateTeamFeedback(currentUser)) {
-      notify("需要启用中的团队成员身份才能新建问题");
-      return;
-    }
-    const input = resolveComposerInput(rawInput, { pathname, search, projectId, projects, userId: currentUser.id });
-    setActive({ input, userId: currentUser.id, open: true });
-  }), [currentUser, notify, pathname, projectId, projects, search]);
-  useEffect(() => { setActive((old) => old?.userId === currentUser?.id ? old : null); }, [currentUser?.id]);
-
-  if (!active || !currentUser || currentUser.id !== active.userId) return null;
-  const storageKey = feedbackCreateDraftStorageKey(currentUser.id, active.input);
-  return <ComposerForm key={storageKey} session={session} input={active.input} storageKey={storageKey} open={active.open}
-    onClose={(preserve) => setActive(preserve ? { ...active, open: false } : null)}
-    onContinue={(input) => setActive({ ...active, input })} />;
-}
+const stages = LINEAR_STATUS_OPTIONS.filter(option => !option.resolution || option.resolution === "resolved");
 
 type Property = "状态" | "优先级" | "负责人" | "项目" | "里程碑" | "标签" | "开始时间" | "预期时间";
 
-function ComposerForm({ session, input, open, onClose, onContinue, storageKey }: {
+// A milestone belongs to the draft's project until the caller explicitly supplies a project.
+function resumeFields(input: IssueComposerInput, draft: IssueComposerInput) {
+  const fields = composerFields(input, draft);
+  if (input.projectId === undefined) fields.milestoneId = draft.milestoneId;
+  return fields;
+}
+
+export default function ComposerForm({ session, input, defaults, open, onClose, onContinue, storageKey }: ComposerContext & {
   session: FeedbackWebSession;
-  input: IssueComposerInput;
   open: boolean;
   onClose: (preserve: boolean) => void;
   onContinue: (input: IssueComposerInput) => void;
   storageKey: string;
 }) {
   const { currentUser, notify, projects, projectsLoaded } = session;
-  const { components: { Dialog, CommentDraftFields, UserAvatar, ProjectMark }, commentDraft } = useFeedbackWebHost();
+  const { components: { Dialog, RichTextEditor, UserAvatar, ProjectMark } } = useFeedbackWebHost();
   const templateButton = useRef<HTMLButtonElement>(null);
   const [templates, setTemplates] = useState<HTMLElement>();
   const user = currentUser!;
   const assignees = useFeedbackAssigneeOptions([], user);
   const titleInput = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
-  const [restored] = useState(() => readStoredFeedbackCreateDraft(storageKey));
-  const defaultStage: FeedbackStage = input.stage ?? "open";
+  const [restored] = useState(() => {
+    const draft = readStoredFeedbackCreateDraft(storageKey);
+    return draft && (draft.title.trim() || draft.body.trim() || draft.droppedAttachmentCount) ? draft : null;
+  });
   const [requestId, setRequestId] = useState(() => restored?.requestId || newRequestId());
   const [title, setTitle] = useState(restored?.title ?? "");
-  const editor = useIssueDraft(restored?.body ?? "");
-  const [stage, setStage] = useState<FeedbackStage>(() =>
-    restored?.stage ?? (restored?.createIntent === "team" ? "triage" : restored?.createIntent ? "open" : defaultStage));
-  const [priority, setPriority] = useState(restored ? restored.priority : input.priority ?? null);
-  const [assigneeId, setAssigneeId] = useState(() =>
-    restored
-      ? restored.assigneeUserId || (restored.createIntent === "personal" && !restored.stage ? user.id : "")
-      : input.assigneeUserId ?? "");
-  const [projectId, setProjectId] = useState(restored?.projectId ?? input.projectId ?? "");
-  const [milestoneId, setMilestoneId] = useState(() =>
-    restored ? restored.milestoneId ?? "" : input.milestoneId ?? "");
+  const [initial] = useState(() => readIssueDocument(restored?.body ?? ""));
+  const editor = useIssueDraft(initial, assignees);
+  const [fields, setFields] = useState(() => {
+    if (!restored) return composerFields(input, defaults);
+    return resumeFields(input, {
+      ...restored,
+      projectId: restored.projectId || null,
+      stage: restored.stage ?? (restored.createIntent === "team" ? "triage" : "open"),
+      assigneeUserId: restored.assigneeUserId || (restored.createIntent === "personal" && !restored.stage ? user.id : null),
+    });
+  });
+  // Reopen in place so pending files and unsaved changes survive.
+  if (fields.source !== input) setFields(resumeFields(input, fields));
+  const { stage, priority, assigneeUserId: assigneeId, projectId, milestoneId } = fields;
   const [causes, setCauses] = useState<string[]>(restored?.causes ?? (restored?.cause ? [restored.cause] : []));
   const [startDate, setStartDate] = useState(restored?.startDate);
   const [dueDate, setDueDate] = useState(restored?.dueDate ?? "");
@@ -161,6 +86,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   const [copyText, setCopyText] = useState(false);
   const [copyFiles, setCopyFiles] = useState(false);
   const [postBack, setPostBack] = useState(false);
+  const mobile = useIssueMobile();
   const [continuous, setContinuous] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -172,39 +98,53 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
     [project],
   );
   const milestone = activeMilestones.find((item) => item.id === milestoneId);
-  const hasContent = Boolean(title || editor.body || droppedFiles);
+  const milestoneLabel = milestone?.name ?? (milestoneId && (projectsLoaded ? "里程碑不可用" : "加载中…"));
+  const hasContent = Boolean(title.trim() || editor.body.trim() || droppedFiles);
   const { chatMessageId } = input;
 
-  useEffect(() => {
-    if (projectsLoaded && milestoneId && !activeMilestones.some((item) => item.id === milestoneId)) {
-      setMilestoneId("");
-    }
-  }, [projectsLoaded, milestoneId, activeMilestones]);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const dialog = titleInput.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!mobile || !open || !viewport || !dialog) return;
+    const syncViewport = () => {
+      const inset = viewport.scale === 1 ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+      dialog.style.setProperty("--compose-inset", inset + "px");
+      dialog.style.setProperty("--compose-height", viewport.height + "px");
+    };
+    syncViewport();
+    viewport.addEventListener("resize", syncViewport);
+    viewport.addEventListener("scroll", syncViewport);
+    return () => {
+      viewport.removeEventListener("resize", syncViewport);
+      viewport.removeEventListener("scroll", syncViewport);
+      dialog.style.removeProperty("--compose-inset");
+      dialog.style.removeProperty("--compose-height");
+    };
+  }, [mobile, open]);
 
   useEffect(() => {
     if (input.openTemplates && open && templateButton.current) setTemplates(templateButton.current);
   }, [input, open]);
 
   function applyTemplate(template: FeedbackTemplate, mode: "replace" | "append") {
-    let body: string;
-    if (mode === "append") {
-      body = [editor.body, template.descriptionTemplate].filter(Boolean).join("\n\n");
-    } else {
-      // Keep the editor's existing upload handles alive and carry over the corresponding Markdown tokens.
-      const uploads = matchOrfAttachmentMarkdownTokens(editor.body)
-        .filter(({ reference }) => reference.kind === "pending")
-        .map(({ token }) => token);
-      body = [template.descriptionTemplate, ...uploads].filter(Boolean).join("\n\n");
+    const retained = mode === "append" ? [editor.body] : collectEffectiveOrfReferences(editor.body).attachments
+      .filter(({ reference }) => reference.kind === "pending")
+      .map(({ token }) => token);
+    const parts = mode === "append" ? [...retained, template.descriptionTemplate] : [template.descriptionTemplate, ...retained];
+    const next = readIssueDocument(parts.filter(Boolean).join("\n\n"));
+    setTemplates(undefined);
+    if (!next.doc) return setError(next.error);
+    editor.actionsRef.current?.replaceDocument(next.doc);
+    if (mode === "replace") {
       setTitle(template.defaultTitlePrefix);
-      if (template.defaultPriority) setPriority(template.defaultPriority);
-      if (template.defaultProjectId) {
-        if (template.defaultProjectId !== projectId) setMilestoneId("");
-        setProjectId(template.defaultProjectId);
-      }
+      setFields({
+        ...fields,
+        priority: template.defaultPriority ?? priority,
+        projectId: template.defaultProjectId || projectId,
+        milestoneId: template.defaultProjectId && template.defaultProjectId !== projectId ? null : milestoneId,
+      });
       if (template.defaultLabels.length) setCauses(template.defaultLabels);
     }
-    editor.setDraft(commentDraft.fromStoredBody(body, new Map()));
-    setTemplates(undefined);
     setError("");
     titleInput.current?.focus();
   }
@@ -226,28 +166,29 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   }, [open, chatMessageId]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || editor.error) return;
     setSaveFailed(!writeStoredFeedbackCreateDraft(storageKey, {
       requestId,
       stage,
-      assigneeUserId: assigneeId,
+      assigneeUserId: assigneeId ?? "",
       body: editor.body,
       title,
       priority,
-      startDate,
+      // The draft reader decodes "" as omitted. null explicitly clears the automatic start date.
+      startDate: startDate === undefined ? "" : startDate,
       dueDate,
-      projectId,
+      projectId: projectId ?? "",
       milestoneId: projectId ? milestoneId || null : null,
       causes,
       droppedAttachmentCount: missingFiles + editor.attachments.length,
     }));
-  }, [open, storageKey, requestId, stage, assigneeId, editor.body, editor.attachments.length, title, priority, startDate, dueDate, projectId, milestoneId, causes, missingFiles]);
+  }, [open, storageKey, requestId, stage, assigneeId, editor.error, editor.body, editor.attachments.length, title, priority, startDate, dueDate, projectId, milestoneId, causes, missingFiles]);
 
   function clear() {
     clearStoredFeedbackCreateDraft(storageKey, requestId);
     setRequestId(newRequestId());
     setTitle("");
-    editor.reset();
+    editor.reset(readIssueDocument(""));
     setDroppedFiles(0);
     setCopyText(false);
     setCopyFiles(false);
@@ -269,7 +210,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   }
 
   async function submit() {
-    if (templates || request.current || (chatMessageId && !source)) return;
+    if (templates || request.current || editor.error || (chatMessageId && !source)) return;
+    if (editor.fileError) return setError(editor.fileError);
     if (!title.trim()) {
       titleInput.current?.focus();
       return setError("请输入问题标题");
@@ -288,22 +230,23 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
         stage,
         priority,
         parentId: input.parent?.id,
-        projectId: input.parent && projectId === (input.projectId ?? "") ? undefined : projectId || null,
+        projectId: input.parent && projectId === undefined ? undefined : projectId || null,
         milestoneId: projectId && milestone ? milestone.id : undefined,
         startDate,
         dueDate: dueDate || null,
-        description: editor.body.trim(),
+        description: editor.body,
         assigneeUserId: assigneeId || null,
         causeCategories: causes,
         attachments: editor.attachments,
       }, controller.signal, source ? { source, copyText, copyFiles, postBack } : undefined);
       if (controller.signal.aborted) return;
-      clearStoredFeedbackCreateDraft(storageKey, requestId);
       window.dispatchEvent(new Event("orf:issues-changed"));
       notify(result.postBackWarning ? `${result.issueKey} · ${result.postBackWarning}`
         : result.replayed ? `${result.issueKey} 已创建，未重复提交` : `已创建问题 ${result.issueKey}`);
-      if (!continuous) onClose(false);
-      else {
+      if (!continuous) {
+        clearStoredFeedbackCreateDraft(storageKey, requestId);
+        onClose(false);
+      } else {
         clear();
         if (source) {
           onContinue({
@@ -327,22 +270,29 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   }
 
   function property(label: Property, icon: ReactNode, value?: string) {
+    const date = label === "开始时间" || label === "预期时间";
+    let display = value;
+    if (date && value) {
+      const thisYear = issueLocalDate(new Date()).slice(0, 4);
+      const shortDate = value.startsWith(thisYear) ? value.slice(5) : value.slice(2);
+      display = label.slice(0, 2) + " " + shortDate.replaceAll("-", "/");
+    }
     return <button type="button" aria-label={label} data-filled={Boolean(value)} title={value || label}
+      data-compact={date || label === "状态" || label === "优先级"}
       onClick={(event) => setPicker({ title: label, anchor: event.currentTarget })}>
-      {icon}<span>{value || label}</span>
+      {icon}<span>{display || label}</span>
     </button>;
   }
 
   function picked(value: string) {
     switch (picker?.title) {
-      case "状态": setStage(feedbackStageSchema.parse(value)); break;
-      case "优先级": setPriority(value ? feedbackPrioritySchema.parse(value) : null); break;
-      case "负责人": setAssigneeId(value); break;
+      case "状态": setFields({ ...fields, stage: feedbackStageSchema.parse(value) }); break;
+      case "优先级": setFields({ ...fields, priority: value ? feedbackPrioritySchema.parse(value) : null }); break;
+      case "负责人": setFields({ ...fields, assigneeUserId: value || null }); break;
       case "项目":
-        if (value !== projectId) setMilestoneId("");
-        setProjectId(value);
+        if (value !== projectId) setFields({ ...fields, projectId: value || null, milestoneId: null });
         break;
-      case "里程碑": setMilestoneId(value); break;
+      case "里程碑": setFields({ ...fields, milestoneId: value || null }); break;
       case "标签":
         setCauses((list) => list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
         return;
@@ -352,48 +302,52 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
     setPicker(undefined);
   }
 
+  const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+        saving || picker || templates || !editor.doc || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    // The rich text editor owns link editing and submits through onSubmitRequest.
+    if (event.target instanceof HTMLElement && event.target.isContentEditable) return;
+    if (event.key === "Enter") void submit();
+    else if (event.key.toLowerCase() === "k" && !event.shiftKey && templateButton.current) {
+      setTemplates(templateButton.current);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const dialog = titleInput.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+    dialog.addEventListener("keydown", handleShortcut);
+    return () => dialog.removeEventListener("keydown", handleShortcut);
+  }, [open]);
+
   if (!open) return null;
+  const saved = hasContent && <div className="issue-compose-saved" role="status">
+    <Check size={13} />{saveFailed ? "本机存储不可用，请勿刷新页面" : missingFiles ? `已恢复草稿，${missingFiles} 个附件需重新选择`
+      : editor.attachments.length ? "文字已保存，刷新后需重选附件" : "草稿已保存在本机"}
+    <button type="button" disabled={saving} onClick={clear}><Trash2 size={13} />清空草稿</button>
+  </div>;
   return (
     <Dialog open size="lg" title={input.parent ? `${input.parent.issueKey} · 新建子问题` : "新建问题"} subtitle="" bodyClassName="issue-compose" onClose={dismiss}
-      footer={<div className="issue-compose-actions">
+      footer={<><div className="issue-compose-actions">
+        <button type="button" disabled={saving || !editor.doc} ref={templateButton} aria-label="模板" aria-expanded={Boolean(templates)}
+          title="选择问题模板 (Ctrl / ⌘ K)" aria-keyshortcuts="Control+k Meta+k" onClick={event => setTemplates(templates ? undefined : event.currentTarget)}>
+          <FileText size={16} />
+        </button>
+        <button type="button" disabled={saving || !editor.doc} aria-label="添加附件" title="添加附件"
+          onClick={() => editor.actionsRef.current?.pickFiles()}><Paperclip size={16} /></button>
         <label><input type="checkbox" role="switch" checked={continuous} disabled={saving}
           onChange={(event) => setContinuous(event.target.checked)} />连续创建</label>
-        <button type="button" disabled={saving} onClick={dismiss}>取消</button>
-        <button type="button" disabled={saving || Boolean(chatMessageId && !source)} onClick={() => void submit()}>
+        <button type="button" disabled={saving || !editor.doc || Boolean(chatMessageId && !source)} onClick={() => void submit()}>
           {saving ? "创建中…" : "创建问题"}<kbd>{/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"} ↵</kbd>
         </button>
-      </div>}>
-      <fieldset disabled={saving} onKeyDownCapture={(event) => {
-        if (picker || templates || event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return;
-        if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (templateButton.current) setTemplates(templateButton.current);
-        }
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.target === titleInput.current)) {
-          event.preventDefault();
-          event.stopPropagation();
-          void submit();
-        }
-      }}>
-        <div className="issue-compose-options">
-          <div className="issue-compose-context">
-            {project && <>
-              <ProjectMark id={project.id} size={12} />
-              <span>{project.name}</span>
-              <ChevronRight size={12} aria-hidden="true" />
-            </>}
-            {input.parent ? <>
-              <span className="issue-compose-key">{input.parent.issueKey}</span>
-              <ChevronRight size={12} aria-hidden="true" />
-              <strong>新建子问题</strong>
-            </> : <strong>新建问题</strong>}
-          </div>
-          <button type="button" ref={templateButton} className="issue-compose-template" aria-label="模板" aria-expanded={Boolean(templates)}
-            title="选择问题模板 (Ctrl / ⌘ K)" aria-keyshortcuts="Control+k Meta+k" onClick={() => setTemplates(templates ? undefined : templateButton.current ?? undefined)}>
-            <FileText size={14} />模板<ChevronDown size={13} />
-          </button>
-        </div>
+      </div>
+      {mobile && <div className="issue-compose-dock">
+        {saved || <small>输入 / 插入内容，@ 提及成员</small>}
+      </div>}</>}>
+      <fieldset disabled={saving}>
         {chatMessageId && <aside className="issue-compose-source">
           <strong><MessageSquareText size={14} />目标问题将对团队可见</strong>
           {source ? <>
@@ -413,38 +367,26 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
             setTitle(event.target.value);
             if (error) setError("");
           }} />
-        <CommentDraftFields autoGrow draft={editor.draft} currentUserId={user.id} idleHint="" mentionableUsers={[]}
-          onDraftChange={editor.setDraft} onUploadAttachment={editor.upload} placeholder="添加描述（选填），支持 Markdown 或直接粘贴截图…"
-          showSubmitButton={false} submitOnEnter={false} />
-        {editor.attachments.length > 0 && <div className="issue-compose-files">
-          {editor.attachments.map(({ id, file, previewUrl }) => <button key={id} type="button"
-            aria-label={`移除附件 ${file.name}`} title={`移除附件 ${file.name}`} onClick={() => editor.removeAttachment(id)}>
-            {file.type.startsWith("image/") ? <img alt="" src={previewUrl} /> : <Paperclip size={14} />}
-            <span>{file.name}</span><X size={14} />
-          </button>)}
-        </div>}
+        {editor.doc ? <RichTextEditor key={requestId} initialDocument={editor.doc} {...editor.props}
+          editable={!saving} autoGrow={false} placeholder="添加描述，或粘贴截图…" onSubmitRequest={() => void submit()} />
+          : <p role="alert">本机草稿无法安全编辑。{editor.error}</p>}
         <div className="issue-compose-properties">
-          {property("状态", <IssueStageGlyph stage={stage} resolution={stage === "closed" ? "resolved" : null} size={14} />, stageOptionLabel[stage])}
+          {property("状态", <IssueStageGlyph stage={stage} resolution={stage === "closed" ? "resolved" : null} size={14} />, linearStatusLabel({ stage, resolution: null }))}
           {property("优先级", <IssuePriorityGlyph priority={priority} size={14} />, priority ? feedbackPriorityLabel[priority] : "")}
           {property("负责人", assignee ? <UserAvatar name={assignee.name} frame={false} avatarUrl={assignee.avatarUrl}
             className="issue-compose-avatar" /> : <CircleUserRound size={14} />, assignee?.name)}
           {property("项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers3 size={14} />, project?.name)}
-          {project && activeMilestones.length > 0 && property("里程碑", <Milestone size={14} />, milestone?.name)}
+          {(milestoneId || activeMilestones.length > 0) && property("里程碑", <Milestone size={14} />, milestoneLabel ?? "")}
           {property("标签", causes.length ? <LabelDot name={causes[0]} /> : <Tag size={14} />, causes.length > 1 ? `${causes[0]} +${causes.length - 1}` : causes[0])}
-          <div className="issue-compose-dates">
-            {property("开始时间", <CalendarDays size={14} />, startDate ? "开始 " + startDate : "")}
-            {property("预期时间", <CalendarDays size={14} />, dueDate && "预期 " + dueDate)}
-          </div>
+          {property("开始时间", <CalendarDays size={14} />, startDate ?? "")}
+          {property("预期时间", <CalendarDays size={14} />, dueDate)}
         </div>
         {picker && <IssuePicker {...picker} onClose={() => setPicker(undefined)}>
           {picker.title === "开始时间" || picker.title === "预期时间" ? (
             <IssueDateChoices field={picker.title === "开始时间" ? "startDate" : "dueDate"} value={picker.title === "开始时间" ? startDate ?? "" : dueDate} onPick={picked} />
           ) : <IssueChoices searchable={picker.title !== "状态" && picker.title !== "优先级"} onPick={picked}
-            options={picker.title === "状态" ? stageOrder.map((value) => ({
-              value,
-              label: stageOptionLabel[value],
-              icon: <IssueStageGlyph stage={value} resolution={value === "closed" ? "resolved" : null} />,
-              selected: value === stage,
+            options={picker.title === "状态" ? stages.map(({ stage: value, label, resolution }) => ({
+              value, label, icon: <IssueStageGlyph stage={value} resolution={resolution} />, selected: value === stage,
             }))
               : picker.title === "项目" ? [{ label: "不归属项目", value: "", selected: !projectId },
                 ...projects.map((item) => ({ value: item.id, label: item.name, icon: <ProjectMark id={item.id} size={12} />, selected: item.id === projectId }))]
@@ -460,17 +402,13 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
               : picker.title === "标签" ? [...new Set([...labels, ...causes])].map((label) => ({ value: label, label, icon: <LabelDot name={label} />, selected: causes.includes(label) }))
               : [null, ...feedbackPriorityValues].map((value) => ({
                 value: value ?? "",
-                label: value ? `${feedbackPriorityLabel[value]} · ${priorityDetail[value]}` : "无优先级",
+                label: value ? `${feedbackPriorityLabel[value]} · ${priorityNames[value]}` : "无优先级",
                 icon: <IssuePriorityGlyph priority={value} />,
                 selected: value === priority,
               }))} />}
         </IssuePicker>}
         {error && <p role="alert">{error}</p>}
-        {hasContent && <div className="issue-compose-saved" role="status">
-          <Check size={13} />{saveFailed ? "本机存储不可用，请勿刷新页面" : missingFiles ? `已恢复草稿，${missingFiles} 个附件需重新选择`
-            : editor.attachments.length ? "文字已保存，刷新后需重选附件" : "草稿已保存在本机"}
-          <button type="button" onClick={clear}><Trash2 size={13} />清空草稿</button>
-        </div>}
+        {!mobile && saved}
       </fieldset>
       {templates && <IssueTemplateManager anchor={templates} hasContent={hasContent} onApply={applyTemplate}
         onClose={() => setTemplates(undefined)} />}

@@ -1,9 +1,9 @@
 import {
   type OrfRichTextEditResult,
+  type OrfTextReferenceRange,
   type OrfRichTextTextRange,
   replaceOrfMarkdownRange,
 } from "@orf/rich-text/editor-model";
-import type { OrfRichTextDraftRange } from "./orfRichTextDraft";
 import {
   applyOrfMarkdownLinkInDocument,
   removeOrfMarkdownLinkInDocument,
@@ -28,7 +28,7 @@ export function replaceOrfEditorText(
 export function editOrfEditorLink(
   markdown: string,
   range: OrfRichTextTextRange,
-  references: readonly OrfRichTextDraftRange[] | undefined,
+  references: readonly OrfTextReferenceRange[] | undefined,
   href: string | null,
 ): ({ ok: true } & OrfRichTextEditResult) | { ok: false; error: string } {
   const resolved = resolveOrfMarkdownLinkSelection(markdown, range);

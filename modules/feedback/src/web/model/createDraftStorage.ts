@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
+import { replaceEffectiveOrfAttachmentReferences } from "@orf/rich-text";
 import {
   createFeedbackBodySchema,
   feedbackCreateIntentSchema,
@@ -47,7 +47,7 @@ export function readStoredFeedbackCreateDraft(key: string) {
 
 export function writeStoredFeedbackCreateDraft(key: string, input: StoredFeedbackCreateDraft) {
   // Only the user's own text is saved. Source previews, consent and chat files never enter local storage.
-  const body = replaceOrfAttachmentMarkdownTokens(input.body, (ref, token) => ref.kind === "pending" ? "" : token);
+  const body = replaceEffectiveOrfAttachmentReferences(input.body, (ref, token) => ref.kind === "pending" ? "" : token);
   const draft = { ...input, schemaVersion: 1, body };
   try {
     if (!draft.title.trim() && !body.trim() && !draft.droppedAttachmentCount) window.localStorage.removeItem(key);
@@ -65,4 +65,19 @@ export function clearStoredFeedbackCreateDraft(key: string, requestId: string) {
   } catch {
     // A failed cleanup cannot duplicate the issue because the stored request id is stable.
   }
+}
+
+// Explicit group values (including null) take precedence over a draft. Route defaults only seed new drafts.
+export function composerFields(input: IssueComposerInput, base: IssueComposerInput) {
+  const projectId = input.projectId === undefined ? base.projectId : input.projectId;
+  return {
+    source: input,
+    ...input,
+    stage: input.stage ?? base.stage ?? "open",
+    priority: input.priority === undefined ? base.priority ?? null : input.priority,
+    assigneeUserId: input.assigneeUserId === undefined ? base.assigneeUserId : input.assigneeUserId,
+    projectId,
+    milestoneId: input.milestoneId === undefined
+      ? (projectId === base.projectId ? base.milestoneId : null) : input.milestoneId,
+  };
 }

@@ -1,3 +1,4 @@
+import { collectEffectiveOrfReferences } from "@orf/rich-text";
 import type { FeedbackStage } from "./index";
 import type { FeedbackGitLabNoteRecord, FeedbackGitLabSyncConflict, FeedbackGitLabSyncField } from "./readModel";
 
@@ -502,19 +503,20 @@ export type GitLabSyncCommandPort = {
   }>;
 };
 
-const ORF_ATTACHMENT_TOKEN_PATTERN = /(!?\[[^\]]*\])\(orf-attachment:([^)\s]+)\)/g;
-const STANDALONE_ATTACHMENT_LINE_PATTERN = /^[ \t]*(?:!?\[[^\]]*\]\(orf-attachment:[^)\s]+\)[ \t]*)+$/;
-
 /** Single canonical GitLab issue title normalization shared across API adapter, webhooks, outbound service, and sync commands (R23-P2-04). */
 export function normalizeGitLabIssueTitle(title: string): string {
   return title.trim();
 }
 
-/**
- * Extract all distinct `orf-attachment:<id>` IDs referenced in a Markdown string.
- */
+function privateAttachments(markdown: string) {
+  const { source, attachments } = collectEffectiveOrfReferences(markdown, { includeAttachmentLinks: true });
+  const tokens = attachments.flatMap(({ index, token, reference }) =>
+    reference.kind === "attached" ? [{ index, token, id: reference.attachmentId }] : []);
+  return { source, tokens };
+}
+
 export function extractOrfAttachmentIds(markdown: string): string[] {
-  return [...new Set(Array.from(markdown.matchAll(ORF_ATTACHMENT_TOKEN_PATTERN), (match) => match[2]))];
+  return [...new Set(privateAttachments(markdown).tokens.map(({ id }) => id))];
 }
 
 /**
@@ -528,36 +530,39 @@ export function normalizeDescriptionForGitLab(
   markdown: string,
   uploadedMarkdownByAttachmentId?: ReadonlyMap<string, string>,
 ): string {
-  if (!markdown.includes("orf-attachment:")) return markdown;
-  const working = uploadedMarkdownByAttachmentId?.size
-    ? markdown.replace(ORF_ATTACHMENT_TOKEN_PATTERN, (full, _prefix: string, id: string) =>
-        uploadedMarkdownByAttachmentId.get(id) ?? full)
-    : markdown;
-  if (!working.includes("orf-attachment:")) return working;
-
-  const lines = working.split("\n");
+  const { source, tokens } = privateAttachments(markdown);
+  if (!tokens.length) return markdown;
+  const lines = source.split("\n");
   const kept: string[] = [];
   let removedStandalone = false;
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (STANDALONE_ATTACHMENT_LINE_PATTERN.test(line)) {
-      if (kept.length > 0 && kept[kept.length - 1] === "") {
-        kept.pop();
-      } else if (i + 1 < lines.length && lines[i + 1] === "") {
-        i += 1;
+  let offset = 0;
+  let next = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const end = offset + lines[i]!.length;
+    let line = "";
+    let removed = false;
+    while (next < tokens.length && tokens[next]!.index < end) {
+      const { index, id, token } = tokens[next++]!;
+      const uploaded = uploadedMarkdownByAttachmentId?.get(id);
+      line += source.slice(offset, index) + (uploaded ?? "");
+      removed ||= !uploaded;
+      offset = index + token.length;
+    }
+    line += source.slice(offset, end);
+    offset = end + 1;
+    if (removed && !line.trim()) {
+      if (kept.at(-1) === "") kept.pop();
+      else if (lines[i + 1] === "") {
+        i++;
+        offset++;
       }
       removedStandalone = true;
-      continue;
+    } else {
+      kept.push(line);
     }
-    kept.push(line.replace(ORF_ATTACHMENT_TOKEN_PATTERN, ""));
   }
-
-  let result = kept.join("\n");
-  if (removedStandalone) {
-    result = result.replace(/^\n+|\n+$/g, "");
-  }
-  return result;
+  const result = kept.join("\n");
+  return removedStandalone ? result.replace(/^\n+|\n+$/g, "") : result;
 }
 
 /**
@@ -571,7 +576,7 @@ export function mergeRemoteDescriptionPreservingOrfAttachments(
 ): string {
   const unmatched: string[] = [];
   let body = remoteDescription;
-  for (const [token, , id] of localDescription.matchAll(ORF_ATTACHMENT_TOKEN_PATTERN)) {
+  for (const { token, id } of privateAttachments(localDescription).tokens) {
     const uploaded = uploadedMarkdownByAttachmentId?.get(id);
     if (uploaded && body.includes(uploaded)) {
       body = body.replace(uploaded, () => token);

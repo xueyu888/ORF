@@ -1,4 +1,5 @@
-import { createContext, useContext, type ComponentType, type FormEvent, type ReactNode, type RefObject } from "react";
+import type { RichTextEditorProps } from "@orf/rich-text/editor";
+import { createContext, useContext, type ComponentType, type ReactNode, type RefObject } from "react";
 import type {
   FeedbackReferenceSummary,
   FeedbackWebAttachment,
@@ -6,11 +7,6 @@ import type {
   FeedbackWebUser,
 } from "../contracts";
 
-export type FeedbackCommentDraft = unknown;
-export type FeedbackCommentDraftMode =
-  | { type: "default" }
-  | { rootMessageId: string; targetAuthor: string; targetMessageId: string; type: "reply" };
-export type FeedbackCommentMentionUser = FeedbackWebUser;
 export type FeedbackImagePreview = {
   alt: string;
   copySourceUrl?: string;
@@ -39,7 +35,7 @@ export type FeedbackWebSession = {
     targetType: "feedback";
   }): Promise<boolean>;
   loadCommentMentionableUsers(input: { targetId: string; targetType: "feedback" }): Promise<FeedbackWebUser[]>;
-  updateCommentMessage(threadId: string, messageId: string, body: string): Promise<boolean>;
+  updateCommentMessage(threadId: string, messageId: string, body: string, expectedBody?: string): Promise<boolean>;
   uploadCommentAttachment(input: { file: File; targetId: string; targetType: "feedback" }): Promise<{
     attachment: FeedbackWebAttachment;
     markdown: string;
@@ -71,47 +67,25 @@ export type FeedbackWebHost = {
   components: {
     ProjectMark: ComponentType<{ id: string; size?: number }>;
     CommentBodyText: ComponentType<{
-      attachments?: FeedbackWebAttachment[];
+      attachments: FeedbackWebAttachment[];
+      onToggleTaskItem?: (taskIndex: number) => void;
       body: string;
-      mentionUsersById: Map<string, FeedbackCommentMentionUser>;
+      mentionUsersById: ReadonlyMap<string, FeedbackWebUser>;
       onOpenImage: (preview: FeedbackImagePreview) => void;
     }>;
-    CommentComposer: ComponentType<{
-      allowEmptySubmit?: boolean;
-      currentMember: string;
-      currentUserAvatarUrl?: string | null;
+    RichTextEditor: ComponentType<RichTextEditorProps>;
+    CommentEditor: ComponentType<{
+      initialBody?: string;
+      attachments?: readonly FeedbackWebAttachment[];
+      mentionableUsers?: readonly FeedbackWebUser[];
       currentUserId: string;
-      draft: FeedbackCommentDraft;
-      footerActions?: ReactNode;
-      mentionableUsers: FeedbackCommentMentionUser[];
-      mode: FeedbackCommentDraftMode;
-      onCancelMode: () => void;
-      onDraftChange: (draft: FeedbackCommentDraft) => void;
-      onSubmit: (event: FormEvent) => void;
-      onUploadAttachment: (file: File) => Promise<{ markdown: string; previewUrl?: string | null } | null>;
-      submitLabel?: string;
-    }>;
-    CommentDraftFields: ComponentType<{
-      autoGrow?: boolean;
-      currentUserId: string;
-      draft: FeedbackCommentDraft;
-      idleHint?: string;
-      mentionableUsers: FeedbackCommentMentionUser[];
-      onDraftChange: (draft: FeedbackCommentDraft) => void;
-      onUploadAttachment: (file: File) => Promise<{ markdown: string; previewUrl?: string | null } | null>;
-      placeholder?: string;
-      showSubmitButton?: boolean;
-      submitLabel?: string;
-      submitOnEnter?: boolean;
-    }>;
-    CommentInlineEditor: ComponentType<{
-      currentUserId: string;
-      draft: FeedbackCommentDraft;
-      mentionableUsers: FeedbackCommentMentionUser[];
-      onCancel: () => void;
-      onDraftChange: (draft: FeedbackCommentDraft) => void;
-      onSubmit: (event: FormEvent) => void;
-      onUploadAttachment: (file: File) => Promise<{ markdown: string; previewUrl?: string | null } | null>;
+      placeholder: string;
+      submitLabel: string;
+      onBodyChange?: (body: string) => void;
+      onCancel?: () => void;
+      onSubmit: (body: string, expectedBody: string) => Promise<boolean>;
+      onSuccess?: () => void;
+      onUploadAttachment: (file: File) => Promise<FeedbackWebAttachment | null>;
     }>;
     Dialog: ComponentType<FeedbackOverlayProps & {
       bodyClassName?: string;
@@ -162,12 +136,6 @@ export type FeedbackWebHost = {
       frame?: boolean;
       name: string;
     }>;
-  };
-  commentDraft: {
-    empty(): FeedbackCommentDraft;
-    fromStoredBody(body: string, mentionUsersById: Map<string, FeedbackCommentMentionUser>): FeedbackCommentDraft;
-    serialize(draft: FeedbackCommentDraft): string;
-    validPendingAttachmentIds(draft: FeedbackCommentDraft): string[];
   };
   useMembers(): readonly Pick<FeedbackWebUser, "id" | "name" | "avatarUrl">[];
   useSession(): FeedbackWebSession;

@@ -10,6 +10,7 @@ import {
   invalidateUserPreferencesCache,
   saveUserPreferences,
   subscribeUserPreferences,
+  updateCommentMessage,
   type ChatBootstrapResponse,
   type UserPreferences,
 } from "../src/state/apiClient";
@@ -108,6 +109,67 @@ test("apiJson hides HTML gateway error pages behind a readable service message",
       return true;
     },
   );
+});
+
+test("评论编辑按锁定的原文拒绝过期保存，代码示例不触发附件增删", async (t) => {
+  const { default: Fastify } = await import("fastify");
+  const { registerCommentRoutes } = await import("../server/routes/commentRoutes");
+  const { registerCommentTargetAdapter } = await import("../server/modules/comments");
+  const { pool } = await import("../server/db/client");
+  const original = "    ![旧示例](orf-attachment:legacy)";
+  const saved = "    ![新示例](orf-attachment:sample)";
+  let storedBody = original;
+  const writes: string[] = [];
+  t.mock.method(pool, "query", async ({ text }: { text: string }) => {
+    if (text.includes('from "team_members"')) return { rows: [["team"]] };
+    if (text.includes('from "comment_threads"')) {
+      return { rows: [["thread", "team", "feedback", "issue", "问题", "open", "author", "2026-01-01", "2026-01-02"]] };
+    }
+    if (text.includes('from "comment_messages"')) return { rows: [] };
+    assert.fail(text);
+  });
+  t.mock.method(pool, "connect", async () => ({
+    release() {},
+    async query({ text }: { text: string }, params: string[]) {
+      if (text.includes('from "comment_messages"')) {
+        assert.match(text, /for update$/i);
+        return { rows: [["author", storedBody]] };
+      }
+      if (text.startsWith('select "id" from "comment_attachments"')) return { rows: [["legacy"]] };
+      if (text.startsWith('update "comment_messages"')) {
+        storedBody = params[0];
+        writes.push(storedBody);
+      } else if (!text.startsWith('update "comment_threads"')) {
+        assert.match(text, /^(begin|commit|rollback)$/i);
+      }
+      return { rows: [] };
+    },
+  }));
+  registerCommentTargetAdapter({
+    type: "feedback", protocolVersion: 1, invalidationModel: "feedback",
+    resolve: async (targetId) => ({ targetId, targetType: "feedback", title: "问题", storageScopeId: "team" }),
+    canRead: async () => "allowed", canComment: async () => "allowed",
+    href: () => "/feedback/issue", lockForComment: async () => true,
+  });
+  const app = Fastify();
+  t.after(() => app.close());
+  app.addHook("onRequest", async (request) => {
+    Object.assign(request, { orfUser: { id: "author", role: "admin", status: "active" } });
+  });
+  registerCommentRoutes(app);
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(init.method, "PATCH");
+    const result = await app.inject({
+      url, method: init.method, payload: String(init.body), headers: { "content-type": "application/json" },
+    });
+    assert.ok(result.statusCode < 500, result.body);
+    return new Response(result.body, { status: result.statusCode, headers: { "content-type": "application/json" } });
+  });
+
+  assert.ok((await updateCommentMessage("thread", "message", saved, original)).ok);
+  await assert.rejects(updateCommentMessage("thread", "message", "另一份草稿", original), { status: 409 });
+  assert.deepEqual(writes, [saved]);
+  assert.ok((await updateCommentMessage("thread", "message", "未传入基准的旧入口")).ok);
 });
 
 test("user filter preferences normalize keys and list values", () => {

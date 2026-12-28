@@ -9,10 +9,7 @@ import type {
   NotificationStream,
   NotificationTargetType,
 } from "@orf/contracts/types/orf";
-import {
-  matchOrfAttachmentMarkdownTokens,
-  replaceOrfAttachmentMarkdownTokens,
-} from "@orf/rich-text";
+import { collectEffectiveOrfReferences } from "@orf/rich-text";
 import type {
   NotificationAction,
   NotificationPresentationActionInput,
@@ -203,56 +200,35 @@ function isCommentNotificationImageAttachment(attachment: CommentNotificationAtt
   return attachment.previewKind === "image" || attachment.mimeType.trim().toLowerCase().startsWith("image/");
 }
 
-function commentNotificationImageAttachmentIds(attachments: readonly CommentNotificationAttachmentFact[]) {
-  return Array.from(new Set(attachments.filter(isCommentNotificationImageAttachment).map((attachment) => attachment.id.trim()).filter(Boolean)));
-}
-
-function markdownWithOnlyCommentImages(markdown: string, imageAttachmentIds: readonly string[]) {
-  const imageIds = new Set(imageAttachmentIds);
-  return replaceOrfAttachmentMarkdownTokens(markdown, (reference, token) => {
-    return reference.kind === "attached" && imageIds.has(reference.attachmentId) ? token : "";
-  })
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function commentNotificationQuoteBlock(markdown: string) {
-  const text = markdown
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!text) return null;
-  return text.split("\n").map((line) => (line.trim() ? `> ${line}` : ">")).join("\n");
-}
-
-function commentNotificationQuotedMarkdown(markdown: string) {
-  const source = markdown.trim();
-  if (!source) return "";
-
-  const blocks: string[] = [];
-  let cursor = 0;
-  for (const match of matchOrfAttachmentMarkdownTokens(source)) {
-    const quote = commentNotificationQuoteBlock(source.slice(cursor, match.index));
-    if (quote) blocks.push(quote);
-    blocks.push(match.token);
-    cursor = match.index + match.token.length;
-  }
-
-  const quote = commentNotificationQuoteBlock(source.slice(cursor));
-  if (quote) blocks.push(quote);
-  return blocks.join("\n\n").trim();
-}
-
 export function buildCommentNotificationContent(input: {
   attachments?: readonly CommentNotificationAttachmentFact[];
   commentBody: string;
   summary: string;
 }): CommentNotificationContent {
-  const imageAttachmentIds = commentNotificationImageAttachmentIds(input.attachments ?? []);
-  const commentBody = commentNotificationQuotedMarkdown(markdownWithOnlyCommentImages(input.commentBody, imageAttachmentIds));
+  const images = new Set(input.attachments?.filter(isCommentNotificationImageAttachment).map(({ id }) => id.trim()));
+  const { source, attachments } = collectEffectiveOrfReferences(input.commentBody);
+  const imageAttachmentIds = new Set<string>();
+  const blocks: string[] = [];
+  let quote = "";
+  const flushQuote = () => {
+    const text = quote.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+    if (text) blocks.push(text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n"));
+    quote = "";
+  };
+  let cursor = 0;
+  for (const { index, reference, token } of attachments) {
+    quote += source.slice(cursor, index);
+    cursor = index + token.length;
+    if (reference.kind !== "attached" || !images.has(reference.attachmentId)) continue;
+    flushQuote();
+    blocks.push(token);
+    imageAttachmentIds.add(reference.attachmentId);
+  }
+  quote += source.slice(cursor);
+  flushQuote();
+  const commentBody = blocks.join("\n\n");
   const summary = input.summary.trim();
-  const metadata: Record<string, string> = imageAttachmentIds.length > 0 ? { [commentNotificationImageMetadataKey]: imageAttachmentIds.join(",") } : {};
+  const metadata: Record<string, string> = imageAttachmentIds.size > 0 ? { [commentNotificationImageMetadataKey]: [...imageAttachmentIds].join(",") } : {};
   return {
     body: commentBody ? `${summary}\n\n${commentBody}` : summary,
     metadata,

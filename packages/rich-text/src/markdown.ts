@@ -23,9 +23,8 @@ import { isAsciiWordChar } from "./inlineDelimiters";
 import {
   containsOrfBusinessTokens,
   decodeInlineCodeContent,
-  hasInlineCodePadding,
+  encodeInlineCodeContent,
   orderedBusinessTokens,
-  skipBacktickRun,
 } from "./inlineHref";
 
 export type OrfRichTextPlainTextOptions = {
@@ -336,26 +335,7 @@ function projectPortableCode(
   if (closedFence === undefined) {
     const original = decodeInlineCodeContent(raw.slice(width, -width), width);
     const content = convertRawPortableCodeSegment(original, attachmentTokenText);
-    if (!content) return "";
-    const pad = content.startsWith("`") || content.endsWith("`") || hasInlineCodePadding(content);
-    // ORF's single-tick parser preserves surrounding spaces. Use a wider
-    // delimiter when padding is needed so ORF and CommonMark both round-trip.
-    let size = pad ? Math.max(width, 2) : width;
-    if (content.includes("`")) {
-      const conflicts = new Set<number>();
-      for (let i = 0; i < content.length;) {
-        if (content[i] !== "`") {
-          i++;
-          continue;
-        }
-        const start = i;
-        i = skipBacktickRun(content, start);
-        if (i - start >= size) conflicts.add(i - start);
-      }
-      while (conflicts.has(size)) size++;
-    }
-    const delimiter = "`".repeat(size);
-    return delimiter + (pad ? " " + content + " " : content) + delimiter;
+    return encodeInlineCodeContent(content, width);
   }
 
   const projected = convertRawPortableCodeSegment(raw, attachmentTokenText);

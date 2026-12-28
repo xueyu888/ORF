@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { feedbackVersionSchema } from "../../contracts";
-import type { FeedbackWebHost } from "../runtime";
 
 const descriptionDraft = z.object({
   initial: z.string(),
@@ -12,13 +11,11 @@ export type DescriptionDraft = z.infer<typeof descriptionDraft>;
 export type DescriptionFile = { id: string; file: File };
 
 export function createDescriptionDraft(
-  codec: Pick<FeedbackWebHost["commentDraft"], "fromStoredBody" | "serialize">,
   description: string,
   version: number,
   body?: string,
 ): DescriptionDraft {
-  const initial = codec.serialize(codec.fromStoredBody(description, new Map()));
-  return { initial, version, body: body ?? initial };
+  return { initial: description, version, body: body ?? description };
 }
 
 // File handles can survive in-app navigation, but never go to localStorage.
