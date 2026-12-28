@@ -40,7 +40,7 @@
 .pj-filter, .pj-tabs {
   padding-inline: 20px;
   flex: none;
-  height: var(--orf-page-header-height);
+  height: max(46px, var(--orf-page-header-height));
   border-bottom: 1px solid var(--orf-border-subtle);
   overflow-x: auto;
   overflow-y: hidden;
@@ -476,16 +476,17 @@
   .pj-root .pj-tabs svg { display: none; }
 }
 
+.pj-root :is(.pj-filter, .pj-tabs, .pj-overview, .pj-milestones, .pj-discovery-bar) button,
+.pj-repo-link,
+.pj-form :is(button, input, .orf-select-trigger) {
+  min-width: max(44px, var(--orf-touch-target-size, 44px));
+  min-height: max(44px, var(--orf-touch-target-size, 44px));
+}
+
 @media (max-width: 960px) {
   [data-desktop-chrome="false"] .pj-filter h1 { display: none; }
   .pj-root :is(.pj-filter, .pj-tabs) { min-height: 48px; height: auto; }
   [data-desktop-chrome="false"] .pj-root :is(.pj-filter, .pj-tabs) { min-height: 52px; }
-  .pj-root :is(.pj-filter, .pj-tabs, .pj-overview, .pj-milestones, .pj-discovery-bar) button,
-  .pj-repo-link,
-  .pj-form :is(button, input, .orf-select-trigger) {
-    min-width: max(44px, var(--orf-touch-target-size, 44px));
-    min-height: max(44px, var(--orf-touch-target-size, 44px));
-  }
   .pj-discovery-bar button { width: 100%; }
   .pj-gitlab-health-actions { width: 100%; }
   .pj-gitlab-health-actions button { flex: 1 1 auto; justify-content: center; }

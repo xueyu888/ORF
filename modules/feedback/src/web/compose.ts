@@ -1,9 +1,10 @@
 import { replaceOrfAttachmentMarkdownTokens } from "@orf/rich-text/tokens";
-import type { FeedbackChatSourceRef, FeedbackPriority, FeedbackStage } from "../contracts";
+import type { FeedbackChatSourceRef, FeedbackItemKind, FeedbackPriority, FeedbackStage } from "../contracts";
 import { apiJson, apiRequest, createFeedback, type CreateFeedbackInput } from "./api";
 
 export type IssueComposerInput = {
   openTemplates?: boolean;
+  itemKind?: FeedbackItemKind;
   parent?: { id: string; issueKey: string };
   projectId?: string | null;
   milestoneId?: string | null;

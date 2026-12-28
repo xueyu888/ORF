@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Ban, Check, ChevronLeft, Search } from "lucide-react";
 import {
+  feedbackItemKindSchema,
+  feedbackItemKindValues,
+  issueLocalDate,
+  offsetIssueDate,
   feedbackPrioritySchema,
   feedbackPriorityValues,
   teamFeedbackCauseOptions,
@@ -17,6 +21,7 @@ import {
 } from "./api";
 import { useFeedbackAssigneeOptions, useFeedbackReferenceOptions } from "./hooks";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
+import { dateFieldNames, issueDateValue, issueKindLabels, type DateField } from "./model/issue";
 import { invalidateCachedIssue } from "./model/issueDetailCache";
 import { bulkActionPatch, bulkSummary, metadataPatch, milestonesToClear, undoInput, undoLabelChange, undoMetadata, type IssueEdit } from "./model/issueEdits";
 import { enqueueIssueWrite, runSerializedBulkWrite } from "./model/issueWriteQueue";
@@ -32,39 +37,40 @@ export const issueFieldLabels = {
   stage: "状态",
   priority: "优先级",
   assignee: "负责人",
-  dueDate: "截止日期",
+  itemKind: "类型",
+  ...dateFieldNames,
   project: "项目",
   milestone: "里程碑",
   labels: "标签",
 } as const;
 export type IssueField = keyof typeof issueFieldLabels;
+export const issueFields = Object.keys(issueFieldLabels) as IssueField[];
 export const priorityNames = { p0: "紧急", p1: "高", p2: "中", p3: "低" };
 
-function formatLocalDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function addDays(base: Date, days: number): Date {
-  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
-}
-
-function dueDatePresets(now = new Date()): Array<{ label: string; value: string; hint: string }> {
-  const dayOfWeek = now.getDay();
-  const daysToFriday = (5 - dayOfWeek + 7) % 7;
-  const daysToNextMonday = 8 - (dayOfWeek || 7);
-  return [
-    { label: "今天", date: addDays(now, 0) },
-    { label: "明天", date: addDays(now, 1) },
-    { label: "本周五", date: addDays(now, daysToFriday) },
-    { label: "下周一", date: addDays(now, daysToNextMonday) },
-    { label: "一周后", date: addDays(now, 7) },
-  ].map(({ label, date }) => {
-    const value = formatLocalDate(date);
-    return { label, value, hint: value.slice(5).replace("-", "/") };
+export function IssueDateChoices({ field, value, onPick }: {
+  field: DateField; value: string; onPick: (value: string) => void;
+}) {
+  const completed = field === "closedAt";
+  const today = issueLocalDate(new Date());
+  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
+  const fridayOffset = (5 - weekday + 7) % 7;
+  const nextMondayOffset = (8 - weekday) % 7 || 7;
+  const presets = completed ? { 今天: 0, 昨天: -1 } : { 今天: 0, 明天: 1, 周五: fridayOffset, 下周一: nextMondayOffset, 一周后: 7 };
+  const options = Object.entries(presets).map(([label, offset]) => {
+    const date = offsetIssueDate(today, offset);
+    return { label, value: date, selected: date === value, hint: date.slice(5).replace("-", "/") };
   });
+  return <>
+    <IssueChoices options={options} onPick={onPick} />
+    <div className="issue-date-custom">
+      <input type="date" aria-label={dateFieldNames[field]} required={completed} value={value}
+        onChange={event => {
+          const input = event.currentTarget;
+          if (input.validity.valid) onPick(input.value);
+        }} />
+      {!completed && <button type="button" onClick={() => onPick("")}>清除日期</button>}
+    </div>
+  </>;
 }
 
 export function useIssueMobile() {
@@ -182,11 +188,18 @@ type MenuProps = {
 };
 
 export function canEditIssueField(issue: FeedbackWebIssue, field: IssueField) {
+  if (field === "closedAt" && issue.stage !== "closed") return false;
   if (field === "milestone") return !!issue.projectId && issue.capabilities.canEditReport;
   if (field === "assignee") return issue.capabilities.canChangeAssignee;
   if (field === "stage") return linearStatusOptionsForIssue(issue).length > 0;
   if (field === "priority") return issue.capabilities.canSetPriority;
   return issue.capabilities.canEditReport;
+}
+
+export function canBulkEdit(issues: FeedbackWebIssue[], field: IssueField) {
+  if (field === "milestone" || field === "itemKind") return false;
+  if (field === "closedAt" && issues.some(issue => issue.stage !== "closed")) return false;
+  return issues.some(issue => canEditIssueField(issue, field));
 }
 
 export function IssuePropertyMenu({
@@ -280,7 +293,7 @@ export function IssuePropertyMenu({
       const result = await runSerializedBulkWrite({
         userId,
         items: issues.map(({ id, version }) => ({ id, version })),
-        patch: bulkActionPatch(bulkAction),
+        patch: bulkActionPatch(bulkAction, userId),
         execute: (resolvedItems) => bulkEditIssues({ items: resolvedItems, action: bulkAction }),
       });
       for (const item of issues) invalidateCachedIssue(userId, item.id);
@@ -318,7 +331,7 @@ export function IssuePropertyMenu({
     };
     applyOptimistic(
       (expectedVersion) => submitFeedbackFollowUp(issue.id, { expectedVersion, transition }),
-      (item) => ({ ...item, stage, resolution, teamAdopted: stage !== "triage" }),
+      bulkActionPatch({ type: "setStatus", stage, resolution }, currentUser?.id),
       `状态已更新为${option.label}`,
     );
   }
@@ -403,13 +416,12 @@ export function IssuePropertyMenu({
       ...(present ? [{ value: "-" + label, label: "移除 · " + label, icon }] : []),
     ];
   });
-  const presets = field === "dueDate" ? dueDatePresets() : [];
   const statusOptions = multiple ? LINEAR_STATUS_OPTIONS : linearStatusOptionsForIssue(issue);
   const duplicateStatus = statusOptions[statusOptions.length - 1] ?? LINEAR_STATUS_OPTIONS[LINEAR_STATUS_OPTIONS.length - 1];
 
   const body = (
     <>
-      {!multiple && !editableCount ? <small>{blocked}</small> : (
+      {(multiple ? !canBulkEdit(issues, field) : !editableCount) ? <small>{blocked}</small> : (
         <fieldset disabled={pending}>
           {field === "stage" && (duplicateStep ? (
             <DuplicateTargetPicker
@@ -432,6 +444,18 @@ export function IssuePropertyMenu({
               }}
             />
           ))}
+          {field === "itemKind" && !multiple && (
+            <IssueChoices options={feedbackItemKindValues.map(value => ({
+              value, label: issueKindLabels[value], selected: value === issue.itemKind,
+            }))} onPick={value => {
+              const itemKind = feedbackItemKindSchema.parse(value);
+              if (itemKind === issue.itemKind) return onClose(false);
+              applyOptimistic(
+                expectedVersion => updateFeedbackMetadata(issue.id, { expectedVersion, itemKind }),
+                item => ({ ...item, itemKind }),
+              );
+            }} />
+          )}
           {field === "priority" && (
             <IssueChoices
               options={[...feedbackPriorityValues, null].map((priority) => ({
@@ -498,27 +522,14 @@ export function IssuePropertyMenu({
               onPick={(id) => change({ type: "setAssignee", assigneeUserId: id || null })}
             />
           )}
-          {field === "dueDate" && (
-            <>
-              <IssueChoices
-                options={presets.map((preset) => ({
-                  value: preset.value,
-                  label: preset.label,
-                  hint: preset.hint,
-                  selected: !multiple && issue.dueDate === preset.value,
-                }))}
-                onPick={(value) => change({ type: "setDueDate", dueDate: value })}
-              />
-              <div className="issue-date-custom">
-                <input
-                  aria-label="截止日期"
-                  type="date"
-                  defaultValue={multiple ? "" : issue.dueDate ?? ""}
-                  onChange={(event) => change({ type: "setDueDate", dueDate: event.target.value || null })}
-                />
-                <button type="button" onClick={() => change({ type: "setDueDate", dueDate: null })}>清除日期</button>
-              </div>
-            </>
+          {(field === "startDate" || field === "dueDate" || field === "closedAt") && (
+            <IssueDateChoices field={field}
+              value={multiple ? "" : issueDateValue(issue, field)}
+              onPick={value => {
+                if (field === "startDate") change({ type: "setStartDate", startDate: value || null });
+                else if (field === "dueDate") change({ type: "setDueDate", dueDate: value || null });
+                else if (value) change({ type: "setClosedAt", closedAt: value });
+              }} />
           )}
           {field === "labels" && (
             <IssueChoices

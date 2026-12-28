@@ -1,9 +1,10 @@
 import type { FeedbackBulkInput, FeedbackIssueReadModelData, FeedbackPriority, FeedbackStage, FeedbackWebIssue } from "../../contracts";
 import { isActiveFeedbackHuman } from "../../contracts/membership";
-import { feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
+import { feedbackItemKindValues, feedbackPriorityValues, feedbackBaseStageValues } from "../../contracts/values";
 import { feedbackStageLabel } from "../../contracts/labels";
-import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
-import { issueColumnSchema, issueFiltersFromView, issueSavedFiltersSchema, type IssueSavedView, type IssueViewInput } from "../../contracts/issueViews";
+import { feedbackIssueAssignee, feedbackIssueLabels, feedbackIssueListStateForQueryValue, issueQueryQualifiers, type FeedbackIssueListItem, type FeedbackIssueListState } from "../../contracts/issueList";
+import { issueFiltersFromView, issueSavedFiltersSchema, type IssueSavedView, type IssueViewInput } from "../../contracts/issueViews";
+import { parseHiddenColumns } from "./columns";
 import { feedbackIssueListFilterQueryFromSearchParams, feedbackIssueListUrlStateFromSearchParams } from "./issueListViewState";
 
 export const personalViews = ["assigned", "verification", "my_created", "my_subscribed"] as const;
@@ -52,6 +53,11 @@ export function workbenchLocation(pathname: string, search: URLSearchParams, pro
   const views: readonly FeedbackIssueListState[] = personal ? personalViews : triage ? triageViews : ["all", "open", "closed"];
   const view = resolveIssueView(search, personal || triage ? views : undefined);
   const params = withChanges(search, { state: null, view, ...(projectId ? { project: projectId } : {}) });
+  // Only the route needs an explicit "all". The API and saved views omit unrestricted filters.
+  if (projectId && params.get("kind") !== "all" && !feedbackItemKindValues.some(kind => kind === params.get("kind"))
+    && !issueQueryQualifiers(params.get("q") ?? "").some(term => term.qualifier === "kind")) {
+    params.set("kind", "task");
+  }
   const filters = feedbackIssueListUrlStateFromSearchParams(params);
   const normalized = new URLSearchParams(feedbackIssueListFilterQueryFromSearchParams(params));
   normalized.delete("state");
@@ -65,9 +71,7 @@ export function workbenchLocation(pathname: string, search: URLSearchParams, pro
   const showTriage = params.get("triageColumn");
   const triageColumn = view === "triage" ? "show" : showTriage === "show" || showTriage === "hide" ? showTriage : "auto";
   const split = params.has("split") ? params.get("split") === "1" : triage && !board;
-  const hiddenColumns = params.get("hiddenColumns")?.split(",").filter(
-    (name): name is typeof issueColumnSchema.options[number] => issueColumnSchema.safeParse(name).success,
-  );
+  const hiddenColumns = parseHiddenColumns(params.get("hiddenColumns"));
   const save: Pick<IssueViewInput, "filtersJson" | "queryText" | "sortKey"> = {
     filtersJson: issueSavedFiltersSchema.parse({
       ...Object.fromEntries(normalized),
@@ -159,18 +163,6 @@ export function groupAction(group: IssueGroup): MoveAction {
   if (group.priority !== undefined) return { type: "setPriority", priority: group.priority };
   if (group.projectId !== undefined) return { type: "setProject", projectId: group.projectId };
   return { type: "setAssignee", assigneeUserId: group.assigneeUserId ?? null };
-}
-
-export function movedIssue(issue: FeedbackWebIssue, action: MoveAction): FeedbackWebIssue {
-  switch (action.type) {
-    case "setStatus": return {
-      ...issue, stage: action.stage, teamAdopted: action.stage !== "triage",
-      resolution: action.stage === "closed" ? action.resolution ?? "resolved" : null,
-    };
-    case "setPriority": return { ...issue, priority: action.priority };
-    case "setProject": return { ...issue, projectId: action.projectId, milestoneId: null };
-    case "setAssignee": return { ...issue, assigneeUserId: action.assigneeUserId };
-  }
 }
 
 export function optimisticItems(

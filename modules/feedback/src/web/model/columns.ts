@@ -1,16 +1,26 @@
 import { useState } from "react";
+import { issueColumnSchema } from "../../contracts/issueViews";
+import { dateFieldNames } from "./issue";
+
 export const columnNames = {
-  priority: "优先级", key: "编号", labels: "标签", project: "项目", dueDate: "截止日期", assignee: "负责人", time: "更新时间",
-};
-export type Column = keyof typeof columnNames;
+  priority: "优先级", key: "编号", labels: "标签", project: "项目",
+  ...dateFieldNames, assignee: "负责人", time: "更新时间",
+} satisfies Record<Column, string>;
+export type Column = typeof issueColumnSchema.options[number];
+
+export function parseHiddenColumns(value: string | null) {
+  return value?.split(",").flatMap(name => {
+    const column = issueColumnSchema.safeParse(name);
+    return column.success ? [column.data] : [];
+  });
+}
 
 export function useIssueColumns(userId: string, override: Column[] | undefined, update: (changes: { hiddenColumns: string }) => void, projectId?: string) {
   const key = "orf.issue.columns." + encodeURIComponent(userId);
   const [personal, setHidden] = useState(() => {
-    try {
-      const columns = localStorage.getItem(key)?.split(",") ?? [];
-      return new Set(columns.filter((id): id is Column => Object.hasOwn(columnNames, id)));
-    } catch { return new Set<Column>(); }
+    const defaults: Column[] = ["startDate", "closedAt"];
+    try { return new Set(parseHiddenColumns(localStorage.getItem(key)) ?? defaults); }
+    catch { return new Set(defaults); }
   });
   const hidden = override ? new Set(override) : projectId ? new Set(personal).add("project") : personal;
   function toggle(id: Column) {

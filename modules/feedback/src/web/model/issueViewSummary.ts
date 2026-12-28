@@ -7,7 +7,7 @@ import {
 } from "../../contracts/labels";
 import { feedbackIssueKey } from "../../contracts/links";
 import type { FeedbackWebProject } from "../../contracts";
-import { filterNames } from "./filters";
+import { filterNames, filterOptions, sortOptions } from "./filters";
 import { viewNames } from "./workbench";
 
 type SummaryInput = Pick<IssueViewInput, "filtersJson" | "queryText" | "sortKey">;
@@ -20,6 +20,13 @@ function describeTerm(term: Term, projects: readonly FeedbackWebProject[], label
     return matches.map(key => key === null ? empty : names[key]).join("或") || "未知选项";
   }
   switch (field) {
+    case "itemKind": return describe(filterNames.kind, enumName(filterOptions.kind, ""));
+    case "startDate":
+    case "closedAt":
+    case "dueDate": {
+      const options = field === "startDate" ? filterOptions.start : field === "closedAt" ? filterOptions.completed : filterOptions.due;
+      return (negated ? "排除" : "") + enumName(options, "");
+    }
     case "stage": return describe(filterNames.stage, enumName(feedbackStageLabel, ""));
     case "priority": return describe(filterNames.priority, enumName(feedbackPriorityLabel, "无优先级"));
     case "impact": return describe(filterNames.impact, enumName(feedbackImpactLabel, ""));
@@ -58,14 +65,10 @@ export function issueViewSummary(view: SummaryInput, projects: readonly Feedback
   const labels = parsed.terms.filter(term => term.key === "label").map(term => term.value);
   labels.push(filters.cause);
   for (const term of terms) parts.add(describeTerm(term, projects, labels));
-  for (const due of parsed.dueTerms) {
-    parts.add(due === "soon" ? "7 天内到期" : due === "overdue" ? "已逾期" : due === "none" ? "无截止日" : "未知截止日期");
-  }
   for (const number of parsed.issueNumbers) parts.add(feedbackIssueKey(number));
   if (parsed.text) parts.add("搜索「" + parsed.text + "」");
   const sort = parsed.sort ?? filters.sort;
   if (sort === "manual") parts.add("手动排序");
-  if (sort === "created-desc") parts.add("最近创建");
-  if (sort === "updated-desc") parts.add("最近更新");
+  else if (sort !== "priority") parts.add(sortOptions[sort]);
   return [...parts].join(" · ");
 }

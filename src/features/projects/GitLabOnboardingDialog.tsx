@@ -1,7 +1,7 @@
 import { Check, Download, GitBranch, Loader2, Unlink } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Dialog } from "../../components/primitives/Dialog";
-import { apiJson, type ApiEnvelope } from "../../state/apiClient";
+import { ApiError, apiJson, type ApiEnvelope } from "../../state/apiClient";
 import type { ProjectWithStats } from "../../state/useProjects";
 import "./gitLabOnboardingDialog.css";
 
@@ -48,6 +48,82 @@ export function formatImportSummaryMessage(result: GitLabImportSummary) {
   return `GitLab 导入完成：${parts.join("，")}`;
 }
 
+const importHint = "默认仅绑定仓库用于 MR/Commit 联动与按需关联，勾选后才批量导入当前打开的历史 Issue";
+
+type CleanupPreview = { bindingCreatedAt: string; cleanableIssueCount: number; skippedIssueCount: number };
+export function GitLabUnbindDialog({ repo, instanceKey, notify, onClose, onCompleted }: {
+  repo: DiscoverableGitLabRepo;
+  instanceKey: string;
+  notify: (message: string) => void;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}) {
+  const endpoint = `/api/projects/${encodeURIComponent(repo.boundProjectId!)}/gitlab-repositories/${encodeURIComponent(repo.id)}`;
+  const [preview, setPreview] = useState<CleanupPreview>();
+  const [cleanupUneditedIssues, setCleanup] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void apiJson<ApiEnvelope<CleanupPreview>>(endpoint, { cache: "no-store", signal })
+      .then(({ data }) => {
+        if (signal.aborted) return;
+        if (!data.bindingCreatedAt) throw new Error("未取得仓库绑定时间，请刷新后重试");
+        setPreview(data);
+      })
+      .catch(err => { if (!signal.aborted) setError(err instanceof Error ? err.message : "解绑预览失败，请重试"); });
+    return () => controller.abort();
+  }, [endpoint]);
+
+  async function confirm() {
+    if (busy || !preview) return;
+    setBusy(true);
+    setError("");
+    const query = instanceKey ? `?instanceKey=${encodeURIComponent(instanceKey)}` : "";
+    try {
+      const { data } = await apiJson<ApiEnvelope<{ cleanedIssueCount: number; skippedIssueCount: number }>>(
+        endpoint + query, { method: "DELETE", body: JSON.stringify({ cleanupUneditedIssues, expectedBindingCreatedAt: preview.bindingCreatedAt }) },
+      );
+      const kept = cleanupUneditedIssues ? data.skippedIssueCount : preview.cleanableIssueCount + preview.skippedIssueCount;
+      notify(`已解绑 GitLab 仓库，清理 ${data.cleanedIssueCount} 条，保留 ${kept} 条${cleanupUneditedIssues ? "" : "（按预览）"}`);
+      window.dispatchEvent(new Event("orf:issues-changed"));
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setPreview(undefined);
+        setCleanup(false);
+        setError(err.message.includes("刷新") ? err.message : "该仓库绑定已变更，请刷新后重试");
+      } else setError(err instanceof Error ? err.message : "解绑失败");
+      setBusy(false);
+      return;
+    }
+    onClose();
+    await onCompleted().catch(() => notify("已解绑，刷新项目目录失败，请重新加载"));
+  }
+
+  return <Dialog open title="确认解绑 GitLab 仓库" onClose={() => !busy && onClose()} size="md">
+    <div className="pj-gitlab-modal">
+      <strong>{repo.path}</strong>
+      {error && <div className="pj-gitlab-error" role="alert">{error}</div>}
+      {preview ? <>
+        <p className="pj-gitlab-desc" role="status">可清理纯镜像 {preview.cleanableIssueCount} 条，受保护跳过 {preview.skippedIssueCount} 条。默认保留全部问题。</p>
+        <label className="pj-gitlab-checkbox">
+          <input type="checkbox" checked={cleanupUneditedIssues} disabled={busy || !preview.cleanableIssueCount}
+            onChange={event => setCleanup(event.target.checked)} />
+          <span>同时清理该仓库导入且未在 ORF 编辑或评论过的纯镜像问题（{preview.cleanableIssueCount} 条）</span>
+        </label>
+      </> : !error && <p role="status">正在检查可清理的问题…</p>}
+      <div className="pj-gitlab-modal-foot">
+        <button type="button" className="pj-gitlab-link-btn" disabled={busy} onClick={onClose}>取消</button>
+        <button type="button" className="pj-gitlab-danger-btn" disabled={busy || !preview} onClick={() => void confirm()}>
+          {busy ? "解绑中…" : cleanupUneditedIssues ? "确认解绑并清理" : "确认解绑"}
+        </button>
+      </div>
+    </div>
+  </Dialog>;
+}
+
 export function GitLabBatchOnboardDialog({
   open,
   onClose,
@@ -70,13 +146,14 @@ export function GitLabBatchOnboardDialog({
   const [mode, setMode] = useState<"create_each" | "existing" | "create_one">("create_each");
   const [targetProjectId, setTargetProjectId] = useState("");
   const [newProjectName, setNewProjectName] = useState("");
-  const [importOpenIssues, setImportOpenIssues] = useState(true);
+  const [importOpenIssues, setImportOpenIssues] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     setLoading(true);
     setSelectedIds([]);
+    setImportOpenIssues(false);
     setError("");
     void apiJson<ApiEnvelope<DiscoverableGitLabResponse>>("/api/gitlab/repositories", { signal: controller.signal })
       .then((res) => {
@@ -155,7 +232,7 @@ export function GitLabBatchOnboardDialog({
     <Dialog open={open} title="从 GitLab 批量纳管仓库" onClose={() => !submitting && onClose()} size="md">
       <form className="pj-gitlab-modal" onSubmit={(event) => void handleSubmit(event)}>
         <p className="pj-gitlab-desc">
-          纳管后的仓库自动启用 <strong>GitLab Issue 双向同步</strong> 与 <strong>MR / Commit 代码关联</strong>。同一仓库只能归属一个 ORF 项目。
+          同一仓库只能归属一个 ORF 项目。
         </p>
         {error && <div className="pj-gitlab-error" role="alert">{error}</div>}
         {data?.error && <div className="pj-gitlab-error" role="alert">读取群组仓库失败：{data.error}</div>}
@@ -259,13 +336,13 @@ export function GitLabBatchOnboardDialog({
             disabled={submitting}
             onChange={(event) => setImportOpenIssues(event.target.checked)}
           />
-          <span>纳管后立即导入这些仓库当前打开中（opened）的 GitLab Issue 及讨论</span>
+          <span>{importHint}</span>
         </label>
 
         <div className="pj-gitlab-modal-foot">
           <small>已选 {selectedIds.length} 个仓库</small>
           <button type="submit" className="pj-action" disabled={loading || submitting || selectedIds.length === 0}>
-            {submitting ? "纳管同步中…" : importOpenIssues ? "确认纳管并导入问题" : "确认纳管"}
+            {submitting ? "纳管中…" : importOpenIssues ? "确认纳管并导入问题" : "确认纳管"}
           </button>
         </div>
       </form>
@@ -290,7 +367,8 @@ export function ProjectGitLabReposDialog({
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<DiscoverableGitLabResponse | null>(null);
   const [selectedRepoId, setSelectedRepoId] = useState("");
-  const [importOnBind, setImportOnBind] = useState(true);
+  const [importOnBind, setImportOnBind] = useState(false);
+  const [unbind, setUnbind] = useState<DiscoverableGitLabRepo>();
   const [error, setError] = useState("");
 
   async function load(signal?: AbortSignal) {
@@ -309,10 +387,12 @@ export function ProjectGitLabReposDialog({
   useEffect(() => {
     if (!open) return;
     setSelectedRepoId("");
+    setImportOnBind(false);
+    setUnbind(undefined);
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
-  }, [open]);
+  }, [open, project.id]);
 
   const boundHere = useMemo(
     () => (data?.repositories ?? []).filter((repo) => repo.boundProjectId === project.id),
@@ -344,29 +424,12 @@ export function ProjectGitLabReposDialog({
         },
       );
       setSelectedRepoId("");
+      setImportOnBind(false);
+      if (res.data.importResult) window.dispatchEvent(new Event("orf:issues-changed"));
       await Promise.all([load(), onCompleted()]);
       notify(res.data.importResult ? `已绑定仓库。${formatImportSummaryMessage(res.data.importResult)}` : "已绑定 GitLab 仓库");
     } catch (err) {
       setError(err instanceof Error ? err.message : "绑定失败");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleUnbind(gitlabProjectId: string) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const query = data?.instanceKey ? `?instanceKey=${encodeURIComponent(data.instanceKey)}` : "";
-      await apiJson(
-        `/api/projects/${encodeURIComponent(project.id)}/gitlab-repositories/${encodeURIComponent(gitlabProjectId)}${query}`,
-        { method: "DELETE" },
-      );
-      await Promise.all([load(), onCompleted()]);
-      notify("已解除仓库绑定（已有 ORF 问题保留）");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "解绑失败");
     } finally {
       setBusy(false);
     }
@@ -397,6 +460,9 @@ export function ProjectGitLabReposDialog({
     }
   }
 
+  if (open && unbind && data) return <GitLabUnbindDialog repo={unbind} instanceKey={data.instanceKey} notify={notify}
+    onClose={() => setUnbind(undefined)} onCompleted={async () => { await Promise.all([load(), onCompleted()]); }} />;
+
   return (
     <Dialog open={open} title={`管理 GitLab 仓库 · ${project.name}`} onClose={() => !busy && onClose()} size="md">
       <div className="pj-gitlab-modal">
@@ -416,7 +482,7 @@ export function ProjectGitLabReposDialog({
 
         <label className="pj-gitlab-checkbox">
           <input type="checkbox" checked={importOnBind} disabled={busy} onChange={(event) => setImportOnBind(event.target.checked)} />
-          <span>绑定后自动导入该仓库当前打开中（opened）的 GitLab Issue</span>
+          <span>{importHint}</span>
         </label>
 
         <div className="pj-gitlab-bound-list">
@@ -433,7 +499,7 @@ export function ProjectGitLabReposDialog({
                     {repo.lastSyncError ? ` · ${repo.lastSyncError}` : ""}
                   </small>
                 </div>
-                <button type="button" className="pj-gitlab-danger-btn" disabled={busy} onClick={() => void handleUnbind(repo.id)}>
+                <button type="button" className="pj-gitlab-danger-btn" disabled={busy || loading} onClick={() => setUnbind(repo)}>
                   <Unlink size={13} aria-hidden /> 解绑
                 </button>
               </div>

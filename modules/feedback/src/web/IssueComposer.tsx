@@ -11,8 +11,7 @@ import {
   feedbackPrioritySchema,
   feedbackPriorityValues,
   feedbackStageSchema,
-  issueLocalDate,
-  offsetIssueDate,
+  feedbackItemKindValues,
   parseFeedbackIssueListQuery,
   resolveIssueTerms,
   teamFeedbackCauseOptions,
@@ -26,11 +25,12 @@ import { FeedbackWebApiError } from "./api";
 import { createComposedIssue, getChatDraft, onIssueComposerOpen, type IssueChatDraft, type IssueComposerInput } from "./compose";
 import { useFeedbackAssigneeOptions } from "./hooks";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
-import { IssueChoices, IssuePicker } from "./IssueProperties";
+import { IssueChoices, IssueDateChoices, IssuePicker } from "./IssueProperties";
 import {
   clearStoredFeedbackCreateDraft, feedbackCreateDraftStorageKey, newRequestId,
   readStoredFeedbackCreateDraft, writeStoredFeedbackCreateDraft,
 } from "./model/createDraftStorage";
+import { issueKindLabels } from "./model/issue";
 import { feedbackIssueListUrlStateFromSearchParams } from "./model/issueListViewState";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 import { useIssueDraft } from "./useIssueDraft";
@@ -123,25 +123,12 @@ function resolveComposerInput(
 
   return {
     ...input,
+    itemKind: input.chatMessageId ? "feedback" : input.itemKind ?? (pathname.startsWith("/projects/") ? "task" : "feedback"),
     stage,
     ...(assigneeUserId !== undefined ? { assigneeUserId } : {}),
     ...(projectId !== undefined ? { projectId } : {}),
     ...(milestoneId !== undefined ? { milestoneId: projectId ? milestoneId : null } : {}),
   };
-}
-
-function dueDatePresets(now = new Date()) {
-  const today = issueLocalDate(now);
-  const weekday = new Date(`${today}T00:00:00Z`).getUTCDay();
-  const fridayOffset = (5 - weekday + 7) % 7;
-  const nextMondayOffset = (8 - weekday) % 7 || 7;
-  return [
-    { label: "今天", value: today },
-    { label: "明天", value: offsetIssueDate(today, 1) },
-    { label: "本周五", value: offsetIssueDate(today, fridayOffset) },
-    { label: "下周一", value: offsetIssueDate(today, nextMondayOffset) },
-    { label: "一周后", value: offsetIssueDate(today, 7) },
-  ].map((item) => ({ ...item, hint: item.value.slice(5).replace("-", "/") }));
 }
 
 export function IssueComposer() {
@@ -167,7 +154,7 @@ export function IssueComposer() {
     onContinue={(input) => setActive({ ...active, input })} />;
 }
 
-type Property = "状态" | "优先级" | "负责人" | "项目" | "里程碑" | "标签" | "截止日期";
+type Property = "状态" | "优先级" | "负责人" | "项目" | "里程碑" | "标签" | "开始时间" | "预期时间";
 
 function ComposerForm({ session, input, open, onClose, onContinue, storageKey }: {
   session: FeedbackWebSession;
@@ -201,6 +188,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   const [milestoneId, setMilestoneId] = useState(() =>
     restored ? restored.milestoneId ?? "" : input.milestoneId ?? "");
   const [causes, setCauses] = useState<string[]>(restored?.causes ?? (restored?.cause ? [restored.cause] : []));
+  const [itemKind, setItemKind] = useState(restored?.itemKind ?? input.itemKind ?? "feedback");
+  const [startDate, setStartDate] = useState(restored?.startDate);
   const [dueDate, setDueDate] = useState(restored?.dueDate ?? "");
   const [droppedFiles, setDroppedFiles] = useState(restored?.droppedAttachmentCount ?? 0);
   const missingFiles = Math.max(0, droppedFiles - editor.attachments.length);
@@ -222,7 +211,6 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
   const milestone = activeMilestones.find((item) => item.id === milestoneId);
   const hasContent = Boolean(title || editor.body || droppedFiles);
   const { chatMessageId } = input;
-  const datePresets = useMemo(() => (picker?.title === "截止日期" ? dueDatePresets() : []), [picker?.title]);
 
   useEffect(() => {
     if (projectsLoaded && milestoneId && !activeMilestones.some((item) => item.id === milestoneId)) {
@@ -283,13 +271,15 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
       body: editor.body,
       title,
       priority,
+      itemKind,
+      startDate,
       dueDate,
       projectId,
       milestoneId: projectId ? milestoneId || null : null,
       causes,
       droppedAttachmentCount: missingFiles + editor.attachments.length,
     }));
-  }, [open, storageKey, requestId, stage, assigneeId, editor.body, editor.attachments.length, title, priority, dueDate, projectId, milestoneId, causes, missingFiles]);
+  }, [open, storageKey, requestId, stage, assigneeId, editor.body, editor.attachments.length, title, priority, itemKind, startDate, dueDate, projectId, milestoneId, causes, missingFiles]);
 
   function clear() {
     clearStoredFeedbackCreateDraft(storageKey, requestId);
@@ -338,6 +328,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
         parentId: input.parent?.id,
         projectId: input.parent && projectId === (input.projectId ?? "") ? undefined : projectId || null,
         milestoneId: projectId && milestone ? milestone.id : undefined,
+        itemKind,
+        startDate,
         dueDate: dueDate || null,
         description: editor.body.trim(),
         assigneeUserId: assigneeId || null,
@@ -393,7 +385,8 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
       case "标签":
         setCauses((list) => list.includes(value) ? list.filter((item) => item !== value) : [...list, value]);
         return;
-      case "截止日期": setDueDate(value); break;
+      case "开始时间": setStartDate(value || null); break;
+      case "预期时间": setDueDate(value); break;
     }
     setPicker(undefined);
   }
@@ -416,7 +409,7 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
           event.stopPropagation();
           if (templateButton.current) setTemplates(templateButton.current);
         }
-        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey || event.target === titleInput.current)) {
           event.preventDefault();
           event.stopPropagation();
           void submit();
@@ -433,7 +426,13 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
               <span className="issue-compose-key">{input.parent.issueKey}</span>
               <ChevronRight size={12} aria-hidden="true" />
               <strong>新建子问题</strong>
-            </> : <strong>新建问题</strong>}
+            </> : null}
+            {chatMessageId ? <strong>新建反馈</strong> : (
+              <div className="issue-kind" role="group" aria-label="类型">
+                {feedbackItemKindValues.map(kind => <button type="button" key={kind}
+                  aria-pressed={kind === itemKind} onClick={() => setItemKind(kind)}>{issueKindLabels[kind]}</button>)}
+              </div>
+            )}
           </div>
           <button type="button" ref={templateButton} className="issue-compose-template" aria-label="模板" aria-expanded={Boolean(templates)}
             title="选择问题模板 (Ctrl / ⌘ K)" aria-keyshortcuts="Control+k Meta+k" onClick={() => setTemplates(templates ? undefined : templateButton.current ?? undefined)}>
@@ -477,33 +476,12 @@ function ComposerForm({ session, input, open, onClose, onContinue, storageKey }:
           {property("项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers3 size={14} />, project?.name)}
           {project && activeMilestones.length > 0 && property("里程碑", <Milestone size={14} />, milestone?.name)}
           {property("标签", causes.length ? <LabelDot name={causes[0]} /> : <Tag size={14} />, causes.length > 1 ? `${causes[0]} +${causes.length - 1}` : causes[0])}
-          {property("截止日期", <CalendarDays size={14} />, dueDate)}
+          {property("开始时间", <CalendarDays size={14} />, startDate ? "开始 " + startDate : "")}
+          {property("预期时间", <CalendarDays size={14} />, dueDate && "预期 " + dueDate)}
         </div>
         {picker && <IssuePicker {...picker} onClose={() => setPicker(undefined)}>
-          {picker.title === "截止日期" ? (
-            <div className="issue-compose-date">
-              <div className="issue-compose-date-presets" role="group" aria-label="快捷截止日期"
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-                  event.preventDefault();
-                  const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
-                  const index = buttons.findIndex((el) => el === event.target);
-                  const offset = event.key === "ArrowDown" ? 1 : -1;
-                  buttons[index < 0 ? 0 : (index + offset + buttons.length) % buttons.length]?.focus();
-                }}>
-                {datePresets.map((preset, index) => (
-                  <button key={preset.label} type="button" aria-pressed={dueDate === preset.value}
-                    data-autofocus={index === 0 || undefined} onClick={() => picked(preset.value)}>
-                    <span>{preset.label}</span>
-                    <kbd>{preset.hint}</kbd>
-                  </button>
-                ))}
-              </div>
-              <div className="issue-compose-date-custom">
-                <input type="date" aria-label="截止日期" value={dueDate} onChange={(event) => picked(event.target.value)} />
-                <button type="button" onClick={() => picked("")}>清除日期</button>
-              </div>
-            </div>
+          {picker.title === "开始时间" || picker.title === "预期时间" ? (
+            <IssueDateChoices field={picker.title === "开始时间" ? "startDate" : "dueDate"} value={picker.title === "开始时间" ? startDate ?? "" : dueDate} onPick={picked} />
           ) : <IssueChoices searchable={picker.title !== "状态" && picker.title !== "优先级"} onPick={picked}
             options={picker.title === "状态" ? stageOrder.map((value) => ({
               value,

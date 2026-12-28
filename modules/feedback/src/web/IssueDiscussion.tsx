@@ -1,7 +1,7 @@
 import { ChevronRight, GitBranch, Lock, MessageSquareShare, Pencil, RefreshCw, Reply, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MutableRefObject } from "react";
 import { useSearchParams } from "react-router-dom";
-import { feedbackStageLabel } from "../contracts";
+import { feedbackClosedAtSchema, feedbackStageLabel, issueLocalDate } from "../contracts";
 import type {
   FeedbackGitLabNoteRecord,
   FeedbackIssueReadModelData,
@@ -676,16 +676,24 @@ function feedbackActivityLabel(entry: FeedbackWebActivityItem, userById: Readonl
     return "更新了原始报告";
   }
   if (entry.activityType === "feedback.metadata.changed") {
-    if (entry.payload.field === "externalLink") {
-      return `${entry.payload.event === "merged" ? "合并了" : "关联了"} GitLab ${entry.payload.displayRef}`;
+    const { payload } = entry;
+    const changes: string[] = [];
+    if (payload.field === "externalLink") {
+      changes.push(`${payload.event === "merged" ? "合并了" : "关联了"} GitLab ${payload.displayRef}`);
     }
-    if ("nextMilestoneId" in entry.payload && !("nextProjectId" in entry.payload)) return "调整了里程碑";
-    if ("nextPriority" in entry.payload) return entry.payload.nextPriority ? `将优先级设为 ${String(entry.payload.nextPriority).toUpperCase()}` : "清除了优先级";
-    if ("nextTitle" in entry.payload) return "修改了标题";
-    if ("nextDueDate" in entry.payload) return entry.payload.nextDueDate ? `将截止日期设为 ${entry.payload.nextDueDate}` : "清除了截止日期";
-    if ("nextCauseCategories" in entry.payload) return "调整了标签";
-    if ("nextProjectId" in entry.payload) return "调整了所属项目";
-    return "更新了问题属性";
+    if ("nextTitle" in payload) changes.push("修改了标题");
+    if ("nextItemKind" in payload) changes.push(payload.nextItemKind === "task" ? "改为项目任务" : "改为问题反馈");
+    if ("nextPriority" in payload) changes.push(payload.nextPriority ? `将优先级设为 ${String(payload.nextPriority).toUpperCase()}` : "清除了优先级");
+    if ("nextStartDate" in payload) changes.push(payload.nextStartDate ? `将开始时间设为 ${payload.nextStartDate}` : "清除了开始时间");
+    if ("nextDueDate" in payload) changes.push(payload.nextDueDate ? `将预期时间设为 ${payload.nextDueDate}` : "清除了预期时间");
+    if ("nextClosedAt" in payload) {
+      const date = feedbackClosedAtSchema.safeParse(payload.nextClosedAt);
+      changes.push(date.success ? `将完成时间校准为 ${issueLocalDate(new Date(date.data))}` : "校准了完成时间");
+    }
+    if ("nextCauseCategories" in payload) changes.push("调整了标签");
+    if ("nextProjectId" in payload) changes.push("调整了所属项目");
+    if ("nextMilestoneId" in payload) changes.push("调整了里程碑");
+    return changes.join("，") || "更新了问题属性";
   }
   if (entry.activityType === "feedback.assignee.changed") {
     const nextAssigneeUserId = typeof entry.payload.nextAssigneeUserId === "string" ? entry.payload.nextAssigneeUserId : null;

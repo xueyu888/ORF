@@ -2,9 +2,11 @@ import { useSyncExternalStore } from "react";
 import type { FeedbackEditReceipt, FeedbackWebIssue } from "../../contracts";
 import { invalidateCachedIssue, patchCachedIssueAtVersion } from "./issueDetailCache";
 
+type WriteReceipt = Pick<FeedbackEditReceipt, "changed" | "version"> & Partial<Pick<FeedbackEditReceipt, "startDate" | "closedAt">>;
+
 type OptimisticOp = {
   readonly id: number;
-  readonly patch: (issue: FeedbackWebIssue) => FeedbackWebIssue;
+  patch: (issue: FeedbackWebIssue) => FeedbackWebIssue;
   fromVersion?: number;
   untilVersion?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -205,21 +207,49 @@ function trimSettledOps(entry: IssueQueueEntry) {
   }
 }
 
-function recordSettledOp(
-  key: string,
-  entry: IssueQueueEntry,
-  fromVersion: number,
-  untilVersion: number,
-  patch: (issue: FeedbackWebIssue) => FeedbackWebIssue,
-) {
-  const settledOp: OptimisticOp = {
-    id: nextOpId++,
-    patch,
-    fromVersion,
-    untilVersion,
+type WriteConfirmation = {
+  userId: string | undefined;
+  issueId: string;
+  entry: IssueQueueEntry;
+  fromVersion: number;
+  receipt: WriteReceipt;
+  patch?: OptimisticOp["patch"];
+  pending?: OptimisticOp;
+  content?: boolean;
+};
+
+// Only pending edits use the browser clock. Cache, replay and Undo share this confirmed patch.
+function settleWrite({ userId, issueId, entry, fromVersion, receipt, patch, pending, content = false }: WriteConfirmation) {
+  const key = scopeKey(userId, issueId);
+  const { version, changed, startDate, closedAt } = receipt;
+  if (changed) recordSelfTransition(key, fromVersion, version, content);
+  else recordConfirmedVersion(key, version);
+
+  if (changed && !patch) {
+    invalidateCachedIssue(userId, issueId);
+    return;
+  }
+  const hasDates = startDate !== undefined && closedAt !== undefined;
+  if (!changed && !hasDates) {
+    if (pending) removeOp(key, pending.id);
+    return;
+  }
+  const confirmed = (issue: FeedbackWebIssue) => {
+    const next = changed && patch ? patch(issue) : issue;
+    if (!hasDates || (next.startDate === startDate && next.closedAt === closedAt)) return next;
+    return { ...next, startDate, closedAt };
   };
-  entry.ops.push(settledOp);
-  scheduleOpCleanup(key, settledOp);
+  const op: OptimisticOp = pending ?? { id: nextOpId++, patch: confirmed };
+  op.patch = confirmed;
+  op.fromVersion = fromVersion;
+  op.untilVersion = version;
+  if (!pending) {
+    // A pending single edit can already be waiting behind this serialized write.
+    const firstPending = entry.ops.findIndex(item => item.untilVersion === undefined);
+    entry.ops.splice(firstPending < 0 ? entry.ops.length : firstPending, 0, op);
+  }
+  patchCachedIssueAtVersion(userId, issueId, fromVersion, version, confirmed);
+  scheduleOpCleanup(key, op);
   emitChange();
 }
 
@@ -231,7 +261,6 @@ function reconstructConfirmedSnapshot(
   serverBase: FeedbackWebIssue,
   expectedVersion: number,
 ): FeedbackWebIssue | null {
-  if (serverBase.version === expectedVersion) return serverBase;
   if (serverBase.version > expectedVersion) return null;
   let cursorVersion = serverBase.version;
   let current = serverBase;
@@ -242,12 +271,11 @@ function reconstructConfirmedSnapshot(
     if (op.untilVersion > expectedVersion) return null;
     current = op.patch(current);
     cursorVersion = op.untilVersion;
-    if (cursorVersion === expectedVersion) return current;
   }
   return cursorVersion === expectedVersion ? current : null;
 }
 
-export function enqueueIssueWrite<T extends Pick<FeedbackEditReceipt, "changed" | "version">>(input: {
+export function enqueueIssueWrite<T extends WriteReceipt>(input: {
   userId: string | undefined;
   issue: FeedbackWebIssue;
   patch: (issue: FeedbackWebIssue) => FeedbackWebIssue;
@@ -270,17 +298,7 @@ export function enqueueIssueWrite<T extends Pick<FeedbackEditReceipt, "changed" 
     const confirmedBefore = reconstructConfirmedSnapshot(entry, serverBase, expectedVersion);
     try {
       const receipt = await execute(expectedVersion, confirmedBefore);
-      if (receipt.changed) {
-        recordSelfTransition(key, expectedVersion, receipt.version, false);
-        op.fromVersion = expectedVersion;
-        op.untilVersion = receipt.version;
-        patchCachedIssueAtVersion(userId, serverBase.id, expectedVersion, receipt.version, patch);
-        scheduleOpCleanup(key, op);
-        emitChange();
-      } else {
-        recordConfirmedVersion(key, receipt.version);
-        removeOp(key, op.id);
-      }
+      settleWrite({ userId, issueId: serverBase.id, entry, fromVersion: expectedVersion, receipt, patch, pending: op });
       return receipt;
     } catch (error) {
       removeOp(key, op.id);
@@ -302,7 +320,7 @@ export function enqueueIssueWrite<T extends Pick<FeedbackEditReceipt, "changed" 
   return resultPromise;
 }
 
-export function runSerializedIssueWrite<T extends Pick<FeedbackEditReceipt, "changed" | "version">>(input: {
+export function runSerializedIssueWrite<T extends WriteReceipt>(input: {
   userId: string | undefined;
   issueId: string;
   issueKey?: string;
@@ -324,18 +342,8 @@ export function runSerializedIssueWrite<T extends Pick<FeedbackEditReceipt, "cha
         : resolveLatestVersion(key, baseVersion);
     try {
       const receipt = await execute(expectedVersion);
-      if (receipt.changed) {
-        recordSelfTransition(key, expectedVersion, receipt.version, kind === "content");
-        if (patch) {
-          recordSettledOp(key, entry, expectedVersion, receipt.version, patch);
-          patchCachedIssueAtVersion(userId, issueId, expectedVersion, receipt.version, patch);
-        } else {
-          invalidateCachedIssue(userId, issueId);
-          if (issueKey) invalidateCachedIssue(userId, issueKey);
-        }
-      } else {
-        recordConfirmedVersion(key, receipt.version);
-      }
+      settleWrite({ userId, issueId, entry, fromVersion: expectedVersion, receipt, patch, content: kind === "content" });
+      if (receipt.changed && !patch && issueKey) invalidateCachedIssue(userId, issueKey);
       return receipt;
     } catch (error) {
       invalidateCachedIssue(userId, issueId);
@@ -357,7 +365,7 @@ export function runSerializedIssueWrite<T extends Pick<FeedbackEditReceipt, "cha
 }
 
 export function runSerializedBulkWrite<
-  T extends { succeeded: ReadonlyArray<{ id: string; changed: boolean; version: number }> },
+  T extends { succeeded: ReadonlyArray<WriteReceipt & { id: string }> },
 >(input: {
   userId: string | undefined;
   items: ReadonlyArray<{ id: string; version: number }>;
@@ -392,17 +400,9 @@ export function runSerializedBulkWrite<
       const expectedById = new Map(resolved.map((item) => [item.id, item.expectedVersion]));
       const result = await execute(resolved);
       for (const receipt of result.succeeded) {
-        const key = scopeKey(userId, receipt.id);
-        const fromVersion = expectedById.get(receipt.id) ?? receipt.version;
-        if (receipt.changed) {
-          recordSelfTransition(key, fromVersion, receipt.version, false);
-          const lock = lockById.get(receipt.id);
-          if (patch && lock) {
-            recordSettledOp(key, lock.entry, fromVersion, receipt.version, patch);
-          }
-        } else {
-          recordConfirmedVersion(key, receipt.version);
-        }
+        const lock = lockById.get(receipt.id);
+        const fromVersion = expectedById.get(receipt.id);
+        if (lock && fromVersion !== undefined) settleWrite({ userId, issueId: receipt.id, entry: lock.entry, fromVersion, receipt, patch });
       }
       return result;
     } finally {
@@ -425,7 +425,8 @@ export function applyIssueOptimisticWrites(
   if (!entry || entry.ops.length === 0) return serverBase;
   let current = serverBase;
   for (const op of entry.ops) {
-    if (op.untilVersion === undefined || serverBase.version < op.untilVersion) {
+    if (op.untilVersion === undefined || serverBase.version < op.untilVersion
+      || (op.fromVersion === op.untilVersion && serverBase.version === op.untilVersion)) {
       current = op.patch(current);
     }
   }

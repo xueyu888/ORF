@@ -53,7 +53,7 @@ function Distribution({ issueStats: stats }: Pick<ProjectWithStats, "issueStats"
   const summary = parts.map(([count, name]) => `${name} ${count}`).join(" · ");
   return <div className="pj-stats">
     <div className="pj-rate">
-      <span>已采纳问题解决比例</span>
+      <span>项目任务解决比例</span>
       <strong>{stats.resolutionRate === null ? "—" :
         `${Math.round(stats.adoptedTotal * stats.resolutionRate)} / ${stats.adoptedTotal} · ${Math.round(100 * stats.resolutionRate)}%`}</strong>
       <span className="pj-triage">待分诊 {stats.triage}</span>
@@ -141,13 +141,13 @@ export default function ProjectsPage() {
     {isAdmin && unboundRepoCount > 0 && (
       <div className="pj-discovery-bar">
         <span><GitBranch size={14} aria-hidden />在 GitLab <code>{gitlabGroupPath}</code> 群组发现 <strong>{unboundRepoCount}</strong> 个尚未纳管的仓库</span>
-        <button type="button" onClick={() => setOnboardOpen(true)}>纳管并同步问题</button>
+        <button type="button" onClick={() => setOnboardOpen(true)}>批量纳管仓库</button>
       </div>
     )}
     <div className="pj-scroll">
       {error && <div role="alert">{error}</div>}
       {list.length > 0 && <div className="pj-columns">
-        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>已采纳问题解决比例</span>
+        <span>项目</span><span>状态</span><span>负责人</span><span>目标日期</span><span>项目任务解决比例</span>
       </div>}
       {list.map((p) => <Link key={p.id} className="pj-row" to={`/projects/${p.id}`}>
         <div className="pj-name"><ProjectMark id={p.id} size={22} />
@@ -246,10 +246,10 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
     const controller = new AbortController();
     const { signal } = controller;
     setActivityError("");
-    const query = new URLSearchParams({ project: project.id, sort: "updated-desc", limit: "20" });
+    const query = new URLSearchParams({ project: project.id, kind: "task", sort: "updated-desc", limit: "20" });
     void apiJson<FeedbackIssueReadModelData>(`/api/issues?${query}`, { signal })
       .then((result) => { if (!signal.aborted) setIssues(result.feedback); })
-      .catch(() => { if (!signal.aborted) setActivityError("暂时无法加载问题动态"); });
+      .catch(() => { if (!signal.aborted) setActivityError("暂时无法加载任务动态"); });
     return () => controller.abort();
   }, [projects, project.id, tab]);
 
@@ -449,9 +449,9 @@ function ProjectOverview({ project }: { project: ProjectWithStats }) {
       <h3>进展记录</h3>
       {updates?.map(progress)}
       {!updates?.length && <p>{progressMessage}</p>}
-      <h3>最近更新的问题</h3>
+      <h3>最近更新的项目任务</h3>
       {activityError ? <p role="alert">{activityError}</p> : !issues?.length &&
-        <p>{issues ? "暂无问题动态" : "正在加载问题动态…"}</p>}
+        <p>{issues ? "暂无任务动态" : "正在加载任务动态…"}</p>}
       {issues?.map((issue) => (
         <Link
           key={issue.id}

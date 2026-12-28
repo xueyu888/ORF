@@ -6,7 +6,7 @@ import { feedbackIssueHref } from "../contracts/links";
 import type { FeedbackEditReceipt, FeedbackIssueReadModelData, FeedbackOrderInput, FeedbackWebIssue, IssueSavedView } from "../contracts";
 import { apiJson, bulkEditIssues, FeedbackWebApiError, feedbackMutationFailureMessage, submitFeedbackFollowUp } from "./api";
 import { canAddChild, newChild } from "./IssueChildren";
-import { changeFilter } from "./model/filters";
+import { activeFilters, changeFilter } from "./model/filters";
 import { inboxSelection } from "./model/inboxSelection";
 import { registerIssueCommandContext, type IssueCommandActionId } from "./model/issueCommandContext";
 import { invalidateCachedIssue, prefetchIssueDetail } from "./model/issueDetailCache";
@@ -17,12 +17,12 @@ import { IssueSkeleton } from "./IssueGlyphs";
 import { useIssueColumns } from "./model/columns";
 import { IssueToolbar } from "./IssueToolbar";
 import { IssueRows, IssueSelection, type BoardDropPosition, type EditSelection } from "./IssueRows";
-import { canEditIssueField, IssuePropertyMenu, useIssueMobile } from "./IssueProperties";
+import { canBulkEdit, canEditIssueField, issueFields, IssuePropertyMenu, useIssueMobile } from "./IssueProperties";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 import { IssueInsightsPanel } from "./IssueInsightsPanel";
 import { SavedViews, useSavedViews } from "./IssueViews";
 import {
-  issueGroups, movedIssue, optimisticItems, type MoveAction, withChanges, workbenchLocation, type QueryChanges, type WorkbenchLocation,
+  issueGroups, optimisticItems, type MoveAction, withChanges, workbenchLocation, type QueryChanges, type WorkbenchLocation,
 } from "./model/workbench";
 import { copyIssue, copyIssueBranch, IssueQuickMenu, type QuickTarget } from "./IssueQuickMenu";
 import { useManualOrder } from "./model/manualOrder";
@@ -110,7 +110,7 @@ function WorkbenchRoute({ session, projectId }: { session: FeedbackWebSession; p
   const state = workbenchLocation(pathname, params, projectId);
   const savedId = params.get("saved");
   const views = useSavedViews(Boolean(savedId), session.currentUser?.id);
-  const update = (changes: QueryChanges) => setParams(withChanges(params, { state: null, view: state.view, ...changes }), { replace: true });
+  const update = (changes: QueryChanges) => setParams(withChanges(params, { state: null, view: state.view, ...changes }), { replace: !("kind" in changes) });
   const showViews = savedId && (savedId === "1" || !(params.has("state") || params.has("view")));
   return (
     <div className="issue-workbench">
@@ -307,7 +307,7 @@ function WorkbenchContent({ state, session, update, saved }: {
       await enqueueIssueWrite({
         userId,
         issue,
-        patch: (current) => movedIssue(current, action),
+        patch: bulkActionPatch(action, userId),
         execute: async (expectedVersion) => {
           const result = await bulkEditIssues({ items: [{ id: issue.id, expectedVersion }], action });
           const receipt = result.results[0];
@@ -475,9 +475,9 @@ function WorkbenchContent({ state, session, update, saved }: {
     if (commandTargets.some((item) => item.capabilities.canChangeAssignee && item.assigneeUserId !== userId)) {
       availableActions.push("assignToMe");
     }
-    for (const field of ["stage", "assignee", "priority", "labels", "project", "milestone", "dueDate"] as const) {
+    for (const field of issueFields) {
       const allowed = bulk
-        ? field !== "milestone" && commandTargets.some((item) => canEditIssueField(item, field))
+        ? canBulkEdit(commandTargets, field)
         : canEditIssueField(single, field);
       if (allowed) availableActions.push(field);
     }
@@ -615,7 +615,9 @@ function WorkbenchContent({ state, session, update, saved }: {
           {!ready && !error && <IssueSkeleton />}
           {ready && !visible.length && !board && (
             <div className="iw-quiet"><ListChecks size={28} />
-              {triage && !list.counts.triage && state.view === "triage" ? "待分诊已清空" : "没有符合条件的问题"}
+              {projectId && state.filters.kind === "task" && !list.counts.all && !activeFilters(state).length
+                ? "还没有项目任务，点击新建规划下一步任务（历史反馈不会默认混入此处）"
+                : triage && !list.counts.triage && state.view === "triage" ? "待分诊已清空" : "没有符合条件的问题"}
             </div>
           )}
           {ready && (visible.length > 0 || board) && <IssueRows order={order}

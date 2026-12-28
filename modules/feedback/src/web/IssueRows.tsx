@@ -7,10 +7,10 @@ import { memo, useRef, useState, type HTMLAttributes, type PointerEvent } from "
 import type { FeedbackIssueListItem, FeedbackWebIssue } from "../contracts";
 import { feedbackLifecycleLabel } from "../contracts/labels";
 import { feedbackIssueHref } from "../contracts/links";
-import { issueTime } from "./model/issue";
+import { dateFields, issueDateValue, issueTime } from "./model/issue";
 import { groupAction, type MoveAction } from "./model/workbench";
-import type { IssueField } from "./IssueProperties";
-import type { Column } from "./model/columns";
+import { canBulkEdit, canEditIssueField, issueFieldLabels, type IssueField } from "./IssueProperties";
+import { columnNames, type Column } from "./model/columns";
 import type { QuickTarget } from "./IssueQuickMenu";
 import { IssuePriorityGlyph, IssueStageGlyph, LabelDot } from "./IssueGlyphs";
 import { useFeedbackWebHost } from "./runtime";
@@ -90,10 +90,21 @@ const IssueRow = memo(function IssueRow({
   const projectButton = !hidden.has("project") && <button {...trigger("project", `项目 · ${projectName ?? "无"}`)}>
     {projectName ? <span><ProjectMark id={issue.projectId!} size={12} /><span>{projectName}</span></span> : <Layers size={13} className="iw-hint" />}
   </button>;
-  const dueButton = !hidden.has("dueDate") && <button {...trigger("dueDate", `截止日期 · ${dueDate ?? "无"}`)} data-due={urgency}>
-    <CalendarDays size={13} className={dueDate ? "" : "iw-hint"} />
-    {dueDate && (dueDate === due.today ? "今天" : dueDate.slice(5).replace("-", "/"))}
-  </button>;
+  const dates = <div className="iw-dates">
+    {dateFields.map(field => {
+      if (hidden.has(field)) return null;
+      const date = issueDateValue(issue, field);
+      const empty = field === "closedAt" ? "未完成" : "未设置";
+      const name = issueFieldLabels[field];
+      return <button key={field} {...trigger(field, name + " · " + (date || empty))}
+        disabled={!canEditIssueField(issue, field)} data-due={field === "dueDate" ? urgency : undefined}>
+        {field === "closedAt" && !date ? empty : <>
+          <span>{name.slice(0, 2)}</span>
+          {date ? date === due.today ? "今天" : date.slice(5).replace("-", "/") : "—"}
+        </>}
+      </button>;
+    })}
+  </div>;
   const assigneeButton = !hidden.has("assignee") && <button {...trigger("assignee", `负责人 · ${assigneeName} (A)`)}>
     {issue.assigneeUserId
       ? <UserAvatar name={assigneeName} avatarUrl={assigneeAvatarUrl} frame={false} className="iw-avatar" />
@@ -138,12 +149,12 @@ const IssueRow = memo(function IssueRow({
         </div>
         {heading}
         <div className="iw-card-meta">
-          {stageButton}{priorityButton}{labelButton}{projectButton}{badges}{dueButton}
+          {stageButton}{priorityButton}{labelButton}{projectButton}{badges}{dates}
         </div>
       </> : <>
         {order && <button type="button" {...order.handle(issue)}><GripVertical size={16} /></button>}
         {check}{priorityButton}{keyLabel}{stageButton}{heading}{more}
-        {labelButton}{projectButton}{dueButton}{assigneeButton}{time}
+        {labelButton}{projectButton}{dates}{assigneeButton}{time}
       </>}
     </article>
   );
@@ -188,6 +199,8 @@ export function IssueRows({
   const edge = useRef(0);
 
   const virtual = useVirtualRows({
+    // Mobile date columns can wrap without changing the scroll container's size.
+    columnKey: [...row.hidden].join(","),
     groups, ungrouped, enabled: !row.board && !row.order, scrollContainerRef, scrollToIndexRef, initialScrollTop,
   });
 
@@ -336,9 +349,10 @@ export function IssueSelection({ issues, clear, edit }: {
       <strong>已选 {issues.length} 项</strong>
       {([
         ["stage", "状态", "S", CircleDashed], ["assignee", "指派", "A", UserRound], ["priority", "优先级", "P", ChevronDown],
-        ["labels", "标签", "L", Tag], ["project", "项目", "", Layers], ["dueDate", "截止日", "", CalendarDays],
+        ["labels", "标签", "L", Tag], ["project", "项目", "", Layers], ...dateFields.map(field => [field, columnNames[field], "", CalendarDays] as const),
       ] as const).map(([field, label, key, Icon]) => (
         <button type="button" key={field} data-field={field} className="iw-control" aria-label={label}
+          disabled={!canBulkEdit(issues, field)}
           onClick={(event) => edit({ field, bulk: true, issues, anchor: event.currentTarget })}>
           <Icon size={14}/>{label}{key && <kbd>{key}</kbd>}
         </button>

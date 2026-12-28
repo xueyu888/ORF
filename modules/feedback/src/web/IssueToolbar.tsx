@@ -5,17 +5,18 @@ import {
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "react-router-dom";
 import { FilterStrip, IssueFilters } from "./IssueFilters";
-import { activeFilters, changeFilter, type FilterChip } from "./model/filters";
+import { activeFilters, changeFilter, filterOptions, sortOptions, type FilterChip } from "./model/filters";
 import { columnNames, type Column, type useIssueColumns } from "./model/columns";
-import { feedbackIssueListEffectiveSort } from "../contracts/issueList";
-import type { FeedbackIssueReadModelData, IssueSavedView } from "../contracts";
+import {
+  feedbackIssueListEffectiveSort, feedbackItemKindValues, parseFeedbackIssueListQuery, resolveIssueTerms,
+  type FeedbackIssueReadModelData, type IssueSavedView,
+} from "../contracts";
 import { useFeedbackWebHost, type FeedbackWebSession } from "./runtime";
 import { groupingNames, viewNames, type QueryChanges, type WorkbenchLocation } from "./model/workbench";
 import { openIssueComposer } from "./compose";
 import { FeedbackImportDialog } from "./components/transfer";
 import { SaveIssueView } from "./IssueViews";
 
-const sortOptions = { manual: "手动", priority: "优先级", "updated-desc": "最近更新", "created-desc": "最近创建" };
 function Options({ title, options, value, pick }: {
   title: string; options: Record<string, string>; value: string; pick: (value: string) => void;
 }) {
@@ -47,6 +48,10 @@ export function IssueToolbar(props: ToolbarProps) {
   const anchor = useRef<HTMLElement | null>(null);
   const filter = useRef<HTMLButtonElement>(null);
   const chips = activeFilters(state);
+  const { groups, warning } = resolveIssueTerms(filters, parseFeedbackIssueListQuery(filters.query), props.data, session.currentUser?.id);
+  const kinds = feedbackItemKindValues.filter(kind => groups.every(group =>
+    group.field !== "itemKind" || group.matches.includes(kind) !== group.negated));
+  const selectedKind = kinds.length === feedbackItemKindValues.length ? "all" : kinds[0];
   const [dimension, setDimension] = useState<FilterChip>();
   const { columns } = props;
   const close = () => setPopup(null);
@@ -103,24 +108,26 @@ export function IssueToolbar(props: ToolbarProps) {
           <Link to="/projects">项目</Link>
         </nav>
       )}
-      {mobile && projectId && (
-        <nav className="iw-tabs iw-mobile" aria-label="项目问题视图">
-          {views.map((name) => (
-            <button key={name} type="button" aria-pressed={view === name} onClick={() => viewChange(name)}>
-              {viewNames[name]}
-            </button>
-          ))}
-        </nav>
-      )}
       <header className="iw-toolbar">
-        <h1 title={saved?.name ?? title}>{saved?.name ?? title}</h1>
+        {!projectId && <h1 title={saved?.name ?? title}>{saved?.name ?? title}</h1>}
+        {!triage && <div className="iw-tabs iw-kinds" role="group" aria-label="问题类型">
+          {Object.entries(projectId ? { task: "项目任务", feedback: "关联反馈", all: "全部" }
+            : { all: "全部类型", ...filterOptions.kind }).map(([kind, label]) =>
+            <button key={kind} type="button" aria-pressed={selectedKind === kind}
+              onClick={() => update(changeFilter(state, "kind", !projectId && kind === "all" ? null : kind))}>{label}</button>)}
+        </div>}
         <span className="iw-count" title="匹配问题数">{matchedCount}</span>
+        {mobile && projectId && (
+          <select className="iw-control iw-status" aria-label="项目问题状态" value={view} onChange={event => viewChange(event.target.value)}>
+            {views.map(name => <option key={name} value={name}>{name === "all" ? "全部状态" : viewNames[name]}</option>)}
+          </select>
+        )}
         {mobile && triage && <button type="button" className="iw-control iw-legacy" aria-pressed={view === "legacy_review"}
           onClick={() => viewChange(view === "legacy_review" ? "triage" : "legacy_review")}>存量复核</button>}
         {!mobile && (
-          <div className="iw-tabs">
+          <div className="iw-tabs" role="group" aria-label="问题状态">
             {views.map((name) => <button key={name} type="button" aria-pressed={view === name} onClick={() => viewChange(name)}>
-              {viewNames[name]}
+              {name === "all" ? "全部状态" : viewNames[name]}
             </button>)}
           </div>
         )}
@@ -152,13 +159,13 @@ export function IssueToolbar(props: ToolbarProps) {
           {!mobile && <a className="iw-control" title="导出 CSV" aria-label="导出 CSV" download href={`/api/issues/export.csv?${query}`}>
             <Download size={15} />
           </a>}
-          {!projectId && <button type="button" className="iw-control iw-create" aria-label="新建问题" title="新建问题 (C)"
-            onClick={() => openIssueComposer()}>
+          <button type="button" className="iw-control iw-create" aria-label="新建问题" title="新建问题 (C)"
+            onClick={() => openIssueComposer({ projectId })}>
             <Plus size={15} /><span>新建</span>
-          </button>}
+          </button>
         </div>
       </header>
-      <FilterStrip chips={chips} {...props} edit={(key, button) => { setDimension(key); toggle("筛选", filter.current ?? button); }}
+      <FilterStrip chips={chips} warning={props.data.list && warning} {...props} edit={(key, button) => { setDimension(key); toggle("筛选", filter.current ?? button); }}
         save={button => toggle("保存当前视图", button)} />
       {importing && <FeedbackImportDialog notify={session.notify} onClose={() => setImporting(false)}
         onCommitted={() => { window.dispatchEvent(new Event("orf:issues-changed")); }} />}

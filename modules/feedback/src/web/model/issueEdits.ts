@@ -1,3 +1,4 @@
+import { issueLocalDate } from "../../contracts/issueList";
 import type { FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackLabelChange, FeedbackUpdateMetadataInput, FeedbackWebIssue } from "../../contracts";
 import { bulkEditIssues, FeedbackWebApiError, feedbackMutationFailureMessage, updateFeedbackMetadata } from "../api";
 import { runSerializedIssueWrite } from "./issueWriteQueue";
@@ -14,6 +15,8 @@ export function metadataPatch(issue: FeedbackWebIssue, action: Exclude<IssueEdit
     case "setProject": return action.clearMismatchedMilestone
       ? { projectId: action.projectId, clearMilestoneOnProjectChange: true as const }
       : { projectId: action.projectId };
+    case "setStartDate": return { startDate: action.startDate };
+    case "setClosedAt": return { closedAt: action.closedAt };
     case "setDueDate": return { dueDate: action.dueDate };
     case "addLabel": return { causeCategories: [...new Set([...issue.causeCategories, action.label])] };
     case "removeLabel": return { causeCategories: issue.causeCategories.filter(name => name !== action.label) };
@@ -25,21 +28,30 @@ export function undoInput(issue: FeedbackWebIssue, action: IssueEdit, receipt: F
   const expectedVersion = receipt.version;
   switch (action.type) {
     case "setPriority": return { expectedVersion, priority: issue.priority };
+    case "setStartDate": return { expectedVersion, startDate: issue.startDate };
+    case "setClosedAt": return issue.closedAt ? { expectedVersion, closedAt: issue.closedAt } : undefined;
     case "setDueDate": return { expectedVersion, dueDate: issue.dueDate ?? null };
     case "addLabel":
     case "removeLabel": return { expectedVersion, causeCategories: issue.causeCategories };
   }
 }
 
-export function bulkActionPatch(action: FeedbackBulkInput["action"]): (issue: FeedbackWebIssue) => FeedbackWebIssue {
+export function bulkActionPatch(action: FeedbackBulkInput["action"], actorId?: string): (issue: FeedbackWebIssue) => FeedbackWebIssue {
   switch (action.type) {
-    case "setStatus":
+    case "setStatus": {
+      const now = new Date();
+      const closing = action.stage === "closed";
       return (item) => ({
         ...item,
         stage: action.stage,
-        resolution: action.stage === "closed" ? action.resolution ?? "resolved" : null,
+        resolution: closing ? action.resolution ?? "resolved" : null,
+        startDate: action.stage === "in_progress" && item.stage !== action.stage && !item.startDate
+          ? issueLocalDate(now) : item.startDate,
+        closedAt: closing ? item.closedAt ?? now.toISOString() : null,
+        closedByUserId: closing ? item.closedByUserId ?? actorId : null,
         teamAdopted: action.stage !== "triage",
       });
+    }
     case "setPriority":
       return (item) => ({ ...item, priority: action.priority });
     case "setAssignee":
@@ -50,6 +62,10 @@ export function bulkActionPatch(action: FeedbackBulkInput["action"]): (issue: Fe
         projectId: action.projectId,
         milestoneId: action.clearMismatchedMilestone && item.projectId !== action.projectId ? null : item.milestoneId,
       });
+    case "setStartDate":
+      return (item) => ({ ...item, startDate: action.startDate });
+    case "setClosedAt":
+      return (item) => ({ ...item, closedAt: action.closedAt });
     case "setDueDate":
       return (item) => ({ ...item, dueDate: action.dueDate });
     case "addLabel":
@@ -70,6 +86,8 @@ export async function undoMetadata(id: string, input: FeedbackUpdateMetadataInpu
       patch: (item) => ({
         ...item,
         ...(fields.priority !== undefined ? { priority: fields.priority } : {}),
+        ...(fields.startDate !== undefined ? { startDate: fields.startDate } : {}),
+        ...(fields.closedAt !== undefined ? { closedAt: fields.closedAt } : {}),
         ...(fields.dueDate !== undefined ? { dueDate: fields.dueDate } : {}),
         ...(fields.causeCategories !== undefined ? { causeCategories: [...fields.causeCategories] } : {}),
         ...(fields.projectId !== undefined ? { projectId: fields.projectId } : {}),

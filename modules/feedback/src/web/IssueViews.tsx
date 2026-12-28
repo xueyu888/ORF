@@ -127,7 +127,7 @@ export function SaveIssueView({ state, hiddenColumns, user, saved, onClose, noti
           <button type="button" className="iw-control" aria-pressed={scope === "team"} onClick={() => setScope("team")}>全团队</button>
         </div></section>
       )}
-      <p>{scope === "team" ? "全团队可读，管理员可编辑" : "仅自己可读写"} · 保存查询条件和排序</p>
+      <p>{scope === "team" ? "全团队可读，管理员可编辑" : "仅自己可读写"} · 保存查询条件、排序和显示列</p>
       {error && <p role="alert">{error}</p>}
       <footer>
         {editable && <button type="button" className="iw-control iw-delete" disabled={busy}

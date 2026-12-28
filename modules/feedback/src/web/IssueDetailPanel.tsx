@@ -32,13 +32,15 @@ import { IssuePriorityGlyph, IssueSkeleton, IssueStageGlyph, LabelDot } from "./
 import {
   canEditIssueField,
   issueFieldLabels,
+  issueFields,
   IssuePropertyMenu,
   type IssueField,
 } from "./IssueProperties";
 import { copyIssue, copyIssueBranch } from "./IssueQuickMenu";
 import { IssueDescription, IssueLinks, useIssueRelations } from "./IssueReport";
 import { linearStatusLabel } from "./model/linearStatus";
-import { feedbackIssueThreads } from "./model/issue";
+import { bulkActionPatch } from "./model/issueEdits";
+import { dateFields, feedbackIssueThreads, issueDateValue, issueKindLabels } from "./model/issue";
 import { registerIssueCommandContext, type IssueCommandActionId } from "./model/issueCommandContext";
 import { prefetchIssueDetail } from "./model/issueDetailCache";
 import { feedbackIssueParticipants } from "./model/issueMetadata";
@@ -298,8 +300,7 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
     if (currentUser?.authLinked && currentUser.id !== value.assigneeUserId && canEditIssueField(value, "assignee")) {
       availableActions.push("assignToMe");
     }
-    const fieldActions: IssueField[] = ["stage", "assignee", "priority", "labels", "project", "milestone", "dueDate"];
-    for (const field of fieldActions) {
+    for (const field of issueFields) {
       if (canEditIssueField(value, field)) {
         availableActions.push(field);
       }
@@ -381,7 +382,7 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
     void enqueueIssueWrite({
       userId,
       issue: targetIssue,
-      patch: (item) => ({ ...item, stage, resolution, teamAdopted: stage !== "triage" }),
+      patch: bulkActionPatch({ type: "setStatus", stage, resolution }, userId),
       execute: (expectedVersion) => submitFeedbackFollowUp(targetIssue.id, {
         expectedVersion,
         transition: { type: "set_status", stage, resolution },
@@ -397,10 +398,11 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
       });
   }
 
-  const row = (field: IssueField, name: string, icon: ReactNode, content: string) => (
+  const row = (field: IssueField, icon: ReactNode, content: string) => (
     <button
       type="button"
       className="issue-property"
+      key={field}
       data-property={field}
       disabled={!canEditIssueField(value, field)}
       onClick={(e) => {
@@ -408,26 +410,27 @@ function IssueCanvas({ data, issue, back, preview, navKeys, focusCommentId }: Is
         else setEdit({ field, anchor: e.currentTarget });
       }}
     >
-      <span>{name}</span>{icon}<span title={content}>{content}</span>
+      <span>{issueFieldLabels[field]}</span>{icon}<span title={content}>{content}</span>
     </button>
   );
 
   const properties = (
     <div className="issue-properties">
-      {row("stage", "状态", stageGlyph, stageLabel)}
-      {row("priority", "优先级", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
+      {row("itemKind", <Layers size={15} />, issueKindLabels[value.itemKind])}
+      {row("stage", stageGlyph, stageLabel)}
+      {row("priority", <IssuePriorityGlyph priority={value.priority} />, value.priority?.toUpperCase() ?? "无优先级")}
       {row(
         "assignee",
-        "负责人",
         assignee.id
           ? <UserAvatar className="issue-avatar" name={assignee.name} avatarUrl={assignee.avatarUrl} frame={false} />
           : <CircleUserRound size={16} />,
         assignee.name,
       )}
-      {row("dueDate", "截止日期", <Calendar size={15} />, value.dueDate ?? "未设置")}
-      {row("project", "项目", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
-      {project && row("milestone", "里程碑", <Milestone size={15} />, project.milestones?.find((m) => m.id === value.milestoneId)?.name ?? "无里程碑")}
-      {row("labels", "标签", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
+      {dateFields.map(field => row(field, <Calendar size={15} />,
+        issueDateValue(value, field) || (field === "closedAt" ? "未完成" : "未设置")))}
+      {row("project", project ? <ProjectMark id={project.id} size={12} /> : <Layers size={15} />, project?.name ?? "无项目")}
+      {project && row("milestone", <Milestone size={15} />, project.milestones?.find((m) => m.id === value.milestoneId)?.name ?? "无里程碑")}
+      {row("labels", value.causeCategories.length ? <LabelDot name={value.causeCategories[0]} /> : <Tag size={15} />, value.causeCategories.join(" · ") || "无标签")}
       <IssueNotifications issue={issue} />
       <div className="issue-property-meta">
         <span>创建人</span>

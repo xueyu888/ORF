@@ -12,6 +12,10 @@ type StoredFeedbackIssueListFilterPreference = {
 
 export function feedbackIssueListUrlStateFromSearchParams(searchParams: URLSearchParams): FeedbackIssueListFilters {
   return feedbackIssueListFiltersFromInput({
+    kind: searchParams.get("kind"),
+    start: searchParams.get("start"),
+    due: searchParams.get("due"),
+    completed: searchParams.get("completed"),
     assignee: searchParams.get("assignee"),
     author: searchParams.get("author"),
     impact: searchParams.get("impact"),
@@ -39,6 +43,9 @@ export function feedbackIssueListFilterPreferenceRecordFromSearchParams(
   const query = state.query.trim();
   const values: Record<string, string> = {};
 
+  for (const key of ["kind", "start", "due", "completed"] as const) {
+    if (state[key] !== "All") values[key] = state[key];
+  }
   if (state.projectId !== "All") values.project = state.projectId;
   if (query) values.q = query;
   if (state.listState !== "open") values.state = state.listState;
@@ -60,7 +67,7 @@ export function feedbackIssueListFilterParamsFromPreferenceRecord(
   if (!record) return null;
 
   const searchParams = new URLSearchParams();
-  for (const key of ["project", "q", "state", "stage", "resolution", "assignee", "author", "label", "impact", "priority", "sort"]) {
+  for (const key of ["kind", "start", "due", "completed", "project", "q", "state", "stage", "resolution", "assignee", "author", "label", "impact", "priority", "sort"]) {
     const value = filterPreferenceStringValue(record, key);
     if (value) searchParams.set(key, value);
   }

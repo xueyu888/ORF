@@ -8,6 +8,7 @@ import { apiJson, type ApiEnvelope, type GitLabOrfChatProjectOption } from "../.
 import {
   formatImportSummaryMessage,
   GitLabBatchOnboardDialog,
+  GitLabUnbindDialog,
   type DiscoverableGitLabRepo,
   type GitLabImportSummary,
 } from "../projects/GitLabOnboardingDialog";
@@ -82,6 +83,7 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
   const [overview, setOverview] = useState<SyncOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [unbind, setUnbind] = useState<DiscoverableGitLabRepo>();
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
@@ -128,26 +130,6 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
       setActionError(err instanceof Error ? err.message : "导入历史问题失败");
     } finally {
       setImporting(false);
-    }
-  }
-
-  async function handleUnbind(projectId: string, gitlabProjectId: string) {
-    if (busy) return;
-    setBusy(true);
-    setActionError("");
-    try {
-      const query = overview?.instanceKey ? `?instanceKey=${encodeURIComponent(overview.instanceKey)}` : "";
-      await apiJson(
-        `/api/projects/${encodeURIComponent(projectId)}/gitlab-repositories/${encodeURIComponent(gitlabProjectId)}${query}`,
-        { method: "DELETE" },
-      );
-      await refreshProjects();
-      reload((v) => v + 1);
-      notify("已解除仓库绑定");
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "解除绑定失败");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -244,7 +226,7 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
       </header>
 
       <p>
-        已纳管的 GitLab 仓库自动启用 <strong>Issue 双向同步</strong>（GitLab 新增/变更自动进 ORF 原生问题，ORF 修改标题/正文/负责人/开关与同步评论自动写回 GitLab）和 <strong>MR / Commit 代码关联</strong>。与下方聊天订阅分开生效。
+        绑定仓库后可联动 <strong>MR / Commit</strong>，按需关联 Issue。历史问题默认不批量导入。已关联问题的双向同步与下方聊天订阅分开生效。
       </p>
 
       {(actionError || loadError) && <div className="orf-settings-inline-error" role="alert">{actionError || loadError}</div>}
@@ -267,7 +249,7 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
           <div className="orf-gitlab-subsection">
             <h4><GitBranch size={14} /> 已纳管仓库</h4>
             {boundRepos.length === 0 ? (
-              <p>尚未纳管任何仓库。点击上方「批量纳管仓库」或前往「项目管理」绑定仓库并导入现有开放问题。</p>
+              <p>尚未纳管任何仓库。点击上方「批量纳管仓库」或前往「项目管理」绑定仓库，按需导入历史问题。</p>
             ) : (
               boundRepos.map((repo) => (
                 <div key={repo.id} className="orf-gitlab-issues-rule">
@@ -284,7 +266,7 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
                     <Button type="button" size="sm" variant="secondary" disabled={importing} onClick={() => void handleImport([repo.id], repo.boundProjectId!)}>
                       <Download size={13} /> 导入
                     </Button>
-                    <Button type="button" size="sm" variant="danger" disabled={busy} onClick={() => void handleUnbind(repo.boundProjectId!, repo.id)}>
+                    <Button type="button" size="sm" variant="danger" disabled={busy || importing} onClick={() => setUnbind(repo)}>
                       <Unlink size={13} /> 解绑
                     </Button>
                   </div>
@@ -366,6 +348,11 @@ export function GitLabIssueSyncSection(_props: { projects?: readonly GitLabOrfCh
         </>
       )}
 
+      {unbind && overview && <GitLabUnbindDialog repo={unbind} instanceKey={overview.instanceKey} notify={notify}
+        onClose={() => setUnbind(undefined)} onCompleted={async () => {
+          reload(v => v + 1);
+          await refreshProjects();
+        }} />}
       <GitLabBatchOnboardDialog
         open={onboardOpen}
         onClose={() => setOnboardOpen(false)}

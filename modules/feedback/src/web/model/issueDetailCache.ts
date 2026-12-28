@@ -156,7 +156,8 @@ export function patchCachedIssueAtVersion(
     if (itemId !== canonicalId && itemId !== lookup && itemKey !== lookup) {
       return item;
     }
-    if (item.version >= receiptVersion) return item;
+    // A no-op receipt can still correct the dates at the same version.
+    if (item.version >= receiptVersion && item.version !== expectedVersion) return item;
     if (item.version !== expectedVersion) {
       stale = true;
       return item;

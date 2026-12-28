@@ -1,4 +1,4 @@
-import { bulkLimit } from "../contracts";
+import { bulkLimit, createFeedbackBodySchema, feedbackClosedAtSchema, feedbackStageSchema, feedbackVersionSchema } from "../contracts";
 import type {
   FeedbackBulkInput, FeedbackBulkResult, FeedbackEditReceipt, FeedbackParentInput,
   FeedbackCreateInput,
@@ -18,7 +18,7 @@ export class FeedbackWebApiError extends Error {
   readonly status: number;
   readonly url: string;
 
-  constructor(status: number, url: string, message: string) {
+  constructor(status: number, url: string, message: string, readonly body?: unknown) {
     super(message);
     this.name = "FeedbackWebApiError";
     this.status = status;
@@ -125,6 +125,8 @@ export async function createFeedback(input: CreateFeedbackInput, signal?: AbortS
   formData.set("causeCategories", JSON.stringify(input.causeCategories));
   if (input.stage) formData.set("stage", input.stage);
   if (input.createIntent) formData.set("createIntent", input.createIntent);
+  if (input.itemKind) formData.set("itemKind", input.itemKind);
+  if (input.startDate !== undefined) formData.set("startDate", input.startDate ?? "");
   if (input.dueDate) formData.set("dueDate", input.dueDate);
   if (input.impact) formData.set("impact", input.impact);
   formData.set("description", input.description);
@@ -156,9 +158,29 @@ export function updateIssueParent(feedbackId: string, input: FeedbackParentInput
   });
 }
 
+function isBulkReceipt(body: unknown, items: FeedbackBulkInput["items"]): body is Pick<FeedbackBulkResult, "results"> {
+  if (!body || typeof body !== "object" || !("results" in body) || !Array.isArray(body.results)) return false;
+  const pending = new Set(items.map(item => item.id));
+  return body.results.length === items.length && body.results.every(item => {
+    if (!item || !pending.delete(item.id)) return false;
+    if (item.ok === false) return typeof item.code === "string" && typeof item.message === "string";
+    return item.ok === true && typeof item.changed === "boolean" && feedbackVersionSchema.safeParse(item.version).success
+      && feedbackStageSchema.safeParse(item.stage).success && createFeedbackBodySchema.shape.startDate.unwrap().safeParse(item.startDate).success
+      && (item.closedAt === null || feedbackClosedAtSchema.safeParse(item.closedAt).success);
+  });
+}
+
 export async function bulkEditIssues(input: FeedbackBulkInput) {
-  const request = (items: FeedbackBulkInput["items"]) =>
-    apiJson<FeedbackBulkResult>("/api/issues/bulk", { method: "POST", body: JSON.stringify({ items, action: input.action }) });
+  async function request(items: FeedbackBulkInput["items"]): Promise<FeedbackBulkResult> {
+    try {
+      return await apiJson<FeedbackBulkResult>("/api/issues/bulk", { method: "POST", body: JSON.stringify({ items, action: input.action }) });
+    } catch (error) {
+      // A rejected completion date can coexist with committed edits in the same batch.
+      if (!(error instanceof FeedbackWebApiError) || error.status !== 400 || !isBulkReceipt(error.body, items)) throw error;
+      const { results } = error.body;
+      return { results, succeeded: results.filter(item => item.ok), failed: results.filter(item => !item.ok) };
+    }
+  }
   if (input.items.length <= bulkLimit) return request(input.items);
   const combined: FeedbackBulkResult = { results: [], succeeded: [], failed: [] };
   for (let offset = 0; offset < input.items.length; offset += bulkLimit) {
@@ -307,7 +329,9 @@ export async function apiRequest(url: string, init: RequestInit = {}) {
   });
 
   if (!response.ok) {
-    throw new FeedbackWebApiError(response.status, url, await apiErrorMessage(response));
+    const body = await response.json().catch(() => undefined);
+    const message = typeof body?.error === "string" ? body.error : typeof body?.message === "string" ? body.message : "";
+    throw new FeedbackWebApiError(response.status, url, message || `HTTP ${response.status}`, body);
   }
   return response;
 }
@@ -321,14 +345,4 @@ export function feedbackMutationFailureMessage(error: unknown, fallback: string)
     return error.message || fallback;
   }
   return fallback;
-}
-
-async function apiErrorMessage(response: Response) {
-  try {
-    const body = await response.json() as { error?: unknown; message?: unknown };
-    const message = typeof body.error === "string" ? body.error : typeof body.message === "string" ? body.message : "";
-    return message || `HTTP ${response.status}`;
-  } catch {
-    return `HTTP ${response.status}`;
-  }
 }

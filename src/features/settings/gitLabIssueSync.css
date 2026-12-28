@@ -102,9 +102,13 @@
   font-weight: var(--orf-weight-medium);
   white-space: nowrap;
 }
+.orf-gitlab-issues :is(button, a) {
+  min-width: var(--orf-touch-target-size);
+  min-height: var(--orf-touch-target-size);
+}
+.orf-gitlab-issues a { display: inline-flex; align-items: center; }
 @media (max-width: 760px) {
   .orf-gitlab-issues-rule,
   .orf-gitlab-diag-row,
   .orf-gitlab-mapping-row { grid-template-columns: minmax(0, 1fr); }
-  .orf-gitlab-issues button { min-height: 40px; }
 }

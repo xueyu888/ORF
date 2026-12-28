@@ -370,7 +370,7 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   display: grid;
   grid-template-columns: 65px 20px minmax(0, 1fr);
   align-items: center;
-  min-height: 34px;
+  min-height: var(--orf-touch-target-size);
   min-width: 0;
   padding-inline: 8px;
   gap: 6px;
@@ -382,7 +382,8 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 .issue-properties :is(.issue-property, .issue-notifications) > span:first-child,
 .issue-property-meta > span { color: var(--orf-text-muted); font-size: var(--orf-text-xs); }
 .issue-properties .issue-property:disabled { opacity: 1; cursor: default; }
-.issue-notifications { min-height: 34px; padding-inline: 8px; gap: 2px; }
+.issue-properties .issue-control { min-height: var(--orf-touch-target-size); }
+.issue-notifications { min-height: var(--orf-touch-target-size); padding-inline: 8px; gap: 2px; }
 .issue-notifications > span:first-child { width: 65px; flex: none; }
 .issue-property-meta {
   display: grid;
@@ -419,9 +420,9 @@ a.issue-control:hover, .issue-picker button:focus-visible {
 @media (max-width: 960px) {
   :root { --issue-touch-size: max(44px, var(--orf-touch-target-size, 44px)); }
 }
-.issue-children :is(button, a), .issue-picker button, .issue-canvas .issue-control {
-  min-width: var(--issue-touch-size, 28px);
-  min-height: var(--issue-touch-size, 28px);
+:is(.issue-detail-head, .issue-children) :is(button, a), .issue-picker :is(button, input), .issue-canvas .issue-control {
+  min-width: var(--orf-touch-target-size);
+  min-height: var(--orf-touch-target-size);
 }
 
 @media (hover: none), (max-width: 960px) {
@@ -451,9 +452,9 @@ a.issue-control:hover, .issue-picker button:focus-visible {
   .issue-picker :is(input, textarea) { font-size: 16px; }
   /* 属性抽屉和选择器通过 Portal 挂载，仍沿用当前外壳的控件尺寸。 */
   :root:has(.orf-app-shell[data-desktop-chrome="false"]) :is(
-    .issue-control, .issue-canvas textarea.issue-title, .issue-picker :is(input, textarea),
+    .issue-control, .issue-canvas textarea.issue-title, .issue-picker textarea,
     .issue-inbox-left header button, .issue-inbox-actions button, .issue-property,
-    .issue-breadcrumb, .issue-parent, button.issue-retry, .issue-report-history, .issue-conflict summary,
+    button.issue-retry, .issue-report-history, .issue-conflict summary,
     .issue-links :is(a, summary), .issue-discussion .feedback-issue-comment-actions button
   ) {
     min-height: var(--issue-touch-size);

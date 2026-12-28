@@ -1,4 +1,4 @@
-.pj-gitlab-modal { display: grid; gap: 12px; font-size: var(--orf-text-sm); }
+.pj-gitlab-modal { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 12px; font-size: var(--orf-text-sm); }
 .pj-gitlab-desc { margin: 0; font-size: var(--orf-text-xs); color: var(--orf-text-secondary); line-height: 1.5; }
 .pj-gitlab-error {
   padding: 8px 10px;
@@ -20,7 +20,6 @@
 }
 .pj-gitlab-link-btn {
   padding: 5px 10px;
-  min-height: 30px;
   border-radius: var(--orf-radius-sm);
   border: 1px solid var(--orf-border);
   background: transparent;
@@ -124,7 +123,6 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 34px;
   padding: 0 14px;
   border-radius: var(--orf-radius-sm);
   border: 1px solid transparent;
@@ -138,10 +136,12 @@
 .pj-gitlab-modal .pj-action:hover:enabled { background: var(--orf-accent-hover); }
 .pj-gitlab-modal .pj-action:disabled { opacity: .48; cursor: not-allowed; }
 
+.orf-primitive-dialog:has(.pj-gitlab-modal) .orf-primitive-dialog-close,
+.pj-gitlab-modal :is(button, select, input:not([type="checkbox"]), .pj-gitlab-checkbox, .pj-gitlab-repo-item) {
+  min-width: var(--orf-touch-target-size);
+  min-height: var(--orf-touch-target-size);
+}
+
 @media (max-width: 960px) {
-  .pj-gitlab-modal :is(button, select, input:not([type="checkbox"]), .pj-gitlab-checkbox, .pj-gitlab-repo-item) {
-    min-width: var(--orf-touch-target-size);
-    min-height: var(--orf-touch-target-size);
-  }
   .pj-gitlab-add-row { grid-template-columns: minmax(0, 1fr); }
 }

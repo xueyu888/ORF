@@ -53,8 +53,8 @@ export type VirtualRowsOptions = {
 };
 
 export function useVirtualRows({
-  groups, ungrouped, enabled, scrollContainerRef, scrollToIndexRef, initialScrollTop,
-}: VirtualRowsOptions & { enabled: boolean }) {
+  groups, ungrouped, enabled, columnKey, scrollContainerRef, scrollToIndexRef, initialScrollTop,
+}: VirtualRowsOptions & { enabled: boolean; columnKey: string }) {
   const [heights, setHeights] = useState<Heights>({ row: 44, header: 36, empty: 320 });
   const [range, setRange] = useState({ start: 0, end: MIN_WINDOW });
   const layout = useMemo(() => {
@@ -112,7 +112,7 @@ export function useVirtualRows({
       window.removeEventListener("resize", measure);
       node.removeEventListener("scroll", syncWindow);
     };
-  }, [layout, heights, scrollContainerRef, scrollToIndexRef]);
+  }, [layout, heights, columnKey, scrollContainerRef, scrollToIndexRef]);
 
   if (!layout) return {
     sections: groups.map(group => ({ group, showHeader: !ungrouped, items: group.items })),
