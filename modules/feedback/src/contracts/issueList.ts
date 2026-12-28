@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { feedbackItemKindValues } from "./values";
 import { feedbackNumberFromKey } from "./links";
 import { orfRichTextMarkdownToPlainText } from "@orf/rich-text/markdown";
-import type { FeedbackImpact, FeedbackItemKind, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
+import type { FeedbackImpact, FeedbackPriority, FeedbackResolution, FeedbackStage } from "./index";
 import type { FeedbackWebCommentThread, FeedbackWebIssue, FeedbackWebProject, FeedbackWebUser } from "./readModel";
 import { feedbackImpactLabel, feedbackLifecycleLabel, feedbackPriorityLabel, feedbackResolutionLabel, feedbackStageLabel } from "./labels";
 
@@ -49,7 +48,6 @@ export function issueDateSortFields(sort: FeedbackIssueSortKey) {
 }
 
 export type FeedbackIssueListFilters = {
-  kind: "All" | FeedbackItemKind;
   start: "All" | typeof issueDatePresence[number];
   completed: "All" | typeof issueDatePresence[number];
   due: "All" | typeof issueDueFilters[number];
@@ -67,7 +65,6 @@ export type FeedbackIssueListFilters = {
 };
 
 export type FeedbackIssueListFilterInput = {
-  kind?: string | readonly string[] | null;
   start?: string | readonly string[] | null;
   completed?: string | readonly string[] | null;
   due?: string | readonly string[] | null;
@@ -173,7 +170,7 @@ export type FeedbackIssueListCommentSummary = {
 };
 
 const filterFields = {
-  kind: "itemKind", start: "startDate", completed: "closedAt", due: "dueDate",
+  start: "startDate", completed: "closedAt", due: "dueDate",
   assignee: "assigneeUserId", author: "createdBy", project: "projectId", milestone: "milestoneId",
   label: "causeCategories", impact: "impact", priority: "priority", resolution: "resolution", stage: "stage",
 } as const;
@@ -208,7 +205,7 @@ export type FeedbackIssueListCursor = {
   sort: FeedbackIssueSortKey;
 };
 
-const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|kind|start|completed|due):("(?:\\.|[^"\\])+"|\S+)/gi;
+const queryQualifierPattern = /(?:^|\s)(-?)(is|status|assignee|owner|author|label|impact|priority|project|milestone|resolution|sort|stage|start|completed|due):("(?:\\.|[^"\\])+"|\S+)/gi;
 export function canNegateIssueFilter(key: string) {
   return key === "owner" || Object.hasOwn(filterFields, key);
 }
@@ -217,7 +214,6 @@ export const feedbackIssueListDefaultPageLimit = 40;
 const maxFeedbackIssueListPageLimit = 120;
 
 export const defaultFeedbackIssueListFilters: FeedbackIssueListFilters = {
-  kind: "All",
   start: "All",
   completed: "All",
   due: "All",
@@ -255,7 +251,6 @@ export function feedbackIssueListRequestFromInput(input: FeedbackIssueListReques
 
 export function feedbackIssueListFiltersFromInput(input: FeedbackIssueListFilterInput): FeedbackIssueListFilters {
   return {
-    kind: choiceFilter(input.kind, feedbackItemKindValues),
     start: choiceFilter(input.start, issueDatePresence),
     completed: choiceFilter(input.completed, issueDatePresence),
     due: choiceFilter(input.due, issueDueFilters),
@@ -529,7 +524,7 @@ export function parseFeedbackIssueListQuery(query: string): ParsedFeedbackIssueL
       const state = feedbackIssueListStateForQueryValue(value);
       if (state) parsed.stateTerms.push(state);
     } else if (Object.hasOwn(filterFields, key)) {
-      if (negated || key === "kind" || key === "start" || key === "completed" || (key === "due" && value.toLowerCase() === "set")
+      if (negated || key === "start" || key === "completed" || (key === "due" && value.toLowerCase() === "set")
         || key === "milestone" || (key === "assignee" && isUnassigned(value))) parsed.requiresExtendedView = true;
       parsed.terms.push({ key: key as FilterKey, value, negated });
     }
@@ -711,7 +706,6 @@ function termValues(key: FilterKey, value: string, directory: IssueDirectory, vi
       ? [null] : matchingIds(directory.projects, value);
     case "milestone": return ["none", "null", "无里程碑"].includes(value)
       ? [null] : matchingIds(directory.projects.flatMap(project => project.milestones ?? []), value);
-    case "kind": return feedbackItemKindValues.filter(kind => kind === value);
     case "start":
     case "completed": return issueDatePresence.filter(term => term === value);
     case "due": return issueDueFilters.filter(term => term === value);
@@ -730,7 +724,6 @@ export function resolveIssueTerms(
   function add(key: FilterKey, value: string) {
     if (value !== "All") sources.push({ key, value, negated: false });
   }
-  add("kind", filters.kind);
   add("start", filters.start);
   add("completed", filters.completed);
   add("due", filters.due);
@@ -783,7 +776,7 @@ function feedbackIssueListInputValue(value: string | readonly string[] | null | 
   return typeof raw === "string" ? raw.trim() : "";
 }
 
-function choiceFilter<T extends string>(value: FeedbackIssueListFilterInput["kind"], choices: readonly T[]): T | "All" {
+function choiceFilter<T extends string>(value: Parameters<typeof feedbackIssueListInputValue>[0], choices: readonly T[]): T | "All" {
   const normalized = feedbackIssueListInputValue(value).toLowerCase();
   return choices.find(option => option === normalized) ?? "All";
 }

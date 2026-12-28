@@ -6,7 +6,6 @@ import {
   feedbackCommandResolutionValues,
   feedbackCreateIntentValues,
   feedbackImpactValues,
-  feedbackItemKindValues,
   feedbackPriorityValues,
   feedbackRelationTypeValues,
   feedbackResolutionValues,
@@ -31,8 +30,6 @@ export * from "./gitlabSync";
 export * from "./reportAttachments";
 export * from "./values";
 
-export const feedbackItemKindSchema = z.enum(feedbackItemKindValues);
-export type FeedbackItemKind = z.infer<typeof feedbackItemKindSchema>;
 // Also accept timestamps returned by older PostgreSQL-backed read models.
 export const feedbackClosedAtSchema = z.string()
   .transform(value => value.replace(/^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d(?:\.\d+)?)([+-]\d\d)(:\d\d)?$/,
@@ -79,7 +76,6 @@ export const createFeedbackBodySchema = z.object({
   causeCategories: labelsSchema.default([]),
   stage: feedbackStageSchema.optional(),
   createIntent: feedbackCreateIntentSchema.optional(),
-  itemKind: feedbackItemKindSchema.optional(),
   startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
   sourceRef: feedbackChatSourceRefSchema.optional(),
@@ -94,7 +90,7 @@ export const createFeedbackBodySchema = z.object({
 export type FeedbackCreateInput = Readonly<z.infer<typeof createFeedbackBodySchema>>;
 
 export const updateFeedbackMetadataBodySchema = createFeedbackBodySchema
-  .pick({ milestoneId: true, title: true, itemKind: true, startDate: true, dueDate: true, priority: true })
+  .pick({ milestoneId: true, title: true, startDate: true, dueDate: true, priority: true })
   .partial()
   .extend({
     closedAt: feedbackClosedAtSchema.optional(),

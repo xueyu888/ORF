@@ -3,7 +3,6 @@ import type {
   FeedbackCapabilities,
   FeedbackChatSourceRef,
   FeedbackImpact,
-  FeedbackItemKind,
   FeedbackPriority,
   FeedbackRelationType,
   FeedbackResolution,
@@ -47,7 +46,6 @@ export type FeedbackWebProject = {
   updatedAt: string;
 };
 
-/** Project and milestone delivery progress includes tasks only. */
 export type FeedbackProjectStats = {
   resolved: number;
   inProgress: number;
@@ -214,7 +212,6 @@ export type FeedbackWebIssue = {
   subIssues?: FeedbackSubIssue[];
   issueNumber: number;
   issueKey: string;
-  itemKind: FeedbackItemKind;
   startDate: string | null;
   dueDate: string | null;
   teamAdopted: boolean;

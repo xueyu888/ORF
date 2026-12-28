@@ -100,8 +100,6 @@ export async function createFeedbackIssue(
     if (milestoneId && (!projectId || !await hasActiveMilestone?.({ storageScopeId: teamId }, projectId, milestoneId, tx))) {
       return invalidMilestone;
     }
-    const itemKind = input.sourceRef || createIntent === "triage_direct" || (createIntent === "team" && state.stage === "triage")
-      ? "feedback" : input.itemKind ?? "feedback";
     const startDate = input.startDate === undefined ? automaticStartDate(state.stage, createdAt) ?? null : input.startDate;
     const [created] = await tx.insert(feedback).values({
       id,
@@ -115,7 +113,6 @@ export async function createFeedbackIssue(
       selfCloseEligible: teamReplay ? false : state.selfCloseEligible,
       resolution: storedResolution({ stage: state.stage, resolution: state.stage === "closed" ? "resolved" : null }),
       sourceRef: input.sourceRef ?? null,
-      itemKind,
       startDate,
       dueDate: input.dueDate ?? null,
       impact: input.impact ?? null,
@@ -162,7 +159,7 @@ export async function createFeedbackIssue(
       feedbackId: id,
       actorUserId: actor.id,
       activityType: "feedback.created",
-      payload: { title, itemKind, startDate, createIntent, stage: state.stage, assigneeUserId: state.assigneeUserId, parentId, projectId, milestoneId, priority: input.priority ?? null },
+      payload: { title, startDate, createIntent, stage: state.stage, assigneeUserId: state.assigneeUserId, parentId, projectId, milestoneId, priority: input.priority ?? null },
       createdAt,
     });
     await insertFeedbackNotificationDispatch(tx, {
@@ -213,7 +210,7 @@ export async function updateFeedbackIssueMetadata(
     const nextCauseCategories = !change ? categories : change.type === "addLabel"
       ? normalizeCauseCategories([...currentCauseCategories, change.label])
       : currentCauseCategories.filter((label) => label !== change.label);
-    type Metadata = Pick<typeof target, "title" | "itemKind" | "startDate" | "dueDate" | "closedAt" | "priority" | "milestoneId" | "projectId">;
+    type Metadata = Pick<typeof target, "title" | "startDate" | "dueDate" | "closedAt" | "priority" | "milestoneId" | "projectId">;
     const patch: Partial<Metadata> = {};
     const changedFields: (keyof Metadata | "causeCategories")[] = [];
     const payload: Record<string, unknown> = {};
@@ -228,7 +225,6 @@ export async function updateFeedbackIssueMetadata(
     }
 
     setField("title", nextTitle);
-    setField("itemKind", input.itemKind);
     setField("startDate", input.startDate);
     setField("dueDate", input.dueDate);
     setField("priority", input.priority);

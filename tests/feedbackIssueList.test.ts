@@ -89,6 +89,16 @@ test("原反馈与 issues 深链共用页面，保留评论、项目和查询参
     "[反馈：标题](/feedback/fb-1?comment=c1)");
 });
 
+function insertedIssueFields(insert: { text: string; params: unknown[] }) {
+  const match = insert.text.match(/"feedback" \((.*?)\) values \((.*?)\)/);
+  assert.ok(match);
+  return (name: string) => {
+    const index = match[1].split(", ").indexOf('"' + name + '"');
+    const placeholder = match[2].split(", ")[index];
+    return insert.params[Number(placeholder.slice(1)) - 1];
+  };
+}
+
 function issueQueryApp(t: TestContext) {
   const app = Fastify();
   t.after(() => app.close());
@@ -144,7 +154,7 @@ function issueQueryApp(t: TestContext) {
       if (params.includes("user-owner") && !text.startsWith("insert")) return { rows: [] };
       if (text.startsWith("delete")) return { rows: [["view-1"]] };
       return { rows: [[
-        "view-1", "team-1", "user-creator", "personal", "测试", "assignee:me", { stage: "open" }, "priority", "2026-07-01", "2026-07-02",
+        "view-1", "team-1", "user-creator", "personal", "测试", "assignee:me kind:task", { stage: "open", kind: "task" }, "priority", "2026-07-01", "2026-07-02",
       ]] };
     }
     if (text.includes('left join "feedback_activity_events"')) {
@@ -189,7 +199,7 @@ function issueQueryApp(t: TestContext) {
   function issueRow(id: string, version: number, priority: string | null = null, team = "team-1") {
     const closed = id === "closed";
     return [id, team, null, null, null, null, "标题", "正文", closed ? "closed" : "open", closed ? "resolved" : null,
-      123, "feedback", closed ? "2026-07-01" : null, "2026-07-09", false, true, source,
+      123, closed ? "2026-07-01" : null, "2026-07-09", false, true, source,
       null, priority, null, "user-creator", null, version, "2026-07-07", "2026-07-07",
       closed ? "2026-07-08 08:00:00.000+08" : null, closed ? "user-creator" : null, null];
   }
@@ -408,9 +418,8 @@ test("只填标题即可新建，空标签不会污染其他元数据补丁，�
     [{}, "open"], [{ createIntent: "team" }, "triage"], [{ createIntent: "triage_direct" }, "open"],
     [{ createIntent: "team", stage: "in_progress" }, "in_progress"], [{ stage: "closed" }, "closed"],
     [{ stage: "pending_verification" }, "pending_verification"],
-    [{ itemKind: "task", stage: "in_progress", startDate: "2026-07-03" }, "in_progress"],
-    [{ itemKind: "task", stage: "in_progress", startDate: null }, "in_progress"],
-    [{ itemKind: "task", createIntent: "triage_direct" }, "open"],
+    [{ stage: "in_progress", startDate: "2026-07-03" }, "in_progress"],
+    [{ stage: "in_progress", startDate: null }, "in_progress"],
   ] as const) {
     const response = await app.inject({ method: "POST", url: "/api/issues", payload: { title: "问题", ...extra } });
     assert.equal(response.statusCode, 200, response.body);
@@ -418,14 +427,8 @@ test("只填标题即可新建，空标签不会污染其他元数据补丁，�
     assert.ok(insert);
     assert.ok(insert.params.includes(stage));
     assert.ok(insert.params.includes(""));
-    const match = insert.text.match(/"feedback" \((.*?)\) values \((.*?)\)/);
-    assert.ok(match);
-    const field = (name: string) => {
-      const index = match[1].split(", ").indexOf('"' + name + '"');
-      const placeholder = match[2].split(", ")[index];
-      return insert.params[Number(placeholder.slice(1)) - 1];
-    };
-    assert.equal(field("item_kind"), "itemKind" in extra && !("createIntent" in extra) ? "task" : "feedback");
+    const field = insertedIssueFields(insert);
+    assert.equal(field("project_id"), null);
     assert.equal(field("start_date"), "startDate" in extra ? extra.startDate
       : stage === "in_progress" ? issueLocalDate(new Date(String(field("created_at")))) : null);
     assert.equal(field("resolution"), stage === "closed" ? "resolved" : stage === "pending_verification" ? "unspecified" : null);
@@ -519,7 +522,7 @@ test("新旧创建入口均校验来源，回发失败只返回告警且不重�
   viewer.canReadSource = true;
   const result = await app.inject({
     method: "POST", url: "/api/issues",
-    payload: { ...payload, itemKind: "task", sourceRef: source, postBackToChannel: true, dueDate: "2027-01-02" },
+    payload: { ...payload, sourceRef: source, postBackToChannel: true, dueDate: "2027-01-02" },
   });
   assert.equal(result.statusCode, 200, result.body);
   assert.equal(result.json().issueKey, "ORF-124");
@@ -529,7 +532,7 @@ test("新旧创建入口均校验来源，回发失败只返回告警且不重�
   const writes = statements.filter(({ text }) => text.startsWith('insert into "feedback" '));
   assert.equal(writes.length, 1);
   assert.ok(writes[0].params.includes("open"));
-  assert.ok(writes[0].params.includes("feedback") && !writes[0].params.includes("task"));
+  assert.equal(insertedIssueFields(writes[0])("project_id"), null);
   assert.ok(writes[0].params.includes("2027-01-02"));
   assert.ok(writes[0].params.includes(JSON.stringify(source)));
   assert.equal(statements.filter(({ text }) => text === "commit").length, 1);
@@ -548,7 +551,6 @@ test("issues 查询沿用反馈鉴权和团队范围，按短编号定位评论�
   assert.match(queries[0].text, /"feedback"\."issue_number" =/);
   assert.doesNotMatch(queries[1].text, /"feedback"\."issue_number" =/);
   assert.equal(byKey.feedback[0].issueKey, "ORF-123");
-  assert.equal(byKey.feedback[0].itemKind, "feedback");
   assert.equal(byKey.feedback[0].startDate, null);
   assert.deepEqual(byKey.feedback[0].subIssueStats, { total: 2, open: 1, resolved: 1 });
   assert.equal(byKey.feedback[0].subIssues[1].issueKey, "ORF-125");
@@ -590,7 +592,7 @@ test("列表、导出与趋势按同一组稳定 ID 过滤，趋势保留重开�
   const csv = await app.inject({ method: "GET", url: `/api/issues/export.csv?${search}` });
   assert.equal(csv.statusCode, 200);
   assert.match(csv.headers["content-type"] ?? "", /^text\/csv/);
-  assert.match(csv.body, /"display_id","item_kind","start_date","due_date","closed_at"/);
+  assert.match(csv.body, /"display_id","start_date","due_date","closed_at"/);
   const fullQuery = statements.filter(({ text }) => text.includes("order by case")).at(-1);
   assert.ok(fullQuery);
   assert.deepEqual(fullQuery.params, listSql.params.slice(0, -1));
@@ -627,8 +629,11 @@ test("个人视图只有同团队的创建者可以读写", async (t) => {
   assert.deepEqual(statements.at(-1)?.params.slice(1, 8), [
     "team-1", "user-creator", "personal", "测试", "assignee:me", '{"stage":"open"}', "priority",
   ]);
-  assert.equal((await get(url)).views[0].id, id);
-  assert.equal((await get(`${url}/${id}`)).view.id, id);
+  const [saved] = (await get(url)).views;
+  assert.equal(saved.id, id);
+  assert.deepEqual(saved.filtersJson, { stage: "open" });
+  assert.equal(parseFeedbackIssueListQuery(saved.queryText).text, "kind:task");
+  assert.deepEqual((await get(url + "/" + id)).view, saved);
   assert.deepEqual(statements.at(-1)?.params, ["team-1", "personal", "user-creator", "team", id]);
   assert.match(statements.at(-1)!.text, /"team_id" = .* and .*"scope" = .* and .*"owner_user_id" = .* or .*"scope" = .* and .*"id" = /);
 
@@ -874,6 +879,10 @@ test("已保存视图复用列表输入，禁止覆盖所属用户和团队", ()
   const input = createIssueViewSchema.parse({
     name: "  我的技术问题  ", queryText: "label:技术", filtersJson: { view: "my_created", priority: "none" },
   });
+  assert.deepEqual(createIssueViewSchema.parse({ name: "旧视图", filtersJson: { kind: "task", start: "none" } }).filtersJson,
+    { start: "none" });
+  assert.deepEqual(updateIssueViewSchema.parse({ filtersJson: { kind: "feedback" } }), { filtersJson: {} });
+  assert.equal(updateIssueViewSchema.safeParse({ filtersJson: { unexpected: true } }).success, false);
   assert.equal(input.name, "我的技术问题");
   assert.equal(input.scope, "personal");
   assert.equal(input.sortKey, "priority");
@@ -1267,7 +1276,7 @@ test("feedback current-view CSV export uses stable contract columns and escapes 
     feedback: [
       feedback({
         id: "fb-export",
-        itemKind: "task", startDate: "2026-07-07", dueDate: "2026-08-09",
+        startDate: "2026-07-07", dueDate: "2026-08-09",
         stage: "closed", resolution: "resolved", closedAt: "2026-08-08T09:00:00Z",
         title: '导出 "CSV"',
         description: "第一行\n第二行",
@@ -1296,7 +1305,7 @@ test("feedback current-view CSV export uses stable contract columns and escapes 
 
   assert.match(csv, /^\uFEFF"export_version","exported_at","feedback_id"/);
   assert.match(csv, /"orf\.feedback\.current_view\.v1","2026-08-08T10:11:12\.000Z","fb-export"/);
-  assert.match(csv, /"task","2026-07-07","2026-08-09","2026-08-08T09:00:00Z"/);
+  assert.match(csv, /"2026-07-07","2026-08-09","2026-08-08T09:00:00Z"/);
   assert.match(csv, /"导出 ""CSV"""/);
   assert.match(csv, /"第一行\n第二行"/);
   assert.match(csv, /"related:fb-export->fb-target"/);
@@ -1380,7 +1389,7 @@ function activity(
 
 function filters(input: Partial<FeedbackIssueListFilters>): FeedbackIssueListFilters {
   return {
-    kind: "All", start: "All", completed: "All", due: "All",
+    start: "All", completed: "All", due: "All",
     assigneeUserId: "All",
     authorUserId: "All",
     cause: "All",
@@ -1403,7 +1412,6 @@ function feedback(input: Partial<FeedbackWebIssue> & Pick<FeedbackWebIssue, "id"
     issueKey: feedbackIssueKey(input.issueNumber ?? 1),
     teamAdopted: true,
     selfCloseEligible: false,
-    itemKind: "feedback",
     startDate: null,
     dueDate: null,
     capabilities: deriveFeedbackCapabilities({ actor: feedbackActorFixture(), feedback: feedbackEntityFixture() }),
@@ -1843,7 +1851,7 @@ test("保存视图还原入口与展示偏好，展示参数不进入列表查�
   }
 });
 
-test("类型和排期在元数据与批量写入共用校验，完成时间只允许已关闭问题校准", async t => {
+test("排期在元数据与批量写入共用校验，完成时间只允许已关闭问题校准", async t => {
   const { app, statements, wakes, get } = issueQueryApp(t);
   const { feedback: [closedIssue] } = await get("/api/issues/closed");
   assert.equal(closedIssue.closedAt, "2026-07-08T00:00:00.000Z");
@@ -1859,13 +1867,13 @@ test("类型和排期在元数据与批量写入共用校验，完成时间只�
     assert.equal(updateFeedbackMetadataBodySchema.safeParse({ expectedVersion: 0, closedAt }).success, false);
     assert.equal(feedbackBulkInputSchema.safeParse({ items, action: { type: "setClosedAt", closedAt } }).success, false);
   }
-  assert.equal((await patch("fb-1", { closedAt: "2026-12-18", itemKind: "task" })).statusCode, 400);
+  assert.equal((await patch("fb-1", { closedAt: "2026-12-18" })).statusCode, 400);
   const invalid = await app.inject({ method: "POST", url: "/api/issues/bulk",
     payload: { items, action: { type: "setClosedAt", closedAt: "2026-12-18" } } });
   assert.equal(invalid.statusCode, 400);
   assert.equal(invalid.json().failed[0].code, "invalid");
   assert.ok(!statements.some(s => s.text.startsWith('update "feedback"')));
-  const changed = await patch("closed", { itemKind: "task", startDate: null, closedAt: "2026-12-18" });
+  const changed = await patch("closed", { startDate: null, closedAt: "2026-12-18" });
   assert.equal(changed.statusCode, 200, changed.body);
   assert.deepEqual(changed.json(), { ok: true, changed: true, version: 1, stage: "closed",
     startDate: null, closedAt: "2026-12-17T16:00:00.000Z" });
@@ -1876,8 +1884,7 @@ test("类型和排期在元数据与批量写入共用校验，完成时间只�
   }
   const activity = statements.find(s => s.params.includes("feedback.metadata.changed"));
   const payload = JSON.parse(String(activity?.params.find(p => typeof p === "string" && p.includes("changedFields"))));
-  assert.deepEqual(payload.changedFields.sort(), ["closedAt", "itemKind", "startDate"]);
-  assert.deepEqual([payload.previousItemKind, payload.nextItemKind], ["feedback", "task"]);
+  assert.deepEqual(payload.changedFields.sort(), ["closedAt", "startDate"]);
   assert.deepEqual([payload.previousStartDate, payload.nextStartDate], ["2026-07-01", null]);
   assert.equal(payload.nextClosedAt, "2026-12-17T16:00:00.000Z");
   for (const action of [
@@ -1902,11 +1909,11 @@ test("类型和排期在元数据与批量写入共用校验，完成时间只�
   assert.deepEqual(wakes, ["team-1", "team-1"]);
 });
 
-test("按类型、开始、完成和预期日期筛选，日期排序以另一日期与问题编号打破并列", async t => {
+test("按开始、完成和预期日期筛选，日期排序以另一日期与问题编号打破并列", async t => {
   const day = "2026-08-01";
   const items = buildFeedbackIssueListItems({ users, feedback: [
-    feedback({ id: "c", title: "C", issueNumber: 3, itemKind: "task", startDate: day, dueDate: day }),
-    feedback({ id: "b", title: "B", issueNumber: 2, itemKind: "task", startDate: day, dueDate: day }),
+    feedback({ id: "c", title: "C", issueNumber: 3, startDate: day, dueDate: day }),
+    feedback({ id: "b", title: "B", issueNumber: 2, startDate: day, dueDate: day }),
     feedback({ id: "a", title: "A", issueNumber: 1, startDate: "2026-07-01" }),
     feedback({ id: "d", title: "D", issueNumber: 4, stage: "closed", closedAt: "2026-07-01T00:00:00Z", dueDate: day }),
     feedback({ id: "e", title: "E", issueNumber: 5 }),
@@ -1914,16 +1921,17 @@ test("按类型、开始、完成和预期日期筛选，日期排序以另一�
   const ids = (q: string) => filterFeedbackIssueListItems(items, filters({ query: q })).map(row => row.feedback.id);
   assert.deepEqual(ids("sort:start-asc"), ["a", "b", "c", "d", "e"]);
   assert.deepEqual(ids("sort:due-asc"), ["b", "c", "d", "a", "e"]);
-  assert.deepEqual(ids("-kind:feedback -start:none completed:none due:set sort:start-asc"), ["b", "c"]);
-  assert.deepEqual(ids("kind:feedback completed:set start:none due:set"), ["d"]);
-  assert.deepEqual(ids("kind:task -completed:none"), []);
+  assert.deepEqual(ids("-start:none completed:none due:set sort:start-asc"), ["b", "c"]);
+  assert.deepEqual(ids("completed:set start:none due:set"), ["d"]);
+  assert.deepEqual(ids("-completed:none"), ["d"]);
+  assert.deepEqual(ids("start:set start:none completed:set completed:none due:set due:none sort:start-asc"), ["a", "b", "c", "d", "e"]);
   assert.deepEqual(ids("start:set due:none"), ["a"]);
   const teamView = createIssueViewSchema.parse({ scope: "team", name: "日期列",
     filtersJson: { display: { hiddenColumns: ["start", "dueDate", "completed"] } } });
   assert.deepEqual(teamView.filtersJson.display?.hiddenColumns, ["startDate", "dueDate", "closedAt"]);
   assert.deepEqual(createIssueViewSchema.parse(teamView), teamView);
   const view = createIssueViewSchema.parse({ name: "排期", sortKey: "due-asc",
-    filtersJson: { kind: "task", start: "set", completed: "none", due: "set" } });
+    filtersJson: { start: "set", completed: "none", due: "set" } });
   assert.equal(requiresExtendedIssueView(view), true);
   const saved = feedbackIssueListFiltersFromInput(issueFiltersFromView(view));
   assert.deepEqual(filterFeedbackIssueListItems(items, saved).map(row => row.feedback.id), ["b", "c"]);
@@ -1961,8 +1969,8 @@ test("按类型、开始、完成和预期日期筛选，日期排序以另一�
     assert.equal(result.statusCode, 200, result.body);
     const main = statements.find(s => s.text.includes(route === "/insights" ? "group by" : 'order by "feedback"."due_date"'));
     assert.ok(main, route);
-    assert.match(main.text, /"item_kind" in /i);
-    assert.ok(main.params.includes("task"));
+    assert.doesNotMatch(main.text, /"item_kind"/i);
+    assert.ok(!main.params.includes("task"));
     assert.match(main.text, /"start_date" is not null/i);
     assert.match(main.text, /"due_date" is not null/i);
     assert.match(main.text, /"closed_at" is null/i);

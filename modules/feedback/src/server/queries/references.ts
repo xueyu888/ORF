@@ -238,7 +238,7 @@ async function projectStats(
   const rows = await database.select({
     groupId: groupBy, stage: feedback.stage, resolution: feedback.resolution,
     adopted: feedback.teamAdopted, blocked: inArray(feedback.id, blockers).mapWith(Boolean),
-  }).from(feedback).where(and(eq(feedback.teamId, teamId), eq(feedback.itemKind, "task"), inArray(groupBy, [...ids])));
+  }).from(feedback).where(and(eq(feedback.teamId, teamId), inArray(groupBy, [...ids])));
   const adoptedResolved = new Map<string, number>();
   for (const row of rows) {
     if (!row.groupId) continue;

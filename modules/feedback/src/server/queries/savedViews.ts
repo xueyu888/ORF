@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, or, sql } from "drizzle-orm";
 import {
-  feedbackIssueListFiltersFromInput, parseFeedbackIssueListQuery, requiresExtendedIssueView,
+  feedbackIssueListFiltersFromInput, issueSavedFiltersSchema, parseFeedbackIssueListQuery, requiresExtendedIssueView,
   type IssueViewChanges, type IssueViewInput,
 } from "../../contracts";
 import { feedbackSavedViews, feedbackExtendedViews } from "../../infrastructure/database/schema";
@@ -9,6 +9,10 @@ import type { FeedbackRequestContext, FeedbackServerApplicationPorts } from "../
 import { feedbackNowIso } from "../ids";
 
 const tables = [feedbackSavedViews, feedbackExtendedViews] as const;
+function readView(view: typeof feedbackSavedViews.$inferSelect) {
+  return { ...view, filtersJson: issueSavedFiltersSchema.parse(view.filtersJson) };
+}
+
 function destination(view: Pick<IssueViewInput, "queryText" | "filtersJson" | "sortKey">) {
   return requiresExtendedIssueView(view) ? feedbackExtendedViews : feedbackSavedViews;
 }
@@ -40,11 +44,11 @@ export function createIssueViews({ database, projectDirectory }: Pick<FeedbackSe
         id, name, createdAt, updatedAt,
         milestones: milestones?.map(({ id, name, projectId, archivedAt }) => ({ id, name, projectId, archivedAt })),
       }));
-      return { views, projects };
+      return { views: views.map(readView), projects };
     },
     async get(context: FeedbackRequestContext, id: string) {
       const [view] = await database.select().from(all).where(accessible(all, context, true, id));
-      return view ?? null;
+      return view ? readView(view) : null;
     },
     async create(context: FeedbackRequestContext, input: IssueViewInput) {
       if (input.scope === "team" && context.user.role !== "admin") return null;
@@ -68,11 +72,11 @@ export function createIssueViews({ database, projectDirectory }: Pick<FeedbackSe
           const [current] = await tx.select().from(table).where(where).for("update");
           if (!current) continue;
           const patch = { ...changes, ...(changes.scope === "personal" ? { ownerUserId: context.user.id } : {}), updatedAt: feedbackNowIso() };
-          const next = { ...current, ...patch };
+          const next = { ...readView(current), ...patch };
           const target = destination(next);
           if (target === table) {
             const [view] = await tx.update(table).set(patch).where(where).returning();
-            return view;
+            return readView(view);
           }
           await tx.delete(table).where(where);
           const [view] = await tx.insert(target).values(next).returning();

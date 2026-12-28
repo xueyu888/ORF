@@ -1,5 +1,3 @@
-export const feedbackItemKindValues = ["task", "feedback"] as const;
-
 export const feedbackBaseStageValues = [
   "open",
   "in_progress",

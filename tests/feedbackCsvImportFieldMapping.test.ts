@@ -291,12 +291,12 @@ function importActor() {
   } as const;
 }
 
-test("导入识别排期和类型，保留待分诊约束，并拒绝无效的类型和日期", async () => {
+test("导入忽略旧版类型列，保留待分诊约束并校验排期日期", async () => {
   for (const valid of [true, false]) {
     const { database, inserted } = fakeImportDatabase();
     const csv = [
       "export_version,feedback_id,title,description,cause_categories,item_kind,start_date,due_date,closed_at",
-      "orf.feedback.current_view.v1,t1,任务,正文,技术," + (valid ? "task,2026-02-28,2026-03-01,2026-03-01" : "unknown,2026-02-29,2026-13-01,"),
+      "orf.feedback.current_view.v1,t1,问题,正文,技术," + (valid ? "task,2026-02-28,2026-03-01,2026-03-01" : "unknown,2026-02-29,2026-13-01,"),
     ].join("\n");
     const result = await preflightFeedbackImport(database, {
       actor: importActor(), body: Buffer.from(csv), fileName: "items.csv",
@@ -304,11 +304,12 @@ test("导入识别排期和类型，保留待分诊约束，并拒绝无效的�
     });
     assert.equal(result.commitAvailable, valid);
     if (!valid) {
-      assert.deepEqual(result.errors.map(error => error.field), ["item_kind", "start_date", "due_date"]);
+      assert.deepEqual(result.errors.map(error => error.field), ["start_date", "due_date"]);
       continue;
     }
     const [record] = (inserted[0].summary as { records: Record<string, unknown>[] }).records;
-    assert.deepEqual([record.itemKind, record.startDate, record.dueDate], ["task", "2026-02-28", "2026-03-01"]);
+    assert.deepEqual([record.startDate, record.dueDate], ["2026-02-28", "2026-03-01"]);
+    assert.ok(!result.fieldMappings?.some(mapping => mapping.sourceColumn === "item_kind"));
     assert.equal(result.warnings[0].field, "closed_at");
     assert.equal("closedAt" in record, false);
   }

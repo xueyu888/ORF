@@ -60,12 +60,12 @@ test("项目被历史归档引用时在事务内拒绝删除，不能清空原�
   assert.ok(statements.every((sql) => !/^(?:delete|update|insert)/i.test(sql)));
 });
 
-test("项目与里程碑仅按任务的同一采纳集合计算解决率，未采纳的已解决记录不能使进度超过 100%", async t => {
+test("项目与里程碑统计全部关联问题，解决率只计算已采纳问题", async t => {
   const client = new pg.Client();
   t.mock.method(client, "query", async ({ text }: { text: string }, params: unknown[]) => {
-    const kind = text.match(/"feedback"\."item_kind" = \$(\d+)/);
-    assert.ok(kind, text);
-    assert.equal(params[Number(kind[1]) - 1], "task");
+    assert.match(text, /"feedback"\."(project_id|milestone_id)" in /);
+    assert.doesNotMatch(text, /"item_kind"/);
+    assert.deepEqual(params.slice(-5), ["team", "m", "other", "empty", "active"]);
     return { rows: [
       ["m", "closed", "resolved", true, false],
       ["m", "closed", "resolved", false, false],
@@ -73,14 +73,21 @@ test("项目与里程碑仅按任务的同一采纳集合计算解决率，未�
       ["m", "closed", "not_needed", true, false],
       ["m", "triage", null, true, false],
       ["other", "closed", "resolved", false, false],
+      ["active", "open", null, true, false],
+      ["active", "in_progress", null, true, true],
+      ["active", "pending_verification", null, true, false],
+      ["active", "closed", "resolved", true, false],
     ] };
   });
   const provider = createFeedbackReferenceProvider(drizzle(client));
   const scope = { storageScopeId: "team" };
-  const ids = ["m", "other", "empty"];
+  const ids = ["m", "other", "empty", "active"];
   const stats = await provider.getMilestoneStats(scope, ids);
   assert.deepEqual(stats, await provider.getProjectStats(scope, ids));
   assert.deepEqual([stats.m.resolved, stats.m.adoptedTotal, stats.m.resolutionRate], [2, 1, 1]);
+  assert.equal(stats.m.triage, 1);
+  assert.deepEqual(stats.active, { resolved: 1, todo: 1, inProgress: 1, pendingVerification: 1, blocked: 1,
+    triage: 0, cannotResolve: 0, unspecified: 0, adoptedTotal: 4, resolutionRate: 0.25 });
   assert.equal(stats.other.resolutionRate, null);
   assert.equal(stats.empty.resolutionRate, null);
 });
@@ -103,6 +110,7 @@ test("GitLab 解绑核对代际，提交后才锁未编辑镜像，重绑或存�
     if (text.includes('join "feedback_gitlab_issues"')) {
       const revision = text.match(/"local_revision" = \$(\d+)/);
       assert.ok(revision, text);
+      assert.doesNotMatch(text, /"item_kind"/);
       assert.equal(params[Number(revision[1]) - 1], 0);
       assert.deepEqual(params.slice(0, 4), ["team", "instance", "repo", "team"]);
       if (text.endsWith("for update")) assert.match(text, /"feedback_gitlab_issues"\."created_at" <= /);
@@ -117,6 +125,7 @@ test("GitLab 解绑核对代际，提交后才锁未编辑镜像，重绑或存�
     }
     if (text.includes('from "point_records"')) {
       assert.ok(text.includes('join "comment_messages"') && params.includes("feedback"));
+      assert.ok(text.includes('from "work_log_entries"'));
       return { rows: [["point"], ["comment"]] };
     }
     if (text.startsWith('delete from "feedback" ')) {

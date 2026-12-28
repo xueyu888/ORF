@@ -143,7 +143,6 @@ export async function createFeedbackCommand(
       createIntent: input.createIntent,
       stage: input.stage,
       sourceRef: input.sourceRef,
-      itemKind: input.itemKind,
       startDate: input.startDate,
       dueDate: input.dueDate,
       causeCategories: input.causeCategories,
@@ -221,7 +220,7 @@ export async function updateFeedbackMetadataCommand(
 
   return finishFeedbackEdit(ports, result, {
     actorUserId: actor.id, feedbackId, scope: actor.scope,
-    affectsProjects: input.itemKind !== undefined || input.projectId !== undefined || input.milestoneId !== undefined,
+    affectsProjects: input.projectId !== undefined || input.milestoneId !== undefined,
   }, batch);
 }
 

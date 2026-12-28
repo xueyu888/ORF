@@ -68,7 +68,6 @@ type FeedbackFollowUpRow = {
   readonly milestoneId: string | null;
   readonly sortOrder: bigint | null;
   readonly parentId: string | null;
-  readonly itemKind: "feedback" | "task";
   readonly startDate: string | null;
   readonly dueDate: string | null;
   readonly sourceRef: null;
@@ -102,7 +101,6 @@ function feedbackFollowUpRowFixture(overrides: Partial<FeedbackEntitySnapshot> =
     milestoneId: null,
     sortOrder: null,
     parentId: null,
-    itemKind: "feedback",
     startDate: null,
     dueDate: null,
     sourceRef: null,
@@ -1392,7 +1390,7 @@ describe("feedback module domain", () => {
           sequence: 2,
         }],
         assigneeUserId: "assignee-1",
-        issueNumber: 1, issueKey: "ORF-1", selfCloseEligible: false, teamAdopted: true, itemKind: "feedback", startDate: null, dueDate: null,
+        issueNumber: 1, issueKey: "ORF-1", selfCloseEligible: false, teamAdopted: true, startDate: null, dueDate: null,
         capabilities: {
           canAcceptTriage: false, canRejectTriage: false, canCompleteSelf: false, canPause: false,
           verificationRole: null,

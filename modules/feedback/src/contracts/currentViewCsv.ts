@@ -12,7 +12,6 @@ const feedbackIssueCsvColumns = [
   "exported_at",
   "feedback_id",
   "display_id",
-  "item_kind",
   "start_date",
   "due_date",
   "closed_at",
@@ -59,8 +58,6 @@ export function buildFeedbackIssueCurrentViewCsv(input: FeedbackIssueCsvExportIn
           return feedback.id;
         case "display_id":
           return item.issueNumber;
-        case "item_kind":
-          return feedback.itemKind;
         case "start_date":
           return feedback.startDate ?? "";
         case "closed_at":

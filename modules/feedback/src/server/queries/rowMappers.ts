@@ -192,7 +192,6 @@ function buildFeedbackReadModelIssue(input: {
     issueNumber: item.issueNumber,
     issueKey: feedbackIssueKey(item.issueNumber),
     parentId: item.parentId,
-    itemKind: item.itemKind,
     ...feedbackSchedule(item),
     dueDate: item.dueDate,
     teamAdopted: item.teamAdopted,

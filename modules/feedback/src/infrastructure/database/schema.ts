@@ -29,7 +29,6 @@ import {
   feedbackStageValues,
   type FeedbackActivityType,
   type FeedbackImpact,
-  type FeedbackItemKind,
   type FeedbackPriority,
   type FeedbackRelationType,
   type FeedbackResolution,
@@ -72,7 +71,6 @@ export const feedback = pgTable(
     resolution: feedbackResolutionEnum("resolution").$type<FeedbackResolution>(),
     // The BEFORE INSERT trigger allocates this even for clients that omit it.
     issueNumber: integer("issue_number").notNull().default(sql`null`),
-    itemKind: text("item_kind").$type<FeedbackItemKind>().notNull().default("feedback"),
     startDate: date("start_date", { mode: "string" }),
     dueDate: date("due_date", { mode: "string" }),
     selfCloseEligible: boolean("self_close_eligible").notNull().default(false),
@@ -92,10 +90,8 @@ export const feedback = pgTable(
     closedByUserId: uuid("closed_by_user_id").references(() => feedbackHostUserKeys.id, { onDelete: "set null" }),
   },
   (table) => ({
-    itemKindCheck: check("feedback_item_kind_check", sql`${table.itemKind} in ('task', 'feedback')`),
     byStart: index("feedback_team_start_due_idx").on(table.teamId, table.startDate, table.dueDate, table.issueNumber),
     byDue: index("feedback_team_due_start_idx").on(table.teamId, table.dueDate, table.startDate, table.issueNumber),
-    taskProject: index("feedback_task_project_idx").on(table.teamId, table.projectId, table.milestoneId).where(sql`${table.itemKind} = 'task'`),
     milestoneProject: check("feedback_milestone_project_check", sql`${table.milestoneId} is null or ${table.projectId} is not null`),
     milestone: foreignKey({ name: "feedback_milestone_fk", columns: [table.teamId, table.projectId, table.milestoneId],
       foreignColumns: [milestoneKeys.teamId, milestoneKeys.projectId, milestoneKeys.id] }),

@@ -47,7 +47,7 @@ async function uneditedMirrors(
       repository, eq(feedback.teamId, scope.teamId),
       unbindCommittedAt ? lte(issues.createdAt, unbindCommittedAt) : undefined,
       ids ? sql`${feedback.id} = any(${sql.param(ids)}::text[])` : undefined,
-      eq(issues.localRevision, 0), eq(feedback.itemKind, "feedback"),
+      eq(issues.localRevision, 0),
       isNull(feedback.startDate), isNull(feedback.dueDate),
       notExists(database.select({ id: child.id }).from(child).where(eq(child.parentId, feedback.id))),
       notExists(database.select({ id: relations.id }).from(relations).where(or(

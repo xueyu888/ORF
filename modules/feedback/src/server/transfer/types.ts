@@ -83,7 +83,7 @@ export type FeedbackImportCommitResult =
   | { status: "notFound" }
   | { status: "invalid" };
 
-type ImportSchedule = Pick<FeedbackCreateInput, "itemKind" | "startDate" | "dueDate">;
+type ImportSchedule = Pick<FeedbackCreateInput, "startDate" | "dueDate">;
 
 export type FeedbackImportRecord = ImportSchedule & {
   assigneeUserId: string | null;
@@ -119,7 +119,6 @@ export type CsvImportFieldKey =
   | "description"
   | "export_version"
   | "feedback_id"
-  | "item_kind"
   | "start_date"
   | "due_date"
   | "closed_at"
