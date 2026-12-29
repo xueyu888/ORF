@@ -3,10 +3,34 @@ import {
   isAuthSessionSnapshotCurrent,
   type AuthSessionSnapshot,
 } from "../../../state/authSessionGuard";
-import { ApiError, getChatBootstrap, markChatChannelReadRequest, setChatChannelUnreadRequest } from "../../../state/apiClient";
+import {
+  ApiError,
+  chatChannelReadProof,
+  type ChatChannelReadProof,
+  getChatBootstrap,
+  markChatChannelReadRequest,
+  nextChatReadSequence,
+  setChatChannelUnreadRequest,
+} from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
+import {
+  getActiveChatSyncTeamId,
+  getActiveChatSyncTeamSwitchEpoch,
+  subscribeActiveChatSyncTeam,
+} from "../sync/chatSyncCursor";
 import { registerChatSessionResetHandler } from "./chatFeedSessionCache";
-import { currentMembership, isStaleSameVersionMessageActivity, type UnreadAnchor } from "./chatModels";
+import {
+  refreshChatMessageForReadRecovery,
+  type ChatMessageRefreshOutcome,
+} from "./chatMessageRefresh";
+import {
+  chatMessageRawOrderKey,
+  compareChatReadPosition,
+  currentMembership,
+  isStaleSameVersionMessageActivity,
+  type ChatOrderPosition,
+  type UnreadAnchor,
+} from "./chatModels";
 import {
   type OptimisticChannelReadEntry,
   chatReadReceiptCoalesceMs,
@@ -23,6 +47,7 @@ export type ReadReceiptClock = {
 
 export type ReadReceiptMutationResponse = {
   channel: ChatChannel;
+  lastReadOrderKey?: string | null;
   readStateVersion?: string | null;
 };
 
@@ -39,6 +64,12 @@ export type ReadReceiptTargetInput = {
   remainingMainUnreadCount: number;
   targetCreatedAt: string | null;
   targetMessageId: string | null;
+  targetOrderKey?: string | null;
+};
+
+export type ReadReceiptTeamScope = {
+  switchEpoch: number;
+  teamId: string | null;
 };
 
 export type BoundReadReceiptTarget = Omit<ReadReceiptTargetInput, "coveredMentionCount" | "coveredUnreadCount"> & {
@@ -49,6 +80,7 @@ export type BoundReadReceiptTarget = Omit<ReadReceiptTargetInput, "coveredMentio
   epoch: number;
   originViewedAt: string | null;
   sessionSnapshot: AuthSessionSnapshot;
+  teamScope: ReadReceiptTeamScope;
 };
 
 export type MainMessageSendReadToken = {
@@ -56,6 +88,7 @@ export type MainMessageSendReadToken = {
   sendEpoch: number;
   sendId: string;
   sessionSnapshot: AuthSessionSnapshot;
+  teamScope?: ReadReceiptTeamScope;
 };
 
 type PendingSendRecord = {
@@ -67,6 +100,7 @@ type PendingSendRecord = {
   sendId: string;
   sessionSnapshot: AuthSessionSnapshot;
   showsOverlay: boolean;
+  teamScope: ReadReceiptTeamScope;
 };
 
 type ClearAllOperation = {
@@ -76,6 +110,7 @@ type ClearAllOperation = {
   originViewedAt: string | null;
   sessionSnapshot: AuthSessionSnapshot;
   target: BoundReadReceiptTarget;
+  teamScope: ReadReceiptTeamScope;
 };
 
 type MarkUnreadOperation = {
@@ -84,6 +119,7 @@ type MarkUnreadOperation = {
   kind: "mark-unread";
   messageId?: string;
   sessionSnapshot: AuthSessionSnapshot;
+  teamScope: ReadReceiptTeamScope;
 };
 
 type QueuedChannelOperation = ClearAllOperation | MarkUnreadOperation;
@@ -95,22 +131,32 @@ type ActiveUnreadOperation = {
   supersededByLocalAction: boolean;
 };
 
+type PendingReadRecovery = { retryTimer: ReturnType<typeof setTimeout> | null };
+type ChannelProbeResult = ({ status: "confirmed" } & ChatChannelReadProof) | { status: "failed" | "forbidden" };
+
 type ChannelReadSlot = {
   activeUnreadOp: ActiveUnreadOperation | null;
+  channelProbe: Promise<ChannelProbeResult> | null;
   coalesceTarget: BoundReadReceiptTarget | null;
   coalesceTimer: ReturnType<typeof setTimeout> | null;
   epoch: number;
   explicitOps: QueuedChannelOperation[];
+  fallbackReadTargets: BoundReadReceiptTarget[];
   inFlightReadTarget: BoundReadReceiptTarget | null;
   lastConfirmedOwnUnreadViewedAt: string | null;
   lastKnownReadAt: string | null;
+  lastKnownReadMessageId: string | null;
+  lastKnownReadOrderKey: string | null;
   lastKnownViewedAt: string | null;
   latestServerChannel: ChatChannel | null;
   manualUnreadSuppressed: boolean;
+  missingTargetIds: Set<string>;
   pendingSends: Map<string, PendingSendRecord>;
   pendingUnreadMutations: number;
   pumpRunning: boolean;
   queuedReadTarget: BoundReadReceiptTarget | null;
+  recoveryGeneration: number;
+  readRecovery: PendingReadRecovery | "blocked" | "unverified" | null;
   retryAfter: number;
   retryTimer: ReturnType<typeof setTimeout> | null;
 };
@@ -123,7 +169,7 @@ export type ChatReadReceiptSubscriber = {
   onOptimisticMapChange?: (entries: ReadonlyMap<string, OptimisticChannelReadEntry>) => void;
   onReadCycleSettled?: (channelId: string, sessionSnapshot: AuthSessionSnapshot) => void;
   onReadResponseConfirmed?: (channel: ChatChannel, sessionSnapshot: AuthSessionSnapshot) => void;
-  onReconcileChannel?: (channelId: string) => Promise<ChatChannel | null>;
+  onReconcileChannel?: (channelId: string) => Promise<ChatChannelReadProof>;
   onRetryReady?: (channelId: string) => void;
   onUnreadSummaryRefresh?: () => Promise<void>;
 };
@@ -136,8 +182,11 @@ export type ChatReadReceiptControllerDeps = ChatReadReceiptSubscriber & {
     channelId: string,
     input: { includeThreads?: boolean; messageId?: string },
   ) => Promise<ReadReceiptMutationResponse>;
+  onRefreshMissingTarget?: (channelId: string, messageId: string) => Promise<ChatMessageRefreshOutcome>;
   setChannelUnread: (input: { channelId: string; messageId?: string }) => Promise<ReadReceiptMutationResponse>;
 };
+
+const maxFallbackReadTargetsPerChannel = 8;
 
 const defaultClock: ReadReceiptClock = {
   clearTimeout: (handle) => globalThis.clearTimeout(handle),
@@ -148,20 +197,27 @@ const defaultClock: ReadReceiptClock = {
 function createChannelReadSlot(): ChannelReadSlot {
   return {
     activeUnreadOp: null,
+    channelProbe: null,
     coalesceTarget: null,
     coalesceTimer: null,
     epoch: 0,
     explicitOps: [],
+    fallbackReadTargets: [],
     inFlightReadTarget: null,
     lastConfirmedOwnUnreadViewedAt: null,
     lastKnownReadAt: null,
+    lastKnownReadMessageId: null,
+    lastKnownReadOrderKey: null,
     lastKnownViewedAt: null,
     latestServerChannel: null,
     manualUnreadSuppressed: false,
+    missingTargetIds: new Set(),
     pendingSends: new Map(),
     pendingUnreadMutations: 0,
     pumpRunning: false,
     queuedReadTarget: null,
+    recoveryGeneration: 0,
+    readRecovery: null,
     retryAfter: 0,
     retryTimer: null,
   };
@@ -183,6 +239,8 @@ function toOptimisticEntry(
   return {
     aheadInFlightMentionCount: activeAhead?.coveredMentionCount ?? 0,
     aheadInFlightTargetCreatedAt: activeAhead?.targetCreatedAt ?? null,
+    aheadInFlightTargetMessageId: activeAhead?.targetMessageId ?? null,
+    aheadInFlightTargetOrderKey: activeAhead?.targetOrderKey ?? activeAhead?.targetCreatedAt ?? null,
     aheadInFlightUnreadCount: activeAhead?.coveredUnreadCount ?? 0,
     baselineLastViewedAt: target.baselineLastViewedAt,
     baselineMainMentionCount: target.baselineMainMentionCount,
@@ -198,6 +256,7 @@ function toOptimisticEntry(
     remainingMainUnreadCount: target.remainingMainUnreadCount,
     targetCreatedAt: target.targetCreatedAt,
     targetMessageId: target.targetMessageId,
+    targetOrderKey: target.targetOrderKey ?? target.targetCreatedAt,
   };
 }
 
@@ -226,12 +285,15 @@ function isSameOptimisticEntry(left: OptimisticChannelReadEntry | undefined, rig
     left.clearsAllMainUnread === right.clearsAllMainUnread &&
     left.clearsThreads === right.clearsThreads &&
     left.aheadInFlightTargetCreatedAt === right.aheadInFlightTargetCreatedAt &&
+    left.aheadInFlightTargetMessageId === right.aheadInFlightTargetMessageId &&
+    left.aheadInFlightTargetOrderKey === right.aheadInFlightTargetOrderKey &&
     left.aheadInFlightUnreadCount === right.aheadInFlightUnreadCount &&
     left.aheadInFlightMentionCount === right.aheadInFlightMentionCount &&
     left.coveredUnreadCount === right.coveredUnreadCount &&
     left.coveredMentionCount === right.coveredMentionCount &&
     left.targetMessageId === right.targetMessageId &&
     left.targetCreatedAt === right.targetCreatedAt &&
+    left.targetOrderKey === right.targetOrderKey &&
     left.remainingMainUnreadCount === right.remainingMainUnreadCount &&
     left.remainingMainMentionCount === right.remainingMainMentionCount &&
     left.baselineLastViewedAt === right.baselineLastViewedAt &&
@@ -259,6 +321,19 @@ function isDefiniteUnreadRejection(error: unknown) {
   return error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408;
 }
 
+function isTargetedReadNotFound(target: BoundReadReceiptTarget, error: unknown) {
+  return target.targetMessageId !== null && error instanceof ApiError && error.status === 404;
+}
+
+function readPositionFromValues(
+  createdAt: string | null | undefined,
+  orderKey: string | null | undefined,
+  messageId: string | null | undefined,
+): ChatOrderPosition | null {
+  if (!orderKey && !createdAt) return null;
+  return { createdAt: createdAt ?? null, messageId: messageId ?? null, orderKey: orderKey ?? null };
+}
+
 function rebaseTargetOnForwardChannel(
   target: BoundReadReceiptTarget,
   confirmedChannel: ChatChannel,
@@ -270,7 +345,9 @@ function rebaseTargetOnForwardChannel(
   const incomingViewedAt = member.lastViewedAt ?? null;
   if (!isViewedAtNewer(target.baselineLastViewedAt, incomingViewedAt)) return target;
   if (member.manuallyUnread || target.targetMessageId === null) return null;
-  if (target.targetCreatedAt !== null && member.lastReadAt && member.lastReadAt >= target.targetCreatedAt) {
+  const memberReadPos = readPositionFromValues(member.lastReadAt, member.lastReadOrderKey, member.lastReadMessageId);
+  const targetReadPos = readPositionFromValues(target.targetCreatedAt, target.targetOrderKey, target.targetMessageId);
+  if (targetReadPos && memberReadPos && compareChatReadPosition(memberReadPos, targetReadPos) >= 0) {
     return null;
   }
 
@@ -304,10 +381,43 @@ export class ChatReadReceiptController {
   private sessionUnreadSummaryRefresh: (() => Promise<void>) | null = null;
   private readonly slots = new Map<string, ChannelReadSlot>();
   private readonly subscribers = new Set<ChatReadReceiptSubscriber>();
+  private unsubscribeTeamSwitch: (() => void) | null = null;
 
   constructor(deps: ChatReadReceiptControllerDeps) {
     this.deps = deps;
     this.clock = deps.clock ?? defaultClock;
+  }
+
+  private captureTeamScope(sessionSnapshot: AuthSessionSnapshot): ReadReceiptTeamScope {
+    return {
+      switchEpoch: getActiveChatSyncTeamSwitchEpoch(sessionSnapshot.userId),
+      teamId: getActiveChatSyncTeamId(sessionSnapshot.userId),
+    };
+  }
+
+  private isScopeCurrent(sessionSnapshot: AuthSessionSnapshot, teamScope?: ReadReceiptTeamScope): boolean {
+    if (!this.deps.isAuthSessionCurrent(sessionSnapshot)) return false;
+    if (!teamScope) return true;
+    const currentSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(sessionSnapshot.userId);
+    if (currentSwitchEpoch !== teamScope.switchEpoch) return false;
+    if (teamScope.teamId !== null && getActiveChatSyncTeamId(sessionSnapshot.userId) !== teamScope.teamId) {
+      return false;
+    }
+    return true;
+  }
+
+  private ensureTeamSwitchSubscription() {
+    if (this.destroyed || this.unsubscribeTeamSwitch) return;
+    this.unsubscribeTeamSwitch = subscribeActiveChatSyncTeam(() => {
+      if (!this.destroyed) {
+        this.resetForUserChange();
+      }
+    });
+  }
+
+  private releaseTeamSwitchSubscription() {
+    this.unsubscribeTeamSwitch?.();
+    this.unsubscribeTeamSwitch = null;
   }
 
   setSessionUnreadSummaryRefresh(refresher: (() => Promise<void>) | null) {
@@ -340,10 +450,20 @@ export class ChatReadReceiptController {
     return Boolean(slot && (slot.manualUnreadSuppressed || this.hasActiveUnsupersededUnread(slot)));
   }
 
+  isAutomaticReadBlocked(channelId: string): boolean {
+    const slot = this.slots.get(channelId);
+    return Boolean(slot?.readRecovery || slot?.activeUnreadOp?.claimedViewedAt || this.isManualUnreadSuppressed(channelId));
+  }
+
   onChannelOpen(channelId: string, channel: ChatChannel | null) {
     if (this.destroyed) return;
     const slot = this.getOrCreateSlot(channelId);
     slot.manualUnreadSuppressed = false;
+    // Reopening the view does not cancel a session-owned probe or its retry.
+    if (slot.readRecovery === "blocked" || !slot.readRecovery) {
+      slot.missingTargetIds.clear();
+      slot.readRecovery = null;
+    }
     if (!channel) return;
     const userId = this.deps.getAuthSession().userId ?? undefined;
     if (!isChannelReadStateNewer(slot.latestServerChannel, channel, userId)) {
@@ -370,11 +490,19 @@ export class ChatReadReceiptController {
 
   reconcileServerChannels(channels: readonly ChatChannel[], activeChannelId?: string | null) {
     for (const channel of channels) {
-      this.reconcileServerChannel(channel, channel.id === activeChannelId);
+      this.reconcileServerChannel(channel, channel.id === activeChannelId, "projection");
     }
   }
 
-  reconcileServerChannel(channel: ChatChannel, seedIfMissing = false) {
+  confirmAuthoritativeChannelReadable(channelId: string, startedAt: number, channel?: ChatChannel) {
+    const slot = this.slots.get(channelId);
+    if (this.destroyed || slot?.readRecovery !== "unverified" || !(startedAt > slot.recoveryGeneration)) return;
+    // Apply a newer manual-unread boundary before releasing any retained observations.
+    if (channel) this.reconcileServerChannel(channel);
+    if (slot.readRecovery === "unverified") this.finishReadRecovery(channelId, slot, "readable");
+  }
+
+  reconcileServerChannel(channel: ChatChannel, seedIfMissing = false, source: "projection" | "server" = "server") {
     if (this.destroyed) return;
     const activeUserId = this.deps.getAuthSession().userId ?? undefined;
     let slot = this.slots.get(channel.id);
@@ -388,10 +516,11 @@ export class ChatReadReceiptController {
 
     const member = currentMembership(channel, activeUserId);
     const incomingViewedAt = member?.lastViewedAt ?? null;
-    const incomingReadAt = member?.lastReadAt ?? null;
+    const incomingReadPos = readPositionFromValues(member?.lastReadAt, member?.lastReadOrderKey, member?.lastReadMessageId);
+    const lastKnownReadPos = readPositionFromValues(slot.lastKnownReadAt, slot.lastKnownReadOrderKey, slot.lastKnownReadMessageId);
     const versionAdvanced = isViewedAtNewer(slot.lastKnownViewedAt, incomingViewedAt);
     const readCursorRegressed = Boolean(
-      slot.lastKnownReadAt && (!incomingReadAt || incomingReadAt < slot.lastKnownReadAt),
+      lastKnownReadPos && (!incomingReadPos || compareChatReadPosition(incomingReadPos, lastKnownReadPos) < 0),
     );
     const isManualUnreadOrRegression = Boolean(
       versionAdvanced && (member?.manuallyUnread || readCursorRegressed),
@@ -414,6 +543,10 @@ export class ChatReadReceiptController {
       (activeUnread.claimedViewedAt === null || activeUnread.claimedViewedAt === incomingViewedAt),
     );
 
+    const previousLastMessageAt = slot.latestServerChannel?.lastMessageAt ?? null;
+    const activityAdvanced = Boolean(
+      channel.lastMessageAt && (!previousLastMessageAt || channel.lastMessageAt > previousLastMessageAt),
+    );
     this.recordServerChannelSnapshot(slot, channel, activeUserId);
 
     if (isDuplicateConfirmedOwnUnread) {
@@ -445,14 +578,17 @@ export class ChatReadReceiptController {
     // Forward read-state advance: preserve and rebase higher unsent watermarks, queued clears, and pending sends.
     let deductedFromInFlight: { mentionCount: number; unreadCount: number } | null = null;
     const inFlight = slot.inFlightReadTarget;
+    const inFlightReadPos = inFlight
+      ? readPositionFromValues(inFlight.targetCreatedAt, inFlight.targetOrderKey, inFlight.targetMessageId)
+      : null;
     if (
       versionAdvanced &&
       inFlight &&
       inFlight.epoch === slot.epoch &&
       !inFlight.alreadyAccountedForInRebase &&
-      inFlight.targetCreatedAt !== null &&
-      incomingReadAt !== null &&
-      incomingReadAt >= inFlight.targetCreatedAt
+      inFlightReadPos !== null &&
+      incomingReadPos !== null &&
+      compareChatReadPosition(incomingReadPos, inFlightReadPos) >= 0
     ) {
       inFlight.alreadyAccountedForInRebase = true;
       deductedFromInFlight = {
@@ -462,35 +598,52 @@ export class ChatReadReceiptController {
     }
 
     this.rebaseSlotForward(slot, channel, incomingViewedAt, deductedFromInFlight, versionAdvanced);
+    if (source === "server" && slot.readRecovery === "blocked" && (versionAdvanced || activityAdvanced)) {
+      this.finishReadRecovery(channel.id, slot, "readable");
+      return;
+    }
     this.syncOptimisticEntryForSlot(channel.id, slot);
   }
 
-  commitReadTarget(input: ReadReceiptTargetInput, options: { immediate: boolean }) {
+  commitReadTarget(
+    input: ReadReceiptTargetInput,
+    options: { fallbackTarget?: ReadReceiptTargetInput | null; immediate: boolean },
+  ) {
     if (this.destroyed) return;
     const sessionSnapshot = this.deps.getAuthSession();
+    const teamScope = this.captureTeamScope(sessionSnapshot);
     const slot = this.getOrCreateSlot(input.channelId);
     // Never accept passive auto-read samples while manual unread is suppressed OR while an
     // in-flight mark-unread holds a tentatively claimed manual-unread version whose origin
     // has not yet been confirmed by the server.
-    if (this.isManualUnreadSuppressed(input.channelId) || Boolean(slot.activeUnreadOp?.claimedViewedAt)) {
+    if (this.isAutomaticReadBlocked(input.channelId)) {
       return;
     }
     if (slot.lastKnownViewedAt === null && input.baselineLastViewedAt !== null) {
       slot.lastKnownViewedAt = input.baselineLastViewedAt;
     }
 
-    const target: BoundReadReceiptTarget = {
-      ...input,
+    const bindTarget = (raw: ReadReceiptTargetInput): BoundReadReceiptTarget => ({
+      ...raw,
       alreadyAccountedForInRebase: false,
       backgroundRetryBudget: 1,
-      coveredMentionCount: input.coveredMentionCount ?? Math.max(0, input.baselineMainMentionCount - input.remainingMainMentionCount),
-      coveredUnreadCount: input.coveredUnreadCount ?? Math.max(0, input.baselineUnreadCount - input.remainingMainUnreadCount),
+      coveredMentionCount: raw.coveredMentionCount ?? Math.max(0, raw.baselineMainMentionCount - raw.remainingMainMentionCount),
+      coveredUnreadCount: raw.coveredUnreadCount ?? Math.max(0, raw.baselineUnreadCount - raw.remainingMainUnreadCount),
       epoch: slot.epoch,
-      originViewedAt: input.baselineLastViewedAt,
+      originViewedAt: raw.baselineLastViewedAt,
       sessionSnapshot,
-    };
+      teamScope,
+    });
+    const target = bindTarget(input);
 
     if (!this.isTargetExecutable(slot, target)) return;
+
+    if (options.fallbackTarget) {
+      const boundFallback = bindTarget(options.fallbackTarget);
+      if (this.isTargetExecutable(slot, boundFallback)) {
+        this.recordSupersededFallbackTarget(slot, boundFallback, target);
+      }
+    }
 
     const currentEpochHighWater = this.currentEpochHighWater(slot);
     if (currentEpochHighWater && !isReadTargetNewer(currentEpochHighWater, target)) {
@@ -499,6 +652,9 @@ export class ChatReadReceiptController {
       }
       return;
     }
+
+    this.recordSupersededFallbackTarget(slot, slot.coalesceTarget, target);
+    this.recordSupersededFallbackTarget(slot, slot.queuedReadTarget, target);
 
     const sameEpochInFlight = slot.inFlightReadTarget?.epoch === slot.epoch ? slot.inFlightReadTarget : null;
     if (options.immediate || slot.pumpRunning || sameEpochInFlight) {
@@ -544,11 +700,12 @@ export class ChatReadReceiptController {
     showsOverlay?: boolean;
   }): MainMessageSendReadToken {
     const sessionSnapshot = this.deps.getAuthSession();
+    const teamScope = this.captureTeamScope(sessionSnapshot);
     const slot = this.getOrCreateSlot(input.channelId);
     const sendId = input.sendId ?? `send-${++this.nextSendSequence}`;
     const sendEpoch = slot.epoch;
     if (this.destroyed) {
-      return { channelId: input.channelId, sendEpoch, sendId, sessionSnapshot };
+      return { channelId: input.channelId, sendEpoch, sendId, sessionSnapshot, teamScope };
     }
 
     const baseline = this.readBaseline(
@@ -570,13 +727,14 @@ export class ChatReadReceiptController {
       sendId,
       sessionSnapshot,
       showsOverlay,
+      teamScope,
     });
 
     if (showsOverlay) {
       // Preserve retryAfter/retryTimer until the send persists on server so a failed send never strands backoff.
       this.syncOptimisticEntryForSlot(input.channelId, slot);
     }
-    return { channelId: input.channelId, sendEpoch, sendId, sessionSnapshot };
+    return { channelId: input.channelId, sendEpoch, sendId, sessionSnapshot, teamScope };
   }
 
   completeMainMessageSend(input: {
@@ -588,7 +746,10 @@ export class ChatReadReceiptController {
     token: MainMessageSendReadToken;
   }): boolean {
     if (this.destroyed || input.sentMessage.rootMessageId) return false;
-    if (input.token.channelId !== input.channelId || !this.deps.isAuthSessionCurrent(input.token.sessionSnapshot)) {
+    if (
+      input.token.channelId !== input.channelId ||
+      !this.isScopeCurrent(input.token.sessionSnapshot, input.token.teamScope)
+    ) {
       return false;
     }
     const slot = this.slots.get(input.channelId);
@@ -669,6 +830,8 @@ export class ChatReadReceiptController {
       sessionSnapshot: input.token.sessionSnapshot,
       targetCreatedAt: input.sentMessage.createdAt,
       targetMessageId: input.sentMessage.id,
+      targetOrderKey: chatMessageRawOrderKey(input.sentMessage),
+      teamScope: record.teamScope,
     };
 
     const currentEpochHighWater = this.currentEpochHighWater(slot);
@@ -680,6 +843,7 @@ export class ChatReadReceiptController {
     }
 
     slot.retryAfter = 0;
+    if (typeof slot.readRecovery === "string") slot.readRecovery = null;
     this.clearTimers(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = target;
@@ -689,7 +853,11 @@ export class ChatReadReceiptController {
   }
 
   failMainMessageSend(channelId: string, token: MainMessageSendReadToken) {
-    if (this.destroyed || token.channelId !== channelId || !this.deps.isAuthSessionCurrent(token.sessionSnapshot)) {
+    if (
+      this.destroyed ||
+      token.channelId !== channelId ||
+      !this.isScopeCurrent(token.sessionSnapshot, token.teamScope)
+    ) {
       return;
     }
     const slot = this.slots.get(channelId);
@@ -705,11 +873,13 @@ export class ChatReadReceiptController {
   }): Promise<void> {
     if (this.destroyed) return Promise.resolve();
     const sessionSnapshot = this.deps.getAuthSession();
+    const teamScope = this.captureTeamScope(sessionSnapshot);
     const slot = this.getOrCreateSlot(input.channelId);
     slot.epoch += 1;
     const capturedEpoch = slot.epoch;
     this.supersedePendingMarkUnreadOps(slot, capturedEpoch, false);
     this.clearTimers(slot);
+    this.resetMissingTargetState(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = null;
     slot.pendingSends.clear();
@@ -741,6 +911,7 @@ export class ChatReadReceiptController {
       sessionSnapshot,
       targetCreatedAt: null,
       targetMessageId: null,
+      teamScope,
     };
 
     slot.explicitOps.push({
@@ -750,6 +921,7 @@ export class ChatReadReceiptController {
       originViewedAt: baseline.baselineLastViewedAt,
       sessionSnapshot,
       target,
+      teamScope,
     });
     this.syncOptimisticEntryForSlot(input.channelId, slot);
     return this.pumpChannel(input.channelId);
@@ -758,9 +930,11 @@ export class ChatReadReceiptController {
   markUnread(channelId: string, messageId?: string): Promise<void> {
     if (this.destroyed) return Promise.resolve();
     const sessionSnapshot = this.deps.getAuthSession();
+    const teamScope = this.captureTeamScope(sessionSnapshot);
     const slot = this.getOrCreateSlot(channelId);
     slot.epoch += 1;
     this.clearTimers(slot);
+    this.resetMissingTargetState(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = null;
     slot.pendingSends.clear();
@@ -774,14 +948,17 @@ export class ChatReadReceiptController {
       kind: "mark-unread",
       messageId,
       sessionSnapshot,
+      teamScope,
     });
     return this.pumpChannel(channelId);
   }
 
   resetForUserChange() {
+    this.releaseTeamSwitchSubscription();
     for (const slot of this.slots.values()) {
       slot.epoch += 1;
       this.clearTimers(slot);
+      this.resetMissingTargetState(slot);
       slot.activeUnreadOp = null;
       slot.coalesceTarget = null;
       slot.queuedReadTarget = null;
@@ -826,6 +1003,8 @@ export class ChatReadReceiptController {
     slot.latestServerChannel = channel;
     slot.lastKnownViewedAt = member?.lastViewedAt ?? slot.lastKnownViewedAt;
     slot.lastKnownReadAt = member?.lastReadAt ?? null;
+    slot.lastKnownReadOrderKey = member?.lastReadOrderKey ?? null;
+    slot.lastKnownReadMessageId = member?.lastReadMessageId ?? null;
   }
 
   private hasActiveUnsupersededUnread(slot: ChannelReadSlot): boolean {
@@ -838,6 +1017,7 @@ export class ChatReadReceiptController {
   private applyExternalManualUnreadBoundary(channelId: string, slot: ChannelReadSlot) {
     slot.epoch += 1;
     this.clearTimers(slot);
+    this.resetMissingTargetState(slot);
     slot.coalesceTarget = null;
     slot.queuedReadTarget = null;
     slot.pendingSends.clear();
@@ -867,6 +1047,9 @@ export class ChatReadReceiptController {
     if (slot.queuedReadTarget && isOlderThanExternal(slot.queuedReadTarget.originViewedAt)) {
       slot.queuedReadTarget = null;
     }
+    slot.fallbackReadTargets = slot.fallbackReadTargets.filter(
+      (candidate) => !isOlderThanExternal(candidate.originViewedAt),
+    );
     slot.explicitOps = slot.explicitOps.filter(
       (op) => op.kind !== "clear-all" || !isOlderThanExternal(op.originViewedAt),
     );
@@ -893,6 +1076,7 @@ export class ChatReadReceiptController {
     if (!hasNewerPendingSendOrUnread) {
       slot.epoch += 1;
       this.clearTimers(slot);
+      this.resetMissingTargetState(slot);
     }
     slot.manualUnreadSuppressed = true;
     this.syncOptimisticEntryForSlot(channelId, slot);
@@ -928,7 +1112,7 @@ export class ChatReadReceiptController {
   }
 
   private resumeExecutableQueuedTarget(channelId: string, slot: ChannelReadSlot) {
-    if (slot.queuedReadTarget && this.isTargetExecutable(slot, slot.queuedReadTarget)) {
+    if (!slot.readRecovery && slot.queuedReadTarget && this.isTargetExecutable(slot, slot.queuedReadTarget)) {
       if (!this.ensureRetryTimer(channelId) && !slot.pumpRunning) {
         void this.pumpChannel(channelId);
       }
@@ -949,6 +1133,15 @@ export class ChatReadReceiptController {
     }
     if (slot.queuedReadTarget && slot.queuedReadTarget.epoch === slot.epoch) {
       slot.queuedReadTarget = rebaseTargetOnForwardChannel(slot.queuedReadTarget, channel, deducted);
+    }
+    if (slot.fallbackReadTargets.length > 0) {
+      const nextFallbacks: BoundReadReceiptTarget[] = [];
+      for (const candidate of slot.fallbackReadTargets) {
+        if (candidate.epoch !== slot.epoch) continue;
+        const rebased = rebaseTargetOnForwardChannel(candidate, channel, deducted);
+        if (rebased) nextFallbacks.push(rebased);
+      }
+      slot.fallbackReadTargets = nextFallbacks;
     }
     if (!includeQueuedOpsAndSends) return;
     this.rebaseExplicitClearOpsOnForwardChannel(slot, channel, incomingViewedAt);
@@ -990,7 +1183,7 @@ export class ChatReadReceiptController {
     deducted: { mentionCount: number; unreadCount: number } | null,
   ) {
     for (const [sendId, record] of slot.pendingSends.entries()) {
-      if (!this.deps.isAuthSessionCurrent(record.sessionSnapshot) || record.epoch !== slot.epoch) {
+      if (!this.isScopeCurrent(record.sessionSnapshot, record.teamScope) || record.epoch !== slot.epoch) {
         slot.pendingSends.delete(sendId);
         continue;
       }
@@ -1011,6 +1204,7 @@ export class ChatReadReceiptController {
   }
 
   private getOrCreateSlot(channelId: string): ChannelReadSlot {
+    this.ensureTeamSwitchSubscription();
     let slot = this.slots.get(channelId);
     if (!slot) {
       slot = createChannelReadSlot();
@@ -1041,6 +1235,142 @@ export class ChatReadReceiptController {
     }
   }
 
+  private resetMissingTargetState(slot: ChannelReadSlot) {
+    const recovery = slot.readRecovery;
+    if (recovery && typeof recovery !== "string" && recovery.retryTimer !== null) {
+      this.clock.clearTimeout(recovery.retryTimer);
+    }
+    slot.readRecovery = null;
+    slot.missingTargetIds.clear();
+    slot.fallbackReadTargets = [];
+  }
+
+  private recordSupersededFallbackTarget(
+    slot: ChannelReadSlot,
+    previous: BoundReadReceiptTarget | null,
+    replacement: BoundReadReceiptTarget,
+  ) {
+    if (
+      !previous ||
+      previous.epoch !== slot.epoch ||
+      previous.targetMessageId === null ||
+      slot.missingTargetIds.has(previous.targetMessageId) ||
+      !isReadTargetNewer(previous, replacement)
+    ) {
+      return;
+    }
+    const filtered = slot.fallbackReadTargets.filter(
+      (item) => item.epoch === slot.epoch && item.targetMessageId !== previous.targetMessageId,
+    );
+    filtered.push(previous);
+    filtered.sort((left, right) => (
+      isReadTargetNewer(left, right) ? -1 : isReadTargetNewer(right, left) ? 1 : 0
+    ));
+    slot.fallbackReadTargets = filtered.slice(-maxFallbackReadTargetsPerChannel);
+  }
+
+  private resumeObservedProgress(channelId: string, slot: ChannelReadSlot) {
+    if (this.isAutomaticReadBlocked(channelId)) return;
+    if (!this.currentEpochHighWater(slot)) {
+      while (slot.fallbackReadTargets.length > 0) {
+        const candidate = slot.fallbackReadTargets.pop()!;
+        if (!this.isTargetExecutable(slot, candidate)) continue;
+        slot.queuedReadTarget = { ...candidate, backgroundRetryBudget: 0 };
+        break;
+      }
+    }
+    this.syncOptimisticEntryForSlot(channelId, slot);
+    this.resumeExecutableQueuedTarget(channelId, slot);
+  }
+
+  private finishReadRecovery(channelId: string, slot: ChannelReadSlot, outcome: "readable" | "lookupFailed") {
+    slot.readRecovery = null;
+    slot.retryAfter = 0;
+    if (outcome === "readable") this.resumeObservedProgress(channelId, slot);
+    else this.resumeExecutableQueuedTarget(channelId, slot);
+    this.emit((sub) => sub.onReadCycleSettled?.(channelId, this.deps.getAuthSession()));
+  }
+
+  private recoverMissingReadTarget(slot: ChannelReadSlot, target: BoundReadReceiptTarget) {
+    const { channelId, sessionSnapshot, teamScope, targetMessageId: messageId } = target;
+    if (!messageId) return;
+    // Install the gate before notifying React or evicting the message from any view.
+    const recovery: PendingReadRecovery = { retryTimer: null };
+    slot.recoveryGeneration = nextChatReadSequence();
+    slot.readRecovery = recovery;
+    this.syncOptimisticEntryForSlot(channelId, slot);
+    const current = () => slot.readRecovery === recovery && slot.epoch === target.epoch &&
+      !this.destroyed && this.isScopeCurrent(sessionSnapshot, teamScope);
+
+    const retry = (run: () => Promise<void>) => {
+      recovery.retryTimer = this.clock.setTimeout(() => {
+        recovery.retryTimer = null;
+        if (current()) void run();
+      }, chatReadReceiptRetryMs);
+    };
+    const block = () => {
+      slot.readRecovery = "blocked";
+      slot.fallbackReadTargets = [];
+      slot.queuedReadTarget = null;
+      this.syncOptimisticEntryForSlot(channelId, slot);
+    };
+    const resume = () => {
+      this.finishReadRecovery(channelId, slot, "readable");
+      this.emit((sub) => sub.onRetryReady?.(channelId));
+    };
+
+    const probe = async (canRetry: boolean): Promise<void> => {
+      const result = await this.probeChannelAccessibility(channelId, slot);
+      if (!current()) return;
+      if (result.status === "forbidden") return block();
+      if (result.status !== "confirmed" || !(result.startedAt > slot.recoveryGeneration)) {
+        if (canRetry) return retry(() => probe(false));
+        // Retain observations until a fresh channel or window response confirms access.
+        slot.recoveryGeneration = nextChatReadSequence();
+        slot.readRecovery = "unverified";
+        return;
+      }
+      const { channel } = result;
+      if (!channel) return block();
+      this.reconcileServerChannel(channel);
+      this.emit((sub) => sub.onChannelUpdate?.(channel));
+      if (!current()) return;
+      resume();
+      this.triggerUnreadSummaryRefresh();
+    };
+
+    const refresh = async (canRetry: boolean): Promise<void> => {
+      const refreshMessage = this.deps.onRefreshMissingTarget;
+      if (!refreshMessage) return probe(true);
+      let outcome: ChatMessageRefreshOutcome;
+      try {
+        outcome = await refreshMessage(channelId, messageId);
+      } catch {
+        outcome = "failed";
+      }
+      if (!current()) return;
+      if (outcome === "forbidden") return block();
+      if (outcome === "unavailable") return probe(true);
+      if (outcome === "failed" || outcome === "skipped") {
+        if (canRetry) return retry(() => refresh(false));
+        // A failed message lookup only suppresses this ID. Never promote a predecessor on failure.
+        this.finishReadRecovery(channelId, slot, "lookupFailed");
+        return;
+      }
+      // Both a tombstone and a fresh active message establish channel access.
+      resume();
+      if (outcome !== "deleted") return;
+      this.triggerUnreadSummaryRefresh();
+      if (this.currentEpochHighWater(slot)) return;
+      const reconciled = await this.resolveReconciledChannel(channelId, slot);
+      if (reconciled && !this.destroyed && slot.epoch === target.epoch && this.isScopeCurrent(sessionSnapshot, teamScope)) {
+        this.reconcileServerChannel(reconciled);
+        this.emit((sub) => sub.onChannelUpdate?.(reconciled));
+      }
+    };
+    void refresh(true);
+  }
+
   private clearTimers(slot: ChannelReadSlot) {
     this.clearCoalesceTimer(slot);
     this.clearRetryTimer(slot);
@@ -1056,7 +1386,13 @@ export class ChatReadReceiptController {
 
   private isTargetExecutable(slot: ChannelReadSlot, target: BoundReadReceiptTarget): boolean {
     if (this.destroyed || target.epoch !== slot.epoch) return false;
-    if (!this.deps.isAuthSessionCurrent(target.sessionSnapshot)) return false;
+    if (!this.isScopeCurrent(target.sessionSnapshot, target.teamScope)) return false;
+    if (
+      target.targetMessageId !== null &&
+      (slot.readRecovery === "blocked" || slot.missingTargetIds.has(target.targetMessageId))
+    ) {
+      return false;
+    }
     return !(slot.latestServerChannel && this.isSupersededByChannel(slot.latestServerChannel, target));
   }
 
@@ -1104,25 +1440,28 @@ export class ChatReadReceiptController {
     void Promise.all(tasks);
   }
 
-  private async resolveReconciledChannel(channelId: string): Promise<ChatChannel | null> {
-    const subscriberReconcilers: Array<(id: string) => Promise<ChatChannel | null>> = [];
-    for (const subscriber of this.subscribers) {
-      if (subscriber.onReconcileChannel) subscriberReconcilers.push(subscriber.onReconcileChannel);
-    }
-    const reconcilers = subscriberReconcilers.length > 0
-      ? subscriberReconcilers
-      : this.deps.onReconcileChannel
-        ? [this.deps.onReconcileChannel]
-        : [];
-    for (const reconcile of reconcilers) {
+  private probeChannelAccessibility(channelId: string, slot: ChannelReadSlot): Promise<ChannelProbeResult> {
+    if (slot.channelProbe) return slot.channelProbe;
+    const reconcile = Array.from(this.subscribers).find((sub) => sub.onReconcileChannel)?.onReconcileChannel
+      ?? this.deps.onReconcileChannel;
+    slot.channelProbe = Promise.resolve().then(async (): Promise<ChannelProbeResult> => {
+      if (!reconcile || this.slots.get(channelId) !== slot) return { status: "failed" };
       try {
-        const channel = await reconcile(channelId);
-        if (channel) return channel;
-      } catch {
-        // Return null so callers treat failed reconciliation conservatively.
+        return { status: "confirmed", ...await reconcile(channelId) };
+      } catch (error) {
+        return error instanceof ApiError && [403, 404, 410].includes(error.status)
+          ? { status: "forbidden" }
+          : { status: "failed" };
       }
-    }
-    return null;
+    }).finally(() => {
+      slot.channelProbe = null;
+    });
+    return slot.channelProbe;
+  }
+
+  private async resolveReconciledChannel(channelId: string, slot: ChannelReadSlot): Promise<ChatChannel | null> {
+    const result = await this.probeChannelAccessibility(channelId, slot);
+    return result.status === "confirmed" ? result.channel : null;
   }
 
   private setOptimisticEntry(channelId: string, entry: OptimisticChannelReadEntry | null) {
@@ -1146,7 +1485,7 @@ export class ChatReadReceiptController {
   private latestOverlayPendingSend(slot: ChannelReadSlot): PendingSendRecord | null {
     let chosen: PendingSendRecord | null = null;
     for (const [sendId, record] of slot.pendingSends.entries()) {
-      if (!this.deps.isAuthSessionCurrent(record.sessionSnapshot) || record.epoch !== slot.epoch) {
+      if (!this.isScopeCurrent(record.sessionSnapshot, record.teamScope) || record.epoch !== slot.epoch) {
         slot.pendingSends.delete(sendId);
         continue;
       }
@@ -1166,7 +1505,7 @@ export class ChatReadReceiptController {
       return;
     }
 
-    const inBackoff = slot.retryAfter > this.clock.now();
+    const inBackoff = slot.readRecovery !== null || slot.retryAfter > this.clock.now();
     if (!inBackoff && slot.queuedReadTarget && this.isTargetExecutable(slot, slot.queuedReadTarget)) {
       this.setOptimisticEntry(channelId, toOptimisticEntry(slot.queuedReadTarget, "inFlight", slot.inFlightReadTarget));
       return;
@@ -1213,7 +1552,7 @@ export class ChatReadReceiptController {
         }
 
         const target = slot.queuedReadTarget;
-        if (!target) break;
+        if (!target || slot.readRecovery) break;
         if (!this.isTargetExecutable(slot, target)) {
           slot.queuedReadTarget = null;
           this.syncOptimisticEntryForSlot(channelId, slot);
@@ -1272,14 +1611,14 @@ export class ChatReadReceiptController {
     let shouldNotifySettled = false;
 
     try {
-      if (this.destroyed || supersededBeforeStart() || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (this.destroyed || supersededBeforeStart() || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         return;
       }
       slot.activeUnreadOp = activeUnread;
       const response = await this.deps.setChannelUnread(
         op.messageId ? { channelId, messageId: op.messageId } : { channelId },
       );
-      if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (this.destroyed || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         return;
       }
 
@@ -1337,7 +1676,7 @@ export class ChatReadReceiptController {
       this.syncOptimisticEntryForSlot(channelId, slot);
       this.notifyConfirmedManualUnread(response.channel, op.sessionSnapshot);
     } catch (error) {
-      if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) return;
+      if (this.destroyed || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) return;
 
       // 1. Definite 4xx (excluding 408 timeout): confirmed our write did not take effect.
       //    Skip network reconcile, but still causally adjudicate any newer external manual unread already observed.
@@ -1361,8 +1700,13 @@ export class ChatReadReceiptController {
 
       // 3. Ambiguous transport / 408 / 5xx failure: ALWAYS reconcile fresh server truth before
       //    allowing any queued clear/read or in-flight send token to proceed.
-      const reconciledChannel = await this.resolveReconciledChannel(channelId);
-      if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      // An older accessibility probe cannot confirm this write. Serialize the fresh lookup behind it.
+      if (slot.channelProbe) {
+        await slot.channelProbe;
+        if (this.destroyed || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) return;
+      }
+      const reconciledChannel = await this.resolveReconciledChannel(channelId, slot);
+      if (this.destroyed || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         return;
       }
 
@@ -1406,14 +1750,14 @@ export class ChatReadReceiptController {
         slot.activeUnreadOp = null;
       }
       slot.pendingUnreadMutations = Math.max(0, slot.pendingUnreadMutations - 1);
-      if (shouldNotifySettled && !this.destroyed && this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (shouldNotifySettled && !this.destroyed && this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         this.emit((sub) => sub.onReadCycleSettled?.(channelId, op.sessionSnapshot));
       }
     }
   }
 
   private async executeClearAllOp(channelId: string, slot: ChannelReadSlot, op: ClearAllOperation): Promise<void> {
-    if (this.destroyed || op.epoch !== slot.epoch || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+    if (this.destroyed || op.epoch !== slot.epoch || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
       return;
     }
     if (slot.latestServerChannel && this.isSupersededByChannel(slot.latestServerChannel, op.target)) {
@@ -1424,7 +1768,7 @@ export class ChatReadReceiptController {
     this.setOptimisticEntry(channelId, toOptimisticEntry(op.target, "inFlight"));
     try {
       const response = await this.deps.markChannelRead(channelId, { includeThreads: true });
-      if (this.destroyed || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) return;
+      if (this.destroyed || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) return;
       if (op.epoch !== slot.epoch) {
         this.ingestStaleResponseChannel(slot, response.channel, op.sessionSnapshot);
         return;
@@ -1455,14 +1799,14 @@ export class ChatReadReceiptController {
       this.emit((sub) => sub.onChannelUpdate?.(response.channel));
       this.emit((sub) => sub.onReadResponseConfirmed?.(response.channel, op.sessionSnapshot));
     } catch (error) {
-      if (this.destroyed || op.epoch !== slot.epoch || !this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (this.destroyed || op.epoch !== slot.epoch || !this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         return;
       }
       this.emit((sub) => sub.onNotify?.(error instanceof Error ? error.message : "标记已读失败"));
     } finally {
       if (slot.inFlightReadTarget === op.target) slot.inFlightReadTarget = null;
       this.syncOptimisticEntryForSlot(channelId, slot);
-      if (!this.destroyed && this.deps.isAuthSessionCurrent(op.sessionSnapshot)) {
+      if (!this.destroyed && this.isScopeCurrent(op.sessionSnapshot, op.teamScope)) {
         this.emit((sub) => sub.onReadCycleSettled?.(channelId, op.sessionSnapshot));
       }
     }
@@ -1481,7 +1825,7 @@ export class ChatReadReceiptController {
 
     try {
       const response = await this.deps.markChannelRead(channelId, requestInput);
-      if (this.destroyed || !this.deps.isAuthSessionCurrent(target.sessionSnapshot)) return;
+      if (this.destroyed || !this.isScopeCurrent(target.sessionSnapshot, target.teamScope)) return;
       if (target.epoch !== slot.epoch) {
         this.ingestStaleResponseChannel(slot, response.channel, target.sessionSnapshot);
         return;
@@ -1491,15 +1835,20 @@ export class ChatReadReceiptController {
       const userId = target.sessionSnapshot.userId ?? undefined;
       const member = currentMembership(response.channel, userId);
       const responseViewedAt = member?.lastViewedAt ?? null;
-      const responseReadAt = member?.lastReadAt ?? null;
+      const responseReadPos = readPositionFromValues(
+        member?.lastReadAt,
+        member?.lastReadOrderKey ?? response.lastReadOrderKey,
+        member?.lastReadMessageId,
+      );
+      const targetReadPos = readPositionFromValues(target.targetCreatedAt, target.targetOrderKey, target.targetMessageId);
       const responseNotStale = !isChannelReadStateNewer(slot.latestServerChannel, response.channel, userId);
       const concurrentExternalManualUnread = Boolean(
         responseNotStale &&
         (
           member?.manuallyUnread ||
           (
-            target.targetCreatedAt !== null &&
-            (!responseReadAt || responseReadAt < target.targetCreatedAt) &&
+            targetReadPos !== null &&
+            (!responseReadPos || compareChatReadPosition(responseReadPos, targetReadPos) < 0) &&
             (
               isViewedAtNewer(target.baselineLastViewedAt, responseViewedAt) ||
               isViewedAtNewer(response.readStateVersion ?? null, responseViewedAt)
@@ -1532,12 +1881,11 @@ export class ChatReadReceiptController {
       this.emit((sub) => sub.onChannelUpdate?.(response.channel));
       this.emit((sub) => sub.onReadResponseConfirmed?.(response.channel, target.sessionSnapshot));
       this.triggerUnreadSummaryRefresh();
-    } catch {
-      if (this.destroyed || target.epoch !== slot.epoch || !this.deps.isAuthSessionCurrent(target.sessionSnapshot)) {
+    } catch (error) {
+      if (this.destroyed || target.epoch !== slot.epoch || !this.isScopeCurrent(target.sessionSnapshot, target.teamScope)) {
         return;
       }
 
-      slot.retryAfter = this.clock.now() + chatReadReceiptRetryMs;
       if (slot.inFlightReadTarget === target) slot.inFlightReadTarget = null;
 
       const candidateQueued = slot.queuedReadTarget?.epoch === slot.epoch ? slot.queuedReadTarget : null;
@@ -1553,6 +1901,21 @@ export class ChatReadReceiptController {
         }
       }
 
+      if (isTargetedReadNotFound(target, error)) {
+        const missingId = target.targetMessageId!;
+        slot.missingTargetIds.add(missingId);
+        slot.fallbackReadTargets = slot.fallbackReadTargets.filter((item) => item.targetMessageId !== missingId);
+        if (preservedHigher && this.isTargetExecutable(slot, preservedHigher)) {
+          slot.queuedReadTarget = preservedHigher;
+        } else {
+          slot.queuedReadTarget = null;
+        }
+        this.recoverMissingReadTarget(slot, target);
+        return;
+      }
+
+      slot.retryAfter = this.clock.now() + chatReadReceiptRetryMs;
+
       if (preservedHigher && preservedHigher.backgroundRetryBudget > 0 && this.isTargetExecutable(slot, preservedHigher)) {
         slot.queuedReadTarget = {
           ...preservedHigher,
@@ -1565,7 +1928,7 @@ export class ChatReadReceiptController {
       this.setOptimisticEntry(channelId, null);
     } finally {
       if (slot.inFlightReadTarget === target) slot.inFlightReadTarget = null;
-      if (!this.destroyed && this.deps.isAuthSessionCurrent(target.sessionSnapshot)) {
+      if (!this.destroyed && this.isScopeCurrent(target.sessionSnapshot, target.teamScope)) {
         this.emit((sub) => sub.onReadCycleSettled?.(channelId, target.sessionSnapshot));
       }
     }
@@ -1591,10 +1954,8 @@ export function getSessionChatReadReceiptController(): ChatReadReceiptController
     getAuthSession: getActiveAuthSessionSnapshot,
     isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
     markChannelRead: markChatChannelReadRequest,
-    onReconcileChannel: async (channelId) => {
-      const data = await getChatBootstrap({ fresh: true });
-      return data?.channels?.find((channel) => channel.id === channelId) ?? null;
-    },
+    onReconcileChannel: async channelId => chatChannelReadProof(await getChatBootstrap({ fresh: true }), channelId),
+    onRefreshMissingTarget: refreshChatMessageForReadRecovery,
     setChannelUnread: setChatChannelUnreadRequest,
   });
   sessionControllerEntry = {

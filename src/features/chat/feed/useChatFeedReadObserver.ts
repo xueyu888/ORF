@@ -5,6 +5,7 @@ import type { AppAttentionState } from "../../interaction/appAttentionState";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
 import {
   buildUnreadAnchor,
+  chatMessageRawOrderKey,
   currentMembership,
   hasMainFeedUnread,
   type ChatFeedSnapshot,
@@ -20,6 +21,7 @@ import {
 import {
   getSessionChatReadReceiptController,
   type ChatReadReceiptController,
+  type ChatReadReceiptSubscriber,
   type MainMessageSendReadToken,
 } from "./chatReadReceiptController";
 import type { PendingMessageScroll, PendingUnreadScroll } from "./useChatFeedAnchorController";
@@ -44,6 +46,7 @@ type UseChatFeedReadObserverInput = {
   feedCacheRef?: MutableRefObject<Map<string, ChatFeedSnapshot>>;
   feedWindowReady?: boolean;
   hasNewerMessagesRef: MutableRefObject<boolean>;
+  isTeamCurrent: () => boolean;
   isLatestScrollPending?: () => boolean;
   isLayoutTogglePending?: () => boolean;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
@@ -53,7 +56,7 @@ type UseChatFeedReadObserverInput = {
   messagesRef: MutableRefObject<ChatMessage[]>;
   notify: (message: string) => void;
   onChannelUpdate: (channel: ChatChannel) => void;
-  onReconcileChannel?: (channelId: string) => Promise<ChatChannel | null>;
+  onReconcileChannel?: ChatReadReceiptSubscriber["onReconcileChannel"];
   onUnreadSummaryRefresh: () => Promise<void>;
   pendingMessageScrollRef: MutableRefObject<PendingMessageScroll | null>;
   pendingReadingPositionScrollRef: MutableRefObject<ChatFeedReadingPosition | null>;
@@ -75,6 +78,7 @@ export function useChatFeedReadObserver({
   feedCacheRef,
   feedWindowReady = true,
   hasNewerMessagesRef,
+  isTeamCurrent,
   isLatestScrollPending,
   isLayoutTogglePending,
   messageScrollRef,
@@ -178,6 +182,7 @@ export function useChatFeedReadObserver({
             channelId: channel.id,
             lastReadAt: member?.lastReadAt ?? null,
             lastReadMessageId: member?.lastReadMessageId ?? null,
+            lastReadOrderKey: member?.lastReadOrderKey ?? null,
             manuallyUnread: true,
             mainMentionCount: channel.mainMentionCount,
             mentionCount: channel.mentionCount,
@@ -196,15 +201,14 @@ export function useChatFeedReadObserver({
       },
       onNotify: (message) => notifyRef.current(message),
       onOptimisticMapChange: (entries) => setOptimisticReadByChannelId(entries),
-      onReadCycleSettled: () => {
+      onReadCycleSettled: (channelId, session) => {
+        if (activeChannelIdRef.current !== channelId || !isAuthSessionSnapshotCurrent(session)) return;
         setReadReceiptRevision((revision) => revision + 1);
       },
       onReadResponseConfirmed: (channel) => {
         applyServerAnchorIfCurrentRef.current(channel.id, channel);
       },
-      ...(hasReconcileChannel
-        ? { onReconcileChannel: (channelId: string) => onReconcileChannelRef.current?.(channelId) ?? Promise.resolve(null) }
-        : {}),
+      onReconcileChannel: hasReconcileChannel ? (channelId) => onReconcileChannelRef.current!(channelId) : undefined,
       onRetryReady: (channelId) => {
         if (activeChannelIdRef.current === channelId) {
           scheduleVisibleReadReceiptRef.current();
@@ -221,6 +225,10 @@ export function useChatFeedReadObserver({
   const flushPendingReadReceipt = useCallback((channelId = activeChannelIdRef.current) => {
     controllerRef.current.flushChannel(channelId);
   }, [activeChannelIdRef]);
+
+  const confirmAuthoritativeChannelReadable = useCallback((channelId: string, startedAt: number) => {
+    controllerRef.current.confirmAuthoritativeChannelReadable(channelId, startedAt);
+  }, []);
 
   const resetForChannelOpen = useCallback((anchor: UnreadAnchor | null, channel: ChatChannel | null = null) => {
     const channelId = channel?.id ?? anchor?.channelId ?? activeChannelIdRef.current;
@@ -263,9 +271,10 @@ export function useChatFeedReadObserver({
       !anchor ||
       !hasMainFeedUnread(anchor) ||
       !feedWindowReadyRef.current ||
+      !isTeamCurrent() ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
-      controllerRef.current.isManualUnreadSuppressed(channelId) ||
+      controllerRef.current.isAutomaticReadBlocked(channelId) ||
       isFeedPositioningBlocking(channelId) ||
       Boolean(isLatestScrollPending?.()) ||
       Boolean(isLayoutTogglePending?.())
@@ -277,13 +286,16 @@ export function useChatFeedReadObserver({
       return;
     }
 
+    const feedSnapshot = feedCacheRef?.current.get(channelId);
     const selection = selectChatReadThroughCandidate({
       container: messageScrollRef.current,
       currentUserId: currentUserIdRef.current,
       hasNewerMessages: hasNewerMessagesRef.current,
+      hasOlderMessages: feedSnapshot?.hasOlderMessages ?? false,
       messages: messagesRef.current,
       unreadAnchor: anchor,
-      visiblePageSyncedThroughAt: feedCacheRef?.current.get(channelId)?.visiblePageSyncedThroughAt,
+      visiblePageSyncedThroughAt: feedSnapshot?.visiblePageSyncedThroughAt,
+      visiblePageSyncedThroughMessageId: feedSnapshot?.visiblePageSyncedThroughMessageId,
     });
     if (!selection) {
       return;
@@ -291,22 +303,32 @@ export function useChatFeedReadObserver({
 
     const channel = activeChannelRef.current?.id === channelId ? activeChannelRef.current : null;
     const member = currentMembership(channel, currentUserIdRef.current);
+    const toTargetInput = (coverage: {
+      candidate: ChatMessage;
+      coveredLoadedCount: number;
+      coveredLoadedMentionCount: number;
+      coversAllMainUnread: boolean;
+      remainingMainMentionCount: number;
+      remainingMainUnreadCount: number;
+    }) => ({
+      baselineLastViewedAt: member?.lastViewedAt ?? null,
+      baselineMainMentionCount: anchor.mainMentionCount,
+      baselineUnreadCount: anchor.unreadCount,
+      channelId,
+      clearsAllMainUnread: coverage.coversAllMainUnread,
+      clearsThreads: false,
+      coveredMentionCount: coverage.coveredLoadedMentionCount,
+      coveredUnreadCount: coverage.coveredLoadedCount,
+      remainingMainMentionCount: coverage.remainingMainMentionCount,
+      remainingMainUnreadCount: coverage.remainingMainUnreadCount,
+      targetCreatedAt: coverage.candidate.createdAt,
+      targetMessageId: coverage.candidate.id,
+      targetOrderKey: chatMessageRawOrderKey(coverage.candidate),
+    });
+    const fallbackTarget = selection.fallbackSelection ? toTargetInput(selection.fallbackSelection) : null;
     controllerRef.current.commitReadTarget(
-      {
-        baselineLastViewedAt: member?.lastViewedAt ?? null,
-        baselineMainMentionCount: anchor.mainMentionCount,
-        baselineUnreadCount: anchor.unreadCount,
-        channelId,
-        clearsAllMainUnread: selection.coversAllMainUnread,
-        clearsThreads: false,
-        coveredMentionCount: selection.coveredLoadedMentionCount,
-        coveredUnreadCount: selection.coveredLoadedCount,
-        remainingMainMentionCount: selection.remainingMainMentionCount,
-        remainingMainUnreadCount: selection.remainingMainUnreadCount,
-        targetCreatedAt: selection.candidate.createdAt,
-        targetMessageId: selection.candidate.id,
-      },
-      { immediate: selection.coversAllMainUnread },
+      toTargetInput(selection),
+      { fallbackTarget, immediate: selection.coversAllMainUnread },
     );
   }, [
     activeChannelIdRef,
@@ -314,6 +336,7 @@ export function useChatFeedReadObserver({
     currentUserIdRef,
     hasNewerMessagesRef,
     isFeedPositioningBlocking,
+    isTeamCurrent,
     isLatestScrollPending,
     isLayoutTogglePending,
     messageScrollRef,
@@ -330,19 +353,22 @@ export function useChatFeedReadObserver({
       !anchor ||
       !hasMainFeedUnread(anchor) ||
       !feedWindowReadyRef.current ||
+      !isTeamCurrent() ||
       messagesLoadingRef.current ||
       !appAttentionStateRef.current.activelyViewed ||
-      controllerRef.current.isManualUnreadSuppressed(channelId) ||
+      controllerRef.current.isAutomaticReadBlocked(channelId) ||
       isFeedPositioningBlocking(channelId)
     ) {
       return;
     }
 
+    const feedSnapshot = feedCacheRef?.current.get(channelId);
     const plan = resolveComposerInteractionReadPlan({
       hasNewerMessages: hasNewerMessagesRef.current,
       interaction: "composer-focus",
       messages: messagesRef.current,
-      visiblePageSyncedThroughAt: feedCacheRef?.current.get(channelId)?.visiblePageSyncedThroughAt,
+      visiblePageSyncedThroughAt: feedSnapshot?.visiblePageSyncedThroughAt,
+      visiblePageSyncedThroughMessageId: feedSnapshot?.visiblePageSyncedThroughMessageId,
     });
     if (plan.kind === "flush-visible") {
       scheduleVisibleReadReceipt();
@@ -366,6 +392,7 @@ export function useChatFeedReadObserver({
         remainingMainUnreadCount: 0,
         targetCreatedAt: plan.targetCreatedAt,
         targetMessageId: plan.targetMessageId,
+        targetOrderKey: plan.targetOrderKey,
       },
       { immediate: true },
     );
@@ -376,6 +403,7 @@ export function useChatFeedReadObserver({
     flushPendingReadReceipt,
     hasNewerMessagesRef,
     isFeedPositioningBlocking,
+    isTeamCurrent,
     messagesLoadingRef,
     messagesRef,
     scheduleVisibleReadReceipt,
@@ -507,6 +535,7 @@ export function useChatFeedReadObserver({
     beginMainMessageSendRead,
     clearActiveChannelUnread,
     completeMainMessageSendRead,
+    confirmAuthoritativeChannelReadable,
     failMainMessageSendRead,
     flushPendingReadReceipt,
     markActiveChannelUnread,

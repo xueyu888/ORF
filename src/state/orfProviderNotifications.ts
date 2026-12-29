@@ -51,11 +51,11 @@ export function useNotificationState(options: { sessionKey?: string | null } = {
     setUnreadNotificationCount(data.unreadCount);
   }, []);
 
-  const refreshNotifications = useCallback(async () => {
+  const refreshNotifications = useCallback(async (options?: { signal?: AbortSignal }) => {
     const generation = sessionGenerationRef.current;
     const expectedSessionKey = activeSessionKeyRef.current;
     const version = ++refreshVersionRef.current;
-    const data = await getNotifications();
+    const data = await getNotifications(options);
     if (!isActiveSession(generation, expectedSessionKey) || version < latestAppliedRefreshVersionRef.current) {
       return;
     }

@@ -5,7 +5,7 @@ import type {
   ClientUpdateReceiptStage,
 } from "../../features/client-updates/clientUpdateModel";
 import type { AppNotification } from "../../types/orf";
-import { apiJson, type ApiEnvelope } from "./httpClient";
+import { apiJson, reconciliationReadOptions, type ApiEnvelope } from "./httpClient";
 
 export type NotificationsResponse = {
   notifications: AppNotification[];
@@ -96,8 +96,8 @@ export type GitLabOrfChatSettingsData = {
   subscriptions: GitLabOrfChatSubscription[];
 };
 
-export async function getNotifications() {
-  return apiJson<NotificationsResponse>("/api/notifications");
+export async function getNotifications(options: { signal?: AbortSignal } = {}) {
+  return apiJson<NotificationsResponse>("/api/notifications", reconciliationReadOptions(options.signal));
 }
 
 export async function markNotificationReadRequest(notificationId: string) {

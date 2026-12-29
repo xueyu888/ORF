@@ -21,7 +21,7 @@ import {
 } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, OrfUser } from "../../../types/orf";
 import type { BeginMainMessageSendReadOptions, MainMessageSendReadToken } from "./useChatFeedReadObserver";
-import type { ChatFeedViewportOwnership } from "./useChatFeedState";
+import type { ChatFeedViewportOwnership, PendingMainSend } from "./useChatFeedState";
 import type { ChatFeedMessageApplyOptions } from "./useChatFeedMessageMutations";
 import type { ChatPollCreateInput } from "../polls/chatPollModel";
 import { chatMessageClipboardPayload, writeChatMessageClipboard } from "../references/chatMessageClipboard";
@@ -79,6 +79,7 @@ type UseChatMessageActionsInput = {
     responseChannel?: ChatChannel | null,
   ) => void;
   openThread: (rootMessageId: string, options?: ChatOpenThreadOptions) => Promise<void>;
+  prepareChannelForMainSend?: (channelId: string) => PendingMainSend | undefined;
   refreshChatUnreadSummary: () => Promise<unknown>;
   removePendingMessageFromFeed: (channelId: string, pendingMessageId: string) => void;
   removeThreadPendingMessage: (pendingMessageId: string) => void;
@@ -108,6 +109,7 @@ export function useChatMessageActions({
   onMainMessageSendStart,
   onMainMessageSent,
   openThread,
+  prepareChannelForMainSend,
   refreshChatUnreadSummary,
   removePendingMessageFromFeed,
   removeThreadPendingMessage,
@@ -143,12 +145,12 @@ export function useChatMessageActions({
   const submitPendingChatMessage = useCallback(
     (
       pendingMessage: ChatMessage,
-      options: { loadLatestAfterSuccess?: boolean; sendToken?: MainMessageSendReadToken } = {},
+      options: { pendingWindow?: PendingMainSend; sendToken?: MainMessageSendReadToken } = {},
     ) => {
       const pendingSend = chatMessagePendingSend(pendingMessage);
       if (!pendingSend) return;
       const originChannelId = pendingSend.channelId;
-      const viewportOwnership = captureFeedViewportOwnership(originChannelId);
+      const viewportOwnership = options.pendingWindow?.ownership ?? captureFeedViewportOwnership(originChannelId);
       const sendToken = options.sendToken ?? (
         !pendingSend.rootMessageId
           ? onMainMessageSendStart?.(originChannelId, { sendId: pendingMessage.id })
@@ -166,7 +168,7 @@ export function useChatMessageActions({
           if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSent?.(originChannelId, response.message, sendToken, response.channel);
           }
-          if (options.loadLatestAfterSuccess) {
+          if (options.pendingWindow) {
             void loadLatestMessages("auto", { requiredMessageId: response.message.id, viewportOwnership });
           } else if (!pendingSend.rootMessageId) {
             requestScrollToLatest("auto", { viewportOwnership });
@@ -174,6 +176,7 @@ export function useChatMessageActions({
         })
         .catch((error) => {
           if (!isAuthSessionSnapshotCurrent(authSession)) return;
+          options.pendingWindow?.cancel();
           if (!pendingSend.rootMessageId && sendToken) {
             onMainMessageSendFailed?.(originChannelId, sendToken);
           }
@@ -252,20 +255,18 @@ export function useChatMessageActions({
         rootMessageId,
       });
       let sendToken: MainMessageSendReadToken | undefined;
+      let pendingWindow: PendingMainSend | undefined;
       if (rootMessageId) {
         appendThreadReply(pendingMessage);
-      } else if (activeChannel?.id === channelId) {
-        sendToken = onMainMessageSendStart?.(channelId, { sendId: pendingMessage.id });
-        applyPendingMessageToFeed(pendingMessage);
-        requestScrollToLatest("auto");
       } else {
+        pendingWindow = prepareChannelForMainSend?.(channelId);
         sendToken = onMainMessageSendStart?.(channelId, { sendId: pendingMessage.id });
         applyPendingMessageToFeed(pendingMessage);
+        if (activeChannel?.id === channelId && !hasNewerMessages && !pendingWindow) {
+          requestScrollToLatest("auto");
+        }
       }
-      submitPendingChatMessage(pendingMessage, {
-        loadLatestAfterSuccess: !rootMessageId && activeChannel?.id === channelId && hasNewerMessages,
-        sendToken,
-      });
+      submitPendingChatMessage(pendingMessage, { pendingWindow, sendToken });
     },
     [
       activeChannel?.id,
@@ -276,6 +277,7 @@ export function useChatMessageActions({
       hasNewerMessages,
       notify,
       onMainMessageSendStart,
+      prepareChannelForMainSend,
       requestScrollToLatest,
       submitPendingChatMessage,
     ],
@@ -284,7 +286,8 @@ export function useChatMessageActions({
   const handleCreatePoll = useCallback(async (input: ChatPollCreateInput) => {
     if (!activeChannel) throw new Error("当前频道不可用");
     const channelId = activeChannel.id;
-    const viewportOwnership = captureFeedViewportOwnership(channelId);
+    const pendingWindow = prepareChannelForMainSend?.(channelId);
+    const viewportOwnership = pendingWindow?.ownership ?? captureFeedViewportOwnership(channelId);
     const sendToken = onMainMessageSendStart?.(channelId, { showsOverlay: false });
     const authSession = sendToken?.sessionSnapshot ?? getActiveAuthSessionSnapshot();
     try {
@@ -295,18 +298,19 @@ export function useChatMessageActions({
       if (sendToken) {
         onMainMessageSent?.(channelId, response.message, sendToken, response.channel);
       }
-      if (hasNewerMessages) {
+      if (pendingWindow) {
         void loadLatestMessages("auto", { requiredMessageId: response.message.id, viewportOwnership });
       } else {
         requestScrollToLatest("auto", { viewportOwnership });
       }
     } catch (error) {
+      pendingWindow?.cancel();
       if (sendToken && isAuthSessionSnapshotCurrent(authSession)) {
         onMainMessageSendFailed?.(channelId, sendToken);
       }
       throw error;
     }
-  }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, hasNewerMessages, loadLatestMessages, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, requestScrollToLatest]);
+  }, [activeChannel, applyChannel, applyMessage, captureFeedViewportOwnership, loadLatestMessages, onMainMessageSendFailed, onMainMessageSendStart, onMainMessageSent, prepareChannelForMainSend, requestScrollToLatest]);
 
   const handlePollVote = useCallback(async (message: ChatMessage, optionIds: string[]) => {
     const authSession = getActiveAuthSessionSnapshot();
@@ -331,10 +335,10 @@ export function useChatMessageActions({
   const handleRetryPendingMessage = useCallback(
     (message: ChatMessage) => {
       submitPendingChatMessage(message, {
-        loadLatestAfterSuccess: !message.rootMessageId && activeChannel?.id === message.channelId && hasNewerMessages,
+        pendingWindow: message.rootMessageId ? undefined : prepareChannelForMainSend?.(message.channelId),
       });
     },
-    [activeChannel?.id, hasNewerMessages, submitPendingChatMessage],
+    [prepareChannelForMainSend, submitPendingChatMessage],
   );
 
   const handleRemovePendingMessage = useCallback(
@@ -350,7 +354,7 @@ export function useChatMessageActions({
       .reverse()
       .find((message) => !message.rootMessageId && !message.deletedAt && !chatMessageSendStatus(message));
     if (latestRootMessage) {
-      void openThread(latestRootMessage.id, { focusComposer: true });
+      void openThread(latestRootMessage.id, { channelId: latestRootMessage.channelId, focusComposer: true });
     }
   }, [messages, openThread]);
 

@@ -2,6 +2,7 @@ import type {
   ChatAttachment,
   ChatChannel,
   ChatMessage,
+  ChatMessagePageCursor,
   ChatSearchResult,
   ChatThread,
   ChatThreadSummary,
@@ -69,6 +70,7 @@ export type UnreadAnchor = {
   channelId: string;
   lastReadAt?: string | null;
   lastReadMessageId?: string | null;
+  lastReadOrderKey?: string | null;
   manuallyUnread: boolean;
   mainMentionCount: number;
   mentionCount: number;
@@ -125,22 +127,26 @@ export const allChatMessageMutationFields: readonly ChatMessageMutationField[] =
 export type ChatFeedSnapshot = {
   hasNewerMessages: boolean;
   hasOlderMessages: boolean;
-  hasScrollPosition: boolean;
   latestPageSyncedMessageAt?: string | null;
+  latestPageSyncedMessageId?: string | null;
+  latestWindowHasOlderMessages?: boolean;
   latestWindowMessages: ChatMessage[];
+  latestWindowNextBefore?: ChatMessagePageCursor | null;
+  latestWindowSynced?: boolean;
   messages: ChatMessage[];
+  nextBefore?: ChatMessagePageCursor | null;
   pendingMessages: ChatMessage[];
   scrollAnchor: ChatFeedScrollAnchor | null;
   scrollTop: number;
   syncedAt?: string;
   unverifiedTailNeedsRecovery: boolean;
   visiblePageSyncedThroughAt?: string | null;
+  visiblePageSyncedThroughMessageId?: string | null;
   windowKind: ChatFeedWindowKind;
 };
 
 export const chatMessagePageSize = 80;
 export const chatFeedWindowMessageLimit = chatMessagePageSize * 4;
-export const chatFeedFreshSnapshotMs = 5_000;
 export const chatFeedPrefetchChannelLimit = 4;
 export const emptyDraft: ChatDraft = { mentions: [], text: "" };
 
@@ -266,15 +272,12 @@ function isStaleSameVersionThreadActivity(
   );
 }
 
-export function upsertChannel(
-  channels: ChatChannel[],
+function mergeChannelMonotonic(
+  current: ChatChannel,
   next: ChatChannel,
   currentUserId?: string,
   options: { preserveNewerMessageActivity?: boolean } = {},
-) {
-  const current = channels.find((channel) => channel.id === next.id);
-  if (!current) return sortChannels([next, ...channels], currentUserId);
-
+): ChatChannel {
   const currentMember = currentMembership(current, currentUserId);
   const nextMember = currentMembership(next, currentUserId);
   const mainReadRegressed = Boolean(
@@ -297,7 +300,7 @@ export function upsertChannel(
   const members = mainReadRegressed && currentMember
     ? next.members.map((member) => member.userId === currentMember.userId ? currentMember : member)
     : next.members;
-  const merged = {
+  const merged: ChatChannel = {
     ...next,
     lastMessageAt: preserveLastMessagePreview ? current.lastMessageAt : next.lastMessageAt,
     lastMessagePreview: preserveLastMessagePreview ? current.lastMessagePreview : next.lastMessagePreview,
@@ -309,7 +312,34 @@ export function upsertChannel(
     unreadCount: preserveMainUnreadFacts ? current.unreadCount : next.unreadCount,
   };
   merged.mentionCount = merged.mainMentionCount + merged.threadMentionCount;
+  return merged;
+}
+
+export function upsertChannel(
+  channels: ChatChannel[],
+  next: ChatChannel,
+  currentUserId?: string,
+  options: { preserveNewerMessageActivity?: boolean } = {},
+) {
+  const current = channels.find((channel) => channel.id === next.id);
+  if (!current) return sortChannels([next, ...channels], currentUserId);
+  const merged = mergeChannelMonotonic(current, next, currentUserId, options);
   return sortChannels(channels.map((channel) => channel.id === next.id ? merged : channel), currentUserId);
+}
+
+export function mergeBootstrapChannels(
+  currentChannels: ChatChannel[],
+  incomingChannels: ChatChannel[],
+  currentUserId?: string,
+) {
+  if (currentChannels.length === 0) return sortChannels(incomingChannels, currentUserId);
+  const currentById = new Map(currentChannels.map((channel) => [channel.id, channel]));
+  const merged = incomingChannels.map((incoming) => {
+    const existing = currentById.get(incoming.id);
+    if (!existing) return incoming;
+    return mergeChannelMonotonic(existing, incoming, currentUserId);
+  });
+  return sortChannels(merged, currentUserId);
 }
 
 export function isUnreadChannel(channel: ChatChannel, currentUserId?: string) {
@@ -349,10 +379,80 @@ export function selectChatFeedPrefetchChannelIds({
     .map((channel) => channel.id);
 }
 
+export type ChatOrderPosition = {
+  createdAt?: string | null;
+  messageId?: string | null;
+  orderKey?: string | null;
+};
+
+export function normalizeChatOrderKey(timestamp: string): string {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?Z$/.exec(timestamp);
+  if (!match) return timestamp;
+  return `${match[1]}.${(match[2] ?? "").padEnd(6, "0").slice(0, 6)}Z`;
+}
+
+export function chatMessageRawOrderKey(message: Pick<ChatMessage, "createdAt" | "orderKey">): string {
+  return message.orderKey ?? message.createdAt;
+}
+
+export function chatMessageOrderKey(message: Pick<ChatMessage, "createdAt" | "orderKey">): string {
+  return normalizeChatOrderKey(chatMessageRawOrderKey(message));
+}
+
+export function compareChatMessages(
+  left: Pick<ChatMessage, "createdAt" | "id" | "orderKey">,
+  right: Pick<ChatMessage, "createdAt" | "id" | "orderKey">,
+) {
+  const leftKey = chatMessageOrderKey(left);
+  const rightKey = chatMessageOrderKey(right);
+  if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
+  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+}
+
+export function compareChatReadPosition(left: ChatOrderPosition, right: ChatOrderPosition): number {
+  if (left.messageId && right.messageId && left.messageId === right.messageId) return 0;
+  const leftRaw = left.orderKey ?? left.createdAt ?? null;
+  const rightRaw = right.orderKey ?? right.createdAt ?? null;
+  if (leftRaw !== rightRaw) {
+    if (!leftRaw) return -1;
+    if (!rightRaw) return 1;
+    const leftKey = normalizeChatOrderKey(leftRaw);
+    const rightKey = normalizeChatOrderKey(rightRaw);
+    if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
+  }
+  // A timestamp-only legacy watermark (T, null) covers the entire timestamp bucket T, i.e. (T, +Infinity).
+  if (!left.messageId && !right.messageId) return 0;
+  if (!left.messageId) return 1;
+  if (!right.messageId) return -1;
+  return left.messageId < right.messageId ? -1 : left.messageId > right.messageId ? 1 : 0;
+}
+
+export function compareChatOrderTimestamps(left: string, right: string): number {
+  if (left === right) return 0;
+  if (!left) return -1;
+  if (!right) return 1;
+  const leftKey = normalizeChatOrderKey(left);
+  const rightKey = normalizeChatOrderKey(right);
+  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
+}
+
+export function compareMessageAgainstSyncedBoundary(
+  message: Pick<ChatMessage, "createdAt" | "id" | "orderKey">,
+  boundaryAt: string | null | undefined,
+  boundaryMessageId?: string | null,
+): number | null {
+  if (boundaryAt === undefined || boundaryAt === null) return null;
+  if (boundaryAt === "") return 1;
+  return compareChatReadPosition(
+    { createdAt: message.createdAt, messageId: message.id, orderKey: message.orderKey },
+    { createdAt: boundaryAt, messageId: boundaryMessageId ?? null, orderKey: boundaryAt },
+  );
+}
+
 export function upsertMessage(messages: ChatMessage[], next: ChatMessage) {
   const found = messages.some((message) => message.id === next.id);
   const updated = found ? messages.map((message) => (message.id === next.id ? next : message)) : [...messages, next];
-  return updated.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return updated.sort(compareChatMessages);
 }
 
 export function chatMessageSendStatus(message: ChatMessage): ChatMessageSendStatus | null {
@@ -498,9 +598,7 @@ export function reconcileChatThread(
       pendingById.set(message.id, message);
     }
   }
-  const replies = [...confirmedById.values(), ...pendingById.values()].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt),
-  );
+  const replies = [...confirmedById.values(), ...pendingById.values()].sort(compareChatMessages);
   const mergedRoot = applyProtected(
     sameRoot && current
       ? mergeConfirmedChatMessage(current.rootMessage, confirmed.rootMessage)
@@ -528,7 +626,7 @@ export function replacePendingMessage(messages: ChatMessage[], pendingMessageId:
       ? withoutPending
       : withoutPending
           .map((item) => (item.id === message.id ? merged : item))
-          .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+          .sort(compareChatMessages);
   }
   return upsertMessage(withoutPending, message);
 }
@@ -589,20 +687,55 @@ function trimFeedWindow(messages: ChatMessage[], direction: "older" | "newer", l
   };
 }
 
+function deriveFeedNextBefore(
+  messages: readonly ChatMessage[],
+  fallback?: ChatMessagePageCursor | null,
+): ChatMessagePageCursor | null {
+  for (const message of messages) {
+    if (!message.rootMessageId && !chatMessagePendingSend(message)) {
+      return {
+        createdAt: chatMessageRawOrderKey(message),
+        messageId: message.id,
+      };
+    }
+  }
+  return fallback ?? null;
+}
+
+function resolveFeedNextBefore(
+  messages: readonly ChatMessage[],
+  hasOlderMessages: boolean,
+  preferred?: ChatMessagePageCursor | null,
+): ChatMessagePageCursor | null {
+  if (!hasOlderMessages) return null;
+  const derived = deriveFeedNextBefore(messages);
+  if (!derived) return preferred ?? null;
+  if (preferred && preferred.messageId === derived.messageId) return preferred;
+  return derived;
+}
+
 export function createFeedSnapshot(input?: Partial<ChatFeedSnapshot>): ChatFeedSnapshot {
   return {
     hasNewerMessages: input?.hasNewerMessages ?? false,
     hasOlderMessages: input?.hasOlderMessages ?? false,
-    hasScrollPosition: input?.hasScrollPosition ?? false,
     latestPageSyncedMessageAt: input?.latestPageSyncedMessageAt ?? null,
+    latestPageSyncedMessageId: input?.latestPageSyncedMessageId ?? null,
+    latestWindowHasOlderMessages: input?.latestWindowHasOlderMessages,
     latestWindowMessages: input?.latestWindowMessages ?? [],
+    latestWindowNextBefore: input?.latestWindowNextBefore ?? null,
+    latestWindowSynced:
+      input?.latestWindowSynced !== undefined
+        ? input.latestWindowSynced
+        : Boolean(input?.latestWindowMessages?.length && input?.syncedAt),
     messages: input?.messages ?? [],
+    nextBefore: input?.nextBefore ?? null,
     pendingMessages: input?.pendingMessages ?? [],
     scrollAnchor: input?.scrollAnchor ?? null,
     scrollTop: input?.scrollTop ?? 0,
     syncedAt: input?.syncedAt,
     unverifiedTailNeedsRecovery: input?.unverifiedTailNeedsRecovery ?? false,
     visiblePageSyncedThroughAt: input?.visiblePageSyncedThroughAt ?? null,
+    visiblePageSyncedThroughMessageId: input?.visiblePageSyncedThroughMessageId ?? null,
     windowKind: input?.windowKind ?? "latest",
   };
 }
@@ -625,7 +758,7 @@ function hasNewerConfirmedMessageThan(candidateMessages: ChatMessage[], referenc
   );
   if (referenceIds.has(candidateLatest.id)) return false;
   const referenceLatest = latestConfirmedMessage(referenceMessages);
-  return !referenceLatest || candidateLatest.createdAt >= referenceLatest.createdAt;
+  return !referenceLatest || compareChatMessages(candidateLatest, referenceLatest) > 0;
 }
 
 function protectedTailMessagesFromSnapshot(snapshot: ChatFeedSnapshot | undefined) {
@@ -640,7 +773,7 @@ function protectedTailMessagesFromSnapshot(snapshot: ChatFeedSnapshot | undefine
   if (backgroundTail.length === 0) return visibleAtTail;
   const byId = new Map<string, ChatMessage>();
   for (const message of [...visibleAtTail, ...backgroundTail]) byId.set(message.id, message);
-  return Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return Array.from(byId.values()).sort(compareChatMessages);
 }
 
 export function syncedLatestPageFromSnapshot(snapshot: ChatFeedSnapshot | undefined) {
@@ -650,42 +783,68 @@ export function syncedLatestPageFromSnapshot(snapshot: ChatFeedSnapshot | undefi
     : !snapshot.hasNewerMessages && snapshot.windowKind === "latest"
       ? snapshot.messages
       : [];
-  return source.filter(
-    (message) =>
-      !message.rootMessageId &&
-      !chatMessagePendingSend(message) &&
-      message.createdAt <= snapshot.latestPageSyncedMessageAt!,
-  );
+  return source.filter((message) => {
+    if (message.rootMessageId || chatMessagePendingSend(message)) return false;
+    const cmp = compareMessageAgainstSyncedBoundary(
+      message,
+      snapshot.latestPageSyncedMessageAt,
+      snapshot.latestPageSyncedMessageId,
+    );
+    return cmp !== null && cmp <= 0;
+  });
 }
 
 function hasMissingConfirmedTailMessages(candidate: ChatMessage[], reference: ChatMessage[]) {
   if (candidate.length === 0) return false;
   const refConfirmed = reference.filter((message) => !message.rootMessageId && !chatMessagePendingSend(message));
   const refIds = new Set(refConfirmed.map((message) => message.id));
-  const refEarliestAt = refConfirmed[0]?.createdAt ?? null;
+  const first = refConfirmed[0];
   return candidate.some(
     (message) =>
       !message.rootMessageId &&
       !chatMessagePendingSend(message) &&
       !refIds.has(message.id) &&
-      (!refEarliestAt || message.createdAt >= refEarliestAt),
+      (!first || compareChatMessages(message, first) >= 0),
   );
 }
 
 function canPromoteReconciledLatestWindow(snapshot: ChatFeedSnapshot | undefined) {
-  if (!snapshot?.latestWindowMessages.length || !snapshot.latestPageSyncedMessageAt) return false;
+  if (
+    !snapshot?.syncedAt ||
+    snapshot.latestWindowSynced === false ||
+    !snapshot.latestWindowMessages.length ||
+    !snapshot.latestPageSyncedMessageAt
+  ) {
+    return false;
+  }
   const tailLatest = latestConfirmedMessage(snapshot.latestWindowMessages);
-  return Boolean(tailLatest && tailLatest.createdAt <= snapshot.latestPageSyncedMessageAt);
+  if (!tailLatest) return false;
+  const cmp = compareMessageAgainstSyncedBoundary(
+    tailLatest,
+    snapshot.latestPageSyncedMessageAt,
+    snapshot.latestPageSyncedMessageId,
+  );
+  return cmp !== null && cmp <= 0;
 }
 
 export function hasUnverifiedConfirmedTail(snapshot: ChatFeedSnapshot | undefined) {
   if (!snapshot || snapshot.visiblePageSyncedThroughAt == null) return false;
   const tailLatest = latestConfirmedMessage(snapshot.messages);
-  return Boolean(tailLatest && tailLatest.createdAt > snapshot.visiblePageSyncedThroughAt);
+  if (!tailLatest) return false;
+  const cmp = compareMessageAgainstSyncedBoundary(
+    tailLatest,
+    snapshot.visiblePageSyncedThroughAt,
+    snapshot.visiblePageSyncedThroughMessageId,
+  );
+  return cmp !== null && cmp > 0;
 }
 
 export function canLoadLatestFeedWindow(snapshot: ChatFeedSnapshot | undefined) {
   return Boolean(snapshot && (snapshot.hasNewerMessages || hasUnverifiedConfirmedTail(snapshot)));
+}
+
+export function isChatFeedSnapshotAtCompleteTail(snapshot: ChatFeedSnapshot | undefined) {
+  return Boolean(snapshot && !canLoadLatestFeedWindow(snapshot) && !snapshot.unverifiedTailNeedsRecovery);
 }
 
 function isConfirmedMessageNewerThan(candidate: ChatMessage, baseline: ChatMessage) {
@@ -735,13 +894,18 @@ function applyNewerConfirmedVersions(messages: ChatMessage[], versionIndex: Map<
 }
 
 export type ChatLatestSelection = {
+  hasOlderMessages: boolean;
   messages: ChatMessage[];
+  nextBefore: ChatMessagePageCursor | null;
   syncedPageThroughAt: string;
+  syncedPageThroughMessageId: string | null;
   versionIndex: Map<string, ChatMessage>;
 };
 
 export type SelectFresherLatestMessagesOptions = {
   actorUserId?: string;
+  incomingHasOlderMessages?: boolean;
+  incomingNextBefore?: ChatMessagePageCursor | null;
   isStaleRequest?: boolean;
   pageSize?: number;
   protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
@@ -1039,7 +1203,7 @@ export function acknowledgeConfirmedMessagesInSnapshot(
         visibleConfirmedIds.add(message.id);
         return [confirmed];
       })
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      .sort(compareChatMessages);
   }
   if (
     nextPending === snapshot.pendingMessages &&
@@ -1073,27 +1237,36 @@ export function selectFresherLatestMessages(
       (!incomingIsNewer && Boolean(options.isStaleRequest))
     );
 
+  const existingHasOlder = snapshot?.latestWindowMessages.length
+    ? Boolean(snapshot.latestWindowHasOlderMessages ?? snapshot.latestWindowMessages.length >= pageSize)
+    : Boolean(snapshot?.hasOlderMessages);
+  const existingNextBefore = snapshot?.latestWindowMessages.length
+    ? (snapshot.latestWindowNextBefore ?? null)
+    : (snapshot?.nextBefore ?? null);
+  const incomingHasOlder = options.incomingHasOlderMessages ?? incomingConfirmed.length >= pageSize;
   const basePage = existingPageIsNewer ? existingSyncedPage : incomingConfirmed;
-  const baseLatestAt = latestConfirmedMessage(basePage)?.createdAt ?? "";
+  const baseLatest = latestConfirmedMessage(basePage);
+  const baseLatestAt = baseLatest ? chatMessageRawOrderKey(baseLatest) : "";
+  const baseLatestMessageId = baseLatest?.id ?? null;
   const baseHasOlderCutoff =
     basePage.length >= pageSize ||
-    (existingPageIsNewer && (Boolean(snapshot?.hasOlderMessages) || incomingConfirmed.length >= pageSize));
-  const effectiveBaseEarliestAt = baseHasOlderCutoff ? (basePage[0]?.createdAt ?? null) : null;
+    (existingPageIsNewer ? existingHasOlder : incomingHasOlder);
+  const first = baseHasOlderCutoff ? basePage[0] : undefined;
   const baseIds = new Set(basePage.map((message) => message.id));
   const missingConfirmedById = new Map<string, ChatMessage>();
   for (const message of [...protectedExistingConfirmed, ...incomingConfirmed]) {
     if (baseIds.has(message.id) || missingConfirmedById.has(message.id)) continue;
-    if (!effectiveBaseEarliestAt || message.createdAt >= effectiveBaseEarliestAt) {
+    if (!first || compareChatMessages(message, first) >= 0) {
       missingConfirmedById.set(message.id, message);
     }
   }
-  const combined = missingConfirmedById.size > 0
+  const combinedTrimmed = missingConfirmedById.size > 0
     ? trimFeedWindow(
-        [...basePage, ...missingConfirmedById.values()].sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
+        [...basePage, ...missingConfirmedById.values()].sort(compareChatMessages),
         "newer",
-      ).messages
-    : basePage;
-  const versionedCombined = applyNewerConfirmedVersions(combined, versionIndex);
+      )
+    : { droppedNewer: false, droppedOlder: false, messages: basePage };
+  const versionedCombined = applyNewerConfirmedVersions(combinedTrimmed.messages, versionIndex);
   let protectedFields = options.protectedFieldsByMessageId;
   if (options.isStaleRequest && !existingPageIsNewer && existingSyncedPage.length > 0) {
     const mergedFields = new Map<string, ChatMessageProtectedFieldSources>();
@@ -1114,9 +1287,17 @@ export function selectFresherLatestMessages(
     ? preserveProtectedMessageAuxiliaryState(versionedCombined, protectedFields, versionIndex, options.actorUserId)
     : versionedCombined;
 
+  // Bind messages, pagination boundary, and verified tail atomically to the selected authoritative page.
+  const selectedHasOlder = (existingPageIsNewer ? existingHasOlder : incomingHasOlder) || combinedTrimmed.droppedOlder;
+  const selectedPreferredBefore = existingPageIsNewer ? existingNextBefore : (options.incomingNextBefore ?? null);
+  const selectedNextBefore = resolveFeedNextBefore(finalMessages, selectedHasOlder, selectedPreferredBefore);
+
   return {
+    hasOlderMessages: selectedHasOlder,
     messages: finalMessages,
+    nextBefore: selectedNextBefore,
     syncedPageThroughAt: baseLatestAt,
+    syncedPageThroughMessageId: baseLatestMessageId,
     versionIndex,
   };
 }
@@ -1132,7 +1313,7 @@ function collectUnconfirmedPendingMessages(
       pendingById.set(message.id, message);
     }
   }
-  return Array.from(pendingById.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  return Array.from(pendingById.values()).sort(compareChatMessages);
 }
 
 function stripPendingMessagesByIds(messages: ChatMessage[], confirmedIds: Set<string>) {
@@ -1146,7 +1327,17 @@ export function replaceFeedMessages(
   snapshot: ChatFeedSnapshot | undefined,
   messages: ChatMessage[],
   pageSize = chatMessagePageSize,
-  flags?: Partial<Pick<ChatFeedSnapshot, "hasNewerMessages" | "hasOlderMessages" | "latestPageSyncedMessageAt" | "windowKind">> & {
+  flags?: Partial<
+    Pick<
+      ChatFeedSnapshot,
+      | "hasNewerMessages"
+      | "hasOlderMessages"
+      | "latestPageSyncedMessageAt"
+      | "latestPageSyncedMessageId"
+      | "nextBefore"
+      | "windowKind"
+    >
+  > & {
     actorUserId?: string;
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
     requireTailVerification?: boolean;
@@ -1173,6 +1364,20 @@ export function replaceFeedMessages(
       : [];
   const preserveUnverifiedVisibleTail =
     visibleAtTailConfirmed.length > 0 && hasMissingConfirmedTailMessages(visibleAtTailConfirmed, protectedMessages);
+  const preserveVerifiedVisibleTail = Boolean(
+    preserveUnverifiedVisibleTail &&
+    snapshot &&
+    snapshot.windowKind === "latest" &&
+    !snapshot.hasNewerMessages &&
+    snapshot.syncedAt &&
+    snapshot.latestPageSyncedMessageAt != null &&
+    !hasUnverifiedConfirmedTail(snapshot),
+  );
+  const preserveBackgroundTailSynced = Boolean(
+    preserveBackgroundTail &&
+    snapshot?.syncedAt &&
+    snapshot.latestWindowSynced !== false,
+  );
   const preservedLatestTail = preserveBackgroundTail
     ? applyNewerConfirmedVersions(existingBackgroundTail, versionIndex)
     : preserveUnverifiedVisibleTail
@@ -1186,32 +1391,70 @@ export function replaceFeedMessages(
   );
   const pendingMessages = collectUnconfirmedPendingMessages(snapshot, confirmedIds);
   const nextMessages = !hasNewerMessages && pendingMessages.length > 0
-    ? [...protectedMessages, ...pendingMessages].sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+    ? [...protectedMessages, ...pendingMessages].sort(compareChatMessages)
     : protectedMessages;
+  const protectedLatest = latestConfirmedMessage(protectedMessages);
   const latestPageSyncedMessageAt =
     flags?.latestPageSyncedMessageAt !== undefined
       ? flags.latestPageSyncedMessageAt
       : windowKind === "latest" && !hasNewerMessages
-        ? (latestConfirmedMessage(protectedMessages)?.createdAt ?? "")
-        : preserveBackgroundTail
+        ? (protectedLatest ? chatMessageRawOrderKey(protectedLatest) : "")
+        : preserveBackgroundTail || preserveVerifiedVisibleTail
           ? (snapshot?.latestPageSyncedMessageAt ?? null)
           : null;
+  const latestPageSyncedMessageId =
+    flags?.latestPageSyncedMessageId !== undefined
+      ? flags.latestPageSyncedMessageId
+      : flags?.latestPageSyncedMessageAt !== undefined
+        ? (!flags.latestPageSyncedMessageAt ? null : (protectedLatest && compareChatOrderTimestamps(chatMessageRawOrderKey(protectedLatest), flags.latestPageSyncedMessageAt) === 0 ? protectedLatest.id : null))
+        : windowKind === "latest" && !hasNewerMessages
+          ? (protectedLatest?.id ?? null)
+          : preserveBackgroundTail || preserveVerifiedVisibleTail
+            ? (snapshot?.latestPageSyncedMessageId ?? null)
+            : null;
+  const preservedVisibleTailHasOlder = preserveVerifiedVisibleTail
+    ? (visibleAtTailConfirmed.length > pageSize ? true : snapshot?.hasOlderMessages)
+    : undefined;
+  const preservedVisibleTailNextBefore = preserveVerifiedVisibleTail
+    ? resolveFeedNextBefore(
+        preservedLatestTail,
+        Boolean(preservedVisibleTailHasOlder),
+        visibleAtTailConfirmed.length > pageSize ? null : snapshot?.nextBefore,
+      )
+    : null;
   const visiblePageSyncedThroughAt =
     windowKind === "latest" && !hasNewerMessages
       ? latestPageSyncedMessageAt
-      : (latestConfirmedMessage(protectedMessages)?.createdAt ?? "");
+      : (protectedLatest ? chatMessageRawOrderKey(protectedLatest) : "");
+  const visiblePageSyncedThroughMessageId =
+    windowKind === "latest" && !hasNewerMessages
+      ? latestPageSyncedMessageId
+      : (protectedLatest?.id ?? null);
+  const hasOlderMessages = flags?.hasOlderMessages ?? protectedMessages.length >= pageSize;
+  const nextBefore = resolveFeedNextBefore(protectedMessages, hasOlderMessages, flags?.nextBefore);
   const next = createFeedSnapshot({
     hasNewerMessages,
-    hasOlderMessages: flags?.hasOlderMessages ?? protectedMessages.length >= pageSize,
-    hasScrollPosition: snapshot?.hasScrollPosition ?? false,
+    hasOlderMessages,
     latestPageSyncedMessageAt,
+    latestPageSyncedMessageId,
+    latestWindowHasOlderMessages: preserveBackgroundTail
+      ? snapshot?.latestWindowHasOlderMessages
+      : preservedVisibleTailHasOlder,
     latestWindowMessages: preservedLatestTail,
+    latestWindowNextBefore: preserveBackgroundTail
+      ? (snapshot?.latestWindowNextBefore ?? null)
+      : preservedVisibleTailNextBefore,
+    latestWindowSynced: preserveBackgroundTail
+      ? preserveBackgroundTailSynced
+      : preserveVerifiedVisibleTail,
     messages: nextMessages,
+    nextBefore,
     pendingMessages,
     scrollAnchor: snapshot?.scrollAnchor ?? null,
     scrollTop: snapshot?.scrollTop ?? 0,
     syncedAt: new Date().toISOString(),
     visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId,
     windowKind,
   });
   // A background page can lag a live confirmation on an already synced latest window.
@@ -1225,14 +1468,8 @@ export function replaceFeedMessages(
   return next;
 }
 
-export function isFreshFeedSnapshot(snapshot: ChatFeedSnapshot | undefined, now = Date.now()) {
-  if (!snapshot?.syncedAt) return false;
-  const syncedAt = Date.parse(snapshot.syncedAt);
-  return Number.isFinite(syncedAt) && now - syncedAt <= chatFeedFreshSnapshotMs;
-}
-
-export function shouldPreserveFeedWindow(snapshot: ChatFeedSnapshot | undefined) {
-  return Boolean(snapshot && (snapshot.windowKind !== "latest" || snapshot.hasScrollPosition));
+export function feedPreviewMessages(snapshot: ChatFeedSnapshot | undefined) {
+  return snapshot?.syncedAt ? snapshot.messages : snapshot?.pendingMessages ?? [];
 }
 
 function upsertVersionedChannelMessage(messages: ChatMessage[], message: ChatMessage) {
@@ -1330,21 +1567,27 @@ export function applyFeedMessage(
           };
     }
     const existingSyncedPage = syncedLatestPageFromSnapshot(current);
-    const earliestSyncedAt =
-      existingSyncedPage.length >= chatMessagePageSize ? (existingSyncedPage[0]?.createdAt ?? null) : null;
-    if (earliestSyncedAt && message.createdAt < earliestSyncedAt) {
+    const earliestSynced = existingSyncedPage.length >= chatMessagePageSize ? existingSyncedPage[0] : undefined;
+    if (earliestSynced && compareChatMessages(message, earliestSynced) < 0) {
       return current === rawCurrent ? rawCurrent : current;
     }
     // Preserve latestPageSyncedMessageAt so fresher full-page selection still recognizes the
     // already-synced tail; canPromoteReconciledLatestWindow rejects direct promotion whenever
     // the appended tail exceeds latestPageSyncedMessageAt.
-    const latestWindowMessages = trimFeedWindow(
+    const trimmedLatest = trimFeedWindow(
       upsertVersionedChannelMessage(current.latestWindowMessages, message),
       "newer",
-    ).messages;
+    );
+    const nextLatestHasOlder = Boolean(current.latestWindowHasOlderMessages) || trimmedLatest.droppedOlder;
     return {
       ...current,
-      latestWindowMessages,
+      latestWindowHasOlderMessages: trimmedLatest.droppedOlder
+        ? true
+        : current.latestWindowHasOlderMessages,
+      latestWindowMessages: trimmedLatest.messages,
+      latestWindowNextBefore: trimmedLatest.droppedOlder
+        ? resolveFeedNextBefore(trimmedLatest.messages, nextLatestHasOlder, current.latestWindowNextBefore)
+        : current.latestWindowNextBefore,
     };
   }
   const messages = confirmedMessageExists && options.mutationFields?.length
@@ -1374,11 +1617,72 @@ export function applyFeedMessage(
     return rawCurrent;
   }
   const trimmed = trimFeedWindow(messages, "newer");
+  const nextHasOlder = current.hasOlderMessages || trimmed.droppedOlder;
   return {
     ...current,
-    hasOlderMessages: current.hasOlderMessages || trimmed.droppedOlder,
+    hasOlderMessages: nextHasOlder,
     latestWindowMessages,
     messages: trimmed.messages,
+    nextBefore: resolveFeedNextBefore(trimmed.messages, nextHasOlder, current.nextBefore),
+  };
+}
+
+export function removeFeedMessagesByIds(
+  snapshot: ChatFeedSnapshot | undefined,
+  messageIds: ReadonlySet<string>,
+  options: { revokeSync?: boolean } = {},
+): ChatFeedSnapshot | undefined {
+  if (!snapshot || messageIds.size === 0) return snapshot;
+  const nextMessages = snapshot.messages.filter((message) => !messageIds.has(message.id));
+  const nextLatest = snapshot.latestWindowMessages.filter((message) => !messageIds.has(message.id));
+  const nextPending = snapshot.pendingMessages.filter((message) => !messageIds.has(message.id));
+  const anchorRemoved = Boolean(snapshot.scrollAnchor && messageIds.has(snapshot.scrollAnchor.messageId));
+  const revokeSync = Boolean(options.revokeSync && (snapshot.syncedAt !== undefined || snapshot.latestWindowSynced));
+  if (
+    nextMessages.length === snapshot.messages.length &&
+    nextLatest.length === snapshot.latestWindowMessages.length &&
+    nextPending.length === snapshot.pendingMessages.length &&
+    !anchorRemoved &&
+    !revokeSync
+  ) {
+    return snapshot;
+  }
+  return {
+    ...snapshot,
+    latestWindowMessages: nextLatest,
+    latestWindowNextBefore: resolveFeedNextBefore(
+      nextLatest,
+      Boolean(snapshot.latestWindowHasOlderMessages),
+      snapshot.latestWindowNextBefore,
+    ),
+    latestWindowSynced: options.revokeSync || nextLatest.length === 0 ? false : snapshot.latestWindowSynced,
+    messages: nextMessages,
+    nextBefore: resolveFeedNextBefore(nextMessages, snapshot.hasOlderMessages, snapshot.nextBefore),
+    pendingMessages: nextPending,
+    scrollAnchor: anchorRemoved ? null : snapshot.scrollAnchor,
+    syncedAt: options.revokeSync ? undefined : snapshot.syncedAt,
+  };
+}
+
+export function evictUnavailableMessagesFromThread(
+  thread: ChatThread | null,
+  messageIds: ReadonlySet<string>,
+): { closed: boolean; thread: ChatThread | null } {
+  if (!thread || messageIds.size === 0) return { closed: false, thread };
+  if (messageIds.has(thread.rootMessage.id)) {
+    return { closed: true, thread: null };
+  }
+  const nextReplies = thread.replies.filter((reply) => !messageIds.has(reply.id));
+  if (nextReplies.length === thread.replies.length) {
+    return { closed: false, thread };
+  }
+  return {
+    closed: false,
+    thread: {
+      ...thread,
+      replies: nextReplies,
+      rootMessage: deriveThreadRootReplySummary(thread.rootMessage, nextReplies),
+    },
   };
 }
 
@@ -1429,7 +1733,10 @@ export function reconcileFeedLatestWindow(
   latestMessages: ChatMessage[],
   pageSize = chatMessagePageSize,
   options: {
+    hasOlderMessages?: boolean;
     latestPageSyncedMessageAt?: string | null;
+    latestPageSyncedMessageId?: string | null;
+    nextBefore?: ChatMessagePageCursor | null;
     preserveVisibleWindow?: boolean;
     protectedMessageId?: string | null;
     versionIndex?: Map<string, ChatMessage>;
@@ -1442,11 +1749,19 @@ export function reconcileFeedLatestWindow(
     : applyNewerConfirmedVersions(latestMessages, versionIndex);
   const currentConfirmed = current.messages.filter((message) => !chatMessagePendingSend(message));
   const visibleSyncedThroughAt = current.visiblePageSyncedThroughAt ?? null;
+  const visibleSyncedThroughMessageId = current.visiblePageSyncedThroughMessageId ?? null;
   const overlapBaseMessages =
     visibleSyncedThroughAt !== null
       ? visibleSyncedThroughAt === ""
         ? []
-        : currentConfirmed.filter((message) => message.createdAt <= visibleSyncedThroughAt)
+        : currentConfirmed.filter((message) => {
+            const cmp = compareMessageAgainstSyncedBoundary(
+              message,
+              visibleSyncedThroughAt,
+              visibleSyncedThroughMessageId,
+            );
+            return cmp !== null && cmp <= 0;
+          })
       : currentConfirmed;
   const overlapIds = new Set(overlapBaseMessages.map((message) => message.id));
   const latestRootMessages = versionedLatestMessages.filter((message) => !message.rootMessageId);
@@ -1465,10 +1780,23 @@ export function reconcileFeedLatestWindow(
     );
 
   const pendingMessages = stripPendingMessagesByIds(current.pendingMessages, confirmedLatestIds);
+  const latestRootTail = latestConfirmedMessage(latestRootMessages);
   const latestPageSyncedMessageAt =
     options.latestPageSyncedMessageAt !== undefined
       ? options.latestPageSyncedMessageAt
-      : (latestConfirmedMessage(latestRootMessages)?.createdAt ?? "");
+      : (latestRootTail ? chatMessageRawOrderKey(latestRootTail) : "");
+  const latestPageSyncedMessageId =
+    options.latestPageSyncedMessageId !== undefined
+      ? options.latestPageSyncedMessageId
+      : options.latestPageSyncedMessageAt !== undefined
+        ? (!options.latestPageSyncedMessageAt ? null : (latestRootTail && compareChatOrderTimestamps(chatMessageRawOrderKey(latestRootTail), options.latestPageSyncedMessageAt) === 0 ? latestRootTail.id : null))
+        : (latestRootTail?.id ?? null);
+  const latestWindowHasOlder = options.hasOlderMessages ?? versionedLatestMessages.length >= pageSize;
+  const latestWindowNextBefore = resolveFeedNextBefore(
+    latestRootMessages,
+    latestWindowHasOlder,
+    options.nextBefore,
+  );
 
   const strippedCurrentMessages = stripPendingMessagesByIds(current.messages, confirmedLatestIds);
   const preserveVisibleReconciliation = (
@@ -1487,11 +1815,16 @@ export function reconcileFeedLatestWindow(
           ? current.hasNewerMessages || tailHasUnshownMessages
           : true,
         latestPageSyncedMessageAt,
+        latestPageSyncedMessageId,
+        latestWindowHasOlderMessages: latestWindowHasOlder,
         latestWindowMessages: versionedLatestMessages,
+        latestWindowNextBefore,
+        latestWindowSynced: versionedLatestMessages.length > 0,
         messages: remainingMessages,
         pendingMessages,
         syncedAt: new Date().toISOString(),
         visiblePageSyncedThroughAt: current.visiblePageSyncedThroughAt ?? null,
+        visiblePageSyncedThroughMessageId: current.visiblePageSyncedThroughMessageId ?? null,
       }),
     };
   };
@@ -1508,7 +1841,7 @@ export function reconcileFeedLatestWindow(
       byId.set(message.id, message);
     }
   }
-  const merged = Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const merged = Array.from(byId.values()).sort(compareChatMessages);
   const trimmed = trimFeedWindow(merged, "newer");
   if (
     options.protectedMessageId &&
@@ -1518,26 +1851,126 @@ export function reconcileFeedLatestWindow(
     const preservedVisibleMessages = strippedCurrentMessages.map((message) => byId.get(message.id) ?? message);
     return preserveVisibleReconciliation(true, preservedVisibleMessages);
   }
+  const currentOldest = currentConfirmed.find((message) => !message.rootMessageId);
+  const latestOldest = latestRootMessages.find((message) => !chatMessagePendingSend(message));
+  const trimmedOldest = trimmed.messages.find((message) => !chatMessagePendingSend(message) && !message.rootMessageId);
+  const nextHasOlder = trimmed.droppedOlder
+    ? true
+    : !trimmedOldest
+      ? false
+      : currentOldest && compareChatMessages(trimmedOldest, currentOldest) === 0
+        ? (
+            latestOldest &&
+            compareChatMessages(trimmedOldest, latestOldest) === 0 &&
+            options.hasOlderMessages !== undefined
+              ? options.hasOlderMessages
+              : current.hasOlderMessages
+          )
+        : latestWindowHasOlder;
+  const nextBefore = resolveFeedNextBefore(
+    trimmed.messages,
+    nextHasOlder,
+    currentConfirmed.length === 0 ? options.nextBefore : (current.nextBefore ?? options.nextBefore),
+  );
   const next = createFeedSnapshot({
     ...current,
     hasNewerMessages: false,
-    hasOlderMessages: current.hasOlderMessages || versionedLatestMessages.length >= pageSize || trimmed.droppedOlder,
+    hasOlderMessages: nextHasOlder,
     latestPageSyncedMessageAt,
+    latestPageSyncedMessageId,
+    latestWindowHasOlderMessages: undefined,
     latestWindowMessages: [],
+    latestWindowNextBefore: null,
+    latestWindowSynced: false,
     messages: trimmed.messages,
+    nextBefore,
     pendingMessages,
     syncedAt: new Date().toISOString(),
     visiblePageSyncedThroughAt: latestPageSyncedMessageAt,
+    visiblePageSyncedThroughMessageId: latestPageSyncedMessageId,
     windowKind: "latest",
   });
   next.unverifiedTailNeedsRecovery = current.unverifiedTailNeedsRecovery && hasUnverifiedConfirmedTail(next);
   return { mergedIntoVisibleWindow: true, snapshot: next };
 }
 
+// Positioning defers tail inserts, never the subsequent merge; a disjoint tail stays behind hasNewerMessages.
+export function mergePositionedFeedTail(snapshot: ChatFeedSnapshot, protectedMessageId?: string) {
+  if (!canPromoteReconciledLatestWindow(snapshot)) return snapshot;
+  const result = reconcileFeedLatestWindow(snapshot, snapshot.latestWindowMessages, chatMessagePageSize, {
+    hasOlderMessages: snapshot.latestWindowHasOlderMessages,
+    latestPageSyncedMessageAt: snapshot.latestPageSyncedMessageAt,
+    latestPageSyncedMessageId: snapshot.latestPageSyncedMessageId,
+    nextBefore: snapshot.latestWindowNextBefore,
+    protectedMessageId,
+  });
+  return result.mergedIntoVisibleWindow ? result.snapshot : snapshot;
+}
+
+export type ChatFeedPositionSettleTailOutcome = "deferred" | "followed" | "merged" | "none";
+
+export function resolveChatFeedPositionSettleTail(input: {
+  allowFollowMergedTail: boolean;
+  atBottom: boolean;
+  interrupted: boolean;
+  protectedMessageId?: string;
+  snapshot: ChatFeedSnapshot | undefined;
+}): {
+  outcome: ChatFeedPositionSettleTailOutcome;
+  shouldFollowLatest: boolean;
+  snapshot: ChatFeedSnapshot | undefined;
+} {
+  const { allowFollowMergedTail, atBottom, interrupted, protectedMessageId, snapshot } = input;
+  if (!snapshot) {
+    return { outcome: "none", shouldFollowLatest: false, snapshot };
+  }
+  const merged = snapshot.latestWindowMessages.length > 0
+    ? mergePositionedFeedTail(snapshot, protectedMessageId)
+    : snapshot;
+  const didMerge = merged !== snapshot;
+  if (interrupted) {
+    return {
+      outcome: didMerge ? "merged" : "none",
+      shouldFollowLatest: false,
+      snapshot: merged,
+    };
+  }
+  const completeTail = isChatFeedSnapshotAtCompleteTail(merged);
+  if (!didMerge) {
+    if (
+      atBottom &&
+      allowFollowMergedTail &&
+      !snapshot.unverifiedTailNeedsRecovery &&
+      snapshot.latestWindowMessages.length > 0 &&
+      (!snapshot.syncedAt || snapshot.latestWindowSynced === false)
+    ) {
+      return {
+        outcome: "deferred",
+        shouldFollowLatest: false,
+        snapshot: merged,
+      };
+    }
+    return {
+      outcome: "none",
+      shouldFollowLatest: atBottom && completeTail,
+      snapshot: merged,
+    };
+  }
+  const shouldFollowLatest = atBottom && allowFollowMergedTail && completeTail;
+  return {
+    outcome: shouldFollowLatest ? "followed" : "merged",
+    shouldFollowLatest,
+    snapshot: merged,
+  };
+}
+
 export function promoteReconciledLatestWindow(snapshot: ChatFeedSnapshot | undefined) {
   if (!canPromoteReconciledLatestWindow(snapshot)) return snapshot;
   return replaceFeedMessages(snapshot, snapshot!.latestWindowMessages, chatMessagePageSize, {
+    hasOlderMessages: snapshot!.latestWindowHasOlderMessages,
     latestPageSyncedMessageAt: snapshot!.latestPageSyncedMessageAt,
+    latestPageSyncedMessageId: snapshot!.latestPageSyncedMessageId,
+    nextBefore: snapshot!.latestWindowNextBefore,
     windowKind: "latest",
   });
 }
@@ -1615,10 +2048,20 @@ export function prependOlderFeedMessages(
   pageSize = chatMessagePageSize,
   options: {
     actorUserId?: string;
+    anchorFound?: boolean;
+    hasOlderMessages?: boolean;
+    nextBefore?: ChatMessagePageCursor | null;
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
   } = {},
 ) {
   const current = snapshot ?? createFeedSnapshot();
+  if (options.anchorFound === false && options.hasOlderMessages === true && olderMessages.length === 0) {
+    return {
+      ...current,
+      hasOlderMessages: true,
+      nextBefore: current.nextBefore ?? deriveFeedNextBefore(current.messages),
+    };
+  }
   const versionIndex = buildConfirmedVersionIndex(current, olderMessages);
   const versionedOlder = applyNewerConfirmedVersions(olderMessages, versionIndex);
   const protectedOlder = options.protectedFieldsByMessageId?.size
@@ -1633,18 +2076,25 @@ export function prependOlderFeedMessages(
   const byId = new Map<string, ChatMessage>();
   for (const message of [...protectedOlder, ...currentVersioned]) byId.set(message.id, message);
   const trimmed = trimFeedWindow(
-    Array.from(byId.values()).sort((left, right) => left.createdAt.localeCompare(right.createdAt)),
+    Array.from(byId.values()).sort(compareChatMessages),
     "older",
   );
+  const hasOlderMessages = options.hasOlderMessages ?? protectedOlder.length >= pageSize;
+  const trimmedTail = latestConfirmedMessage(trimmed.messages);
   return {
     ...current,
-    hasOlderMessages: protectedOlder.length >= pageSize,
+    hasOlderMessages,
     hasNewerMessages: current.hasNewerMessages || trimmed.droppedNewer,
     latestPageSyncedMessageAt: trimmed.droppedNewer ? null : current.latestPageSyncedMessageAt,
+    latestPageSyncedMessageId: trimmed.droppedNewer ? null : current.latestPageSyncedMessageId,
     messages: trimmed.messages,
+    nextBefore: resolveFeedNextBefore(trimmed.messages, hasOlderMessages, options.nextBefore),
     visiblePageSyncedThroughAt: trimmed.droppedNewer
-      ? (latestConfirmedMessage(trimmed.messages)?.createdAt ?? "")
+      ? (trimmedTail ? chatMessageRawOrderKey(trimmedTail) : "")
       : current.visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId: trimmed.droppedNewer
+      ? (trimmedTail?.id ?? null)
+      : current.visiblePageSyncedThroughMessageId,
     windowKind: trimmed.droppedNewer ? "context" : current.windowKind,
   };
 }
@@ -1658,7 +2108,7 @@ export function rememberFeedScroll(
   if (!snapshot || !scrollAnchor) return null;
   const message = snapshot.messages.find((item) => item.id === scrollAnchor.messageId);
   if (!message || message.channelId !== channelId || chatMessagePendingSend(message)) return null;
-  return { ...snapshot, hasScrollPosition: true, scrollAnchor, scrollTop: Math.max(0, scrollTop) };
+  return { ...snapshot, scrollAnchor, scrollTop: Math.max(0, scrollTop) };
 }
 
 export function buildUnreadAnchor(channel: ChatChannel, currentUserId?: string): UnreadAnchor | null {
@@ -1674,6 +2124,7 @@ export function buildUnreadAnchor(channel: ChatChannel, currentUserId?: string):
     channelId: channel.id,
     lastReadAt: member?.lastReadAt ?? null,
     lastReadMessageId: member?.lastReadMessageId ?? null,
+    lastReadOrderKey: member?.lastReadOrderKey ?? null,
     manuallyUnread: Boolean(member?.manuallyUnread),
     mainMentionCount: channel.mainMentionCount,
     mentionCount: channel.mentionCount,
@@ -1701,39 +2152,162 @@ export function chatUnreadControlKind(input: {
   return null;
 }
 
-export function resolveUnreadJumpTarget(input: {
-  currentUserId?: string;
-  hasOlderMessages: boolean;
-  messages: ChatMessage[];
-  unreadAnchor: UnreadAnchor | null;
-}): { dividerIndex: number; jumpTarget: ChatUnreadJumpTarget; messageId: string | null } | null {
-  const { currentUserId, hasOlderMessages, messages, unreadAnchor } = input;
-  if (!hasMainFeedUnread(unreadAnchor) || messages.length === 0) return null;
-
-  const firstUnreadIndex = messages.findIndex((message) => {
-    if (message.deletedAt) return false;
-    if (unreadAnchor.lastReadAt && message.createdAt <= unreadAnchor.lastReadAt) return false;
-    return message.authorUserId !== currentUserId || unreadAnchor.manuallyUnread;
+export function hasMessagesBeyondSyncedVisibleBoundary(
+  messages: readonly ChatMessage[],
+  visiblePageSyncedThroughAt?: string | null,
+  visiblePageSyncedThroughMessageId?: string | null,
+): boolean {
+  if (visiblePageSyncedThroughAt == null) return false;
+  return messages.some((message) => {
+    if (message.rootMessageId || chatMessageSendStatus(message)) return false;
+    const cmp = compareMessageAgainstSyncedBoundary(
+      message,
+      visiblePageSyncedThroughAt,
+      visiblePageSyncedThroughMessageId,
+    );
+    return cmp !== null && cmp > 0;
   });
+}
 
-  if (firstUnreadIndex < 0) {
-    return { dividerIndex: -1, jumpTarget: { contextRequired: true, surface: "main" }, messageId: null };
+// Single shared eligibility rule for both unread-jump target resolution and visible read-through.
+// Server buildChannels() sets unreadCount=1 when manuallyUnread && realUnread===0.
+// Own-message manual fallback is allowed ONLY when the post-watermark window is provably complete
+// and verified (!hasNewerMessages && !boundaryMayBeOlder && !hasUnverifiedTailMessages), so seeing
+// zero other-user messages proves realUnread===0; otherwise callers defer to the server target.
+export function canUseManualUnreadFallback(input: {
+  hasNewerMessages: boolean;
+  hasOlderMessages: boolean;
+  hasUnverifiedTailMessages: boolean;
+  messages: readonly ChatMessage[];
+  unreadAnchor: UnreadAnchor | null;
+}): boolean {
+  const { hasNewerMessages, hasOlderMessages, hasUnverifiedTailMessages, messages, unreadAnchor } = input;
+  if (
+    !unreadAnchor ||
+    !unreadAnchor.manuallyUnread ||
+    unreadAnchor.unreadCount > 1 ||
+    unreadAnchor.mainMentionCount > 0 ||
+    hasNewerMessages ||
+    hasUnverifiedTailMessages
+  ) {
+    return false;
   }
-
-  const message = messages[firstUnreadIndex];
+  const anchorCursor: ChatOrderPosition | null = (unreadAnchor.lastReadOrderKey || unreadAnchor.lastReadAt)
+    ? {
+        createdAt: unreadAnchor.lastReadAt,
+        messageId: unreadAnchor.lastReadMessageId,
+        orderKey: unreadAnchor.lastReadOrderKey,
+      }
+    : null;
+  const firstLoaded = messages[0];
   const boundaryMayBeOlder =
     hasOlderMessages &&
-    firstUnreadIndex === 0 &&
-    (!unreadAnchor.lastReadAt || message.createdAt > unreadAnchor.lastReadAt);
+    Boolean(firstLoaded) &&
+    (
+      !anchorCursor ||
+      compareChatReadPosition(
+        { createdAt: firstLoaded.createdAt, messageId: firstLoaded.id, orderKey: firstLoaded.orderKey },
+        anchorCursor,
+      ) > 0
+    );
+  return !boundaryMayBeOlder;
+}
 
-  if (boundaryMayBeOlder) {
+export function resolveUnreadJumpTarget(input: {
+  currentUserId?: string;
+  hasNewerMessages?: boolean;
+  hasOlderMessages: boolean;
+  hasUnverifiedTailMessages?: boolean;
+  messages: ChatMessage[];
+  unreadAnchor: UnreadAnchor | null;
+  visiblePageSyncedThroughAt?: string | null;
+  visiblePageSyncedThroughMessageId?: string | null;
+}): { dividerIndex: number; jumpTarget: ChatUnreadJumpTarget; messageId: string | null } | null {
+  const { currentUserId, hasNewerMessages = false, hasOlderMessages, messages, unreadAnchor } = input;
+  if (!hasMainFeedUnread(unreadAnchor) || messages.length === 0) return null;
+
+  const anchorCursor: ChatOrderPosition | null = (unreadAnchor.lastReadOrderKey || unreadAnchor.lastReadAt)
+    ? {
+        createdAt: unreadAnchor.lastReadAt,
+        messageId: unreadAnchor.lastReadMessageId,
+        orderKey: unreadAnchor.lastReadOrderKey,
+      }
+    : null;
+
+  const isAfterWatermark = (message: ChatMessage) => {
+    if (message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) return false;
+    if (!anchorCursor) return true;
+    return compareChatReadPosition(
+      { createdAt: message.createdAt, messageId: message.id, orderKey: message.orderKey },
+      anchorCursor,
+    ) > 0;
+  };
+
+  const firstLoaded = messages[0];
+  const boundaryMayBeOlder =
+    hasOlderMessages &&
+    Boolean(firstLoaded) &&
+    (
+      !anchorCursor ||
+      compareChatReadPosition(
+        { createdAt: firstLoaded.createdAt, messageId: firstLoaded.id, orderKey: firstLoaded.orderKey },
+        anchorCursor,
+      ) > 0
+    );
+
+  // Match server getChatMainUnreadContext priority 1: earliest visible other-user unread main message.
+  const firstOtherUnreadIndex = messages.findIndex(
+    (message) => isAfterWatermark(message) && message.authorUserId !== currentUserId,
+  );
+  if (firstOtherUnreadIndex >= 0) {
+    if (boundaryMayBeOlder) {
+      return { dividerIndex: -1, jumpTarget: { contextRequired: true, surface: "main" }, messageId: null };
+    }
+    const targetMessage = messages[firstOtherUnreadIndex];
+    return {
+      dividerIndex: firstOtherUnreadIndex,
+      jumpTarget: { contextRequired: false, messageId: targetMessage.id, surface: "main" },
+      messageId: targetMessage.id,
+    };
+  }
+
+  const hasUnverifiedTailMessages =
+    Boolean(input.hasUnverifiedTailMessages) ||
+    hasMessagesBeyondSyncedVisibleBoundary(
+      messages,
+      input.visiblePageSyncedThroughAt,
+      input.visiblePageSyncedThroughMessageId,
+    );
+  if (!canUseManualUnreadFallback({
+    hasNewerMessages,
+    hasOlderMessages,
+    hasUnverifiedTailMessages,
+    messages,
+    unreadAnchor,
+  })) {
     return { dividerIndex: -1, jumpTarget: { contextRequired: true, surface: "main" }, messageId: null };
   }
 
+  // Candidate rank 0: earliest visible main message after watermark (including own messages).
+  let fallbackIndex = messages.findIndex((message) => isAfterWatermark(message));
+  // Candidate rank 1: latest visible main message when nothing remains after watermark.
+  if (fallbackIndex < 0) {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const candidate = messages[index];
+      if (!candidate.rootMessageId && !candidate.deletedAt && !chatMessageSendStatus(candidate)) {
+        fallbackIndex = index;
+        break;
+      }
+    }
+  }
+  if (fallbackIndex < 0) {
+    return { dividerIndex: -1, jumpTarget: { contextRequired: true, surface: "main" }, messageId: null };
+  }
+  const fallbackMessage = messages[fallbackIndex];
   return {
-    dividerIndex: firstUnreadIndex,
-    jumpTarget: { contextRequired: false, messageId: message.id, surface: "main" },
-    messageId: message.id,
+    dividerIndex: fallbackIndex,
+    jumpTarget: { contextRequired: false, messageId: fallbackMessage.id, surface: "main" },
+    messageId: fallbackMessage.id,
   };
 }
 

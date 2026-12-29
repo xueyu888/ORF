@@ -25,7 +25,9 @@ type ChatMessageFeedProps = {
   textReferences?: readonly ChatFeedbackReference[];
   focusMessageId: string | null;
   canLoadLatest: boolean;
+  hasNewerMessages?: boolean;
   hasOlderMessages: boolean;
+  hasUnverifiedTailMessages?: boolean;
   loadingMessages: boolean;
   loadingOlderMessages: boolean;
   mentionableUsers: ChatUser[];
@@ -78,7 +80,9 @@ export function ChatMessageFeed({
   textReferences,
   focusMessageId,
   canLoadLatest,
+  hasNewerMessages,
   hasOlderMessages,
+  hasUnverifiedTailMessages,
   loadingMessages,
   loadingOlderMessages,
   mentionableUsers,
@@ -135,7 +139,9 @@ export function ChatMessageFeed({
             editingMessageId={editingMessageId}
             feedbackItems={textReferences ?? feedbackItems}
             focusMessageId={focusMessageId}
+            hasNewerMessages={hasNewerMessages}
             hasOlderMessages={hasOlderMessages}
+            hasUnverifiedTailMessages={hasUnverifiedTailMessages}
             loadingOlderMessages={loadingOlderMessages}
             mentionableUsers={mentionableUsers}
             messages={messages}
@@ -190,7 +196,9 @@ function MessageList({
   feedbackItems,
   textReferences,
   focusMessageId,
+  hasNewerMessages,
   hasOlderMessages,
+  hasUnverifiedTailMessages,
   loadingOlderMessages,
   mentionableUsers,
   messages,
@@ -227,7 +235,14 @@ function MessageList({
     return <EmptyState compact title="这里还没有消息。" />;
   }
   let lastDay = "";
-  const unreadTarget = resolveUnreadJumpTarget({ currentUserId, hasOlderMessages, messages, unreadAnchor });
+  const unreadTarget = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages,
+    hasOlderMessages,
+    hasUnverifiedTailMessages,
+    messages,
+    unreadAnchor,
+  });
   const unreadDividerIndex = unreadTarget?.dividerIndex ?? -1;
   const unreadMessageId = unreadTarget?.messageId ?? null;
   const threadMentionCount = unreadAnchor?.threadMentionCount ?? 0;

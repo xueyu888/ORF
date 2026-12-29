@@ -1,13 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
+import { chatChannelReadProof, chatReadStartedAt } from "../../../state/apiClient";
 import { chatBootstrapSnapshot, loadChatBootstrap, loadChatUsers } from "../../../state/readModelQueries";
 import type { ChatBootstrap, ChatChannel } from "../../../types/orf";
 import type { OrfReadModelInvalidation } from "../../../types/realtime";
 import { requestClientUpdateCenterOpen } from "../../client-updates/clientUpdateCenterEvents";
 import { readModelInvalidationKey } from "../../realtime/readModelInvalidations";
-import { currentMembership, sortChannels, upsertChannel } from "../feed/chatModels";
+import { currentMembership, mergeBootstrapChannels, sortChannels, upsertChannel } from "../feed/chatModels";
+import { getSessionChatReadReceiptController } from "../feed/chatReadReceiptController";
+import {
+  getActiveChatSyncTeamId,
+  getActiveChatSyncTeamSwitchEpoch,
+  setActiveChatSyncTeamId,
+  shouldCommitChatSyncResult,
+  subscribeActiveChatSyncTeam,
+} from "../sync/chatSyncCursor";
 import { chatPresenceProtocolUpgradeMessage, hasChatPresenceProtocolMismatch } from "./chatPresence";
 
 const chatPresenceRefreshThrottleMs = 15_000;
+const noChannels: ChatChannel[] = [];
 
 export function useChatBootstrapState({
   currentUserId,
@@ -19,12 +30,28 @@ export function useChatBootstrapState({
   readModelInvalidations: OrfReadModelInvalidation[];
 }) {
   const initialBootstrapRef = useRef<ChatBootstrap | undefined>(chatBootstrapSnapshot());
-  const [bootstrap, setBootstrap] = useState<ChatBootstrap | null>(() => initialBootstrapRef.current ?? null);
+  const switchEpoch = useSyncExternalStore(
+    subscribeActiveChatSyncTeam,
+    () => getActiveChatSyncTeamSwitchEpoch(currentUserId),
+    () => 0,
+  );
+  const [confirmed, setBootstrap] = useState<(ChatBootstrap & { switchEpoch: number }) | null>(() =>
+    initialBootstrapRef.current ? { ...initialBootstrapRef.current, switchEpoch } : null,
+  );
+  // Channels carry no team ID. Only expose the list belonging to the confirmed bootstrap.
+  const activeTeamId = getActiveChatSyncTeamId(currentUserId);
+  const bootstrap = confirmed?.switchEpoch === switchEpoch && (!activeTeamId || confirmed.teamId === activeTeamId)
+    ? confirmed
+    : null;
   const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [channels, setChannels] = useState<ChatChannel[]>(() => sortChannels(initialBootstrapRef.current?.channels ?? [], currentUserId));
   const [loading, setLoading] = useState(() => initialBootstrapRef.current === undefined);
   const handledBootstrapInvalidationKeyRef = useRef("");
   const handledPresenceInvalidationKeyRef = useRef("");
+  const bootstrapRequestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const bootstrapRef = useRef<ChatBootstrap | null>(bootstrap);
+  bootstrapRef.current = bootstrap;
   const lastPresenceRefreshAtRef = useRef(0);
   const presenceRefreshTimerRef = useRef<number | null>(null);
 
@@ -62,30 +89,109 @@ export function useChatBootstrapState({
     );
   }, [bootstrap?.permissions.canManageAnyChannel, bootstrap?.permissions.canManageAnyMembers, currentUserId]);
 
-  const refreshBootstrap = useCallback(async (force = false) => {
-    const data = await loadChatBootstrap({ force });
-    if (hasChatPresenceProtocolMismatch(data.users)) {
-      setBootstrap(null);
-      setBootstrapError(chatPresenceProtocolUpgradeMessage);
-      setChannels([]);
-      requestClientUpdateCenterOpen({ notice: chatPresenceProtocolUpgradeMessage });
-      throw new Error(chatPresenceProtocolUpgradeMessage);
+  const refreshBootstrap = useCallback(async (
+    force = false,
+    options: { notifyOnError?: boolean; resetOnError?: boolean } = {},
+  ) => {
+    const requestId = bootstrapRequestIdRef.current + 1;
+    bootstrapRequestIdRef.current = requestId;
+    const authSession = getActiveAuthSessionSnapshot();
+    const startTeamId = getActiveChatSyncTeamId(currentUserId);
+    const startTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(currentUserId);
+    const isLatestRequest = () =>
+      mountedRef.current &&
+      isAuthSessionSnapshotCurrent(authSession) &&
+      bootstrapRequestIdRef.current === requestId;
+    try {
+      const cached = chatBootstrapSnapshot();
+      const data = await loadChatBootstrap({ force });
+      if (!isLatestRequest()) {
+        return null;
+      }
+      const currentTeamId = getActiveChatSyncTeamId(currentUserId);
+      const currentTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(currentUserId);
+      if (!shouldCommitChatSyncResult({
+        currentTeamId,
+        currentTeamSwitchEpoch,
+        responseTeamId: data.teamId,
+        startTeamId,
+        startTeamSwitchEpoch,
+      })) {
+        return null;
+      }
+      if (hasChatPresenceProtocolMismatch(data.users)) {
+        setBootstrap(null);
+        setBootstrapError(chatPresenceProtocolUpgradeMessage);
+        setChannels([]);
+        setLoading(false);
+        requestClientUpdateCenterOpen({ notice: chatPresenceProtocolUpgradeMessage });
+        throw new Error(chatPresenceProtocolUpgradeMessage);
+      }
+      setActiveChatSyncTeamId(currentUserId, data.teamId);
+      // The read-model cache keeps the response object itself. A cache hit or a
+      // superseded HTTP response cannot prove current channel access.
+      if (data !== cached && data === chatBootstrapSnapshot()) {
+        const receipts = getSessionChatReadReceiptController();
+        const startedAt = chatReadStartedAt(data);
+        for (const channel of data.channels) receipts.confirmAuthoritativeChannelReadable(channel.id, startedAt, channel);
+      }
+      const sameTeam = bootstrapRef.current?.teamId === data.teamId;
+      setBootstrap({ ...data, switchEpoch: getActiveChatSyncTeamSwitchEpoch(currentUserId) });
+      setBootstrapError(null);
+      setChannels((current) => (
+        sameTeam
+          ? mergeBootstrapChannels(current, data.channels, currentUserId)
+          : sortChannels(data.channels, currentUserId)
+      ));
+      setLoading(false);
+      return data;
+    } catch (error) {
+      if (!isLatestRequest()) {
+        return null;
+      }
+      const message = error instanceof Error ? error.message : "加载聊天失败";
+      if (options.resetOnError || bootstrapRef.current === null) {
+        setBootstrap(null);
+        setChannels([]);
+        setBootstrapError(message);
+      }
+      setLoading(false);
+      if (options.notifyOnError) {
+        notify(message);
+      }
+      throw error;
     }
-    setBootstrap(data);
-    setBootstrapError(null);
-    setChannels(sortChannels(data.channels, currentUserId));
-    return data;
-  }, [currentUserId]);
+  }, [currentUserId, notify]);
+
+  const reconcileChannelFromBootstrap = useCallback(async (channelId: string) => {
+    const data = await refreshBootstrap(true);
+    if (!data) throw new Error("bootstrap superseded");
+    return chatChannelReadProof(data, channelId);
+  }, [refreshBootstrap]);
 
   const refreshChatUsers = useCallback(async (force = false) => {
+    const authSession = getActiveAuthSessionSnapshot();
+    const startTeamId = getActiveChatSyncTeamId(currentUserId);
+    const startTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(currentUserId);
     const data = await loadChatUsers({ force });
+    if (!mountedRef.current || !isAuthSessionSnapshotCurrent(authSession)) {
+      return null;
+    }
+    const currentTeamId = getActiveChatSyncTeamId(currentUserId);
+    const currentTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(currentUserId);
+    if (
+      currentTeamSwitchEpoch !== startTeamSwitchEpoch ||
+      (startTeamId && currentTeamId && currentTeamId !== startTeamId)
+    ) {
+      return null;
+    }
     if (hasChatPresenceProtocolMismatch(data.users)) {
       requestClientUpdateCenterOpen({ notice: chatPresenceProtocolUpgradeMessage });
       throw new Error(chatPresenceProtocolUpgradeMessage);
     }
     setBootstrap((current) => (current ? { ...current, users: data.users } : current));
     return data;
-  }, []);
+  }, [currentUserId]);
 
   const queuePresenceRefresh = useCallback(() => {
     const run = () => {
@@ -107,10 +213,14 @@ export function useChatBootstrapState({
     }
   }, [refreshChatUsers]);
 
-  useEffect(() => () => {
-    if (presenceRefreshTimerRef.current !== null) {
-      window.clearTimeout(presenceRefreshTimerRef.current);
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (presenceRefreshTimerRef.current !== null) {
+        window.clearTimeout(presenceRefreshTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -128,43 +238,18 @@ export function useChatBootstrapState({
   }, [bootstrap, bootstrapError, loading, presenceInvalidationKey, queuePresenceRefresh]);
 
   useEffect(() => {
-    let cancelled = false;
     const cached = chatBootstrapSnapshot();
     setLoading(cached === undefined);
     setBootstrapError(null);
-    void refreshBootstrap(false)
-      .catch((error) => {
-        if (!cancelled) {
-          const message = error instanceof Error ? error.message : "加载聊天失败";
-          if (!cached) {
-            setBootstrap(null);
-            setChannels([]);
-            setBootstrapError(message);
-          }
-          notify(message);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [notify, refreshBootstrap]);
+    const teamId = getActiveChatSyncTeamId(currentUserId);
+    void refreshBootstrap(Boolean(teamId && cached && teamId !== cached.teamId), { notifyOnError: true }).catch(() => undefined);
+  }, [currentUserId, refreshBootstrap]);
 
   const handleRetryBootstrap = useCallback(() => {
     setLoading(chatBootstrapSnapshot() === undefined);
     setBootstrapError(null);
-    void refreshBootstrap(true)
-      .catch((error) => {
-        const message = error instanceof Error ? error.message : "加载聊天失败";
-        setBootstrap(null);
-        setChannels([]);
-        setBootstrapError(message);
-        notify(message);
-      })
-      .finally(() => setLoading(false));
-  }, [notify, refreshBootstrap]);
+    void refreshBootstrap(true, { notifyOnError: true, resetOnError: true }).catch(() => undefined);
+  }, [refreshBootstrap]);
 
   const handleOpenUpdateCenter = useCallback(() => {
     requestClientUpdateCenterOpen({ notice: chatPresenceProtocolUpgradeMessage });
@@ -175,10 +260,11 @@ export function useChatBootstrapState({
     bootstrap,
     bootstrapError,
     canManageChannel,
-    channels,
+    channels: bootstrap ? channels : noChannels,
     handleOpenUpdateCenter,
     handleRetryBootstrap,
-    loading,
+    loading: loading || Boolean(confirmed && !bootstrap),
+    reconcileChannelFromBootstrap,
     refreshBootstrap,
     setChannels,
     usersById,

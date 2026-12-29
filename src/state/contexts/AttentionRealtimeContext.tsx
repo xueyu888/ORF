@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { hasPermission } from "../../config/permissions";
 import {
@@ -20,8 +20,27 @@ import {
   type ChatRealtimeAttentionIntent,
 } from "../../features/chat/chatNativeNotificationModel";
 import { getChatNativeNotificationViewState } from "../../features/chat/chatNativeNotificationViewState";
-import { readChatSyncCursor, writeChatSyncCursor } from "../../features/chat/chatSyncCursor";
-import { resolveChatSyncCheckpoint } from "../../features/chat/chatSyncRecovery";
+import {
+  evictChatFeedChannelSnapshot,
+  invalidateChatFeedPreviews,
+  recordChatFeedAffectedMessages,
+} from "../../features/chat/chatFeedSessionCache";
+import { chatRealtimeReconciliationScope } from "../../features/chat/chatRealtimeReconciliation";
+import {
+  clearTabChatSyncCursors,
+  getActiveChatSyncTeamId,
+  getActiveChatSyncTeamSwitchEpoch,
+  readChatSyncCursor,
+  setActiveChatSyncTeamId,
+  shouldCommitChatSyncResult,
+  subscribeActiveChatSyncTeam,
+  writeChatSyncCursor,
+} from "../../features/chat/chatSyncCursor";
+import {
+  applyChatSyncRecoveryInvalidations,
+  resolveChatSyncRecovery,
+} from "../../features/chat/chatSyncRecovery";
+import { invalidateChatBootstrap } from "../readModelQueries";
 import { requestClientUpdateCheck } from "../../features/client-updates/clientUpdateCenterEvents";
 import { prepareDesktopNotificationAvatar } from "../../features/desktop/desktopNotificationAvatar";
 import {
@@ -106,7 +125,7 @@ const AttentionRealtimeContext = createContext<AttentionRealtimeContextValue | n
 export function AttentionRealtimeProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { authReady, authUserId, currentUser, isApproved, isAuthenticated, permissionRules } = useAuthSession();
+  const { authReady, authSessionGeneration, authUserId, currentUser, isApproved, isAuthenticated, permissionRules } = useAuthSession();
   const canReadChat = hasPermission(currentUser, permissionRules, "chat.read");
   const appAttentionState = useAppAttentionState();
 
@@ -263,11 +282,11 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     setWorkLogReminderState(response.reminder);
   }, [isCurrentSession]);
 
-  const refreshChatUnreadSummary = useCallback(async () => {
+  const refreshChatUnreadSummary = useCallback(async (options?: { signal?: AbortSignal }) => {
     const generation = sessionGenerationRef.current;
     const expectedUserId = activeUserIdRef.current;
     const version = ++chatUnreadSummaryVersionRef.current;
-    const summary = await getChatUnreadSummary();
+    const summary = await getChatUnreadSummary(options);
     if (!isCurrentSession(generation, expectedUserId) || version < latestAppliedChatUnreadSummaryVersionRef.current) {
       return summary;
     }
@@ -276,30 +295,74 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     return summary;
   }, [isCurrentSession]);
 
-  const reconcileChatAttentionState = useCallback(async () => {
+  const reconcileAttentionSummaryState = useCallback(async (_request: unknown, signal?: AbortSignal) => {
     const generation = sessionGenerationRef.current;
     const requestUserId = currentUser?.id ?? null;
     const settledRealtimeEventIds = new Set(chatRealtimeAttentionIntentsRef.current.map((intent) => intent.eventId));
-    let synchronizedCursor: Awaited<ReturnType<typeof resolveChatSyncCheckpoint>> | null = null;
-    if (requestUserId && canReadChat) {
-      const storedCursor = readChatSyncCursor(requestUserId);
-      synchronizedCursor = await resolveChatSyncCheckpoint({ fetchPage: getChatSync, storedCursor });
-      if (!isCurrentSession(generation, requestUserId)) return;
-    }
     await Promise.all([
-      refreshChatUnreadSummary(),
-      refreshNotifications(),
+      refreshChatUnreadSummary({ signal }),
+      refreshNotifications({ signal }),
     ]);
     if (!isCurrentSession(generation, requestUserId)) return;
-    if (requestUserId && synchronizedCursor) {
-      writeChatSyncCursor(requestUserId, synchronizedCursor);
-    }
     if (settledRealtimeEventIds.size > 0) {
       const remainingIntents = chatRealtimeAttentionIntentsRef.current.filter((intent) => !settledRealtimeEventIds.has(intent.eventId));
       chatRealtimeAttentionIntentsRef.current = remainingIntents;
       setChatRealtimeAttentionIntents(remainingIntents);
     }
-  }, [canReadChat, currentUser?.id, isCurrentSession, refreshChatUnreadSummary, refreshNotifications]);
+  }, [currentUser?.id, isCurrentSession, refreshChatUnreadSummary, refreshNotifications]);
+
+  const reconcileChatSyncState = useCallback(async (request: { epoch: number; reason: string }, signal?: AbortSignal) => {
+    const generation = sessionGenerationRef.current;
+    const requestUserId = currentUser?.id ?? null;
+    if (requestUserId && canReadChat) {
+      const startTeamId = getActiveChatSyncTeamId(requestUserId);
+      const startTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(requestUserId);
+      const storedCursor = startTeamId
+        ? readChatSyncCursor(requestUserId, { teamId: startTeamId })
+        : null;
+      const syncResult = await resolveChatSyncRecovery({
+        fetchPage: getChatSync,
+        signal,
+        storedCursor,
+      });
+      if (!isCurrentSession(generation, requestUserId)) return;
+      const currentTeamId = getActiveChatSyncTeamId(requestUserId);
+      const currentTeamSwitchEpoch = getActiveChatSyncTeamSwitchEpoch(requestUserId);
+      if (!shouldCommitChatSyncResult({
+        aborted: signal?.aborted,
+        currentTeamId,
+        currentTeamSwitchEpoch,
+        responseTeamId: syncResult.checkpoint.teamId,
+        startTeamId,
+        startTeamSwitchEpoch,
+      })) {
+        return;
+      }
+      const teamChanged = Boolean(startTeamId && syncResult.checkpoint.teamId !== startTeamId);
+      // Commit team-scoped tab cursor and preserve exact affected IDs before any full disconnect widening.
+      writeChatSyncCursor(
+        requestUserId,
+        { ...syncResult.checkpoint, mode: syncResult.mode },
+        { teamId: syncResult.checkpoint.teamId },
+      );
+      if (teamChanged || !currentTeamId) {
+        setActiveChatSyncTeamId(requestUserId, syncResult.checkpoint.teamId);
+      }
+      const forceFullAfterDisconnect =
+        teamChanged ||
+        request.reason === "online" ||
+        (request.reason === "connection" && request.epoch > 1);
+      applyChatSyncRecoveryInvalidations({
+        evictChannel: evictChatFeedChannelSnapshot,
+        forceFull: forceFullAfterDisconnect,
+        invalidateBootstrap: invalidateChatBootstrap,
+        invalidatePreviews: invalidateChatFeedPreviews,
+        publishSync: (changes) => publishChatRealtimeEvent({ eventType: "sync", ...changes }),
+        recordAffectedMessages: recordChatFeedAffectedMessages,
+        syncChanges: syncResult.changes,
+      });
+    }
+  }, [canReadChat, currentUser?.id, isCurrentSession]);
 
   const reserveChatNotification = useCallback((messageId: string) => {
     const messageIds = notifiedChatMessageIdsRef.current;
@@ -312,6 +375,16 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, []);
 
   const receiveRealtimeChatEvent = useCallback((event: ChatRealtimeEvent) => {
+    const scope = chatRealtimeReconciliationScope(event.eventType);
+    if (scope.bootstrap) invalidateChatBootstrap();
+    if (event.eventType === "channel.archived") {
+      evictChatFeedChannelSnapshot(event.channelId);
+    } else if (scope.feed) {
+      invalidateChatFeedPreviews([event.channelId]);
+      if (event.messageId && !event.rootMessageId) {
+        recordChatFeedAffectedMessages(event.channelId, [event.messageId]);
+      }
+    }
     publishChatRealtimeEvent(event);
     if (event.eventType === "typing") return;
     const viewState = getChatNativeNotificationViewState();
@@ -383,9 +456,18 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     }).catch(() => undefined);
   }, [authReady, authUserId, isApproved, isAuthenticated, navigate]);
 
+  const activeTeamSwitchEpoch = useSyncExternalStore(
+    subscribeActiveChatSyncTeam,
+    () => getActiveChatSyncTeamSwitchEpoch(authUserId),
+    () => 0,
+  );
+  const reconcilerSessionKey = authUserId
+    ? `${authUserId}:${authSessionGeneration}:${activeTeamSwitchEpoch}`
+    : null;
+
   const realtimeConnectionState = useRealtimeEvents({
     enabled: authReady && isAuthenticated && isApproved,
-    sessionKey: authUserId,
+    sessionKey: reconcilerSessionKey,
     onChatEvent: receiveRealtimeChatEvent,
     onClientUpdateAvailable: receiveClientUpdateAvailable,
     onNotification: receiveRealtimeNotification,
@@ -394,13 +476,26 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
     onWorkLogReminderResolved: receiveWorkLogReminderResolved,
   });
 
+  const chatSyncReconciliation = useRealtimeReconciliation({
+    connected: realtimeConnectionState.status === "connected",
+    connectionEpoch: realtimeConnectionState.connectionEpoch,
+    enabled: authReady && isAuthenticated && isApproved,
+    reconcile: reconcileChatSyncState,
+    sessionKey: reconcilerSessionKey,
+  });
+
   const chatAttentionReconciliation = useRealtimeReconciliation({
     connected: realtimeConnectionState.status === "connected",
     connectionEpoch: realtimeConnectionState.connectionEpoch,
     enabled: authReady && isAuthenticated && isApproved,
-    reconcile: reconcileChatAttentionState,
-    sessionKey: authUserId,
+    reconcile: reconcileAttentionSummaryState,
+    sessionKey: reconcilerSessionKey,
   });
+
+  const requestAttentionRecovery = useCallback((reason: "focus" | "online" | "visibility") => {
+    chatSyncReconciliation.request(reason);
+    chatAttentionReconciliation.request(reason);
+  }, [chatAttentionReconciliation.request, chatSyncReconciliation.request]);
 
   useEffect(() => {
     requestChatAttentionRealtimeReconciliationRef.current = () => {
@@ -412,16 +507,16 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
   }, [chatAttentionReconciliation.request]);
 
   const chatRealtimeRecoveryState = useMemo(
-    () => buildChatRealtimeRecoveryState(realtimeConnectionState, chatAttentionReconciliation.state),
-    [chatAttentionReconciliation.state, realtimeConnectionState],
+    () => buildChatRealtimeRecoveryState(realtimeConnectionState, chatSyncReconciliation.state),
+    [chatSyncReconciliation.state, realtimeConnectionState],
   );
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) return;
-    const handleOnline = () => chatAttentionReconciliation.request("online");
-    const handleFocus = () => chatAttentionReconciliation.request("focus");
+    const handleOnline = () => requestAttentionRecovery("online");
+    const handleFocus = () => requestAttentionRecovery("focus");
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") chatAttentionReconciliation.request("visibility");
+      if (document.visibilityState === "visible") requestAttentionRecovery("visibility");
     };
     window.addEventListener("online", handleOnline);
     window.addEventListener("focus", handleFocus);
@@ -431,10 +526,11 @@ export function AttentionRealtimeProvider({ children }: { children: ReactNode })
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [authReady, chatAttentionReconciliation.request, isApproved, isAuthenticated]);
+  }, [authReady, isApproved, isAuthenticated, requestAttentionRecovery]);
 
   useEffect(() => {
     if (!authReady || !isAuthenticated || !isApproved) {
+      clearTabChatSyncCursors();
       resetNotificationState();
       setChatUnreadSummary(emptyChatUnreadSummary);
       chatRealtimeAttentionIntentsRef.current = [];

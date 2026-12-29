@@ -12,11 +12,13 @@ import {
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   createChatMessageSyncScope,
+  filterChatMessagesUnavailableForSyncRequest,
   hasPendingChatFieldCollectionRetention,
   observeChatAuthoritativeMessages,
   observeChatThreadFollow,
   resolveChatThreadFollowing,
   subscribeChatAuthoritativeMessages,
+  subscribeChatUnavailableMessages,
 } from "../feed/chatMessageSyncTracker";
 import {
   allChatMessageMutationFields,
@@ -148,7 +150,12 @@ export function useChatPanelState({
     try {
       const response = await getPinnedChatMessages(activeChannelId);
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
-      const incomingMessages = response.results.map((result) => result.message);
+      const availableResults = filterChatMessagesUnavailableForSyncRequest(
+        response.results,
+        (result) => result.message.id,
+        requestSeq,
+      );
+      const incomingMessages = availableResults.map((result) => result.message);
       acknowledgeConfirmedSessionMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
       if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
@@ -159,7 +166,7 @@ export function useChatPanelState({
         incomingMessages.map((message) => message.id),
         "pin",
       );
-      setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+      setCollectionResults((current) => reconcileChatSearchResults(current, availableResults, {
         actorUserId: currentUserId,
         excludeDeleted: true,
         isFieldUnconfirmed: retainedPinIds ? (messageId) => retainedPinIds.has(messageId) : undefined,
@@ -189,13 +196,19 @@ export function useChatPanelState({
     collectionRequestIdRef.current = requestId;
     collectionSyncScopeRef.current.releaseAll();
     setActivePanel("saved");
+    setCollectionResults([]);
     setCollectionLoading(true);
     const authSession = getActiveAuthSessionSnapshot();
     const requestSeq = collectionSyncScopeRef.current.begin();
     try {
       const response = await getSavedChatMessages();
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
-      const incomingMessages = response.results.map((result) => result.message);
+      const availableResults = filterChatMessagesUnavailableForSyncRequest(
+        response.results,
+        (result) => result.message.id,
+        requestSeq,
+      );
+      const incomingMessages = availableResults.map((result) => result.message);
       acknowledgeConfirmedSessionMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
       if (collectionRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
@@ -206,7 +219,7 @@ export function useChatPanelState({
         incomingMessages.map((message) => message.id),
         "save",
       );
-      setCollectionResults((current) => reconcileChatSearchResults(current, response.results, {
+      setCollectionResults((current) => reconcileChatSearchResults(current, availableResults, {
         actorUserId: currentUserId,
         excludeDeleted: true,
         isFieldUnconfirmed: retainedSaveIds ? (messageId) => retainedSaveIds.has(messageId) : undefined,
@@ -240,23 +253,28 @@ export function useChatPanelState({
     try {
       const response = await getChatThreads();
       if (!isAuthSessionSnapshotCurrent(authSession)) return;
-      const incomingMessages = response.threads.map((summary) => summary.rootMessage);
+      const availableThreads = filterChatMessagesUnavailableForSyncRequest(
+        response.threads,
+        (summary) => summary.rootMessage.id,
+        requestSeq,
+      );
+      const incomingMessages = availableThreads.map((summary) => summary.rootMessage);
       acknowledgeConfirmedSessionMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
       if (threadSummariesRequestIdRef.current !== requestId) return;
       const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
         actorUserId: currentUserId,
       });
       const resolvedFollowingByRootId = new Map(
-        response.threads.map((summary) => [
+        availableThreads.map((summary) => [
           summary.rootMessage.id,
           resolveChatThreadFollowing(summary.rootMessage.id, summary.following, requestSeq),
         ]),
       );
       observeChatAuthoritativeMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
-      for (const summary of response.threads) {
+      for (const summary of availableThreads) {
         observeChatThreadFollow(summary.rootMessage.id, summary.following, requestSeq);
       }
-      setThreadSummaries((current) => reconcileChatThreadSummaries(current, response.threads, {
+      setThreadSummaries((current) => reconcileChatThreadSummaries(current, availableThreads, {
         actorUserId: currentUserId,
         protectedFieldsByMessageId,
         requireFollowing: true,
@@ -316,14 +334,19 @@ export function useChatPanelState({
           type: type === "all" ? undefined : type,
         });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const incomingMessages = response.results.map((result) => result.message);
+        const availableResults = filterChatMessagesUnavailableForSyncRequest(
+          response.results,
+          (result) => result.message.id,
+          requestSeq,
+        );
+        const incomingMessages = availableResults.map((result) => result.message);
         acknowledgeConfirmedSessionMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
         if (searchRequestIdRef.current !== requestId) return;
         const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(incomingMessages, requestSeq, {
           actorUserId: currentUserId,
         });
         observeChatAuthoritativeMessages(incomingMessages, requestSeq, { actorUserId: currentUserId });
-        setSearchResults((current) => reconcileChatSearchResults(current, response.results, {
+        setSearchResults((current) => reconcileChatSearchResults(current, availableResults, {
           actorUserId: currentUserId,
           excludeDeleted: true,
           protectedFieldsByMessageId,
@@ -381,52 +404,73 @@ export function useChatPanelState({
     }));
   }, [activePanel, currentUserId]);
 
-  useEffect(() => subscribeChatAuthoritativeMessages((
-    authoritativeMessages,
-    sourceView,
-    actorUserId,
-    mutationFields,
-    reactionEmojiName,
-  ) => {
-    if (sourceView === "panel" || authoritativeMessages.length === 0) return;
-    if (actorUserId && currentUserId && actorUserId !== currentUserId) return;
-    const effectiveActorUserId = actorUserId ?? currentUserId;
-    const effectiveFields = mutationFields ?? allChatMessageMutationFields;
-    const isScopedMutation = sourceView === "mutation" && Boolean(mutationFields?.length);
-    const isRollback = sourceView === "rollback";
-    const messagesById = new Map<string, ChatMessage>();
-    for (const message of authoritativeMessages) {
-      messagesById.set(message.id, message);
-    }
-    setThreadSummaries((items) => applyThreadSummariesSyncMessages(items, messagesById, {
-      actorUserId: effectiveActorUserId,
-      mutationFields: effectiveFields,
+  useEffect(() => {
+    const unsubscribeAuthoritative = subscribeChatAuthoritativeMessages((
+      authoritativeMessages,
+      sourceView,
+      actorUserId,
+      mutationFields,
       reactionEmojiName,
-    }));
-    setSearchResults((items) => applySearchResultsMessages(items, messagesById, {
-      actorUserId: effectiveActorUserId,
-      excludeDeleted: true,
-      mutationFields: effectiveFields,
-      reactionEmojiName,
-    }));
-    const collectionKind = collectionKindRef.current;
-    const requirePinned = !isRollback && collectionKind === "pins" && (!isScopedMutation || effectiveFields.includes("pin"));
-    const requireSaved = !isRollback && collectionKind === "saved" && (!isScopedMutation || effectiveFields.includes("save"));
-    const retainedCollectionIds = requirePinned
-      ? collectRetainedCollectionIds(messagesById.keys(), "pin")
-      : requireSaved
-        ? collectRetainedCollectionIds(messagesById.keys(), "save")
-        : undefined;
-    setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
-      actorUserId: effectiveActorUserId,
-      excludeDeleted: true,
-      isFieldUnconfirmed: retainedCollectionIds ? (messageId) => retainedCollectionIds.has(messageId) : undefined,
-      mutationFields: effectiveFields,
-      reactionEmojiName,
-      requirePinned,
-      requireSaved,
-    }));
-  }), [currentUserId]);
+    ) => {
+      if (sourceView === "panel" || authoritativeMessages.length === 0) return;
+      if (actorUserId && currentUserId && actorUserId !== currentUserId) return;
+      const effectiveActorUserId = actorUserId ?? currentUserId;
+      const effectiveFields = mutationFields ?? allChatMessageMutationFields;
+      const isScopedMutation = sourceView === "mutation" && Boolean(mutationFields?.length);
+      const isRollback = sourceView === "rollback";
+      const messagesById = new Map<string, ChatMessage>();
+      for (const message of authoritativeMessages) {
+        messagesById.set(message.id, message);
+      }
+      setThreadSummaries((items) => applyThreadSummariesSyncMessages(items, messagesById, {
+        actorUserId: effectiveActorUserId,
+        mutationFields: effectiveFields,
+        reactionEmojiName,
+      }));
+      setSearchResults((items) => applySearchResultsMessages(items, messagesById, {
+        actorUserId: effectiveActorUserId,
+        excludeDeleted: true,
+        mutationFields: effectiveFields,
+        reactionEmojiName,
+      }));
+      const collectionKind = collectionKindRef.current;
+      const requirePinned = !isRollback && collectionKind === "pins" && (!isScopedMutation || effectiveFields.includes("pin"));
+      const requireSaved = !isRollback && collectionKind === "saved" && (!isScopedMutation || effectiveFields.includes("save"));
+      const retainedCollectionIds = requirePinned
+        ? collectRetainedCollectionIds(messagesById.keys(), "pin")
+        : requireSaved
+          ? collectRetainedCollectionIds(messagesById.keys(), "save")
+          : undefined;
+      setCollectionResults((items) => applySearchResultsMessages(items, messagesById, {
+        actorUserId: effectiveActorUserId,
+        excludeDeleted: true,
+        isFieldUnconfirmed: retainedCollectionIds ? (messageId) => retainedCollectionIds.has(messageId) : undefined,
+        mutationFields: effectiveFields,
+        reactionEmojiName,
+        requirePinned,
+        requireSaved,
+      }));
+    });
+    const unsubscribeUnavailable = subscribeChatUnavailableMessages((event) => {
+      if (event.actorUserId && currentUserId && event.actorUserId !== currentUserId) return;
+      setThreadSummaries((items) => {
+        const next = items.filter((item) => !event.messageIds.has(item.rootMessage.id));
+        return next.length === items.length ? items : next;
+      });
+      setSearchResults((items) => {
+        const next = items.filter((item) => !event.messageIds.has(item.message.id));
+        return next.length === items.length ? items : next;
+      });
+      setCollectionResults((items) => {
+        const next = items.filter((item) => !event.messageIds.has(item.message.id));
+        return next.length === items.length ? items : next;
+      });
+    });
+    return () => {
+      unsubscribeAuthoritative();
+      unsubscribeUnavailable();
+    };
+  }, [currentUserId]);
 
   const reconcileThreadFollow = useCallback((rootMessageId: string, following: boolean) => {
     if (following) return;

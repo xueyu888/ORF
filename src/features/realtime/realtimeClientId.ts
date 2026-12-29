@@ -1,33 +1,20 @@
-import {
-  isClientStorageAvailable,
-  readStorage,
-  removeStorage,
-  writeStorage,
-} from "../../utils/clientStorage";
+import { readStorage, writeStorage } from "../../utils/clientStorage";
 
-function randomClientId() {
-  const random = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  return `orf-client-${random}`;
+let fallbackClientId: string | null = null;
+
+function createRealtimeClientId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `client-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function getRealtimeClientId() {
-  if (!isClientStorageAvailable("local")) {
-    return randomClientId();
+  const existing = readStorage("realtimeClientId")?.trim();
+  if (existing) return existing;
+  if (!fallbackClientId) {
+    fallbackClientId = createRealtimeClientId();
   }
-
-  const stored = readStorage("realtimeClientId");
-  if (stored) return stored;
-
-  const legacySessionId = readStorage("legacyRealtimeClientIdSession");
-  if (legacySessionId) {
-    writeStorage("realtimeClientId", legacySessionId);
-    removeStorage("legacyRealtimeClientIdSession");
-    return legacySessionId;
-  }
-
-  const next = randomClientId();
-  writeStorage("realtimeClientId", next);
-  return next;
+  writeStorage("realtimeClientId", fallbackClientId);
+  return fallbackClientId;
 }

@@ -993,3 +993,44 @@ test("Win11 desktop shutdown stops the attention icon timer through its lifecycl
   assert.match(source, /app\.on\("before-quit", \(\) => \{[\s\S]*?stopDesktopAttentionIconFlash\(\);/);
   assert.doesNotMatch(source, /stopTrayAttentionFlash/);
 });
+
+test("desktop window manager enforces external protocol allowlist and guards child popouts against malformed or dangerous URLs", () => {
+  const source = readFileSync(new URL("../clients/desktop/src/windowManager.cjs", import.meta.url), "utf8");
+  assert.match(source, /ALLOWED_EXTERNAL_PROTOCOLS = new Set\(\["http:", "https:", "mailto:"\]\)/);
+  assert.match(source, /attachWindowNavigationGuards\(mainWindow, targetClientUrl/);
+  assert.match(source, /did-create-window[\s\S]*attachWindowNavigationGuards\(childWindow, targetClientUrl/);
+  assert.doesNotMatch(source, /setWindowOpenHandler[\s\S]*?new URL\(url\)/);
+
+  // Exercise real parseSafeUrl & isAllowedExternalUrl via a minimal Electron module stub.
+  const Module = require("node:module") as { _load: (...args: unknown[]) => unknown };
+  const originalLoad = Module._load;
+  const windowManagerPath = require.resolve("../clients/desktop/src/windowManager.cjs");
+  delete require.cache[windowManagerPath];
+  Module._load = function (request: unknown, ...rest: unknown[]) {
+    if (request === "electron") {
+      return { app: {}, BrowserWindow: class {}, powerMonitor: {}, screen: {}, shell: { openExternal: () => {} } };
+    }
+    return originalLoad.call(this, request, ...rest);
+  };
+  try {
+    const { isAllowedExternalUrl, parseSafeUrl } = require(windowManagerPath) as {
+      isAllowedExternalUrl: (url: unknown) => boolean;
+      parseSafeUrl: (url: unknown) => URL | null;
+    };
+    assert.equal(parseSafeUrl("not a valid url"), null);
+    assert.equal(parseSafeUrl(""), null);
+    assert.equal(parseSafeUrl(null), null);
+    assert.equal(isAllowedExternalUrl("https://example.com/docs"), true);
+    assert.equal(isAllowedExternalUrl("http://localhost:8080/"), true);
+    assert.equal(isAllowedExternalUrl("mailto:team@example.com"), true);
+    assert.equal(isAllowedExternalUrl("file:///C:/Windows/System32/calc.exe"), false);
+    assert.equal(isAllowedExternalUrl("smb://attacker/share/payload.exe"), false);
+    assert.equal(isAllowedExternalUrl("javascript:alert(1)"), false);
+    assert.equal(isAllowedExternalUrl("about:blank"), false);
+    assert.equal(isAllowedExternalUrl("ms-msdt:/id"), false);
+    assert.equal(isAllowedExternalUrl("not-a-url"), false);
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[windowManagerPath];
+  }
+});

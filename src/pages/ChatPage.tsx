@@ -107,6 +107,7 @@ export function ChatPage() {
     handleOpenUpdateCenter,
     handleRetryBootstrap,
     loading,
+    reconcileChannelFromBootstrap,
     refreshBootstrap,
     setChannels,
     usersById,
@@ -279,8 +280,9 @@ export function ChatPage() {
     notify("目标消息不可用");
   }, [notify]);
 
-  const consumeRequestedMessage = useCallback(() => {
+  const consumeRequestedMessage = useCallback((expectedId?: string) => {
     setSearchParams((params) => {
+      if (expectedId && params.get("message") !== expectedId) return params;
       params.delete("message");
       params.delete("thread");
       return params;
@@ -294,6 +296,7 @@ export function ChatPage() {
     applyThreadMessage,
     markThreadPendingMessageSendError,
     markThreadPendingMessageSending,
+    matchesThreadTarget,
     openThread,
     reconcileOpenThread,
     removeThreadPendingMessage,
@@ -365,15 +368,6 @@ export function ChatPage() {
     }
   }, []);
 
-  const reconcileChannelFromBootstrap = useCallback(async (channelId: string) => {
-    try {
-      const data = await refreshBootstrap(true);
-      return data.channels.find((channel) => channel.id === channelId) ?? null;
-    } catch {
-      return null;
-    }
-  }, [refreshBootstrap]);
-
   const {
     applyMessageToFeed,
     applyPendingMessageToFeed,
@@ -386,6 +380,7 @@ export function ChatPage() {
     handleMessageScroll,
     hasNewerMessages,
     hasOlderMessages,
+    hasUnverifiedTailMessages,
     jumpToUnread,
     loadLatestMessages,
     loadLatestOrScroll,
@@ -401,6 +396,7 @@ export function ChatPage() {
     olderMessagesLoading,
     optimisticReadByChannelId,
     prefetchChannelMessages,
+    prepareChannelForMainSend,
     reconcileLatestMessagesPreservingPosition,
     removePendingMessageFromFeed,
     requestScrollToLatest,
@@ -408,6 +404,7 @@ export function ChatPage() {
     unreadAnchor,
   } = useChatFeedState({
     activeChannel,
+    bootstrapSwitchEpoch: bootstrap?.switchEpoch,
     appAttentionState,
     channels,
     currentUserId: currentUser?.id,
@@ -531,6 +528,7 @@ export function ChatPage() {
     onMainMessageSendStart: beginMainMessageSendRead,
     onMainMessageSent: completeMainMessageSendRead,
     openThread,
+    prepareChannelForMainSend,
     refreshChatUnreadSummary,
     removePendingMessageFromFeed,
     removeThreadPendingMessage,
@@ -676,24 +674,53 @@ export function ChatPage() {
     connected: chatRealtimeRecoveryState.connected,
     connectionEpoch: chatRealtimeRecoveryState.connectionEpoch,
     enabled: Boolean(currentUser),
+    sessionKey: currentUser?.id,
     reconcile: async () => {
       await refreshBootstrap(true);
     },
   });
-  const chatFeedReconciliation = useRealtimeReconciliation({
-    connected: chatRealtimeRecoveryState.connected,
+  // Channel open owns the initial GET; live events and sync recovery drive trailing reconciliation per visit.
+  const channelRecovery = {
     connectionEpoch: chatRealtimeRecoveryState.connectionEpoch,
-    enabled: Boolean(currentUser),
-    reconcile: reconcileLatestMessagesPreservingPosition,
+    enabled: Boolean(currentUser && activeChannel),
+    sessionKey: JSON.stringify([bootstrap?.teamId, currentUser?.id, activeChannel?.id]),
+  };
+  const chatFeedReconciliation = useRealtimeReconciliation({
+    ...channelRecovery,
+    reconcile: (_, signal) => reconcileLatestMessagesPreservingPosition(signal),
   });
   const chatThreadReconciliation = useRealtimeReconciliation({
-    connected: chatRealtimeRecoveryState.connected,
-    connectionEpoch: chatRealtimeRecoveryState.connectionEpoch,
-    enabled: Boolean(currentUser),
-    reconcile: reconcileOpenThread,
+    ...channelRecovery,
+    reconcile: (_, signal) => reconcileOpenThread(signal),
   });
 
   useChatRealtimeEvents((payload) => {
+    if (payload.eventType === "sync") {
+      const { channels: changedChannels } = payload;
+      if (payload.bootstrap) chatBootstrapReconciliation.request("realtime-event");
+      if (activeChannel && (!changedChannels || changedChannels.get(activeChannel.id)?.feed)) {
+        chatFeedReconciliation.request("realtime-event");
+      }
+      if (!changedChannels) {
+        if (visibleThread || activePanel === "thread") {
+          chatThreadReconciliation.request("realtime-event");
+        }
+      } else {
+        for (const [channelId, invalidation] of changedChannels) {
+          if (
+            invalidation.thread &&
+            matchesThreadTarget(channelId, {
+              fallbackChannelId: activeChannel?.id,
+              rootMessageIds: invalidation.threadRootMessageIds,
+            })
+          ) {
+            chatThreadReconciliation.request("realtime-event");
+            break;
+          }
+        }
+      }
+      return;
+    }
     if (payload.eventType === "channel.archived") {
       setChannels((items) => items.filter((channel) => channel.id !== payload.channelId));
       if (payload.channelId === activeChannel?.id) navigate("/chat", { replace: true });
@@ -707,7 +734,20 @@ export function ChatPage() {
     if (scope.feed && payload.channelId === activeChannel?.id) {
       chatFeedReconciliation.request("realtime-event");
     }
-    if (scope.thread && visibleThread && payload.channelId === visibleThread.rootMessage.channelId) {
+    const eventThreadRootId = payload.rootMessageId
+      ?? (
+        (payload.eventType === "message.updated" || payload.eventType === "message.deleted") && payload.messageId
+          ? payload.messageId
+          : null
+      );
+    const affectsOpenThread =
+      scope.thread &&
+      !(payload.eventType === "message.created" && !payload.rootMessageId) &&
+      matchesThreadTarget(payload.channelId, {
+        fallbackChannelId: activeChannel?.id,
+        rootMessageId: eventThreadRootId,
+      });
+    if (affectsOpenThread) {
       chatThreadReconciliation.request("realtime-event");
     }
   });
@@ -771,7 +811,9 @@ export function ChatPage() {
         editingMessageId={editingMessage?.id ?? null}
         focusMessageId={focusMessageId ?? locatedMessageId}
         canLoadLatest={canLoadLatest}
+        hasNewerMessages={hasNewerMessages}
         hasOlderMessages={hasOlderMessages}
+        hasUnverifiedTailMessages={hasUnverifiedTailMessages}
         loadingMessages={messagesLoading}
         loadingOlderMessages={olderMessagesLoading}
         messageScrollRef={messageScrollRef}
@@ -884,7 +926,7 @@ export function ChatPage() {
               messageId: summary.rootMessage.id,
             }));
             markThreadSummaryViewed(summary.rootMessage.id);
-            void openThread(summary.rootMessage.id);
+            void openThread(summary.rootMessage.id, { channelId: summary.channel.id });
           }}
           onPin={handlePinMessage}
           onPollClose={handlePollClose}

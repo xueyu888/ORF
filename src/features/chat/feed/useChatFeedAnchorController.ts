@@ -3,12 +3,14 @@ import type { ChatMessage } from "../../../types/orf";
 import type { AppAttentionState } from "../../interaction/appAttentionState";
 import {
   type ChatFeedReadingPosition,
+  forgetChatFeedAnchor,
   readChatFeedReadingPosition,
   rememberChatFeedReadingPosition,
 } from "./chatFeedReadingPosition";
 import {
   type ChatFeedViewportMode,
   computeChatFeedScrollTopForAnchor,
+  isChatFeedAtLatest,
   isChatFeedMessagePositioned,
   isChatFeedUnreadPositioned,
   readChatFeedScrollAnchor,
@@ -35,6 +37,7 @@ export type PendingUnreadScroll = {
   messageId?: string | null;
   positioned?: boolean;
   source: "channel-open" | "jump";
+  startedAtLiveTail?: boolean;
   viewportRevision?: number;
 };
 
@@ -42,11 +45,21 @@ export type PendingMessageScroll = {
   channelId: string;
   messageId: string;
   positioned: boolean;
-  viewportRevision?: number;
+  startedAtLiveTail?: boolean;
+  viewportRevision: number;
 };
 
 export type PendingReadingPositionScroll = ChatFeedReadingPosition & {
+  isPreview?: boolean;
+  positioned?: boolean;
+  startedAtLiveTail?: boolean;
   viewportRevision?: number;
+};
+
+export type ChatFeedPositionSettleOptions = {
+  allowFollowMergedTail: boolean;
+  atBottom: boolean;
+  interrupted: boolean;
 };
 
 type UseChatFeedAnchorControllerInput = {
@@ -55,12 +68,14 @@ type UseChatFeedAnchorControllerInput = {
   appAttentionState: AppAttentionState;
   currentUserIdRef: MutableRefObject<string | undefined>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
+  hasNewerMessages: boolean;
   latestQueuedMessagesRef?: MutableRefObject<ChatMessage[]>;
   messageScrollRef: MutableRefObject<HTMLDivElement | null>;
   messages: ChatMessage[];
   messagesLoading: boolean;
   messagesRef: MutableRefObject<ChatMessage[]>;
   onAfterAnchorSettleRef: MutableRefObject<() => void>;
+  onPositionSettled: (channelId: string, options: ChatFeedPositionSettleOptions) => boolean;
   onRequestedMessageConsumed: () => void;
   onRequestedMessageLocated: (messageId: string) => void;
   pendingMessageScrollRef: MutableRefObject<PendingMessageScroll | null>;
@@ -75,12 +90,14 @@ export function useChatFeedAnchorController({
   appAttentionState,
   currentUserIdRef,
   feedCacheRef,
+  hasNewerMessages,
   latestQueuedMessagesRef,
   messageScrollRef,
   messages,
   messagesLoading,
   messagesRef,
   onAfterAnchorSettleRef,
+  onPositionSettled,
   onRequestedMessageConsumed,
   onRequestedMessageLocated,
   pendingMessageScrollRef,
@@ -88,10 +105,8 @@ export function useChatFeedAnchorController({
   pendingUnreadScrollRef,
   requestedMessageId,
 }: UseChatFeedAnchorControllerInput) {
-  const [attentionRestoreRevision, setAttentionRestoreRevision] = useState(0);
   const [viewportLayoutIntentRevision, setViewportLayoutIntentRevision] = useState(0);
-  const inactiveViewportModeRef = useRef<ChatFeedViewportMode | null>(null);
-  const lastAttentionActivelyViewedRef = useRef(appAttentionState.activelyViewed);
+  const readModeRef = useRef<() => ChatFeedViewportMode>(() => "followingLatest");
   const pendingAnchorLayoutRestoreCancelRef = useRef<(() => void) | null>(null);
   const readPendingLayoutToggleRef = useRef<() => PendingChatLayoutToggleSnapshot | null>(() => null);
 
@@ -101,6 +116,17 @@ export function useChatFeedAnchorController({
   ) => {
     const element = messageScrollRef.current;
     if (!channelId || channelId !== activeChannelIdRef.current || !element) return;
+    if (readModeRef.current() === "followingLatest") {
+      const snapshot = feedCacheRef.current.get(channelId);
+      if (!snapshot || snapshot.hasNewerMessages) return;
+      if (snapshot.scrollAnchor) {
+        feedCacheRef.current.set(channelId, { ...snapshot, scrollAnchor: null, scrollTop: 0 });
+      }
+      if (options.persistReadingPosition) {
+        forgetChatFeedAnchor(currentUserIdRef.current, channelId);
+      }
+      return;
+    }
     const pendingToggleAnchor = readPendingLayoutToggleRef.current()?.anchor ?? null;
     const scrollAnchor = pendingToggleAnchor ?? readChatFeedScrollAnchor(element);
     const scrollTop = pendingToggleAnchor
@@ -141,6 +167,7 @@ export function useChatFeedAnchorController({
     appAttentionState,
     contentSelector: ".orf-chat-message-list",
     disabled: messagesLoading,
+    hasNewerMessages,
     latestScrollKeyRef: latestQueuedMessagesRef ?? messagesRef,
     onAfterLayoutAnchorRestore: rememberSettledFeedScroll,
     onAfterScrollToLatest: rememberSettledFeedScroll,
@@ -148,6 +175,7 @@ export function useChatFeedAnchorController({
     scrollRef: messageScrollRef,
   });
   readPendingLayoutToggleRef.current = readPendingLayoutToggle;
+  readModeRef.current = readEffectiveViewportMode;
 
   const cancelPendingAnchorLayoutRestore = useCallback(() => {
     pendingAnchorLayoutRestoreCancelRef.current?.();
@@ -221,46 +249,32 @@ export function useChatFeedAnchorController({
     return viewport.revision;
   }, [readViewportSnapshot, setFollowingLatest]);
 
-  useEffect(() => {
-    const wasActivelyViewed = lastAttentionActivelyViewedRef.current;
-    lastAttentionActivelyViewedRef.current = appAttentionState.activelyViewed;
-    if (!activeChannelId) {
-      inactiveViewportModeRef.current = null;
-      return;
-    }
-    if (wasActivelyViewed === appAttentionState.activelyViewed) return;
-
-    if (!appAttentionState.activelyViewed) {
-      inactiveViewportModeRef.current = readEffectiveViewportMode();
-      rememberActiveFeedScroll(activeChannelId, { persistReadingPosition: true });
-      return;
-    }
-
-    const inactiveViewportMode = inactiveViewportModeRef.current;
-    inactiveViewportModeRef.current = null;
-    if (requestedMessageId) return;
-    if (inactiveViewportMode === "followingLatest") {
+  // Only a completed positioning intent may resolve history to following; resize and focus never do.
+  const settlePosition = useCallback((
+    channelId: string,
+    options: { allowFollowMergedTail?: boolean; atBottomOverride?: boolean; interrupted?: boolean; isPreview?: boolean } = {},
+  ): boolean => {
+    if (activeChannelIdRef.current !== channelId) return false;
+    const interrupted = Boolean(options.interrupted);
+    if (options.isPreview && !interrupted) return false;
+    const element = messageScrollRef.current;
+    const atBottom = Boolean(
+      options.atBottomOverride ||
+      (element && element.clientHeight > 0 && isChatFeedAtLatest(element, 1)),
+    );
+    const shouldFollowLatest = onPositionSettled(channelId, {
+      allowFollowMergedTail: Boolean(options.allowFollowMergedTail),
+      atBottom,
+      interrupted,
+    });
+    if (interrupted) return false;
+    if (shouldFollowLatest) {
       requestScrollToLatest("auto");
-      return;
+      return true;
     }
-    if (isLayoutTogglePending()) return;
-    const readingPosition = readRestorableFeedPosition(activeChannelId);
-    if (!readingPosition) return;
-    pendingReadingPositionScrollRef.current = { ...readingPosition };
-    setFollowingLatest(false);
-    setAttentionRestoreRevision((revision) => revision + 1);
-  }, [
-    activeChannelId,
-    appAttentionState.activelyViewed,
-    isLayoutTogglePending,
-    pendingReadingPositionScrollRef,
-    readEffectiveViewportMode,
-    readRestorableFeedPosition,
-    rememberActiveFeedScroll,
-    requestScrollToLatest,
-    requestedMessageId,
-    setFollowingLatest,
-  ]);
+    rememberActiveFeedScroll(channelId, { persistReadingPosition: true });
+    return false;
+  }, [activeChannelIdRef, messageScrollRef, onPositionSettled, rememberActiveFeedScroll, requestScrollToLatest]);
 
   useLayoutEffect(() => {
     const pendingMessageScroll = pendingMessageScrollRef.current;
@@ -278,6 +292,7 @@ export function useChatFeedAnchorController({
     if (boundRevision === null) {
       if (pendingMessageScrollRef.current === pendingMessageScroll) {
         pendingMessageScrollRef.current = null;
+        settlePosition(activeChannelId, { interrupted: true });
       }
       onRequestedMessageConsumed();
       window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
@@ -310,18 +325,19 @@ export function useChatFeedAnchorController({
         return current.mode === "browsingHistory" && current.revision === boundRevision;
       },
       onDone: () => {
-        if (pendingMessageScrollRef.current === pendingMessageScroll) {
-          pendingMessageScrollRef.current = null;
-        }
-        rememberActiveFeedScroll(activeChannelId, { persistReadingPosition: true });
+        if (pendingMessageScrollRef.current !== pendingMessageScroll) return;
+        pendingMessageScrollRef.current = null;
+        settlePosition(activeChannelId, {
+          allowFollowMergedTail: Boolean(pendingMessageScroll.startedAtLiveTail),
+        });
         onRequestedMessageLocated(requestedMessageId);
         onRequestedMessageConsumed();
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
       onInvalidated: () => {
-        if (pendingMessageScrollRef.current === pendingMessageScroll) {
-          pendingMessageScrollRef.current = null;
-        }
+        if (pendingMessageScrollRef.current !== pendingMessageScroll) return;
+        pendingMessageScrollRef.current = null;
+        settlePosition(activeChannelId, { interrupted: true });
         onRequestedMessageConsumed();
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
@@ -337,20 +353,21 @@ export function useChatFeedAnchorController({
     pendingMessageScrollRef,
     pendingReadingPositionScrollRef,
     readViewportSnapshot,
-    rememberActiveFeedScroll,
     requestedMessageId,
     resolvePendingIntentViewportRevision,
     runProgrammaticScroll,
+    settlePosition,
     subscribeLayoutChanges,
   ]);
 
   useLayoutEffect(() => {
     const position = pendingReadingPositionScrollRef.current;
-    if (!position || messagesLoading) return undefined;
+    if (!position || position.channelId !== activeChannelId || messagesLoading) return undefined;
     const boundRevision = resolvePendingIntentViewportRevision(position);
     if (boundRevision === null) {
       if (pendingReadingPositionScrollRef.current === position) {
         pendingReadingPositionScrollRef.current = null;
+        settlePosition(activeChannelId, { interrupted: true });
       }
       window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       return undefined;
@@ -361,10 +378,14 @@ export function useChatFeedAnchorController({
         const element = messageScrollRef.current;
         if (!element) return false;
         return runProgrammaticScroll("reading-position", () => {
-          if (restoreChatFeedScrollAnchor(element, position)) return true;
+          if (restoreChatFeedScrollAnchor(element, position)) {
+            position.positioned = true;
+            return true;
+          }
           const anchorStillInFeed = messagesRef.current.some((message) => message.id === position.messageId);
           if (anchorStillInFeed) return false;
           setChatFeedScrollTopInstant(element, position.scrollTop);
+          position.positioned = true;
           return true;
         }, "auto");
       },
@@ -375,17 +396,23 @@ export function useChatFeedAnchorController({
         return current.mode === "browsingHistory" && current.revision === boundRevision;
       },
       onDone: () => {
+        if (pendingReadingPositionScrollRef.current !== position) return;
         pendingReadingPositionScrollRef.current = null;
-        rememberActiveFeedScroll(position.channelId, { persistReadingPosition: true });
+        settlePosition(position.channelId, {
+          allowFollowMergedTail: Boolean(position.startedAtLiveTail),
+          isPreview: Boolean(position.isPreview),
+        });
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
       onInvalidated: () => {
+        if (pendingReadingPositionScrollRef.current !== position) return;
         pendingReadingPositionScrollRef.current = null;
+        settlePosition(position.channelId, { interrupted: true });
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
     });
   }, [
-    attentionRestoreRevision,
+    activeChannelId,
     messageScrollRef,
     messages,
     messagesLoading,
@@ -393,23 +420,46 @@ export function useChatFeedAnchorController({
     onAfterAnchorSettleRef,
     pendingReadingPositionScrollRef,
     readViewportSnapshot,
-    rememberActiveFeedScroll,
     resolvePendingIntentViewportRevision,
     runProgrammaticScroll,
+    settlePosition,
     subscribeLayoutChanges,
+    viewportLayoutIntentRevision,
   ]);
 
   useLayoutEffect(() => {
     const pendingUnreadScroll = pendingUnreadScrollRef.current;
-    if (!pendingUnreadScroll || messagesLoading) return undefined;
+    if (!pendingUnreadScroll || pendingUnreadScroll.channelId !== activeChannelId || messagesLoading) return undefined;
     pendingReadingPositionScrollRef.current = null;
     const boundRevision = resolvePendingIntentViewportRevision(pendingUnreadScroll);
     if (boundRevision === null) {
       if (pendingUnreadScrollRef.current === pendingUnreadScroll) {
         pendingUnreadScrollRef.current = null;
+        settlePosition(activeChannelId, { interrupted: true });
       }
       window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       return undefined;
+    }
+    const targetMessageId = pendingUnreadScroll.lockedMessageId ?? pendingUnreadScroll.messageId ?? null;
+    if (targetMessageId && !messages.some((message) => message.id === targetMessageId)) {
+      const fallbackUnreadElement =
+        messageScrollRef.current?.querySelector<HTMLElement>("[data-chat-unread-message='true']") ??
+        messageScrollRef.current?.querySelector<HTMLElement>("#orf-chat-unread-divider");
+      const fallbackUnreadId = fallbackUnreadElement?.dataset.chatMessageId ?? null;
+      if (fallbackUnreadId) {
+        pendingUnreadScroll.lockedMessageId = fallbackUnreadId;
+        pendingUnreadScroll.messageId = fallbackUnreadId;
+        pendingUnreadScroll.positioned = false;
+      } else {
+        if (pendingUnreadScrollRef.current === pendingUnreadScroll) {
+          pendingUnreadScrollRef.current = null;
+        }
+        settlePosition(activeChannelId, {
+          allowFollowMergedTail: Boolean(pendingUnreadScroll.startedAtLiveTail),
+        });
+        window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
+        return undefined;
+      }
     }
     const resolveLockedMessageId = () => {
       if (pendingUnreadScroll.lockedMessageId) return pendingUnreadScroll.lockedMessageId;
@@ -417,58 +467,19 @@ export function useChatFeedAnchorController({
       const unreadElement = messageScrollRef.current?.querySelector<HTMLElement>("[data-chat-unread-message='true']");
       return unreadElement?.dataset.chatMessageId ?? null;
     };
-    const isUnreadTargetPositioned = () => {
-      const lockedMessageId = resolveLockedMessageId();
-      if (pendingUnreadScroll.positioned) {
-        return lockedMessageId
-          ? isChatFeedMessagePositioned(messageScrollRef.current, lockedMessageId, { block: "start", offset: 48 })
-          : true;
-      }
-      return (
-        isChatFeedUnreadPositioned(messageScrollRef.current) ||
-        Boolean(
-          lockedMessageId &&
-          isChatFeedMessagePositioned(messageScrollRef.current, lockedMessageId, {
-            block: "start",
-            offset: 48,
-          }),
-        )
-      );
-    };
+    // Position and settle against the exact same target row because the divider shifts on optimistic receipts.
+    const isUnreadTargetPositioned = () =>
+      isChatFeedUnreadPositioned(messageScrollRef.current, 2, resolveLockedMessageId());
     return runChatViewportLayoutIntent({
       element: messageScrollRef.current,
       restore: () => {
         const lockedMessageId = resolveLockedMessageId();
-        // Once the initial unread target has positioned, follow ONLY the fixed message ID
-        // rather than re-querying #orf-chat-unread-divider, which moves as optimistic read
-        // receipts advance and would otherwise drive a programmatic scroll loop.
-        if (pendingUnreadScroll.positioned) {
-          if (!lockedMessageId) return true;
-          return runProgrammaticScroll(
-            "unread",
-            () => scrollChatFeedToMessage(messageScrollRef.current, lockedMessageId, {
-              behavior: "auto",
-              block: "start",
-              offset: 48,
-            }),
-            "auto",
-          );
-        }
         const restored = runProgrammaticScroll(
           "unread",
-          () => (
-            scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto" }) ||
-            Boolean(
-              lockedMessageId &&
-              scrollChatFeedToMessage(messageScrollRef.current, lockedMessageId, {
-                behavior: "auto",
-                block: "start",
-                offset: 48,
-              }),
-            )
-          ),
+          () => scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto", messageId: lockedMessageId }),
           "auto",
         );
+        if (pendingUnreadScroll.positioned) return restored;
         if (restored && isUnreadTargetPositioned()) {
           pendingUnreadScroll.lockedMessageId = lockedMessageId;
           pendingUnreadScroll.positioned = true;
@@ -484,16 +495,17 @@ export function useChatFeedAnchorController({
         return current.mode === "browsingHistory" && current.revision === boundRevision;
       },
       onDone: () => {
-        if (pendingUnreadScrollRef.current === pendingUnreadScroll) {
-          pendingUnreadScrollRef.current = null;
-        }
-        rememberActiveFeedScroll(activeChannelId, { persistReadingPosition: true });
+        if (pendingUnreadScrollRef.current !== pendingUnreadScroll) return;
+        pendingUnreadScrollRef.current = null;
+        settlePosition(activeChannelId, {
+          allowFollowMergedTail: Boolean(pendingUnreadScroll.startedAtLiveTail),
+        });
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
       onInvalidated: () => {
-        if (pendingUnreadScrollRef.current === pendingUnreadScroll) {
-          pendingUnreadScrollRef.current = null;
-        }
+        if (pendingUnreadScrollRef.current !== pendingUnreadScroll) return;
+        pendingUnreadScrollRef.current = null;
+        settlePosition(activeChannelId, { interrupted: true });
         window.requestAnimationFrame(() => onAfterAnchorSettleRef.current());
       },
     });
@@ -506,9 +518,9 @@ export function useChatFeedAnchorController({
     pendingReadingPositionScrollRef,
     pendingUnreadScrollRef,
     readViewportSnapshot,
-    rememberActiveFeedScroll,
     resolvePendingIntentViewportRevision,
     runProgrammaticScroll,
+    settlePosition,
     subscribeLayoutChanges,
     viewportLayoutIntentRevision,
   ]);
@@ -527,6 +539,7 @@ export function useChatFeedAnchorController({
     runProgrammaticScroll,
     scrolledAwayFromLatest,
     setFollowingLatest,
+    settlePosition,
     subscribeLayoutChanges,
   };
 }

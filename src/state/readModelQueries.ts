@@ -69,7 +69,8 @@ function cachedQuery<T>(key: string, loader: () => Promise<T>, maxAgeMs: number)
 
 export const chatBootstrapSnapshot = () => readModelSnapshot<ChatBootstrapResponse>(keys.chatBootstrap);
 export const loadChatBootstrap = (options?: ReadModelLoadOptions) =>
-  loadReadModel(keys.chatBootstrap, getChatBootstrap, { maxAgeMs: 30_000, ...options });
+  loadReadModel(keys.chatBootstrap, () => getChatBootstrap({ fresh: options?.force }), { maxAgeMs: 30_000, ...options });
+export const invalidateChatBootstrap = () => invalidateReadModel(keys.chatBootstrap);
 export const chatUsersSnapshot = () => readModelSnapshot<ChatUsersResponse>(keys.chatUsers);
 export const loadChatUsers = (options?: ReadModelLoadOptions) =>
   loadReadModel(keys.chatUsers, getChatUsers, { maxAgeMs: 15_000, ...options });

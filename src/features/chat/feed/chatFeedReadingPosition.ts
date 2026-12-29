@@ -111,6 +111,15 @@ export function rememberChatFeedReadingPosition(input: {
   });
 }
 
+export function forgetChatFeedAnchor(userId: string | undefined, channelId: string) {
+  if (!userId) return;
+  const store = readStore(userId);
+  if (!store.channels[channelId]) return;
+  const channels = { ...store.channels };
+  delete channels[channelId];
+  writeStore(userId, { ...store, channels });
+}
+
 export function clearChatFeedReadingPosition(userId: string | undefined, channelId?: string) {
   if (!userId) return;
   if (!channelId) {

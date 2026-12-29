@@ -8,9 +8,9 @@ import {
 
 type UseRealtimeReconciliationInput = {
   connectionEpoch: number;
-  connected: boolean;
+  connected?: boolean;
   enabled: boolean;
-  reconcile: (request: ReconciliationRequest) => Promise<void>;
+  reconcile: (request: ReconciliationRequest, signal: AbortSignal) => Promise<void>;
   sessionKey?: string | null;
 };
 
@@ -23,11 +23,8 @@ export function useRealtimeReconciliation({
 }: UseRealtimeReconciliationInput) {
   const [state, setState] = useState<ReconciliationState>(initialReconciliationState);
   const reconcileRef = useRef(reconcile);
+  reconcileRef.current = reconcile;
   const coordinatorRef = useRef<ReturnType<typeof createReconciliationCoordinator> | null>(null);
-
-  useEffect(() => {
-    reconcileRef.current = reconcile;
-  }, [reconcile]);
 
   useEffect(() => {
     setState(initialReconciliationState);
@@ -36,7 +33,7 @@ export function useRealtimeReconciliation({
     }
     const coordinator = createReconciliationCoordinator({
       onStateChange: setState,
-      reconcile: (request) => reconcileRef.current(request),
+      reconcile: (request, signal) => reconcileRef.current(request, signal),
     });
     coordinatorRef.current = coordinator;
     return () => {
@@ -46,14 +43,14 @@ export function useRealtimeReconciliation({
   }, [enabled, sessionKey]);
 
   const request = useCallback((reason: ReconciliationRequest["reason"]) => {
-    if (!enabled || connectionEpoch <= 0) return;
+    if (!enabled || connectionEpoch < 0) return;
     coordinatorRef.current?.request({ epoch: connectionEpoch, reason });
   }, [connectionEpoch, enabled]);
 
   useEffect(() => {
     if (!enabled || !connected || connectionEpoch <= 0) return;
     coordinatorRef.current?.request({ epoch: connectionEpoch, reason: "connection" });
-  }, [connected, connectionEpoch, enabled]);
+  }, [connected, connectionEpoch, enabled, sessionKey]);
 
   return { request, state };
 }

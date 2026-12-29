@@ -1,7 +1,9 @@
-import type { ChatMessage } from "../../../types/orf";
+import type { ChatMessage, ChatUnreadTarget } from "../../../types/orf";
 import {
   acknowledgeSessionPendingThreadReplies,
+  chatFeedInvalidationGeneration,
   chatFeedSessionSnapshots,
+  evictUnavailableChatFeedMessages,
   notifyChatFeedSnapshotChanged,
   registerChatSessionResetHandler,
 } from "./chatFeedSessionCache";
@@ -10,6 +12,8 @@ import {
   allChatMessageMutationFields,
   applyProtectedFieldEntries,
   chatMessagePendingSend,
+  isChatFeedSnapshotAtCompleteTail,
+  promoteReconciledLatestWindow,
   mergeConfirmedChatMessage,
   optimisticToggleChatReaction,
   type ChatMessageMutationField,
@@ -73,7 +77,7 @@ type InFlightReactionState = {
   pendingOptimistic: PendingOptimisticReaction[];
 };
 
-export type ChatMessageSyncView = "feed" | "mutation" | "panel" | "rollback" | "thread";
+export type ChatMessageSyncView = "refresh" | "feed" | "mutation" | "panel" | "rollback" | "thread";
 
 type AuthoritativeMessagesListener = (
   messages: readonly ChatMessage[],
@@ -81,10 +85,22 @@ type AuthoritativeMessagesListener = (
   actorUserId?: string,
   mutationFields?: readonly ChatMessageMutationField[],
   reactionEmojiName?: string,
+  requestSeq?: number,
 ) => void;
 
+export type ChatUnavailableMessagesEvent = {
+  actorUserId?: string;
+  channelId: string;
+  messageIds: ReadonlySet<string>;
+  requestSeq?: number;
+  revokeSync: boolean;
+};
+
+type UnavailableMessagesListener = (event: ChatUnavailableMessagesEvent) => void;
+
 export type ChatMessageSyncScope = {
-  begin: () => number;
+  begin: (kind?: "latest") => number;
+  afterLatest: (run: () => void) => void;
   finish: (requestSeq: number) => void;
   isActive: (requestSeq: number) => boolean;
   releaseAll: () => void;
@@ -101,7 +117,9 @@ const trackedThreadFollowByRootId = new Map<string, TrackedThreadFollowEntry>();
 const trackedConfirmedThreadRepliesByRootId = new Map<string, Map<string, TrackedConfirmedThreadReplyEntry>>();
 const inFlightFieldMutationByKey = new Map<string, InFlightFieldMutationState>();
 const inFlightReactionStateByMessageId = new Map<string, InFlightReactionState>();
+const trackedUnavailableByMessageId = new Map<string, number>();
 const authoritativeMessagesListeners = new Set<AuthoritativeMessagesListener>();
+const unavailableMessagesListeners = new Set<UnavailableMessagesListener>();
 
 function fieldKey(field: ChatMessageMutationField, emojiName?: string) {
   return field === "selfReaction" && emojiName ? `${field}:${emojiName}` : field;
@@ -129,11 +147,15 @@ function pruneCompletedTrackedState() {
     trackedFieldsByMessageId.clear();
     trackedThreadFollowByRootId.clear();
     trackedConfirmedThreadRepliesByRootId.clear();
+    trackedUnavailableByMessageId.clear();
     return;
   }
   const minSeq = minInFlightSyncSeq();
   for (const [messageId, entry] of trackedContentByMessageId) {
     if (entry.protectUntilSeq < minSeq) trackedContentByMessageId.delete(messageId);
+  }
+  for (const [messageId, protectUntilSeq] of trackedUnavailableByMessageId) {
+    if (protectUntilSeq < minSeq) trackedUnavailableByMessageId.delete(messageId);
   }
   for (const [messageId, fieldMap] of trackedFieldsByMessageId) {
     for (const [key, entry] of fieldMap) {
@@ -171,6 +193,78 @@ export function subscribeChatAuthoritativeMessages(listener: AuthoritativeMessag
   };
 }
 
+export function subscribeChatUnavailableMessages(listener: UnavailableMessagesListener) {
+  unavailableMessagesListeners.add(listener);
+  return () => {
+    unavailableMessagesListeners.delete(listener);
+  };
+}
+
+export function isChatMessageUnavailableForSyncRequest(messageId: string, requestSeq?: number): boolean {
+  if (requestSeq === undefined) return false;
+  const protectUntilSeq = trackedUnavailableByMessageId.get(messageId);
+  return protectUntilSeq !== undefined && requestSeq <= protectUntilSeq;
+}
+
+export function filterChatMessagesUnavailableForSyncRequest<T>(
+  items: readonly T[],
+  getId: (item: T) => string,
+  requestSeq?: number,
+): T[] {
+  if (requestSeq === undefined || trackedUnavailableByMessageId.size === 0 || items.length === 0) {
+    return items as T[];
+  }
+  let filtered = false;
+  const next: T[] = [];
+  for (const item of items) {
+    if (isChatMessageUnavailableForSyncRequest(getId(item), requestSeq)) {
+      filtered = true;
+      continue;
+    }
+    next.push(item);
+  }
+  return filtered ? next : (items as T[]);
+}
+
+export function publishChatUnavailableMessages(
+  channelId: string,
+  messageIds: Iterable<string>,
+  options: { actorUserId?: string; excludeRequestSeq?: number; revokeSync?: boolean } = {},
+) {
+  const idSet = new Set<string>();
+  for (const id of messageIds) {
+    if (id) idSet.add(id);
+  }
+  if (idSet.size === 0) return;
+  const targetMaxSeq = maxInFlightSyncSeqExcluding(options.excludeRequestSeq);
+  if (targetMaxSeq > 0) {
+    for (const id of idSet) {
+      const existing = trackedUnavailableByMessageId.get(id) ?? 0;
+      if (targetMaxSeq > existing) {
+        trackedUnavailableByMessageId.set(id, targetMaxSeq);
+      }
+    }
+  }
+  const revokeSync = Boolean(options.revokeSync);
+  const event: ChatUnavailableMessagesEvent = {
+    actorUserId: options.actorUserId,
+    channelId,
+    messageIds: idSet,
+    requestSeq: options.excludeRequestSeq,
+    revokeSync,
+  };
+  // Remove forbidden rows first. Only a verified, deferred page needs a chance to
+  // merge its remaining rows before a 403 invalidates the cache preview.
+  const settleBeforeRevocation = revokeSync && event.requestSeq !== undefined &&
+    chatFeedSessionSnapshots().get(channelId)?.latestWindowSynced;
+  try {
+    evictUnavailableChatFeedMessages(channelId, idSet, { revokeSync: revokeSync && !settleBeforeRevocation });
+    for (const listener of unavailableMessagesListeners) listener(event);
+  } finally {
+    if (settleBeforeRevocation) evictUnavailableChatFeedMessages(channelId, idSet, { revokeSync });
+  }
+}
+
 export function broadcastChatAuthoritativeMessages(
   messages: readonly ChatMessage[],
   sourceView: ChatMessageSyncView,
@@ -179,6 +273,7 @@ export function broadcastChatAuthoritativeMessages(
     mutationFields?: readonly ChatMessageMutationField[];
     protectedFieldsByMessageId?: ReadonlyMap<string, ChatMessageProtectedFieldSources>;
     reactionEmojiName?: string;
+    requestSeq?: number;
   } = {},
 ) {
   if (messages.length === 0 || authoritativeMessagesListeners.size === 0) return;
@@ -190,8 +285,35 @@ export function broadcastChatAuthoritativeMessages(
   }
   if (resolved.length === 0) return;
   for (const listener of authoritativeMessagesListeners) {
-    listener(resolved, sourceView, options.actorUserId, options.mutationFields, options.reactionEmojiName);
+    listener(resolved, sourceView, options.actorUserId, options.mutationFields, options.reactionEmojiName, options.requestSeq);
   }
+}
+
+// Refresh matching rows in every view without replacing the active window or inserting missing rows.
+export function publishChatMessageRefresh(
+  messages: ChatMessage[],
+  requestSeq: number,
+  scope: { actorUserId?: string; channelId: string },
+) {
+  const availableMessages = filterChatMessagesUnavailableForSyncRequest(
+    messages,
+    (message) => message.id,
+    requestSeq,
+  );
+  if (availableMessages.length) {
+    const fields = collectChatMessageProtectedFields(availableMessages, requestSeq, scope);
+    observeChatAuthoritativeMessages(availableMessages, requestSeq, scope);
+    broadcastChatAuthoritativeMessages(availableMessages, "refresh", { ...fields, requestSeq });
+  }
+  if (availableMessages !== messages) {
+    // Only the deletion evidence can cross the eviction boundary, never the row itself.
+    const deletedIds = messages.filter(m => m.deletedAt && m.channelId === scope.channelId &&
+      isChatMessageUnavailableForSyncRequest(m.id, requestSeq)).map(m => m.id);
+    if (deletedIds.length) publishChatUnavailableMessages(scope.channelId, deletedIds, {
+      actorUserId: scope.actorUserId, excludeRequestSeq: requestSeq,
+    });
+  }
+  return availableMessages;
 }
 
 export function resetChatMessageSyncTracker() {
@@ -201,6 +323,7 @@ export function resetChatMessageSyncTracker() {
   trackedFieldsByMessageId.clear();
   trackedThreadFollowByRootId.clear();
   trackedConfirmedThreadRepliesByRootId.clear();
+  trackedUnavailableByMessageId.clear();
   inFlightFieldMutationByKey.clear();
   inFlightReactionStateByMessageId.clear();
 }
@@ -219,14 +342,27 @@ export function finishChatMessageSyncRequest(requestSeq: number) {
 }
 
 export function createChatMessageSyncScope(): ChatMessageSyncScope {
-  const activeSeqs = new Set<number>();
+  const activeSeqs = new Map<number, "latest" | undefined>();
+  let onIdle: (() => void) | undefined;
+  const drain = () => {
+    if (!onIdle || [...activeSeqs.values()].includes("latest")) return;
+    const run = onIdle;
+    onIdle = undefined;
+    run();
+  };
   return {
-    begin() {
+    afterLatest(run) {
+      onIdle = run;
+      drain();
+    },
+    begin(kind) {
       const requestSeq = beginChatMessageSyncRequest();
-      activeSeqs.add(requestSeq);
+      activeSeqs.set(requestSeq, kind);
       return requestSeq;
     },
     finish(requestSeq: number) {
+      // Give the coordinator its turn to start a queued reconciliation before falling back.
+      if (onIdle && activeSeqs.get(requestSeq) === "latest") setTimeout(drain, 0);
       activeSeqs.delete(requestSeq);
       finishChatMessageSyncRequest(requestSeq);
     },
@@ -234,13 +370,88 @@ export function createChatMessageSyncScope(): ChatMessageSyncScope {
       return activeSeqs.has(requestSeq);
     },
     releaseAll() {
-      if (activeSeqs.size === 0) return;
-      for (const requestSeq of activeSeqs) {
+      onIdle = undefined;
+      for (const requestSeq of activeSeqs.keys()) {
         finishChatMessageSyncRequest(requestSeq);
       }
       activeSeqs.clear();
     },
   };
+}
+
+type ChatContextResponse = { messages: ChatMessage[] } | { target: ChatUnreadTarget };
+
+export function createChatContextRequest(
+  channelId: string,
+  scope: ChatMessageSyncScope,
+  options: {
+    mode: "explicit" | "restore" | "preview";
+    isCurrent: () => boolean;
+    ownsViewport: () => boolean;
+    acknowledge: (messages: ChatMessage[], requestSeq: number) => void;
+    confirm: (response: ChatContextResponse) => void;
+    onExhausted: (requestSeq: number) => void;
+  },
+) {
+  let requestSeq = scope.begin();
+  let generation = chatFeedInvalidationGeneration(channelId);
+  let attempt: "initial" | "retry" | "anchor" = "initial";
+  const status = () => {
+    if (!scope.isActive(requestSeq) || !options.isCurrent()) return "aborted";
+    const invalidated = generation !== chatFeedInvalidationGeneration(channelId);
+    if (!options.ownsViewport()) {
+      // A scrolled silent restore can verify the live anchor once, never reclaim the old position.
+      if (options.mode === "restore") return !invalidated ? "current" : attempt === "anchor" ? "exhausted" : "anchor";
+      if (options.mode === "explicit" || invalidated || attempt !== "initial") return "aborted";
+    }
+    return !invalidated ? "current" : attempt === "initial" ? "retry" : "exhausted";
+  };
+  return {
+    get requestSeq() { return requestSeq; },
+    current: () => status() === "current",
+    finish: () => scope.finish(requestSeq),
+    async load<T extends ChatContextResponse>(fetchContext: () => Promise<T>): Promise<T | undefined> {
+      for (;;) {
+        let value: T | undefined;
+        try {
+          value = await fetchContext();
+        } catch (error) {
+          if (status() === "current") throw error;
+        }
+        // A superseded window can still confirm pending sends in the same session.
+        if (value && "messages" in value) options.acknowledge(value.messages, requestSeq);
+        else if (value?.target.kind === "main") options.acknowledge(value.target.context.messages, requestSeq);
+        const outcome = status();
+        switch (outcome) {
+          case "current":
+            if (value) options.confirm(value);
+            return value;
+          case "aborted":
+            return;
+          case "exhausted":
+            options.onExhausted(requestSeq);
+            return;
+          case "anchor":
+          case "retry":
+            attempt = outcome;
+            scope.finish(requestSeq);
+            requestSeq = scope.begin();
+            generation = chatFeedInvalidationGeneration(channelId);
+        }
+      }
+    },
+  };
+}
+
+// A live reconciliation may finish before the context retry. Neither a preview from
+// a previous visit nor a page invalidated again may finish this positioning intent.
+export function reconciledChatLatestWindowSince(channelId: string, requestSeq: number) {
+  if ((latestPageCommittedSeqByChannel.get(channelId) ?? 0) < requestSeq) return;
+  const snapshot = chatFeedSessionSnapshots().get(channelId);
+  if (!snapshot?.syncedAt) return;
+  const promoted = promoteReconciledLatestWindow(snapshot);
+  if (promoted !== snapshot) return promoted;
+  if (snapshot.windowKind === "latest" && isChatFeedSnapshotAtCompleteTail(snapshot)) return snapshot;
 }
 
 export function commitChatLatestPageSyncSeq(channelId: string, requestSeq?: number) {

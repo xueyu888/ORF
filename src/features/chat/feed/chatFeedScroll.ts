@@ -83,19 +83,33 @@ export function isChatFeedMessagePositioned(
   return isChatFeedElementPositioned(element, target, options, tolerance);
 }
 
-export function scrollChatFeedToUnread(element: HTMLElement | null, options: ChatFeedScrollOptions = {}) {
-  if (!element) return false;
-  const target =
-    element.querySelector<HTMLElement>("#orf-chat-unread-divider") ??
-    element.querySelector<HTMLElement>("[data-chat-unread-message='true']");
-  return scrollChatFeedToElement(element, target, { offset: chatFeedUnreadOffsetPx, ...options });
+function unreadTarget(element: HTMLElement, messageId?: string | null) {
+  return (
+    (messageId ? findChatFeedMessageElement(element, messageId) : null) ??
+    element.querySelector<HTMLElement>("[data-chat-unread-message='true']") ??
+    element.querySelector<HTMLElement>("#orf-chat-unread-divider")
+  );
 }
 
-export function isChatFeedUnreadPositioned(element: HTMLElement | null, tolerance = 2) {
+export function scrollChatFeedToUnread(
+  element: HTMLElement | null,
+  options: ChatFeedScrollOptions & { messageId?: string | null } = {},
+) {
   if (!element) return false;
-  const target =
-    element.querySelector<HTMLElement>("#orf-chat-unread-divider") ??
-    element.querySelector<HTMLElement>("[data-chat-unread-message='true']");
+  const { messageId, ...scrollOptions } = options;
+  return scrollChatFeedToElement(element, unreadTarget(element, messageId), {
+    offset: chatFeedUnreadOffsetPx,
+    ...scrollOptions,
+  });
+}
+
+export function isChatFeedUnreadPositioned(
+  element: HTMLElement | null,
+  tolerance = 2,
+  messageId?: string | null,
+) {
+  if (!element) return false;
+  const target = unreadTarget(element, messageId);
   if (!target) return false;
   return isChatFeedElementPositioned(element, target, { offset: chatFeedUnreadOffsetPx }, tolerance);
 }
@@ -179,6 +193,17 @@ export function computeChatFeedScrollTopForAnchor(
       ? Math.max(0, element.scrollHeight - element.clientHeight)
       : null;
   return maxScrollTop === null ? rawTop : Math.min(maxScrollTop, rawTop);
+}
+
+export function isChatFeedAnchorAtBottom(
+  element: HTMLElement | null,
+  anchor: ChatFeedScrollAnchor | null | undefined,
+  tolerance = 1,
+) {
+  if (!element || !anchor || element.clientHeight <= 0) return false;
+  const targetTop = computeChatFeedScrollTopForAnchor(element, anchor);
+  if (targetTop === null) return false;
+  return element.scrollHeight - targetTop - element.clientHeight <= tolerance;
 }
 
 export function restoreChatFeedScrollAnchor(element: HTMLElement | null, anchor: ChatFeedScrollAnchor | null) {

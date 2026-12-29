@@ -1,3 +1,58 @@
+export const reconciliationReadTimeoutMs = 15_000;
+
+export type ApiJsonInit = RequestInit & {
+  timeoutMs?: number;
+};
+
+export function isAbortLikeError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: unknown }).name;
+  return name === "AbortError" || name === "TimeoutError";
+}
+
+export function createTimedAbortController(timeoutMs: number, parentSignal?: AbortSignal | null) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason);
+  };
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+  }
+
+  if (!controller.signal.aborted && timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    timer = globalThis.setTimeout(() => {
+      timer = null;
+      timedOut = true;
+      controller.abort(new Error("请求超时"));
+    }, timeoutMs);
+  }
+
+  return {
+    controller,
+    didTimeout: () => timedOut,
+    signal: controller.signal,
+    cleanup() {
+      if (timer !== null) {
+        globalThis.clearTimeout(timer);
+        timer = null;
+      }
+      parentSignal?.removeEventListener("abort", onParentAbort);
+    },
+  };
+}
+
+export function reconciliationReadOptions(signal?: AbortSignal, timeoutMs = reconciliationReadTimeoutMs): ApiJsonInit {
+  return { signal, timeoutMs };
+}
+
 export type ApiUploadProgress = {
   lengthComputable: boolean;
   loadedBytes: number;
@@ -87,11 +142,14 @@ function emitAuthenticationExpired(path: string, status: number) {
   }
 }
 
-async function readErrorPayload(response: Response) {
+async function readErrorPayload(response: Response, signal?: AbortSignal | null) {
   const contentType = response.headers.get("content-type") ?? "";
   try {
     return contentType.includes("application/json") ? await response.json() : await response.text();
-  } catch {
+  } catch (error) {
+    if (signal?.aborted || isAbortLikeError(error)) {
+      throw error;
+    }
     return "";
   }
 }
@@ -108,28 +166,93 @@ function parseXhrPayload(xhr: XMLHttpRequest) {
   }
 }
 
-export async function apiJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers);
-  if (init?.body && !headers.has("Content-Type") && !(init.body instanceof FormData)) {
+function abortErrorFromSignal(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) {
+    if (isAbortLikeError(signal.reason)) return signal.reason;
+    return Object.assign(new Error(signal.reason.message || "请求已取消"), {
+      cause: signal.reason,
+      name: "AbortError",
+    });
+  }
+  return Object.assign(new Error("请求已取消"), { name: "AbortError" });
+}
+
+function awaitWithAbort<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal | null,
+  onCancel?: () => void,
+): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onCancel?.();
+    return Promise.reject(abortErrorFromSignal(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      onCancel?.();
+      reject(abortErrorFromSignal(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) {
+          onCancel?.();
+          reject(abortErrorFromSignal(signal));
+          return;
+        }
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function apiJson<T>(path: string, init?: ApiJsonInit): Promise<T> {
+  const { timeoutMs, signal: parentSignal, ...requestInit } = init ?? {};
+  const headers = new Headers(requestInit.headers);
+  if (requestInit.body && !headers.has("Content-Type") && !(requestInit.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: "include",
-  });
+  const timed = timeoutMs ? createTimedAbortController(timeoutMs, parentSignal) : null;
+  const effectiveSignal = timed ? timed.signal : parentSignal;
+  try {
+    const response = await fetch(path, {
+      ...requestInit,
+      headers,
+      signal: effectiveSignal,
+      credentials: "include",
+    });
+    const cancelBody = () => {
+      try {
+        void response.body?.cancel().catch(() => undefined);
+      } catch {
+        // Ignore already-locked or closed stream errors during abort cleanup.
+      }
+    };
 
-  if (!response.ok) {
-    const payload = await readErrorPayload(response);
-    emitAuthenticationExpired(path, response.status);
-    throw new ApiError(response.status, path, apiErrorMessage(payload, response.status, path));
+    if (!response.ok) {
+      const payload = await awaitWithAbort(readErrorPayload(response, effectiveSignal), effectiveSignal, cancelBody);
+      emitAuthenticationExpired(path, response.status);
+      throw new ApiError(response.status, path, apiErrorMessage(payload, response.status, path));
+    }
+
+    return await awaitWithAbort(response.json() as Promise<T>, effectiveSignal, cancelBody);
+  } catch (error) {
+    if (timed?.didTimeout()) {
+      throw new ApiError(408, path, "请求超时，请稍后重试");
+    }
+    throw error;
+  } finally {
+    timed?.cleanup();
   }
-
-  return response.json() as Promise<T>;
 }
 
-export async function apiRequest(path: string, init?: RequestInit): Promise<void> {
+export async function apiRequest(path: string, init?: ApiJsonInit): Promise<void> {
   await apiJson<unknown>(path, init);
 }
 

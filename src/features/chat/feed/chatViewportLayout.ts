@@ -39,6 +39,7 @@ export function observeChatViewportLayout(
     }
   };
 
+  resizeObserver?.observe(element);
   syncObservedContent();
   const mutationObserver = typeof MutationObserver === "undefined"
     ? null

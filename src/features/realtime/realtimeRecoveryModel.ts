@@ -47,7 +47,7 @@ type ReconciliationTimer = ReturnType<typeof setTimeout>;
 type ReconciliationCoordinatorOptions = {
   cancelSchedule?: (timer: ReconciliationTimer) => void;
   onStateChange: (state: ReconciliationState) => void;
-  reconcile: (request: ReconciliationRequest) => Promise<void>;
+  reconcile: (request: ReconciliationRequest, signal: AbortSignal) => Promise<void>;
   retryDelaysMs?: readonly number[];
   schedule?: (run: () => void, delayMs: number) => ReconciliationTimer;
 };
@@ -114,6 +114,24 @@ export function buildChatRealtimeRecoveryState(
   };
 }
 
+function reconciliationReasonPriority(reason: ReconciliationRequest["reason"]) {
+  if (reason === "online" || reason === "connection") return 3;
+  if (reason === "realtime-event") return 1;
+  return 2;
+}
+
+export function mergePendingRequest(
+  current: ReconciliationRequest | null,
+  incoming: ReconciliationRequest,
+): ReconciliationRequest {
+  if (!current || incoming.epoch > current.epoch) return incoming;
+  if (incoming.epoch < current.epoch) return current;
+  // Preserve higher-priority disconnect recovery ("online"/"connection") over focus/visibility/realtime at the same epoch.
+  return reconciliationReasonPriority(incoming.reason) >= reconciliationReasonPriority(current.reason)
+    ? incoming
+    : current;
+}
+
 export function createReconciliationCoordinator(options: ReconciliationCoordinatorOptions) {
   const retryDelaysMs = options.retryDelaysMs ?? [1_000, 2_000, 5_000, 10_000, 30_000];
   const schedule = options.schedule ?? ((run, delayMs) => setTimeout(run, delayMs));
@@ -121,6 +139,7 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
   let disposed = false;
   let pending: ReconciliationRequest | null = null;
   let retryTimer: ReconciliationTimer | null = null;
+  let activeController: AbortController | null = null;
   let running = false;
   let retryAttempt = 0;
   let state = initialReconciliationState;
@@ -135,6 +154,8 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
     const request = pending;
     pending = null;
     running = true;
+    const controller = new AbortController();
+    activeController = controller;
     updateState({
       ...state,
       attempt: retryAttempt + 1,
@@ -143,7 +164,8 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
       status: "reconciling",
     });
     try {
-      await options.reconcile(request);
+      await options.reconcile(request, controller.signal);
+      if (disposed) return;
       retryAttempt = 0;
       updateState({
         attempt: 0,
@@ -153,6 +175,7 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
         status: "ready",
       });
     } catch (error) {
+      if (disposed) return;
       retryAttempt += 1;
       const errorText = error instanceof Error ? error.message : String(error);
       updateState({
@@ -162,8 +185,9 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
         reconcilingEpoch: request.epoch,
         status: "retrying",
       });
-      if (!pending) pending = request;
+      pending = mergePendingRequest(pending, request);
     } finally {
+      if (activeController === controller) activeController = null;
       running = false;
     }
 
@@ -184,12 +208,14 @@ export function createReconciliationCoordinator(options: ReconciliationCoordinat
     dispose() {
       disposed = true;
       pending = null;
+      activeController?.abort();
+      activeController = null;
       if (retryTimer) cancelSchedule(retryTimer);
       retryTimer = null;
     },
     request(request: ReconciliationRequest) {
-      if (disposed || request.epoch <= 0) return;
-      if (!pending || request.epoch >= pending.epoch) pending = request;
+      if (disposed || request.epoch < 0) return;
+      pending = mergePendingRequest(pending, request);
       if (retryTimer) {
         cancelSchedule(retryTimer);
         retryTimer = null;

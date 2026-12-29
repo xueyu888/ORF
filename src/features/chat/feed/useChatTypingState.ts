@@ -20,16 +20,25 @@ export function useChatTypingState({ activeChannelId, currentUserId }: UseChatTy
   const lastTypingSentAtByChannelRef = useRef(new Map<string, number>());
 
   useEffect(() => {
-    setTypingByUser(new Map());
+    setTypingByUser((items) => (items.size === 0 ? items : new Map()));
   }, [activeChannelId]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      const now = Date.now();
       setTypingByUser((items) => {
-        const next = new Map(items);
-        for (const [userId, typing] of next) {
-          if (new Date(typing.expiresAt).getTime() <= now) next.delete(userId);
+        if (items.size === 0) return items;
+        const now = Date.now();
+        let hasExpired = false;
+        for (const typing of items.values()) {
+          if (new Date(typing.expiresAt).getTime() <= now) {
+            hasExpired = true;
+            break;
+          }
+        }
+        if (!hasExpired) return items;
+        const next = new Map<string, ChatTypingState>();
+        for (const [userId, typing] of items) {
+          if (new Date(typing.expiresAt).getTime() > now) next.set(userId, typing);
         }
         return next;
       });

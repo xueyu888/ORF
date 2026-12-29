@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   getActiveAuthSessionSnapshot,
   isAuthSessionSnapshotCurrent,
@@ -6,31 +6,40 @@ import {
 } from "../../../state/authSessionGuard";
 import {
   ApiError,
+  chatReadStartedAt,
+  getChatMessage,
   getChatMessageContext,
   getChatMessages,
   getChatUnreadTarget,
+  isAbortLikeError,
 } from "../../../state/apiClient";
-import type { ChatChannel, ChatMessage } from "../../../types/orf";
+import type { ChatChannel, ChatMessage, ChatMessagePageCursor } from "../../../types/orf";
 import type { AppAttentionState } from "../../interaction/appAttentionState";
+import { getActiveChatSyncTeamSwitchEpoch, subscribeActiveChatSyncTeam } from "../sync/chatSyncCursor";
 import { resolveChatFeedOpenIntent } from "./chatFeedOpenIntent";
 import {
-  clearChatFeedReadingPosition,
+  forgetChatFeedAnchor,
   readChatFeedReadingPosition,
   rememberChatLastChannel,
   type ChatFeedReadingPosition,
 } from "./chatFeedReadingPosition";
 import {
+  isChatFeedAnchorAtBottom,
+  isChatFeedAtLatest,
   isChatFeedNearOldest,
   isChatFeedScrollAnchorRestored,
   readChatFeedScrollAnchor,
   restoreChatFeedPrependedWindowPosition,
   restoreChatFeedScrollAnchor,
-  scrollChatFeedToMessage,
   scrollChatFeedToUnread,
 } from "./chatFeedScroll";
+import { chatViewportHasPendingLayout } from "./chatViewportLayout";
 import {
+  captureChatFeedAffectedMessages,
+  chatFeedInvalidationGeneration,
   chatFeedSessionPrefetchRequests,
   chatFeedSessionSnapshots,
+  clearChatFeedAffectedMessages,
   subscribeChatFeedSnapshotChanges,
 } from "./chatFeedSessionCache";
 import {
@@ -38,59 +47,90 @@ import {
   broadcastChatAuthoritativeMessages,
   collectChatMessageProtectedFields,
   commitChatLatestPageSyncSeq,
+  createChatContextRequest,
   createChatMessageSyncScope,
+  filterChatMessagesUnavailableForSyncRequest,
+  isChatMessageUnavailableForSyncRequest,
   observeChatAuthoritativeMessages,
+  publishChatMessageRefresh,
+  publishChatUnavailableMessages,
+  reconciledChatLatestWindowSince,
   resetChatMessageSyncTracker,
   subscribeChatAuthoritativeMessages,
+  subscribeChatUnavailableMessages,
 } from "./chatMessageSyncTracker";
 import {
   buildUnreadAnchor,
   canLoadLatestFeedWindow,
   chatMessagePageSize,
+  chatMessageRawOrderKey,
   createFeedSnapshot,
-  isFreshFeedSnapshot,
+  feedPreviewMessages,
+  hasMainFeedUnread,
+  hasUnverifiedConfirmedTail,
+  isChatFeedSnapshotAtCompleteTail,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
   reconcileFeedLatestWindow,
   replaceFeedMessages,
+  resolveChatFeedPositionSettleTail,
   selectFresherLatestMessages,
-  shouldPreserveFeedWindow,
   type ChatFeedSnapshot,
   type ChatUnreadJumpTarget,
 } from "./chatModels";
+import type { ChatReadReceiptSubscriber } from "./chatReadReceiptController";
 import { shouldRecordChatFeedReadingPosition } from "./chatScrollController";
 import {
   useChatFeedAnchorController,
+  type ChatFeedPositionSettleOptions,
   type PendingMessageScroll,
   type PendingReadingPositionScroll,
   type PendingUnreadScroll,
 } from "./useChatFeedAnchorController";
-import { useChatFeedMessageMutations } from "./useChatFeedMessageMutations";
+import { type ChatFeedContextWindow, useChatFeedMessageMutations } from "./useChatFeedMessageMutations";
 import { useChatFeedReadObserver } from "./useChatFeedReadObserver";
 
 export type ChatFeedThreadTarget = {
+  channelId?: string;
   focusMessageId: string;
   rootMessageId: string;
 };
 
+type FeedLoadState = "idle" | "loading" | "preview";
+
 export type ChatFeedViewportOwnership = {
+  authSession: AuthSessionSnapshot;
   channelId: string;
   loadId: number;
+  requestedMessageId: string | null;
   valid: boolean;
   viewportRevision: number;
 };
 
-type LatestViewportMode = "background" | "postSend" | "explicitUser";
+export type PendingMainSend = {
+  ownership: ChatFeedViewportOwnership;
+  cancel: () => void;
+};
+
+type LatestWindowIntent =
+  | { intent: "open" | "preview" | "explicitUser" }
+  | { intent: "postSend"; requiredMessageId: string; ownership: ChatFeedViewportOwnership; retryFilteredPage?: () => void };
+
+type PendingLatestWindow = { ownership: ChatFeedViewportOwnership } & (
+  | { intent: "sending" }
+  | (LatestWindowIntent & { requestSeq: number; behavior: ScrollBehavior })
+);
 
 type UseChatFeedStateInput = {
   activeChannel: ChatChannel | null;
   appAttentionState: AppAttentionState;
+  bootstrapSwitchEpoch?: number;
   channels: ChatChannel[];
   currentUserId?: string;
   notify: (message: string) => void;
   onChannelUpdate: (channel: ChatChannel) => void;
-  onReconcileChannel?: (channelId: string) => Promise<ChatChannel | null>;
-  onRequestedMessageConsumed: () => void;
+  onReconcileChannel?: ChatReadReceiptSubscriber["onReconcileChannel"];
+  onRequestedMessageConsumed: (expectedId?: string) => void;
   onRequestedMessageLocated: (messageId: string) => void;
   onRequestedMessageUnavailable: () => void;
   onRequestedMessageRedirect: (messageId: string) => void;
@@ -100,8 +140,9 @@ type UseChatFeedStateInput = {
 };
 
 export function useChatFeedState({
-  activeChannel,
+  activeChannel: channel,
   appAttentionState,
+  bootstrapSwitchEpoch,
   channels,
   currentUserId,
   notify,
@@ -115,13 +156,24 @@ export function useChatFeedState({
   onUnreadSummaryRefresh,
   requestedMessageId,
 }: UseChatFeedStateInput) {
+  const switchEpoch = useMemo(
+    () => bootstrapSwitchEpoch ?? getActiveChatSyncTeamSwitchEpoch(currentUserId),
+    [bootstrapSwitchEpoch, channel?.id, currentUserId],
+  );
+  const isTeamCurrent = useCallback(
+    () => getActiveChatSyncTeamSwitchEpoch(currentUserId) === switchEpoch,
+    [currentUserId, switchEpoch],
+  );
+  const activeChannel = isTeamCurrent() ? channel : null;
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
   const latestQueuedMessagesRef = useRef<ChatMessage[]>(messages);
   const setMessages = useCallback((next: ChatMessage[]) => {
     latestQueuedMessagesRef.current = next;
     setMessagesState(next);
   }, []);
-  const [messagesLoading, setMessagesLoading] = useState(false);
+  const [feedLoadState, setFeedLoadState] = useState<FeedLoadState>("idle");
+  const messagesLoading = feedLoadState === "loading";
+  const windowValidating = feedLoadState !== "idle";
   const [olderMessagesLoading, setOlderMessagesLoading] = useState(false);
   const [hasNewerMessages, setHasNewerMessages] = useState(false);
   const [hasOlderMessages, setHasOlderMessages] = useState(false);
@@ -133,16 +185,28 @@ export function useChatFeedState({
   const contextRequestKeyRef = useRef<string | null>(null);
   const feedCacheRef = useRef(chatFeedSessionSnapshots());
   const feedWindowLoadIdRef = useRef(0);
+  const pendingLatestWindowRef = useRef<PendingLatestWindow | null>(null);
+  const windowAbortControllerRef = useRef<AbortController | null>(null);
   const windowSyncScopeRef = useRef(createChatMessageSyncScope());
   const channelSyncScopeRef = useRef(createChatMessageSyncScope());
   const hasNewerMessagesRef = useRef(false);
   const lastSyncUserIdRef = useRef<string | undefined>(currentUserId);
   const loadedChannelWindowIdRef = useRef<string | null>(null);
-  const standardWindowLoadRef = useRef<{ channelId: string; intent: "latest" | "restore" | "unread" } | null>(null);
+  const standardWindowLoadRef = useRef<{
+    allowColdUnreadUpgrade?: boolean;
+    channelId: string;
+    intent: "latest" | "restore" | "unread" | "preview";
+    startViewportRevision?: number;
+  } | null>(null);
   const messageScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesLoadingRef = useRef(false);
   const messagesRef = useRef<ChatMessage[]>([]);
   const olderLoadInFlightRef = useRef(false);
+  const pendingDeferredFollowLatestRef = useRef<{
+    channelId: string;
+    loadId: number;
+    viewportRevision: number;
+  } | null>(null);
   const pendingMessageScrollRef = useRef<PendingMessageScroll | null>(null);
   const pendingReadingPositionScrollRef = useRef<PendingReadingPositionScroll | null>(null);
   const pendingUnreadScrollRef = useRef<PendingUnreadScroll | null>(null);
@@ -165,8 +229,13 @@ export function useChatFeedState({
   const scheduleVisibleReadReceiptRef = useRef<() => void>(() => undefined);
   const validatedRequestedMessageKeyRef = useRef<string | null>(null);
   const activeChannelId = activeChannel?.id ?? null;
+  const activeChannelHasMainUnread = Boolean(activeChannel && hasMainFeedUnread(buildUnreadAnchor(activeChannel, currentUserId)));
   const activeFeedIsState = Boolean(activeChannelId) && feedChannelId === activeChannelId;
-  const activeWindowOwnerKey = activeChannelId ? `${currentUserId ?? ""}:${activeChannelId}` : null;
+  const windowOwnerKey = useCallback(
+    (channelId: string) => `${currentUserId ?? ""}:${switchEpoch}:${channelId}`,
+    [currentUserId, switchEpoch],
+  );
+  const activeWindowOwnerKey = activeChannelId ? windowOwnerKey(activeChannelId) : null;
   const feedWindowReady = Boolean(
     activeWindowOwnerKey &&
     activeFeedIsState &&
@@ -177,10 +246,6 @@ export function useChatFeedState({
   appAttentionStateRef.current = appAttentionState;
   currentUserIdRef.current = currentUserId;
   requestedMessageIdRef.current = requestedMessageId;
-  const windowOwnerKey = useCallback(
-    (channelId: string) => `${currentUserIdRef.current ?? ""}:${channelId}`,
-    [],
-  );
 
   useEffect(() => {
     if (lastSyncUserIdRef.current !== currentUserId) {
@@ -203,6 +268,7 @@ export function useChatFeedState({
   } = useChatFeedMessageMutations({
     activeChannelIdRef,
     feedCacheRef,
+    isTeamCurrent,
     messagesRef,
     prefetchRequestsRef,
     setFeedChannelId,
@@ -220,22 +286,11 @@ export function useChatFeedState({
     return true;
   }), [applySnapshotToActiveFeed]);
 
-  useEffect(() => subscribeChatAuthoritativeMessages((
-    authoritativeMessages,
-    sourceView,
-    actorUserId,
-    mutationFields,
-    reactionEmojiName,
-  ) => {
-    if (sourceView === "feed" || authoritativeMessages.length === 0) return;
-    if (actorUserId && currentUserIdRef.current && actorUserId !== currentUserIdRef.current) return;
-    applyAuthoritativeMessagesToFeed(
-      authoritativeMessages,
-      actorUserId ?? currentUserIdRef.current,
-      mutationFields,
-      reactionEmojiName,
-    );
-  }), [applyAuthoritativeMessagesToFeed]);
+  const mergeDeferredTailRef = useRef<(channelId: string, options: ChatFeedPositionSettleOptions) => boolean>(() => false);
+  const handlePositionSettled = useCallback(
+    (channelId: string, options: ChatFeedPositionSettleOptions) => mergeDeferredTailRef.current(channelId, options),
+    [],
+  );
 
   const {
     bumpViewportLayoutIntentRevision,
@@ -251,6 +306,7 @@ export function useChatFeedState({
     runProgrammaticScroll,
     scrolledAwayFromLatest,
     setFollowingLatest,
+    settlePosition,
     subscribeLayoutChanges,
   } = useChatFeedAnchorController({
     activeChannelId,
@@ -258,12 +314,15 @@ export function useChatFeedState({
     appAttentionState,
     currentUserIdRef,
     feedCacheRef,
+    hasNewerMessages,
     latestQueuedMessagesRef,
     messageScrollRef,
     messages,
-    messagesLoading,
+    // A cancelled cold open can still be in follow mode. Do not stick to a growing preview.
+    messagesLoading: messagesLoading || (!feedWindowReady && standardWindowLoadRef.current?.intent === "preview"),
     messagesRef,
     onAfterAnchorSettleRef: scheduleVisibleReadReceiptRef,
+    onPositionSettled: handlePositionSettled,
     onRequestedMessageConsumed,
     onRequestedMessageLocated,
     pendingMessageScrollRef,
@@ -272,10 +331,49 @@ export function useChatFeedState({
     requestedMessageId,
   });
 
+  mergeDeferredTailRef.current = (channelId: string, options: ChatFeedPositionSettleOptions) => {
+    if (activeChannelIdRef.current !== channelId) return false;
+    const snapshot = feedCacheRef.current.get(channelId);
+    const viewport = readViewportSnapshot();
+    const scrollAnchor = viewport.mode === "browsingHistory"
+      ? readChatFeedScrollAnchor(messageScrollRef.current)
+      : null;
+    const resolution = resolveChatFeedPositionSettleTail({
+      allowFollowMergedTail: options.allowFollowMergedTail,
+      atBottom: options.atBottom,
+      interrupted: options.interrupted,
+      protectedMessageId: scrollAnchor?.messageId,
+      snapshot,
+    });
+    if (resolution.outcome === "deferred") {
+      pendingDeferredFollowLatestRef.current = {
+        channelId,
+        loadId: feedWindowLoadIdRef.current,
+        viewportRevision: viewport.revision,
+      };
+    } else if (pendingDeferredFollowLatestRef.current?.channelId === channelId) {
+      pendingDeferredFollowLatestRef.current = null;
+    }
+    if (resolution.snapshot && resolution.snapshot !== snapshot) {
+      feedCacheRef.current.set(channelId, resolution.snapshot);
+      applySnapshotToActiveFeed(channelId, resolution.snapshot);
+      if (scrollAnchor && resolution.outcome === "merged") {
+        restoreActiveFeedAnchorUntilStable({
+          channelId,
+          restore: () => restoreChatFeedScrollAnchor(messageScrollRef.current, scrollAnchor),
+          settled: () => isChatFeedScrollAnchorRestored(messageScrollRef.current, scrollAnchor),
+          viewport,
+        });
+      }
+    }
+    return resolution.shouldFollowLatest;
+  };
+
   const {
     beginMainMessageSendRead,
     clearActiveChannelUnread,
     completeMainMessageSendRead,
+    confirmAuthoritativeChannelReadable,
     failMainMessageSendRead,
     flushPendingReadReceipt,
     markActiveChannelUnread,
@@ -296,6 +394,7 @@ export function useChatFeedState({
     currentUserIdRef,
     feedCacheRef,
     feedWindowReady,
+    isTeamCurrent,
     hasNewerMessagesRef,
     isLatestScrollPending,
     isLayoutTogglePending,
@@ -316,17 +415,53 @@ export function useChatFeedState({
   });
   scheduleVisibleReadReceiptRef.current = scheduleVisibleReadReceipt;
 
-  const claimFeedWindowOwnership = useCallback(() => {
+  const clearPendingPositioning = useCallback((options: { consumeRequestedMessage?: boolean } = {}) => {
+    const hadRequestedIntent = Boolean(pendingMessageScrollRef.current || requestedMessageIdRef.current);
+    pendingDeferredFollowLatestRef.current = null;
+    pendingMessageScrollRef.current = null;
+    pendingReadingPositionScrollRef.current = null;
+    pendingUnreadScrollRef.current = null;
+    if (options.consumeRequestedMessage && hadRequestedIntent) {
+      deepLinkCallbacksRef.current.onRequestedMessageConsumed();
+    }
+  }, []);
+
+  const claimFeedWindowOwnership = useCallback((options?: { consumeRequestedMessage?: boolean }) => {
     olderLoadInFlightRef.current = false;
     setOlderMessagesLoading(false);
+    clearPendingPositioning(options);
+    pendingLatestWindowRef.current = null;
+    windowAbortControllerRef.current?.abort();
+    windowAbortControllerRef.current = new AbortController();
     windowSyncScopeRef.current.releaseAll();
     return ++feedWindowLoadIdRef.current;
-  }, []);
+  }, [clearPendingPositioning]);
+
+  const revokeFeedWindow = useCallback(() => {
+    claimFeedWindowOwnership();
+    channelSyncScopeRef.current.releaseAll();
+    loadedChannelWindowIdRef.current = null;
+    standardWindowLoadRef.current = null;
+    contextRequestKeyRef.current = null;
+    validatedRequestedMessageKeyRef.current = null;
+  }, [claimFeedWindowOwnership]);
+
+  // Revoke before a layout callback or queued sync event can reuse the previous team's DOM.
+  useLayoutEffect(() => subscribeActiveChatSyncTeam(() => {
+    if (isTeamCurrent()) return;
+    activeChannelIdRef.current = null;
+    activeChannelRef.current = null;
+    revokeFeedWindow();
+  }), [isTeamCurrent, revokeFeedWindow]);
 
   const grantWindowReadEligibility = useCallback((channelId: string, options: { clearStandardOpenIntent?: boolean } = {}) => {
     loadedChannelWindowIdRef.current = windowOwnerKey(channelId);
-    if (options.clearStandardOpenIntent && standardWindowLoadRef.current?.channelId === channelId) {
-      standardWindowLoadRef.current = null;
+    if (standardWindowLoadRef.current?.channelId === channelId) {
+      if (options.clearStandardOpenIntent) {
+        standardWindowLoadRef.current = null;
+      } else {
+        standardWindowLoadRef.current.allowColdUnreadUpgrade = false;
+      }
     }
   }, [windowOwnerKey]);
 
@@ -336,158 +471,242 @@ export function useChatFeedState({
     pendingReadingPositionScrollRef.current?.channelId === channelId,
   ), []);
 
-  const clearPendingPositioningForUserLatest = useCallback((options: { consumeRequestedMessage?: boolean } = {}) => {
-    const hadRequestedIntent = Boolean(pendingMessageScrollRef.current || requestedMessageIdRef.current);
-    pendingMessageScrollRef.current = null;
-    pendingReadingPositionScrollRef.current = null;
-    pendingUnreadScrollRef.current = null;
-    if (options.consumeRequestedMessage && hadRequestedIntent) {
-      onRequestedMessageConsumed();
-    }
-  }, [onRequestedMessageConsumed]);
-
-  const canGrantLatestWindowReadEligibility = useCallback((
-    channelId: string,
-    options: { explicitUserLatest?: boolean; mergedIntoVisibleWindow: boolean },
-  ) => {
-    if (!options.mergedIntoVisibleWindow) return false;
-    if (!options.explicitUserLatest && (requestedMessageIdRef.current || hasPendingMainPositioning(channelId))) {
-      return false;
-    }
-    if (
-      !options.explicitUserLatest &&
-      loadedChannelWindowIdRef.current !== windowOwnerKey(channelId) &&
-      standardWindowLoadRef.current?.channelId === channelId &&
-      standardWindowLoadRef.current.intent === "unread"
-    ) {
-      // Failed unread-target fallback keeps preview restriction until an explicit user recovery succeeds.
-      return false;
-    }
-    return true;
-  }, [hasPendingMainPositioning, windowOwnerKey]);
-
   const acknowledgeChannelServerMessages = useCallback((
-    _channelId: string,
     authSession: AuthSessionSnapshot,
     serverMessages: ChatMessage[],
+    requestSeq: number,
   ) => {
-    if (!isAuthSessionSnapshotCurrent(authSession)) return;
-    acknowledgeConfirmedSessionMessages(serverMessages);
-  }, []);
+    if (!isAuthSessionSnapshotCurrent(authSession) || !isTeamCurrent()) return;
+    acknowledgeConfirmedSessionMessages(filterChatMessagesUnavailableForSyncRequest(serverMessages, m => m.id, requestSeq));
+  }, [isTeamCurrent]);
 
-  const loadLatestWindowForOpen = useCallback(async (
+  const captureFeedViewportOwnership = useCallback((channelId: string): ChatFeedViewportOwnership => ({
+    authSession: getActiveAuthSessionSnapshot(),
+    channelId,
+    loadId: feedWindowLoadIdRef.current,
+    requestedMessageId: requestedMessageIdRef.current,
+    valid: activeChannelIdRef.current === channelId,
+    viewportRevision: readViewportSnapshot().revision,
+  }), [readViewportSnapshot]);
+
+  const isFeedViewportOwnershipCurrent = useCallback((
+    ownership: ChatFeedViewportOwnership, scope: "visit" | "viewport" = "viewport",
+  ) => (
+    ownership.valid && isTeamCurrent() && isAuthSessionSnapshotCurrent(ownership.authSession) &&
+    activeChannelIdRef.current === ownership.channelId &&
+    feedWindowLoadIdRef.current === ownership.loadId &&
+    (scope === "visit" || readViewportSnapshot().revision === ownership.viewportRevision)
+  ), [isTeamCurrent, readViewportSnapshot]);
+
+  const commitContextWindow = useCallback((
     channelId: string,
-    isCancelled: () => boolean,
-    options: { grantReadEligibility?: boolean } = {},
+    context: ChatFeedContextWindow,
+    kind: "unread" | "context",
+    requestSeq: number,
   ) => {
-    const grantReadEligibility = options.grantReadEligibility ?? true;
-    const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = windowSyncScopeRef.current.begin();
-    try {
-      const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
-      acknowledgeChannelServerMessages(channelId, authSession, response.messages);
-      if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
-      const currentSnapshot = feedCacheRef.current.get(channelId);
-      const selection = selectFresherLatestMessages(
-        currentSnapshot,
-        response.messages,
-        collectChatMessageProtectedFields(response.messages, requestSeq, {
-          actorUserId: currentUserIdRef.current,
-          channelId,
-        }),
-      );
-      observeChatAuthoritativeMessages(response.messages, requestSeq);
-      commitChatLatestPageSyncSeq(channelId, requestSeq);
-      const snapshot = replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
-        latestPageSyncedMessageAt: selection.syncedPageThroughAt,
-        requireTailVerification: true,
-        versionIndex: selection.versionIndex,
-      });
-      feedCacheRef.current.set(channelId, snapshot);
-      broadcastChatAuthoritativeMessages(selection.messages, "feed", { actorUserId: currentUserIdRef.current });
-      if (grantReadEligibility) {
-        grantWindowReadEligibility(channelId);
-      }
-      messagesRef.current = snapshot.messages;
-      setFeedChannelId(channelId);
-      setMessages(snapshot.messages);
-      setHasNewerMessages(snapshot.hasNewerMessages);
-      setHasOlderMessages(snapshot.hasOlderMessages);
-      setFollowingLatest(grantReadEligibility);
-      if (grantReadEligibility) {
-        requestScrollToLatest("auto");
-      }
-    } finally {
-      windowSyncScopeRef.current.finish(requestSeq);
+    const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
+      context.messages, requestSeq, { actorUserId: currentUserIdRef.current, channelId },
+    );
+    observeChatAuthoritativeMessages(context.messages, requestSeq);
+    applyContextWindowToFeed(channelId, context, kind, { actorUserId, protectedFieldsByMessageId });
+    broadcastChatAuthoritativeMessages(context.messages, "feed", { actorUserId, protectedFieldsByMessageId });
+  }, [applyContextWindowToFeed]);
+
+  const finishLatestWindow = useCallback((
+    channelId: string, mode: PendingLatestWindow | { intent: "explicitUser" }, outcome: ScrollBehavior | "cancelled",
+  ) => {
+    // A scroll revokes the viewport, but this visit still owns the interrupted link.
+    if ("ownership" in mode && (pendingLatestWindowRef.current !== mode ||
+      !isFeedViewportOwnershipCurrent(mode.ownership, "visit"))) return;
+    pendingLatestWindowRef.current = null;
+    const isSendIntent = mode.intent === "sending" || mode.intent === "postSend";
+    const link = isSendIntent ? mode.ownership.requestedMessageId
+      : mode.intent === "explicitUser" && outcome !== "cancelled" ? requestedMessageIdRef.current : null;
+    if (link && link === requestedMessageIdRef.current) deepLinkCallbacksRef.current.onRequestedMessageConsumed(link);
+    if (outcome === "cancelled" || mode.intent === "sending") {
+      if (isSendIntent) settlePosition(channelId, { interrupted: true });
+      return;
     }
-  }, [
-    acknowledgeChannelServerMessages,
-    grantWindowReadEligibility,
-    requestScrollToLatest,
-    setFollowingLatest,
-  ]);
+    setFeedLoadState("idle");
+    if (mode.intent === "preview") return setFollowingLatest(false);
+    grantWindowReadEligibility(channelId, { clearStandardOpenIntent: mode.intent !== "open" });
+    requestScrollToLatest(outcome);
+  }, [grantWindowReadEligibility, isFeedViewportOwnershipCurrent, requestScrollToLatest, setFollowingLatest, settlePosition]);
+
+  useEffect(() => {
+    const cancelUnavailableSend = (
+      requestSeq: number | undefined, matches: (channelId: string, messageId: string) => boolean,
+    ) => {
+      const pending = pendingLatestWindowRef.current;
+      if (pending?.intent === "postSend" && requestSeq !== undefined && requestSeq >= pending.requestSeq &&
+        matches(pending.ownership.channelId, pending.requiredMessageId) && isFeedViewportOwnershipCurrent(pending.ownership)) {
+        finishLatestWindow(pending.ownership.channelId, pending, "cancelled");
+      }
+    };
+    const unsubscribeAuthoritative = subscribeChatAuthoritativeMessages((
+      messages, sourceView, actorUserId, mutationFields, reactionEmojiName, requestSeq,
+    ) => {
+      if (sourceView === "feed" || (actorUserId !== undefined && actorUserId !== currentUserIdRef.current)) return;
+      applyAuthoritativeMessagesToFeed(messages, actorUserId ?? currentUserIdRef.current, mutationFields, reactionEmojiName);
+      if (sourceView === "refresh") {
+        cancelUnavailableSend(requestSeq, (channelId, id) =>
+          messages.some(message => message.channelId === channelId && message.id === id && message.deletedAt));
+      }
+    });
+    const unsubscribeUnavailable = subscribeChatUnavailableMessages(event => {
+      if (event.actorUserId !== undefined && event.actorUserId !== currentUserIdRef.current) return;
+      cancelUnavailableSend(event.requestSeq, (channelId, id) => event.channelId === channelId && event.messageIds.has(id));
+    });
+    return () => {
+      unsubscribeAuthoritative();
+      unsubscribeUnavailable();
+    };
+  }, [applyAuthoritativeMessagesToFeed, finishLatestWindow, isFeedViewportOwnershipCurrent]);
 
   const applyLatestMessagesToViewport = useCallback((
     channelId: string,
     latestMessages: ChatMessage[],
     behavior: ScrollBehavior,
-    options: { mode?: LatestViewportMode; requestSeq?: number } = {},
+    options: {
+      hasOlderMessages?: boolean;
+      nextBefore?: ChatMessagePageCursor | null;
+      requestSeq: number;
+    },
   ) => {
     if (activeChannelIdRef.current !== channelId) return;
-    const mode = options.mode ?? "background";
-    const explicitUserLatest = mode === "explicitUser";
-    const userLatestCommit = mode !== "background";
-    const viewport = readViewportSnapshot();
-    const pendingLayoutToggle = !userLatestCommit ? readPendingLayoutToggle() : null;
-    const layoutTogglePending = Boolean(pendingLayoutToggle);
-    const pendingPositioning =
-      !userLatestCommit &&
-      (hasPendingMainPositioning(channelId) || Boolean(requestedMessageIdRef.current));
-    const commitLatest = userLatestCommit || (viewport.mode === "followingLatest" && !pendingPositioning);
-    const scrollAnchor = !commitLatest && !pendingPositioning && !layoutTogglePending && viewport.mode === "browsingHistory"
-      ? readChatFeedScrollAnchor(messageScrollRef.current)
-      : null;
-    const protectedMessageId = pendingLayoutToggle?.protectedMessageId ?? scrollAnchor?.messageId ?? null;
     const currentSnapshot = feedCacheRef.current.get(channelId);
+    const availableLatestMessages = filterChatMessagesUnavailableForSyncRequest(
+      latestMessages,
+      (message) => message.id,
+      options.requestSeq,
+    );
     const selection = selectFresherLatestMessages(
       currentSnapshot,
-      latestMessages,
-      collectChatMessageProtectedFields(latestMessages, options.requestSeq, {
-        actorUserId: currentUserIdRef.current,
-        channelId,
-      }),
+      availableLatestMessages,
+      {
+        ...collectChatMessageProtectedFields(availableLatestMessages, options.requestSeq, {
+          actorUserId: currentUserIdRef.current,
+          channelId,
+        }),
+        incomingHasOlderMessages: options.hasOlderMessages,
+        incomingNextBefore: options.nextBefore,
+      },
     );
-    observeChatAuthoritativeMessages(latestMessages, options.requestSeq);
+    const pending = pendingLatestWindowRef.current;
+    const hasExpiredLatestIntent = pending && !isFeedViewportOwnershipCurrent(pending.ownership);
+    const canSettle = pending && pending.intent !== "sending" && !hasExpiredLatestIntent && options.requestSeq >= pending.requestSeq;
+    const postSend = canSettle && pending.intent === "postSend" ? pending : null;
+    // An evicted row cannot be displayed, but its irreversible deletion still settles this send.
+    const rawRequiredMessage = postSend
+      ? latestMessages.find(m => m.id === postSend.requiredMessageId && m.channelId === channelId) : undefined;
+    const targetDeleted = postSend &&
+      Boolean(selection.versionIndex.get(postSend.requiredMessageId)?.deletedAt || rawRequiredMessage?.deletedAt);
+    const takeover = canSettle && !targetDeleted &&
+      (pending.intent !== "postSend" || (
+        availableLatestMessages.some(m => m.id === pending.requiredMessageId && !m.deletedAt) &&
+        selection.messages.some(m => m.id === pending.requiredMessageId && !m.deletedAt)
+      )) ? pending : null;
+    const viewport = readViewportSnapshot();
+    const pendingLayoutToggle = !takeover ? readPendingLayoutToggle() : null;
+    const layoutTogglePending = Boolean(pendingLayoutToggle);
+    const opening = loadedChannelWindowIdRef.current !== windowOwnerKey(channelId) &&
+      standardWindowLoadRef.current?.channelId === channelId ? standardWindowLoadRef.current : null;
+    const awaitingAuthoritativeRestoreOpen = opening?.intent === "restore" &&
+      viewport.revision === opening.startViewportRevision;
+    const pendingPositioning = !takeover && Boolean(
+      (pending && !hasExpiredLatestIntent) ||
+      messagesLoadingRef.current ||
+      hasPendingMainPositioning(channelId) ||
+      requestedMessageIdRef.current ||
+      awaitingAuthoritativeRestoreOpen
+    );
+    const commitLatest = Boolean(takeover) || (viewport.mode === "followingLatest" && !pendingPositioning);
+    const deferredFollow = pendingDeferredFollowLatestRef.current;
+    const element = messageScrollRef.current;
+    const canEvaluateDeferredBottomFollow = Boolean(
+      deferredFollow &&
+      !commitLatest &&
+      !pendingPositioning &&
+      !layoutTogglePending &&
+      deferredFollow.channelId === channelId &&
+      deferredFollow.loadId === feedWindowLoadIdRef.current &&
+      viewport.mode === "browsingHistory" &&
+      deferredFollow.viewportRevision === viewport.revision &&
+      element &&
+      element.clientHeight > 0 &&
+      isChatFeedAtLatest(element, 1),
+    );
+    if (
+      deferredFollow &&
+      (
+        commitLatest ||
+        !pendingPositioning ||
+        deferredFollow.channelId !== channelId ||
+        deferredFollow.loadId !== feedWindowLoadIdRef.current ||
+        deferredFollow.viewportRevision !== viewport.revision
+      )
+    ) {
+      pendingDeferredFollowLatestRef.current = null;
+    }
+    const scrollAnchor = !pendingPositioning && !layoutTogglePending &&
+      (viewport.mode === "browsingHistory" || opening?.intent === "restore")
+      ? readChatFeedScrollAnchor(messageScrollRef.current) : null;
+    const protectedMessageId = pendingLayoutToggle?.protectedMessageId ?? scrollAnchor?.messageId ?? null;
+    observeChatAuthoritativeMessages(availableLatestMessages, options.requestSeq);
     commitChatLatestPageSyncSeq(channelId, options.requestSeq);
     const reconciliation = commitLatest
       ? {
           mergedIntoVisibleWindow: true,
           snapshot: replaceFeedMessages(currentSnapshot, selection.messages, chatMessagePageSize, {
+            hasOlderMessages: selection.hasOlderMessages,
             latestPageSyncedMessageAt: selection.syncedPageThroughAt,
-            requireTailVerification: explicitUserLatest,
+            latestPageSyncedMessageId: selection.syncedPageThroughMessageId,
+            nextBefore: selection.nextBefore,
+            requireTailVerification: Boolean(takeover),
             versionIndex: selection.versionIndex,
           }),
         }
       : reconcileFeedLatestWindow(currentSnapshot, selection.messages, chatMessagePageSize, {
+          hasOlderMessages: selection.hasOlderMessages,
           latestPageSyncedMessageAt: selection.syncedPageThroughAt,
+          latestPageSyncedMessageId: selection.syncedPageThroughMessageId,
+          nextBefore: selection.nextBefore,
           preserveVisibleWindow: pendingPositioning,
           protectedMessageId,
           versionIndex: selection.versionIndex,
         });
-    if (
-      canGrantLatestWindowReadEligibility(channelId, {
-        explicitUserLatest,
-        mergedIntoVisibleWindow: reconciliation.mergedIntoVisibleWindow,
-      })
-    ) {
-      grantWindowReadEligibility(channelId, { clearStandardOpenIntent: explicitUserLatest });
-    }
     feedCacheRef.current.set(channelId, reconciliation.snapshot);
     applySnapshotToActiveFeed(channelId, reconciliation.snapshot);
+    // A merged page may confirm a scrolled preview only if it actually covers the live anchor.
+    const canGrantLatestWindowReadEligibility = !opening || opening.intent === "latest" ||
+      (opening.intent === "restore" && scrollAnchor && isChatFeedSnapshotAtCompleteTail(reconciliation.snapshot) &&
+        availableLatestMessages.some(message => message.id === scrollAnchor.messageId && !message.deletedAt));
+    if (targetDeleted) finishLatestWindow(channelId, postSend, "cancelled");
+    else if (takeover) finishLatestWindow(channelId, takeover, takeover.behavior);
+    else if (postSend?.retryFilteredPage && rawRequiredMessage &&
+      isChatMessageUnavailableForSyncRequest(postSend.requiredMessageId, options.requestSeq)) {
+      const retry = postSend.retryFilteredPage;
+      delete postSend.retryFilteredPage;
+      channelSyncScopeRef.current.afterLatest(() => {
+        if (pendingLatestWindowRef.current === postSend && isFeedViewportOwnershipCurrent(postSend.ownership) &&
+          requestedMessageIdRef.current === postSend.ownership.requestedMessageId) retry();
+      });
+    } else if (reconciliation.mergedIntoVisibleWindow && canGrantLatestWindowReadEligibility) {
+      grantWindowReadEligibility(channelId);
+    }
     broadcastChatAuthoritativeMessages(selection.messages, "feed", { actorUserId: currentUserIdRef.current });
 
     if (commitLatest) {
-      requestScrollToLatest(behavior);
+      if (!takeover) requestScrollToLatest(behavior);
+      return;
+    }
+
+    if (
+      canEvaluateDeferredBottomFollow &&
+      reconciliation.mergedIntoVisibleWindow &&
+      isChatFeedSnapshotAtCompleteTail(reconciliation.snapshot)
+    ) {
+      requestScrollToLatest("auto");
       return;
     }
 
@@ -500,144 +719,302 @@ export function useChatFeedState({
     });
   }, [
     applySnapshotToActiveFeed,
-    canGrantLatestWindowReadEligibility,
+    finishLatestWindow,
     grantWindowReadEligibility,
     hasPendingMainPositioning,
+    isFeedViewportOwnershipCurrent,
     readPendingLayoutToggle,
     readViewportSnapshot,
     requestScrollToLatest,
     restoreActiveFeedAnchorUntilStable,
+    windowOwnerKey,
   ]);
 
-  const captureFeedViewportOwnership = useCallback((channelId: string): ChatFeedViewportOwnership => ({
-    channelId,
-    loadId: feedWindowLoadIdRef.current,
-    valid: activeChannelIdRef.current === channelId,
-    viewportRevision: readViewportSnapshot().revision,
-  }), [readViewportSnapshot]);
+  const fetchLatestWindow = useCallback(async (
+    channelId: string,
+    mode: LatestWindowIntent | "background",
+    behavior: ScrollBehavior = "auto",
+  ) => {
+    const generation = chatFeedInvalidationGeneration(channelId);
+    const ownership = mode !== "background" && mode.intent === "postSend"
+      ? mode.ownership : captureFeedViewportOwnership(channelId);
+    const { authSession } = ownership;
+    const signal = windowAbortControllerRef.current?.signal;
+    const scope = windowSyncScopeRef.current;
+    const requestSeq = scope.begin();
+    const current = () => scope.isActive(requestSeq) && isTeamCurrent() && isAuthSessionSnapshotCurrent(authSession) &&
+      activeChannelIdRef.current === channelId && generation === chatFeedInvalidationGeneration(channelId);
+    if (mode !== "background") {
+      pendingReadingPositionScrollRef.current = null;
+      pendingLatestWindowRef.current = { ...mode, behavior, ownership, requestSeq };
+    }
+    const owner = pendingLatestWindowRef.current;
+    try {
+      const response = await getChatMessages({ channelId, limit: chatMessagePageSize, signal });
+      acknowledgeChannelServerMessages(authSession, response.messages, requestSeq);
+      if (!current()) return;
+      confirmAuthoritativeChannelReadable(channelId, chatReadStartedAt(response));
+      applyLatestMessagesToViewport(channelId, response.messages, behavior, {
+        hasOlderMessages: response.hasMore,
+        nextBefore: response.nextBefore,
+        requestSeq,
+      });
+    } catch (error) {
+      if (!current() || (isAbortLikeError(error) && signal?.aborted)) return;
+      if (owner && (mode !== "background" || owner.intent === "postSend")) {
+        finishLatestWindow(channelId, owner, "cancelled");
+      }
+      deepLinkCallbacksRef.current.notify(error instanceof Error ? error.message : "加载最新消息失败");
+    } finally {
+      scope.finish(requestSeq);
+    }
+  }, [
+    acknowledgeChannelServerMessages, applyLatestMessagesToViewport, captureFeedViewportOwnership,
+    confirmAuthoritativeChannelReadable, finishLatestWindow, isTeamCurrent,
+  ]);
 
-  const isFeedViewportOwnershipCurrent = useCallback((ownership?: ChatFeedViewportOwnership) => {
-    if (!ownership) return true;
-    return (
-      ownership.valid &&
-      activeChannelIdRef.current === ownership.channelId &&
-      feedWindowLoadIdRef.current === ownership.loadId &&
-      readViewportSnapshot().revision === ownership.viewportRevision
-    );
-  }, [readViewportSnapshot]);
+  const beginContextRequest = useCallback((
+    channelId: string,
+    intent: "open" | "preview" | "restore" | "link" | "jump" | "older" | "thread",
+  ) => {
+    const ownership = captureFeedViewportOwnership(channelId);
+    const { authSession } = ownership;
+    const isCurrent = () => isTeamCurrent() && isAuthSessionSnapshotCurrent(authSession) &&
+      activeChannelIdRef.current === channelId && (intent !== "restore" || (
+        ownership.loadId === feedWindowLoadIdRef.current && loadedChannelWindowIdRef.current !== windowOwnerKey(channelId)
+      ));
+    const ownsViewport = () => isFeedViewportOwnershipCurrent(ownership);
+    const scope = intent === "thread" ? channelSyncScopeRef.current : windowSyncScopeRef.current;
+    return createChatContextRequest(channelId, scope, {
+      mode: intent === "link" || intent === "jump" ? "explicit" : intent === "restore" ? "restore" : "preview",
+      isCurrent,
+      ownsViewport,
+      acknowledge: (messages, seq) => acknowledgeChannelServerMessages(authSession, messages, seq),
+      confirm: response => confirmAuthoritativeChannelReadable(channelId, chatReadStartedAt(response)),
+      onExhausted: requestSeq => {
+        if (intent === "older" || intent === "thread") return;
+        if (intent === "restore" && !ownsViewport()) {
+          channelSyncScopeRef.current.afterLatest(() => {
+            if (isCurrent()) void fetchLatestWindow(channelId, "background");
+          });
+          return;
+        }
+        // Keep the retry's lower bound so an overlapping, still valid page can take over.
+        const pending: PendingLatestWindow = {
+          behavior: "auto", intent: intent === "preview" ? "preview" : "open", ownership, requestSeq,
+        };
+        pendingLatestWindowRef.current = pending;
+        if (intent === "link") standardWindowLoadRef.current = { channelId, intent: "latest" };
+        clearPendingPositioning({ consumeRequestedMessage: intent === "link" });
+        const latest = reconciledChatLatestWindowSince(channelId, requestSeq);
+        if (latest) {
+          feedCacheRef.current.set(channelId, latest);
+          applySnapshotToActiveFeed(channelId, latest);
+          finishLatestWindow(channelId, pending, pending.behavior);
+          return;
+        }
+        channelSyncScopeRef.current.afterLatest(() => {
+          if (pendingLatestWindowRef.current === pending && isCurrent() && ownsViewport()) {
+            void fetchLatestWindow(channelId, { intent: pending.intent });
+          }
+        });
+      },
+    });
+  }, [
+    acknowledgeChannelServerMessages, applySnapshotToActiveFeed, captureFeedViewportOwnership,
+    clearPendingPositioning, confirmAuthoritativeChannelReadable, fetchLatestWindow,
+    finishLatestWindow, isFeedViewportOwnershipCurrent, isTeamCurrent, windowOwnerKey,
+  ]);
 
   const loadLatestMessages = useCallback(async (
     behavior: ScrollBehavior = "smooth",
     options: { explicitUserLatest?: boolean; requiredMessageId?: string; viewportOwnership?: ChatFeedViewportOwnership } = {},
   ) => {
     const channelId = activeChannelIdRef.current;
-    if (!channelId) return;
-    if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
-    const requestedMode: LatestViewportMode = options.explicitUserLatest
-      ? "explicitUser"
-      : options.requiredMessageId
-        ? "postSend"
-        : "background";
-    const explicitUserLatest = requestedMode === "explicitUser";
-    const loadId = explicitUserLatest
-      ? claimFeedWindowOwnership()
-      : feedWindowLoadIdRef.current;
-    const isStale = () => feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId;
-    if (requestedMode !== "background") {
-      clearPendingPositioningForUserLatest();
+    if (!channelId || !isTeamCurrent()) return;
+    const { requiredMessageId, viewportOwnership } = options;
+    if (requiredMessageId) {
+      const pending = pendingLatestWindowRef.current;
+      if (pending?.intent !== "sending" || pending.ownership !== viewportOwnership) return;
+      if (!isFeedViewportOwnershipCurrent(viewportOwnership) || viewportOwnership.requestedMessageId !== requestedMessageIdRef.current) {
+        return finishLatestWindow(channelId, pending, "cancelled");
+      }
+      return fetchLatestWindow(channelId, {
+        intent: "postSend", requiredMessageId, ownership: viewportOwnership,
+        retryFilteredPage: () => void fetchLatestWindow(channelId, "background"),
+      }, behavior);
     }
-    const startViewport = readViewportSnapshot();
-    const hasExpiredLatestIntent = () => readViewportSnapshot().revision !== startViewport.revision;
-
-    const previousSnapshot = feedCacheRef.current.get(channelId);
-    const reconciledSnapshot = !options.requiredMessageId
-      ? promoteReconciledLatestWindow(previousSnapshot)
-      : undefined;
-    if (reconciledSnapshot && reconciledSnapshot !== previousSnapshot) {
-      feedCacheRef.current.set(channelId, reconciledSnapshot);
-      if (
-        canGrantLatestWindowReadEligibility(channelId, {
-          explicitUserLatest,
-          mergedIntoVisibleWindow: true,
-        })
-      ) {
-        grantWindowReadEligibility(channelId, { clearStandardOpenIntent: explicitUserLatest });
-        if (requestedMode !== "background" && requestedMessageIdRef.current) {
-          onRequestedMessageConsumed();
-        }
-      }
-      if (applySnapshotToActiveFeed(channelId, reconciledSnapshot)) {
-        requestScrollToLatest(behavior);
-      } else {
-        setFollowingLatest(true);
-      }
-      if (explicitUserLatest) {
-        setMessagesLoading(false);
-      }
+    if (viewportOwnership && !isFeedViewportOwnershipCurrent(viewportOwnership)) return;
+    if (!options.explicitUserLatest) return fetchLatestWindow(channelId, "background", behavior);
+    const loadId = claimFeedWindowOwnership();
+    const cached = feedCacheRef.current.get(channelId);
+    const latest = promoteReconciledLatestWindow(cached);
+    if (latest && latest !== cached) {
+      feedCacheRef.current.set(channelId, latest);
+      applySnapshotToActiveFeed(channelId, latest);
+      finishLatestWindow(channelId, { intent: "explicitUser" }, behavior);
       return;
     }
-
-    if (!feedCacheRef.current.has(channelId)) {
-      setMessagesLoading(true);
-    }
+    if (!cached) setFeedLoadState("loading");
     const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = windowSyncScopeRef.current.begin();
-    try {
-      const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
-      acknowledgeChannelServerMessages(channelId, authSession, response.messages);
-      if (!isAuthSessionSnapshotCurrent(authSession) || isStale()) return;
-      const effectiveMode: LatestViewportMode = hasExpiredLatestIntent() ? "background" : requestedMode;
-      if (effectiveMode !== "background") {
-        setFollowingLatest(true);
-      }
-      applyLatestMessagesToViewport(channelId, response.messages, behavior, {
-        mode: effectiveMode,
-        requestSeq,
-      });
-    } catch (error) {
-      if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
-        notify(error instanceof Error ? error.message : "加载最新消息失败");
-      }
-    } finally {
-      windowSyncScopeRef.current.finish(requestSeq);
-      if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
-        setMessagesLoading(false);
-        if (requestedMode !== "background" && requestedMessageIdRef.current) {
-          onRequestedMessageConsumed();
-        }
-      }
+    await fetchLatestWindow(channelId, { intent: "explicitUser" }, behavior);
+    if (isAuthSessionSnapshotCurrent(authSession) && isTeamCurrent() && feedWindowLoadIdRef.current === loadId) {
+      setFeedLoadState("idle");
     }
   }, [
-    acknowledgeChannelServerMessages,
-    applyLatestMessagesToViewport,
-    applySnapshotToActiveFeed,
-    canGrantLatestWindowReadEligibility,
-    claimFeedWindowOwnership,
-    clearPendingPositioningForUserLatest,
-    grantWindowReadEligibility,
-    isFeedViewportOwnershipCurrent,
-    notify,
-    onRequestedMessageConsumed,
-    readViewportSnapshot,
-    requestScrollToLatest,
-    setFollowingLatest,
+    applySnapshotToActiveFeed, claimFeedWindowOwnership,
+    fetchLatestWindow, finishLatestWindow, isFeedViewportOwnershipCurrent, isTeamCurrent,
   ]);
 
-  const reconcileLatestMessagesPreservingPosition = useCallback(async () => {
+  const reconcileLatestMessagesPreservingPosition = useCallback(async (signal?: AbortSignal) => {
     const channelId = activeChannelIdRef.current;
-    if (!channelId) return;
-    const loadId = feedWindowLoadIdRef.current;
+    if (!channelId || !isTeamCurrent()) return;
+    // Positioning and jumps own window loads only; channel-scoped reconciliation runs independently per visit.
+    const scope = channelSyncScopeRef.current;
     const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = windowSyncScopeRef.current.begin();
+    const requestSeq = scope.begin("latest");
+    const generation = chatFeedInvalidationGeneration(channelId);
+    const pendingAffected = captureChatFeedAffectedMessages(channelId);
+    const isCurrent = () =>
+      !signal?.aborted &&
+      isTeamCurrent() &&
+      generation === chatFeedInvalidationGeneration(channelId) &&
+      isAuthSessionSnapshotCurrent(authSession) &&
+      scope.isActive(requestSeq) &&
+      activeChannelIdRef.current === channelId;
     try {
-      const response = await getChatMessages({ channelId, limit: chatMessagePageSize });
-      acknowledgeChannelServerMessages(channelId, authSession, response.messages);
-      if (!isAuthSessionSnapshotCurrent(authSession) || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId) return;
-      applyLatestMessagesToViewport(channelId, response.messages, "auto", { requestSeq });
+      const response = await getChatMessages({ channelId, limit: chatMessagePageSize, signal });
+      acknowledgeChannelServerMessages(authSession, response.messages, requestSeq);
+      if (!isCurrent()) return;
+      confirmAuthoritativeChannelReadable(channelId, chatReadStartedAt(response));
+      applyLatestMessagesToViewport(channelId, response.messages, "auto", {
+        hasOlderMessages: response.hasMore,
+        nextBefore: response.nextBefore,
+        requestSeq,
+      });
+
+      const coveredIds = new Set(response.messages.map((message) => message.id));
+
+      // The latest page cannot repair edits or deletions around a distant history anchor.
+      if (
+        readViewportSnapshot().mode === "browsingHistory" &&
+        !messagesLoadingRef.current &&
+        loadedChannelWindowIdRef.current === windowOwnerKey(channelId)
+      ) {
+        const anchor = readChatFeedScrollAnchor(messageScrollRef.current);
+        if (anchor && !coveredIds.has(anchor.messageId)) {
+          try {
+            const context = await getChatMessageContext({
+              channelId,
+              limit: chatMessagePageSize,
+              messageId: anchor.messageId,
+              signal,
+            });
+            acknowledgeChannelServerMessages(authSession, context.messages, requestSeq);
+            if (!isCurrent()) return;
+            confirmAuthoritativeChannelReadable(channelId, chatReadStartedAt(context));
+            const availableContextMessages = publishChatMessageRefresh(context.messages, requestSeq, {
+              actorUserId: currentUserIdRef.current,
+              channelId,
+            });
+            for (const message of availableContextMessages) coveredIds.add(message.id);
+          } catch (error) {
+            if (!isCurrent()) return;
+            if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+              publishChatUnavailableMessages(channelId, [anchor.messageId], {
+                actorUserId: currentUserIdRef.current,
+                excludeRequestSeq: requestSeq,
+                revokeSync: error.status === 403,
+              });
+              coveredIds.add(anchor.messageId);
+            } else {
+              throw error;
+            }
+          }
+        }
+      }
+
+      // Refresh any loaded historical message whose ID was invalidated outside the newly fetched latest/context pages.
+      if (pendingAffected.size > 0) {
+        const loadedWindowIds = new Set((feedCacheRef.current.get(channelId)?.messages ?? []).map((message) => message.id));
+        // A confirmed send may exist only in the deferred tail while browsing history.
+        const pending = pendingLatestWindowRef.current;
+        if (pending?.intent === "postSend" && requestSeq >= pending.requestSeq && isFeedViewportOwnershipCurrent(pending.ownership)) {
+          loadedWindowIds.add(pending.requiredMessageId);
+        }
+        const resolvedVersions = new Map<string, number>();
+        const uncoveredLoadedEntries: Array<[string, number]> = [];
+        for (const [messageId, version] of pendingAffected) {
+          if (coveredIds.has(messageId) || !loadedWindowIds.has(messageId)) {
+            resolvedVersions.set(messageId, version);
+          } else {
+            uncoveredLoadedEntries.push([messageId, version]);
+          }
+        }
+        if (resolvedVersions.size > 0) {
+          clearChatFeedAffectedMessages(channelId, resolvedVersions);
+        }
+        if (uncoveredLoadedEntries.length > 0) {
+          const refreshedMessages: ChatMessage[] = [];
+          const unavailableIds = new Set<string>();
+          let hasForbiddenUnavailable = false;
+          const settledVersions = new Map<string, number>();
+          let retryableError: unknown = null;
+          const results = await Promise.allSettled(
+            uncoveredLoadedEntries.map(async ([messageId, version]) => {
+              try {
+                const detail = await getChatMessage({ channelId, messageId, signal });
+                refreshedMessages.push(detail.message);
+                settledVersions.set(messageId, version);
+              } catch (error) {
+                if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
+                  unavailableIds.add(messageId);
+                  if (error.status === 403) hasForbiddenUnavailable = true;
+                  settledVersions.set(messageId, version);
+                  return;
+                }
+                throw error;
+              }
+            }),
+          );
+          for (const result of results) {
+            if (result.status === "rejected" && retryableError === null) {
+              retryableError = result.reason;
+            }
+          }
+          if (refreshedMessages.length > 0) {
+            acknowledgeChannelServerMessages(authSession, refreshedMessages, requestSeq);
+          }
+          if (!isCurrent()) {
+            if (retryableError !== null) throw retryableError;
+            return;
+          }
+          // Evict unavailable messages across all views and settle completed IDs BEFORE rethrowing retryable errors.
+          if (unavailableIds.size > 0) {
+            publishChatUnavailableMessages(channelId, unavailableIds, {
+              actorUserId: currentUserIdRef.current,
+              excludeRequestSeq: requestSeq,
+              revokeSync: hasForbiddenUnavailable,
+            });
+          }
+          if (refreshedMessages.length > 0) {
+            publishChatMessageRefresh(refreshedMessages, requestSeq, {
+              actorUserId: currentUserIdRef.current,
+              channelId,
+            });
+          }
+          if (settledVersions.size > 0) {
+            clearChatFeedAffectedMessages(channelId, settledVersions);
+          }
+          if (retryableError !== null) {
+            throw retryableError;
+          }
+        }
+      }
     } finally {
-      windowSyncScopeRef.current.finish(requestSeq);
+      scope.finish(requestSeq);
     }
-  }, [acknowledgeChannelServerMessages, applyLatestMessagesToViewport]);
+  }, [acknowledgeChannelServerMessages, applyLatestMessagesToViewport, confirmAuthoritativeChannelReadable, isFeedViewportOwnershipCurrent, isTeamCurrent, readViewportSnapshot, windowOwnerKey]);
 
   const clearCachedPromotableLatestTail = useCallback((channelId: string) => {
     const existing = feedCacheRef.current.get(channelId);
@@ -647,7 +1024,13 @@ export function useChatFeedState({
         latestPageSyncedMessageAt: existing.windowKind === "latest" && !existing.hasNewerMessages
           ? existing.latestPageSyncedMessageAt
           : null,
+        latestPageSyncedMessageId: existing.windowKind === "latest" && !existing.hasNewerMessages
+          ? existing.latestPageSyncedMessageId
+          : null,
+        latestWindowHasOlderMessages: undefined,
         latestWindowMessages: [],
+        latestWindowNextBefore: null,
+        latestWindowSynced: false,
       });
     }
   }, []);
@@ -657,6 +1040,7 @@ export function useChatFeedState({
     options: { initialRequestedMessageId?: string | null; resetReadObserver?: boolean } = {},
   ) => {
     const loadId = claimFeedWindowOwnership();
+    const signal = windowAbortControllerRef.current?.signal;
     const channelId = channel.id;
     if (options.resetReadObserver) {
       clearCachedPromotableLatestTail(channelId);
@@ -670,139 +1054,320 @@ export function useChatFeedState({
       requestedMessageId: initialRequestedMessageId,
       unreadAnchor: anchor,
     });
-    const cachedHasReadingPositionMessage = Boolean(
-      openIntent.kind === "restore" &&
-      cachedFeed?.messages.some((message) => message.id === openIntent.position.messageId),
+    const canSilentPreviewLatest = Boolean(
+      openIntent.kind === "latest" &&
+      cachedFeed?.syncedAt &&
+      cachedFeed.windowKind === "latest" &&
+      !cachedFeed.hasNewerMessages &&
+      cachedFeed.messages.length > 0,
     );
-    const shouldPreserveCachedWindow = openIntent.kind === "latest" && shouldPreserveFeedWindow(cachedFeed);
+    const canSilentPreviewRestore = Boolean(
+      openIntent.kind === "restore" &&
+      cachedFeed?.syncedAt &&
+      cachedFeed.messages.some((message) => message.id === openIntent.position.messageId),
+    );
+    const previewRestoreStartedAtLiveTail = Boolean(
+      canSilentPreviewRestore && !canLoadLatestFeedWindow(cachedFeed),
+    );
     if (options.resetReadObserver) {
       resetForChannelOpen(anchor, channel);
     }
+    setFollowingLatest(openIntent.kind === "latest");
+    const openStartViewport = readViewportSnapshot();
     pendingMessageScrollRef.current = openIntent.kind === "message"
-      ? { channelId, messageId: openIntent.messageId, positioned: false }
+      ? { channelId, messageId: openIntent.messageId, positioned: false, viewportRevision: openStartViewport.revision }
       : null;
-    pendingReadingPositionScrollRef.current = null;
-    pendingUnreadScrollRef.current = openIntent.kind === "unread" ? { channelId, source: "channel-open" } : null;
+    pendingReadingPositionScrollRef.current = canSilentPreviewRestore && openIntent.kind === "restore"
+      ? {
+          ...openIntent.position,
+          isPreview: true,
+          viewportRevision: openStartViewport.revision,
+        }
+      : null;
+    pendingUnreadScrollRef.current = openIntent.kind === "unread"
+      ? { channelId, source: "channel-open", viewportRevision: openStartViewport.revision }
+      : null;
     standardWindowLoadRef.current = openIntent.kind === "message"
       ? null
-      : { channelId, intent: openIntent.kind };
-    setFollowingLatest(openIntent.kind === "latest" && !shouldPreserveCachedWindow);
+      : {
+          allowColdUnreadUpgrade: openIntent.kind === "latest" || openIntent.kind === "restore",
+          channelId,
+          intent: openIntent.kind,
+          startViewportRevision: openStartViewport.revision,
+        };
     olderLoadInFlightRef.current = false;
     rememberChatLastChannel({
       channelId,
       userId: currentUserId,
     });
-    const initialMessages = cachedFeed?.messages ?? [];
+    const initialMessages = feedPreviewMessages(cachedFeed);
     messagesRef.current = initialMessages;
     setFeedChannelId(channelId);
     setMessages(initialMessages);
     setHasNewerMessages(cachedFeed?.hasNewerMessages ?? false);
     setHasOlderMessages(cachedFeed?.hasOlderMessages ?? false);
-    const loadingInitially =
-      openIntent.kind === "unread" ||
-      Boolean(openIntent.kind === "restore" && !cachedHasReadingPositionMessage) ||
-      Boolean(openIntent.kind === "latest" && !cachedFeed) ||
-      openIntent.kind === "message";
-    setMessagesLoading(loadingInitially);
-    if (!loadingInitially) {
-      grantWindowReadEligibility(channelId);
+    // Clean cached previews avoid loading chips, but never grant read eligibility until the server confirms the window.
+    setFeedLoadState(canSilentPreviewLatest || canSilentPreviewRestore ? "preview" : "loading");
+    if (canSilentPreviewRestore) {
+      bumpViewportLayoutIntentRevision();
     }
 
     const openAuthSession = getActiveAuthSessionSnapshot();
     const isCancelled = () =>
+      !isTeamCurrent() ||
       !isAuthSessionSnapshotCurrent(openAuthSession) ||
       feedWindowLoadIdRef.current !== loadId ||
       activeChannelIdRef.current !== channelId;
-    const loadLatestFallback = async (fallbackOptions: { grantReadEligibility?: boolean } = {}) => {
-      try {
-        await loadLatestWindowForOpen(channelId, isCancelled, fallbackOptions);
-      } catch (latestError) {
-        if (!isCancelled()) notify(latestError instanceof Error ? latestError.message : "加载消息失败");
-      }
+    const loadLatestFallback = ({
+      grantReadEligibility = true,
+      previewStartViewport,
+    }: {
+      grantReadEligibility?: boolean;
+      previewStartViewport?: ReturnType<typeof readViewportSnapshot> | null;
+    } = {}) => {
+      const browsed = previewStartViewport && readViewportSnapshot().revision !== previewStartViewport.revision;
+      if (!grantReadEligibility) standardWindowLoadRef.current = { channelId, intent: "preview" };
+      return fetchLatestWindow(channelId, browsed ? "background" : { intent: grantReadEligibility ? "open" : "preview" });
     };
     const restoreReadingPosition = async (
       position: ChatFeedReadingPosition,
-      restoreOptions: { grantReadEligibility?: boolean } = {},
+      restoreOptions: {
+        grantReadEligibility?: boolean;
+        previewStartViewport?: ReturnType<typeof readViewportSnapshot> | null;
+        previewStartedAtLiveTail?: boolean;
+      } = {},
     ) => {
       const grantReadEligibility = restoreOptions.grantReadEligibility ?? true;
-      const authSession = getActiveAuthSessionSnapshot();
-      const requestSeq = windowSyncScopeRef.current.begin();
+      const start = restoreOptions.previewStartViewport;
+      const moved = () => start && start.revision !== readViewportSnapshot().revision;
+      const readAnchor = () => moved() ? readChatFeedScrollAnchor(messageScrollRef.current) : null;
+      const request = beginContextRequest(channelId, !grantReadEligibility ? "preview" : start ? "restore" : "open");
+      const fetchContext = () => getChatMessageContext({
+        channelId, limit: chatMessagePageSize, messageId: readAnchor()?.messageId ?? position.messageId, signal,
+      });
       try {
-        const response = await getChatMessageContext({ channelId, messageId: position.messageId, limit: chatMessagePageSize });
-        acknowledgeChannelServerMessages(channelId, authSession, response.messages);
-        if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
-        const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
-          response.messages,
-          requestSeq,
-          { actorUserId: currentUserIdRef.current, channelId },
+        let effectiveContext = await request.load(fetchContext);
+        if (!effectiveContext || !request.current() || isCancelled()) return;
+        // Re-read the anchor after each response, including an invalidation retry.
+        let postFetchAnchor = readAnchor();
+        for (let attempt = 0; postFetchAnchor && attempt < 5; attempt += 1) {
+          if (effectiveContext.messages.some(message => message.id === postFetchAnchor!.messageId)) break;
+          publishChatMessageRefresh(effectiveContext.messages, request.requestSeq, {
+            actorUserId: currentUserIdRef.current, channelId,
+          });
+          effectiveContext = await request.load(fetchContext);
+          if (!effectiveContext || !request.current() || isCancelled()) return;
+          postFetchAnchor = readAnchor();
+        }
+        const currentViewport = readViewportSnapshot();
+        const userBrowsedDuringPreview = moved();
+        if (userBrowsedDuringPreview && (!postFetchAnchor ||
+          !effectiveContext.messages.some((message) => message.id === postFetchAnchor!.messageId))) {
+          publishChatMessageRefresh(effectiveContext.messages, request.requestSeq, {
+            actorUserId: currentUserIdRef.current, channelId,
+          });
+          return;
+        }
+        const availableContextMessages = filterChatMessagesUnavailableForSyncRequest(
+          effectiveContext.messages,
+          (message) => message.id,
+          request.requestSeq,
         );
-        observeChatAuthoritativeMessages(response.messages, requestSeq);
-        applyContextWindowToFeed(channelId, response, "context", { actorUserId, protectedFieldsByMessageId });
-        broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
+        const expectedAnchorId = userBrowsedDuringPreview && postFetchAnchor
+          ? postFetchAnchor.messageId
+          : position.messageId;
+        if (!availableContextMessages.some((message) => message.id === expectedAnchorId)) {
+          if (!userBrowsedDuringPreview) {
+            const snapshot = feedCacheRef.current.get(channelId);
+            if (snapshot?.scrollAnchor?.messageId === position.messageId) {
+              feedCacheRef.current.set(channelId, { ...snapshot, scrollAnchor: null, scrollTop: 0 });
+            }
+            if (readChatFeedReadingPosition(currentUserId, channelId)?.messageId === position.messageId) {
+              forgetChatFeedAnchor(currentUserId, channelId);
+            }
+          }
+          await loadLatestFallback({
+            grantReadEligibility,
+            previewStartViewport: restoreOptions.previewStartViewport,
+          });
+          return;
+        }
+        const filteredContext = availableContextMessages === effectiveContext.messages
+          ? effectiveContext
+          : { ...effectiveContext, messages: availableContextMessages };
+        const preReplaceElement = messageScrollRef.current;
+        const previewAtBottomBeforeReplace = Boolean(
+          preReplaceElement &&
+          preReplaceElement.clientHeight > 0 &&
+          !chatViewportHasPendingLayout(preReplaceElement) &&
+          (
+            ((!pendingReadingPositionScrollRef.current?.isPreview || pendingReadingPositionScrollRef.current.positioned) &&
+              isChatFeedAtLatest(preReplaceElement, 1)) ||
+            isChatFeedAnchorAtBottom(preReplaceElement, position, 1)
+          ),
+        );
+        const previewPositionedAtLiveBottom = Boolean(
+          !userBrowsedDuringPreview &&
+          restoreOptions.previewStartedAtLiveTail &&
+          restoreOptions.previewStartViewport &&
+          currentViewport.mode === "browsingHistory" &&
+          currentViewport.revision === restoreOptions.previewStartViewport.revision &&
+          previewAtBottomBeforeReplace,
+        );
+        commitContextWindow(channelId, filteredContext, "context", request.requestSeq);
         if (grantReadEligibility) {
           grantWindowReadEligibility(channelId);
         }
-        pendingReadingPositionScrollRef.current = position;
+        if (userBrowsedDuringPreview && postFetchAnchor) {
+          restoreActiveFeedAnchorUntilStable({
+            channelId,
+            restore: () => restoreChatFeedScrollAnchor(messageScrollRef.current, postFetchAnchor),
+            settled: () => isChatFeedScrollAnchorRestored(messageScrollRef.current, postFetchAnchor),
+            viewport: currentViewport,
+          });
+        } else if (previewPositionedAtLiveBottom && !filteredContext.hasNewerMessages) {
+          pendingReadingPositionScrollRef.current = null;
+          const settledToLatest = settlePosition(channelId, {
+            allowFollowMergedTail: true,
+            atBottomOverride: true,
+          });
+          if (!settledToLatest && (!preReplaceElement || !isChatFeedAtLatest(preReplaceElement, 1))) {
+            const currentRestoreViewport = readViewportSnapshot();
+            pendingReadingPositionScrollRef.current = {
+              ...position,
+              startedAtLiveTail: true,
+              ...(currentRestoreViewport.mode === "browsingHistory"
+                ? { viewportRevision: currentRestoreViewport.revision }
+                : {}),
+            };
+            bumpViewportLayoutIntentRevision();
+          } else {
+            window.requestAnimationFrame(() => scheduleVisibleReadReceiptRef.current());
+          }
+        } else {
+          const currentRestoreViewport = readViewportSnapshot();
+          pendingReadingPositionScrollRef.current = {
+            ...position,
+            startedAtLiveTail: !filteredContext.hasNewerMessages,
+            ...(currentRestoreViewport.mode === "browsingHistory"
+              ? { viewportRevision: currentRestoreViewport.revision }
+              : {}),
+          };
+          bumpViewportLayoutIntentRevision();
+        }
       } catch (error) {
-        if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
+        if (!request.current() || isCancelled()) return;
+        if (isAbortLikeError(error) && signal?.aborted) return;
         if (error instanceof ApiError && [403, 404, 410].includes(error.status)) {
           const snapshot = feedCacheRef.current.get(channelId);
           if (snapshot?.scrollAnchor?.messageId === position.messageId) {
-            feedCacheRef.current.set(channelId, { ...snapshot, hasScrollPosition: false, scrollAnchor: null, scrollTop: 0 });
+            feedCacheRef.current.set(channelId, { ...snapshot, scrollAnchor: null, scrollTop: 0 });
           }
           if (readChatFeedReadingPosition(currentUserId, channelId)?.messageId === position.messageId) {
-            clearChatFeedReadingPosition(currentUserId, channelId);
+            forgetChatFeedAnchor(currentUserId, channelId);
           }
         } else {
           notify(error instanceof Error ? error.message : "恢复阅读位置失败");
         }
-        await loadLatestFallback({ grantReadEligibility });
+        await loadLatestFallback({
+          grantReadEligibility: grantReadEligibility && error instanceof ApiError && [404, 410].includes(error.status),
+          previewStartViewport: restoreOptions.previewStartViewport,
+        });
       } finally {
-        windowSyncScopeRef.current.finish(requestSeq);
+        request.finish();
       }
     };
     if (openIntent.kind === "unread") {
-      const authSession = getActiveAuthSessionSnapshot();
-      const requestSeq = windowSyncScopeRef.current.begin();
-      void getChatUnreadTarget({
+      const request = beginContextRequest(channelId, "open");
+      const unreadStartViewport = openStartViewport;
+      void request.load(() => getChatUnreadTarget({
         anchor: openIntent.anchor,
         channelId,
         limit: chatMessagePageSize,
+        signal,
         surface: "main",
-      })
+      }))
         .then((response) => {
-          if (response.target.kind === "main") {
-            acknowledgeChannelServerMessages(channelId, authSession, response.target.context.messages);
-          }
-          if (!isAuthSessionSnapshotCurrent(authSession) || isCancelled()) return;
+          if (!response || !request.current() || isCancelled()) return;
+          const { requestSeq } = request;
           if (response.target.kind === "threadMention") {
             pendingUnreadScrollRef.current = null;
             if (feedCacheRef.current.has(channelId)) {
               grantWindowReadEligibility(channelId);
             }
             onThreadTarget({
+              channelId,
               focusMessageId: response.target.targetMessageId,
               rootMessageId: response.target.rootMessageId,
             });
             return;
           }
-          const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
-            response.target.context.messages,
+          const unreadContext = response.target.context;
+          const availableUnreadMessages = filterChatMessagesUnavailableForSyncRequest(
+            unreadContext.messages,
+            (message) => message.id,
             requestSeq,
-            { actorUserId: currentUserIdRef.current, channelId },
           );
-          observeChatAuthoritativeMessages(response.target.context.messages, requestSeq);
-          applyContextWindowToFeed(channelId, response.target.context, "unread", { actorUserId, protectedFieldsByMessageId });
-          broadcastChatAuthoritativeMessages(response.target.context.messages, "feed", { actorUserId, protectedFieldsByMessageId });
+          if (!availableUnreadMessages.some((message) => message.id === unreadContext.targetMessageId)) {
+            pendingUnreadScrollRef.current = null;
+            const fallbackPosition = readRestorableFeedPosition(channelId);
+            if (fallbackPosition) {
+              return restoreReadingPosition(fallbackPosition, {
+                grantReadEligibility: true,
+                previewStartViewport: unreadStartViewport,
+              });
+            }
+            return loadLatestFallback({
+              grantReadEligibility: true,
+              previewStartViewport: unreadStartViewport,
+            });
+          }
+          const currentViewport = readViewportSnapshot();
+          const userBrowsedDuringUnreadLoad = Boolean(
+            unreadStartViewport && currentViewport.revision !== unreadStartViewport.revision,
+          );
+          const filteredUnreadContext = availableUnreadMessages === unreadContext.messages
+            ? unreadContext
+            : { ...unreadContext, messages: availableUnreadMessages };
+          if (userBrowsedDuringUnreadLoad) {
+            pendingUnreadScrollRef.current = null;
+            const postFetchAnchor = readChatFeedScrollAnchor(messageScrollRef.current);
+            if (
+              postFetchAnchor &&
+              !filteredUnreadContext.messages.some((message) => message.id === postFetchAnchor.messageId)
+            ) {
+              publishChatMessageRefresh(unreadContext.messages, requestSeq, {
+                actorUserId: currentUserIdRef.current,
+                channelId,
+              });
+              return;
+            }
+            commitContextWindow(channelId, filteredUnreadContext, "unread", requestSeq);
+            grantWindowReadEligibility(channelId);
+            if (currentViewport.mode === "browsingHistory" && postFetchAnchor) {
+              restoreActiveFeedAnchorUntilStable({
+                channelId,
+                restore: () => restoreChatFeedScrollAnchor(messageScrollRef.current, postFetchAnchor),
+                settled: () => isChatFeedScrollAnchorRestored(messageScrollRef.current, postFetchAnchor),
+                viewport: currentViewport,
+              });
+            }
+            return;
+          }
+          commitContextWindow(channelId, filteredUnreadContext, "unread", requestSeq);
           grantWindowReadEligibility(channelId);
           pendingUnreadScrollRef.current = {
             channelId,
             messageId: response.target.context.targetMessageId,
             source: "channel-open",
+            startedAtLiveTail: !filteredUnreadContext.hasNewerMessages,
+            viewportRevision: openStartViewport.revision,
           };
+          bumpViewportLayoutIntentRevision();
         })
         .catch(async (error) => {
-          if (isCancelled()) return;
+          if (isCancelled() || !request.current()) return;
+          if (isAbortLikeError(error) && signal?.aborted) return;
           pendingUnreadScrollRef.current = null;
           const unreadTargetMissing = error instanceof ApiError && [404, 410].includes(error.status);
           if (!unreadTargetMissing) {
@@ -810,58 +1375,53 @@ export function useChatFeedState({
           }
           const fallbackPosition = readRestorableFeedPosition(channelId);
           if (fallbackPosition) {
-            await restoreReadingPosition(fallbackPosition, { grantReadEligibility: unreadTargetMissing });
+            await restoreReadingPosition(fallbackPosition, {
+              grantReadEligibility: unreadTargetMissing,
+              previewStartViewport: unreadStartViewport,
+            });
             return;
           }
-          await loadLatestFallback({ grantReadEligibility: unreadTargetMissing });
+          await loadLatestFallback({
+            grantReadEligibility: unreadTargetMissing,
+            previewStartViewport: unreadStartViewport,
+          });
         })
         .finally(() => {
-          windowSyncScopeRef.current.finish(requestSeq);
-          if (!isCancelled()) setMessagesLoading(false);
+          request.finish();
+          if (!isCancelled()) setFeedLoadState("idle");
         });
-    } else if (openIntent.kind === "restore" && cachedHasReadingPositionMessage) {
-      pendingReadingPositionScrollRef.current = openIntent.position;
-      grantWindowReadEligibility(channelId);
-      setMessagesLoading(false);
     } else if (openIntent.kind === "restore") {
-      void restoreReadingPosition(openIntent.position).finally(() => {
-        if (!isCancelled()) setMessagesLoading(false);
+      void restoreReadingPosition(openIntent.position, {
+        previewStartViewport: canSilentPreviewRestore ? openStartViewport : null,
+        previewStartedAtLiveTail: previewRestoreStartedAtLiveTail,
+      }).finally(() => {
+        if (!isCancelled()) setFeedLoadState("idle");
       });
-    } else if (openIntent.kind === "latest" && isFreshFeedSnapshot(cachedFeed)) {
-      grantWindowReadEligibility(channelId);
-      setMessagesLoading(false);
-      if (shouldPreserveCachedWindow) {
-        setFollowingLatest(false);
-      } else if (cachedFeed?.hasNewerMessages) {
-        void loadLatestMessages("auto");
-      } else {
-        requestScrollToLatest("auto");
-        void loadLatestMessages("auto");
-      }
     } else if (openIntent.kind === "latest") {
-      void loadLatestWindowForOpen(channelId, isCancelled)
-        .catch((error) => {
-          if (!isCancelled()) notify(error instanceof Error ? error.message : "加载消息失败");
-        })
-        .finally(() => {
-          if (!isCancelled()) setMessagesLoading(false);
-        });
+      void loadLatestFallback({
+        previewStartViewport: canSilentPreviewLatest ? openStartViewport : null,
+      }).finally(() => {
+        if (!isCancelled()) setFeedLoadState("idle");
+      });
     }
   }, [
-    acknowledgeChannelServerMessages,
-    applyContextWindowToFeed,
+    isTeamCurrent,
+    beginContextRequest,
+    commitContextWindow,
+    bumpViewportLayoutIntentRevision,
     claimFeedWindowOwnership,
     clearCachedPromotableLatestTail,
     currentUserId,
     grantWindowReadEligibility,
-    loadLatestMessages,
-    loadLatestWindowForOpen,
+    fetchLatestWindow,
     notify,
     onThreadTarget,
     readRestorableFeedPosition,
-    requestScrollToLatest,
+    readViewportSnapshot,
     resetForChannelOpen,
+    restoreActiveFeedAnchorUntilStable,
     setFollowingLatest,
+    settlePosition,
   ]);
 
   const startStandardChannelOpenRef = useRef(startStandardChannelOpen);
@@ -871,16 +1431,14 @@ export function useChatFeedState({
   // through the read observer, and deep-link message changes/consumption are handled by the
   // dedicated requestedMessageId effect below so consuming ?message=... never re-opens the channel.
   useEffect(() => {
-    if (!activeChannel) {
-      claimFeedWindowOwnership();
-      channelSyncScopeRef.current.releaseAll();
+    if (!activeChannel || !isTeamCurrent()) {
+      revokeFeedWindow();
       setFollowingLatest(false);
-      loadedChannelWindowIdRef.current = null;
-      standardWindowLoadRef.current = null;
-      pendingMessageScrollRef.current = null;
-      pendingReadingPositionScrollRef.current = null;
-      pendingUnreadScrollRef.current = null;
       messagesRef.current = [];
+      setMessages([]);
+      setFeedLoadState("idle");
+      setHasNewerMessages(false);
+      setHasOlderMessages(false);
       setFeedChannelId(null);
       return undefined;
     }
@@ -912,11 +1470,33 @@ export function useChatFeedState({
     clearCachedPromotableLatestTail,
     currentUserId,
     flushPendingReadReceipt,
+    isTeamCurrent,
+    revokeFeedWindow,
     setFollowingLatest,
     windowOwnerKey,
   ]);
 
   useEffect(() => {
+    if (!activeChannelId || !activeChannelHasMainUnread) return;
+    const channel = activeChannelRef.current;
+    const pendingOpen = standardWindowLoadRef.current;
+    if (
+      !channel ||
+      channel.id !== activeChannelId ||
+      !pendingOpen ||
+      pendingOpen.channelId !== activeChannelId ||
+      !pendingOpen.allowColdUnreadUpgrade ||
+      loadedChannelWindowIdRef.current === windowOwnerKey(activeChannelId) ||
+      requestedMessageIdRef.current ||
+      readViewportSnapshot().revision !== pendingOpen.startViewportRevision
+    ) {
+      return;
+    }
+    startStandardChannelOpenRef.current(channel, { resetReadObserver: true });
+  }, [activeChannelHasMainUnread, activeChannelId, readViewportSnapshot, windowOwnerKey]);
+
+  useEffect(() => {
+    if (!isTeamCurrent()) return;
     if (!activeChannelId || !requestedMessageId) {
       validatedRequestedMessageKeyRef.current = null;
       pendingMessageScrollRef.current = null;
@@ -929,7 +1509,7 @@ export function useChatFeedState({
         if (channelToRecover) {
           startStandardChannelOpenRef.current(channelToRecover, { resetReadObserver: false });
         } else {
-          setMessagesLoading(false);
+          setFeedLoadState("idle");
         }
       } else if (
         activeChannelId &&
@@ -938,11 +1518,11 @@ export function useChatFeedState({
         !pendingUnreadScrollRef.current &&
         !pendingReadingPositionScrollRef.current
       ) {
-        setMessagesLoading(false);
+        setFeedLoadState("idle");
       }
       return undefined;
     }
-    const requestKey = `${activeChannelId}:${requestedMessageId}`;
+    const requestKey = `${windowOwnerKey(activeChannelId)}:${requestedMessageId}`;
     const targetInCurrentFeed = messagesRef.current.some(
       (message) => message.id === requestedMessageId || message.rootMessageId === requestedMessageId,
     );
@@ -956,53 +1536,55 @@ export function useChatFeedState({
     // Preempt any in-flight channel-open unread/restore window load so message deep links
     // always uphold highest priority without competing with pendingUnreadScrollRef.
     const loadId = claimFeedWindowOwnership();
+    const signal = windowAbortControllerRef.current?.signal;
     standardWindowLoadRef.current = null;
-    pendingUnreadScrollRef.current = null;
-    pendingReadingPositionScrollRef.current = null;
+    setFollowingLatest(false);
     pendingMessageScrollRef.current = {
+      viewportRevision: readViewportSnapshot().revision,
       channelId: activeChannelId,
       messageId: requestedMessageId,
       positioned: false,
     };
-    setMessagesLoading(true);
+    setFeedLoadState("loading");
     let cancelled = false;
     const authSession = getActiveAuthSessionSnapshot();
-    const windowSyncScope = windowSyncScopeRef.current;
-    const requestSeq = windowSyncScope.begin();
-    void getChatMessageContext({ channelId: activeChannelId, messageId: requestedMessageId, limit: chatMessagePageSize })
+    const request = beginContextRequest(activeChannelId, "link");
+    const isCurrent = () => !cancelled && isTeamCurrent() && isAuthSessionSnapshotCurrent(authSession) &&
+      feedWindowLoadIdRef.current === loadId && activeChannelIdRef.current === activeChannelId;
+    void request.load(() => getChatMessageContext({ channelId: activeChannelId, messageId: requestedMessageId, limit: chatMessagePageSize, signal }))
       .then((response) => {
-        acknowledgeChannelServerMessages(activeChannelId, authSession, response.messages);
-        if (!isAuthSessionSnapshotCurrent(authSession) || cancelled || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== activeChannelId) return;
-        const currentSnapshot = feedCacheRef.current.get(activeChannelId);
-        const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
+        if (!response || !request.current() || !isCurrent()) return;
+        const { requestSeq } = request;
+        const availableMessages = filterChatMessagesUnavailableForSyncRequest(
           response.messages,
+          (message) => message.id,
           requestSeq,
-          { actorUserId: currentUserIdRef.current, channelId: activeChannelId },
         );
-        observeChatAuthoritativeMessages(response.messages, requestSeq);
-        const snapshot = replaceFeedMessages(
-          currentSnapshot,
-          response.messages,
-          chatMessagePageSize,
-          {
-            actorUserId,
-            hasNewerMessages: response.hasNewerMessages,
-            hasOlderMessages: response.hasOlderMessages,
-            protectedFieldsByMessageId,
-            windowKind: "context",
-          },
-        );
-        feedCacheRef.current.set(activeChannelId, snapshot);
-        broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
+        if (!availableMessages.some((message) => message.id === response.targetMessageId)) {
+          if (validatedRequestedMessageKeyRef.current === requestKey) validatedRequestedMessageKeyRef.current = null;
+          pendingMessageScrollRef.current = null;
+          deepLinkCallbacksRef.current.onRequestedMessageConsumed();
+          deepLinkCallbacksRef.current.onRequestedMessageUnavailable();
+          if (loadedChannelWindowIdRef.current !== windowOwnerKey(activeChannelId)) {
+            const channelToRecover = activeChannelRef.current?.id === activeChannelId ? activeChannelRef.current : null;
+            if (channelToRecover) {
+              startStandardChannelOpenRef.current(channelToRecover, { resetReadObserver: false });
+            }
+          }
+          return;
+        }
+        commitContextWindow(activeChannelId, { ...response, messages: availableMessages }, "context", requestSeq);
         grantWindowReadEligibility(activeChannelId, { clearStandardOpenIntent: true });
         validatedRequestedMessageKeyRef.current = requestKey;
-        messagesRef.current = snapshot.messages;
-        setFeedChannelId(activeChannelId);
-        setMessages(snapshot.messages);
-        setHasNewerMessages(snapshot.hasNewerMessages);
-        setHasOlderMessages(snapshot.hasOlderMessages);
+        if (
+          pendingMessageScrollRef.current?.channelId === activeChannelId &&
+          pendingMessageScrollRef.current.messageId === requestedMessageId
+        ) {
+          pendingMessageScrollRef.current.startedAtLiveTail = !response.hasNewerMessages;
+        }
         if (response.targetMessageId !== requestedMessageId) {
           deepLinkCallbacksRef.current.onThreadTarget({
+            channelId: activeChannelId,
             focusMessageId: requestedMessageId,
             rootMessageId: response.targetMessageId,
           });
@@ -1010,7 +1592,8 @@ export function useChatFeedState({
         }
       })
       .catch((error) => {
-        if (!isAuthSessionSnapshotCurrent(authSession) || cancelled || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== activeChannelId) return;
+        if (!isCurrent() || !request.current()) return;
+        if (isAbortLikeError(error) && signal?.aborted) return;
         if (validatedRequestedMessageKeyRef.current === requestKey) validatedRequestedMessageKeyRef.current = null;
         pendingMessageScrollRef.current = null;
         deepLinkCallbacksRef.current.onRequestedMessageConsumed();
@@ -1027,34 +1610,55 @@ export function useChatFeedState({
         }
       })
       .finally(() => {
-        windowSyncScope.finish(requestSeq);
+        request.finish();
         if (contextRequestKeyRef.current === requestKey) {
           contextRequestKeyRef.current = null;
         }
-        if (isAuthSessionSnapshotCurrent(authSession) && !cancelled && feedWindowLoadIdRef.current === loadId && activeChannelIdRef.current === activeChannelId) {
-          setMessagesLoading(false);
+        if (isCurrent()) {
+          setFeedLoadState("idle");
         }
       });
     return () => {
       cancelled = true;
-      windowSyncScope.finish(requestSeq);
+      request.finish();
       if (contextRequestKeyRef.current === requestKey) contextRequestKeyRef.current = null;
     };
   }, [
-    acknowledgeChannelServerMessages,
+    isTeamCurrent,
     activeChannelId,
+    beginContextRequest,
+    commitContextWindow,
     claimFeedWindowOwnership,
     grantWindowReadEligibility,
     requestedMessageId,
+    readViewportSnapshot,
+    setFollowingLatest,
     windowOwnerKey,
   ]);
 
   const loadOlderMessages = useCallback(async () => {
-    if (!activeChannelId || messages.length === 0 || olderLoadInFlightRef.current || isLatestScrollPending() || !hasOlderMessages) return;
+    if (
+      !activeChannelId ||
+      !isTeamCurrent() ||
+      messagesLoadingRef.current ||
+      loadedChannelWindowIdRef.current !== windowOwnerKey(activeChannelId) ||
+      messages.length === 0 ||
+      olderLoadInFlightRef.current ||
+      isLatestScrollPending() ||
+      !hasOlderMessages
+    ) {
+      return;
+    }
     const channelId = activeChannelId;
     const loadId = feedWindowLoadIdRef.current;
+    const signal = windowAbortControllerRef.current?.signal;
     const oldestMessage = messages[0];
-    const isStale = () => feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId;
+    const currentCached = feedCacheRef.current.get(channelId);
+    const beforeCursor = currentCached?.nextBefore ?? {
+      createdAt: chatMessageRawOrderKey(oldestMessage),
+      messageId: oldestMessage.id,
+    };
+    const isStale = () => !isTeamCurrent() || feedWindowLoadIdRef.current !== loadId || activeChannelIdRef.current !== channelId;
     setFollowingLatest(false);
     const viewport = readViewportSnapshot();
     const scrollElement = messageScrollRef.current;
@@ -1066,53 +1670,71 @@ export function useChatFeedState({
     olderLoadInFlightRef.current = true;
     setOlderMessagesLoading(true);
     const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = windowSyncScopeRef.current.begin();
+    const request = beginContextRequest(channelId, "older");
     try {
-      const response = await getChatMessages({ channelId, before: oldestMessage.createdAt, limit: chatMessagePageSize });
-      acknowledgeChannelServerMessages(channelId, authSession, response.messages);
+      const response = await request.load(() => getChatMessages({
+        before: beforeCursor.createdAt,
+        beforeId: beforeCursor.messageId,
+        channelId,
+        limit: chatMessagePageSize,
+        signal,
+      }));
+      if (!response || !request.current()) return;
+      const { requestSeq } = request;
       if (!isAuthSessionSnapshotCurrent(authSession) || isStale() || messagesRef.current[0]?.id !== oldestMessage.id) return;
       const currentSnapshot =
         feedCacheRef.current.get(channelId) ??
         createFeedSnapshot({ messages: messagesRef.current, scrollTop: previousLayout.scrollTop });
-      const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
+      const availableOlderMessages = filterChatMessagesUnavailableForSyncRequest(
         response.messages,
+        (message) => message.id,
+        requestSeq,
+      );
+      const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
+        availableOlderMessages,
         requestSeq,
         { actorUserId: currentUserIdRef.current, channelId },
       );
-      observeChatAuthoritativeMessages(response.messages, requestSeq);
+      observeChatAuthoritativeMessages(availableOlderMessages, requestSeq);
       const snapshot = prependOlderFeedMessages(
         currentSnapshot,
-        response.messages,
+        availableOlderMessages,
         chatMessagePageSize,
-        { actorUserId, protectedFieldsByMessageId },
+        {
+          actorUserId,
+          anchorFound: response.anchorFound,
+          hasOlderMessages: response.hasMore,
+          nextBefore: response.nextBefore,
+          protectedFieldsByMessageId,
+        },
       );
       feedCacheRef.current.set(channelId, snapshot);
-      broadcastChatAuthoritativeMessages(response.messages, "feed", { actorUserId, protectedFieldsByMessageId });
-      messagesRef.current = snapshot.messages;
-      setFeedChannelId(channelId);
-      setMessages(snapshot.messages);
-      setHasNewerMessages(snapshot.hasNewerMessages);
-      setHasOlderMessages(snapshot.hasOlderMessages);
-      restoreActiveFeedAnchorUntilStable({
-        channelId,
-        restore: () => restoreChatFeedPrependedWindowPosition(messageScrollRef.current, scrollAnchor, previousLayout),
-        settled: () => !scrollAnchor || isChatFeedScrollAnchorRestored(messageScrollRef.current, scrollAnchor),
-        viewport,
-      });
+      broadcastChatAuthoritativeMessages(availableOlderMessages, "feed", { actorUserId, protectedFieldsByMessageId });
+      applySnapshotToActiveFeed(channelId, snapshot);
+      if (response.messages.length > 0) {
+        restoreActiveFeedAnchorUntilStable({
+          channelId,
+          restore: () => restoreChatFeedPrependedWindowPosition(messageScrollRef.current, scrollAnchor, previousLayout),
+          settled: () => !scrollAnchor || isChatFeedScrollAnchorRestored(messageScrollRef.current, scrollAnchor),
+          viewport,
+        });
+      }
     } catch (error) {
-      if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
+      if (isAuthSessionSnapshotCurrent(authSession) && !isStale() && !(isAbortLikeError(error) && signal?.aborted)) {
         notify(error instanceof Error ? error.message : "加载更早消息失败");
       }
     } finally {
-      windowSyncScopeRef.current.finish(requestSeq);
+      request.finish();
       if (isAuthSessionSnapshotCurrent(authSession) && !isStale()) {
         olderLoadInFlightRef.current = false;
         setOlderMessagesLoading(false);
       }
     }
   }, [
-    acknowledgeChannelServerMessages,
+    isTeamCurrent,
     activeChannelId,
+    beginContextRequest,
+    applySnapshotToActiveFeed,
     hasOlderMessages,
     isLatestScrollPending,
     messages,
@@ -1120,10 +1742,22 @@ export function useChatFeedState({
     readViewportSnapshot,
     restoreActiveFeedAnchorUntilStable,
     setFollowingLatest,
+    windowOwnerKey,
   ]);
 
   const handleMessageScroll = useCallback(() => {
     const result = handleLatestStickinessScroll();
+    if (result.source === "user") {
+      const pending = pendingLatestWindowRef.current;
+      if (pending) finishLatestWindow(pending.ownership.channelId, pending, "cancelled");
+      pendingDeferredFollowLatestRef.current = null;
+      if (pendingReadingPositionScrollRef.current?.isPreview) pendingReadingPositionScrollRef.current = null;
+      const jump = pendingUnreadScrollRef.current;
+      if ((pendingMessageScrollRef.current && contextRequestKeyRef.current) || (jump?.source === "jump" && !jump.messageId)) {
+        claimFeedWindowOwnership({ consumeRequestedMessage: true });
+        setFeedLoadState("idle");
+      }
+    }
     if (shouldRecordChatFeedReadingPosition(result.source)) {
       rememberActiveFeedScroll(activeChannelIdRef.current, { persistReadingPosition: true });
     }
@@ -1137,6 +1771,8 @@ export function useChatFeedState({
       void loadOlderMessages();
     }
   }, [
+    claimFeedWindowOwnership,
+    finishLatestWindow,
     handleLatestStickinessScroll,
     isLatestScrollPending,
     isLayoutTogglePending,
@@ -1147,66 +1783,74 @@ export function useChatFeedState({
 
   const jumpToUnread = useCallback(async (target: ChatUnreadJumpTarget) => {
     const channelId = activeChannelIdRef.current;
-    if (!channelId) return;
+    if (!channelId || !isTeamCurrent()) return;
     setFollowingLatest(false);
-    if (target.surface === "main" && !target.contextRequired) {
+    const hasAuthoritativeWindow =
+      loadedChannelWindowIdRef.current === windowOwnerKey(channelId) &&
+      !messagesLoadingRef.current;
+    if (target.surface === "main" && !target.contextRequired && hasAuthoritativeWindow) {
       const targetMessageId = target.messageId;
-      const scrolledLocally =
-        runProgrammaticScroll(
-          "unread",
-          () => scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto" }),
-          "auto",
-        ) ||
-        Boolean(
-          targetMessageId &&
-          runProgrammaticScroll(
-            "unread",
-            () => scrollChatFeedToMessage(messageScrollRef.current, targetMessageId, { behavior: "auto", block: "start", offset: 48 }),
-            "auto",
-          ),
-        );
+      const scrolledLocally = runProgrammaticScroll(
+        "unread",
+        () => scrollChatFeedToUnread(messageScrollRef.current, { behavior: "auto", messageId: targetMessageId }),
+        "auto",
+      );
       if (scrolledLocally) {
-        // Local jump takes over window ownership so any earlier in-flight latest/unread load
-        // is invalidated, while pendingUnreadScroll.positioned gates first sampling until settled.
+        // Local jump takes over window positioning without aborting channel-scoped reconciliation.
         claimFeedWindowOwnership();
-        pendingMessageScrollRef.current = null;
-        pendingReadingPositionScrollRef.current = null;
-        pendingUnreadScrollRef.current = { channelId, messageId: targetMessageId, source: "jump" };
+        pendingUnreadScrollRef.current = {
+          channelId,
+          messageId: targetMessageId,
+          source: "jump",
+          startedAtLiveTail: isChatFeedSnapshotAtCompleteTail(feedCacheRef.current.get(channelId)),
+        };
         grantWindowReadEligibility(channelId, { clearStandardOpenIntent: true });
         if (requestedMessageIdRef.current) {
           onRequestedMessageConsumed();
         }
-        setMessagesLoading(false);
+        setFeedLoadState("idle");
         bumpViewportLayoutIntentRevision();
         rememberActiveFeedScroll(channelId, { persistReadingPosition: true });
         return;
       }
     }
+    // Never abort an already-in-flight authoritative unread-target open load during unconfirmed preview.
+    if (
+      target.surface === "main" &&
+      !hasAuthoritativeWindow &&
+      standardWindowLoadRef.current?.channelId === channelId &&
+      standardWindowLoadRef.current.intent === "unread" &&
+      !pendingLatestWindowRef.current &&
+      messagesLoadingRef.current
+    ) {
+      return;
+    }
 
+    const viewportRevision = readViewportSnapshot().revision;
     let mainWindowLoadId: number | null = null;
+    let signal: AbortSignal | undefined;
     if (target.surface === "main") {
       mainWindowLoadId = claimFeedWindowOwnership();
+      signal = windowAbortControllerRef.current?.signal;
       // Preserve any existing preview restriction in standardWindowLoadRef until the remote jump succeeds.
-      pendingMessageScrollRef.current = null;
-      pendingReadingPositionScrollRef.current = null;
-      setMessagesLoading(true);
+      pendingUnreadScrollRef.current = { channelId, source: "jump", viewportRevision };
+      setFeedLoadState("loading");
     }
     const authSession = getActiveAuthSessionSnapshot();
-    const jumpSyncScope = mainWindowLoadId !== null ? windowSyncScopeRef.current : channelSyncScopeRef.current;
-    const requestSeq = jumpSyncScope.begin();
+    const request = beginContextRequest(channelId, target.surface === "main" ? "jump" : "thread");
     try {
-      const response = await getChatUnreadTarget({
+      const response = await request.load(() => getChatUnreadTarget({
         anchor: unreadAnchor,
         channelId,
         limit: chatMessagePageSize,
+        signal,
         surface: target.surface,
-      });
-      if (response.target.kind === "main") {
-        acknowledgeChannelServerMessages(channelId, authSession, response.target.context.messages);
-      }
+      }));
+      if (!response || !request.current()) return;
+      const { requestSeq } = request;
       if (
         !isAuthSessionSnapshotCurrent(authSession) ||
-        !jumpSyncScope.isActive(requestSeq) ||
+        !isTeamCurrent() ||
         activeChannelIdRef.current !== channelId
       ) {
         return;
@@ -1214,52 +1858,54 @@ export function useChatFeedState({
       if (mainWindowLoadId !== null && feedWindowLoadIdRef.current !== mainWindowLoadId) return;
       if (response.target.kind === "threadMention") {
         onThreadTarget({
+          channelId,
           focusMessageId: response.target.targetMessageId,
           rootMessageId: response.target.rootMessageId,
         });
         return;
       }
       const context = response.target.context;
-      const currentSnapshot = feedCacheRef.current.get(channelId);
-      const { actorUserId, protectedFieldsByMessageId } = collectChatMessageProtectedFields(
+      const availableContextMessages = filterChatMessagesUnavailableForSyncRequest(
         context.messages,
+        (message) => message.id,
         requestSeq,
-        { actorUserId: currentUserIdRef.current, channelId },
       );
-      observeChatAuthoritativeMessages(context.messages, requestSeq);
-      const snapshot = replaceFeedMessages(
-        currentSnapshot,
-        context.messages,
-        chatMessagePageSize,
-        {
-          actorUserId,
-          hasNewerMessages: context.hasNewerMessages,
-          hasOlderMessages: context.hasOlderMessages,
-          protectedFieldsByMessageId,
-          windowKind: "unread",
-        },
-      );
-      feedCacheRef.current.set(channelId, snapshot);
-      broadcastChatAuthoritativeMessages(context.messages, "feed", { actorUserId, protectedFieldsByMessageId });
-      grantWindowReadEligibility(channelId, { clearStandardOpenIntent: true });
-      if (applySnapshotToActiveFeed(channelId, snapshot)) {
-        pendingUnreadScrollRef.current = {
-          channelId,
-          messageId: context.targetMessageId,
-          source: "jump",
-        };
+      if (!availableContextMessages.some((message) => message.id === context.targetMessageId)) {
+        pendingUnreadScrollRef.current = null;
+        if (loadedChannelWindowIdRef.current !== windowOwnerKey(channelId)) {
+          const channelToRecover = activeChannelRef.current?.id === channelId ? activeChannelRef.current : null;
+          if (channelToRecover) {
+            // Consume any preempted deep-link before fallback advances feedWindowLoadIdRef.
+            if (requestedMessageIdRef.current) {
+              onRequestedMessageConsumed();
+            }
+            startStandardChannelOpenRef.current(channelToRecover, { resetReadObserver: false });
+          }
+        }
+        return;
       }
+      commitContextWindow(channelId, { ...context, messages: availableContextMessages }, "unread", requestSeq);
+      grantWindowReadEligibility(channelId, { clearStandardOpenIntent: true });
+      pendingUnreadScrollRef.current = {
+        channelId,
+        messageId: context.targetMessageId,
+        source: "jump",
+        viewportRevision,
+        startedAtLiveTail: !context.hasNewerMessages,
+      };
+      bumpViewportLayoutIntentRevision();
     } catch (error) {
       if (
         isAuthSessionSnapshotCurrent(authSession) &&
-        jumpSyncScope.isActive(requestSeq) &&
+        request.current() &&
         activeChannelIdRef.current === channelId &&
-        (mainWindowLoadId === null || feedWindowLoadIdRef.current === mainWindowLoadId)
+        (mainWindowLoadId === null || feedWindowLoadIdRef.current === mainWindowLoadId) &&
+        !(isAbortLikeError(error) && signal?.aborted)
       ) {
         notify(error instanceof Error ? error.message : "加载未读消息失败");
       }
     } finally {
-      jumpSyncScope.finish(requestSeq);
+      request.finish();
       if (
         isAuthSessionSnapshotCurrent(authSession) &&
         target.surface === "main" &&
@@ -1267,26 +1913,44 @@ export function useChatFeedState({
         mainWindowLoadId !== null &&
         feedWindowLoadIdRef.current === mainWindowLoadId
       ) {
-        setMessagesLoading(false);
+        if (!pendingUnreadScrollRef.current?.messageId) pendingUnreadScrollRef.current = null;
+        setFeedLoadState("idle");
         if (requestedMessageIdRef.current) {
           onRequestedMessageConsumed();
         }
       }
     }
   }, [
-    acknowledgeChannelServerMessages,
-    applySnapshotToActiveFeed,
+    isTeamCurrent,
+    beginContextRequest,
+    commitContextWindow,
     bumpViewportLayoutIntentRevision,
     claimFeedWindowOwnership,
     grantWindowReadEligibility,
     notify,
     onRequestedMessageConsumed,
     onThreadTarget,
+    readViewportSnapshot,
     rememberActiveFeedScroll,
     runProgrammaticScroll,
     setFollowingLatest,
     unreadAnchor,
   ]);
+
+  const prepareChannelForMainSend = useCallback((channelId: string): PendingMainSend | undefined => {
+    if (activeChannelIdRef.current !== channelId || !isTeamCurrent()) return;
+    pendingDeferredFollowLatestRef.current = null;
+    if (feedWindowReady && !hasNewerMessagesRef.current && !messagesLoadingRef.current &&
+      !hasPendingMainPositioning(channelId) && !requestedMessageIdRef.current && !pendingLatestWindowRef.current) return;
+
+    claimFeedWindowOwnership();
+    standardWindowLoadRef.current = feedWindowReady ? null : { channelId, intent: "preview" };
+    setFeedLoadState("idle");
+    const ownership = captureFeedViewportOwnership(channelId);
+    const pending: PendingLatestWindow = { intent: "sending", ownership };
+    pendingLatestWindowRef.current = pending;
+    return { ownership, cancel: () => finishLatestWindow(channelId, pending, "cancelled") };
+  }, [captureFeedViewportOwnership, claimFeedWindowOwnership, feedWindowReady, finishLatestWindow, hasPendingMainPositioning, isTeamCurrent]);
 
   const requestScrollToLatestForFeed = useCallback((
     behavior: ScrollBehavior = "smooth",
@@ -1295,18 +1959,13 @@ export function useChatFeedState({
     if (options.viewportOwnership && !isFeedViewportOwnershipCurrent(options.viewportOwnership)) return;
     const channelId = activeChannelIdRef.current;
     const hasLoadedWindow = Boolean(channelId && loadedChannelWindowIdRef.current === windowOwnerKey(channelId));
-    const hasUnreadyDeepLink = Boolean(
-      channelId &&
-      !hasLoadedWindow &&
-      (pendingMessageScrollRef.current?.channelId === channelId || Boolean(requestedMessageIdRef.current)),
-    );
-    if (hasUnreadyDeepLink) {
+    if (channelId && (!hasLoadedWindow || messagesLoadingRef.current)) {
       void loadLatestMessages(behavior, { explicitUserLatest: true });
       return;
     }
-    clearPendingPositioningForUserLatest({ consumeRequestedMessage: true });
+    claimFeedWindowOwnership({ consumeRequestedMessage: true });
     requestScrollToLatest(behavior);
-  }, [clearPendingPositioningForUserLatest, isFeedViewportOwnershipCurrent, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
+  }, [claimFeedWindowOwnership, isFeedViewportOwnershipCurrent, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
 
   const loadLatestOrScroll = useCallback(() => {
     const channelId = activeChannelIdRef.current;
@@ -1315,17 +1974,24 @@ export function useChatFeedState({
     if (hasNewerMessages || windowNotReady || canLoadLatestFeedWindow(snapshot)) {
       void loadLatestMessages("smooth", { explicitUserLatest: true });
     } else {
-      clearPendingPositioningForUserLatest({ consumeRequestedMessage: true });
-      requestScrollToLatest("smooth");
+      requestScrollToLatestForFeed("smooth");
     }
-  }, [clearPendingPositioningForUserLatest, hasNewerMessages, loadLatestMessages, requestScrollToLatest, windowOwnerKey]);
+  }, [hasNewerMessages, loadLatestMessages, requestScrollToLatestForFeed, windowOwnerKey]);
 
   const activeFeedSnapshot = activeChannelId ? feedCacheRef.current.get(activeChannelId) : undefined;
+  const previewableOnSwitch = Boolean(
+    activeFeedSnapshot?.syncedAt &&
+    activeFeedSnapshot.windowKind === "latest" &&
+    !activeFeedSnapshot.hasNewerMessages &&
+    activeFeedSnapshot.messages.length > 0 &&
+    !requestedMessageId &&
+    !activeChannelHasMainUnread,
+  );
   const displayedMessages = !activeChannelId
     ? []
     : activeFeedIsState
       ? messages
-      : activeFeedSnapshot?.messages ?? [];
+      : feedPreviewMessages(activeFeedSnapshot);
   const displayedHasNewerMessages = !activeChannelId
     ? false
     : activeFeedIsState
@@ -1340,12 +2006,17 @@ export function useChatFeedState({
     ? false
     : activeFeedIsState
       ? messagesLoading
-      : !activeFeedSnapshot;
+      : !previewableOnSwitch;
+  const displayedWindowValidating = !activeChannelId
+    ? false
+    : activeFeedIsState
+      ? windowValidating
+      : true;
   const displayedCanLoadLatest = Boolean(
     activeChannelId && (
       displayedHasNewerMessages ||
       activeFeedSnapshot?.unverifiedTailNeedsRecovery ||
-      (!displayedMessagesLoading && !feedWindowReady) ||
+      (!displayedWindowValidating && !feedWindowReady) ||
       scrolledAwayFromLatest
     ),
   );
@@ -1365,6 +2036,7 @@ export function useChatFeedState({
     handleMessageScroll,
     hasNewerMessages: displayedHasNewerMessages,
     hasOlderMessages: displayedHasOlderMessages,
+    hasUnverifiedTailMessages: Boolean(activeChannelId && hasUnverifiedConfirmedTail(activeFeedSnapshot)),
     jumpToUnread,
     loadLatestMessages,
     loadLatestOrScroll,
@@ -1380,6 +2052,7 @@ export function useChatFeedState({
     olderMessagesLoading,
     optimisticReadByChannelId,
     prefetchChannelMessages,
+    prepareChannelForMainSend,
     reconcileLatestMessagesPreservingPosition,
     removePendingMessageFromFeed,
     requestScrollToLatest: requestScrollToLatestForFeed,

@@ -30,7 +30,9 @@ type ChatMainColumnProps = {
   editingMessageId: string | null;
   focusMessageId: string | null;
   canLoadLatest: boolean;
+  hasNewerMessages: boolean;
   hasOlderMessages: boolean;
+  hasUnverifiedTailMessages?: boolean;
   loadingMessages: boolean;
   loadingOlderMessages: boolean;
   messageScrollRef: RefObject<HTMLDivElement | null>;
@@ -129,7 +131,9 @@ export function ChatMainColumn(props: ChatMainColumnProps) {
             textReferences={props.textReferences}
             focusMessageId={props.focusMessageId}
             canLoadLatest={props.canLoadLatest}
+            hasNewerMessages={props.hasNewerMessages}
             hasOlderMessages={props.hasOlderMessages}
+            hasUnverifiedTailMessages={props.hasUnverifiedTailMessages}
             loadingMessages={props.loadingMessages}
             loadingOlderMessages={props.loadingOlderMessages}
             mentionableUsers={props.activeMentionableUsers}

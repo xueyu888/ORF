@@ -17,6 +17,7 @@ type ChatThreadPanelProps = {
   attachmentMaxBytes: number;
   canDeleteAnyMessage: boolean;
   canPin: boolean;
+  canWrite: boolean;
   currentUserId?: string;
   draftClearSignal?: number;
   editingMessageId?: string | null;
@@ -57,6 +58,7 @@ export function ChatThreadPanel({
   onAttachmentPreview,
   canDeleteAnyMessage,
   canPin,
+  canWrite,
   currentUserId,
   draftClearSignal,
   editingMessageId,
@@ -246,7 +248,7 @@ export function ChatThreadPanel({
           onPin={onPin}
           onPollClose={onPollClose}
           onPollVote={onPollVote}
-          onQuote={quoteMessage}
+          onQuote={canWrite ? quoteMessage : undefined}
           onReaction={onReaction}
           onRemovePending={onRemovePending}
           onRequestAcknowledgement={onRequestAcknowledgement}
@@ -308,6 +310,7 @@ export function ChatThreadPanel({
         attachmentMaxBytes={attachmentMaxBytes}
         channelId={thread.rootMessage.channelId}
         currentUserId={currentUserId}
+        disabled={!canWrite}
         draftClearSignal={draftClearSignal}
         feedbackItems={feedbackItems}
         focusSignal={composerFocusSignal}

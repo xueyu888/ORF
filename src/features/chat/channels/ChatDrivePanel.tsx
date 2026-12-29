@@ -1,4 +1,4 @@
-import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clsx } from "clsx";
 import { Download, ExternalLink, File as FileIcon, FileText, Folder, Image, Link2, Loader2, Maximize2, MoreHorizontal, Plus, Search, Unlink, Upload } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -79,6 +79,17 @@ export function ChatDrivePanel({
   const notifiedMissingSelectionRequestIdRef = useRef<number | null>(null);
   const requestIdRef = useRef(0);
 
+  const mountedChannelId = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    mountedChannelId.current = channel.id;
+    return () => {
+      mountedChannelId.current = null;
+      requestIdRef.current++;
+      folderRequestIdRef.current++;
+    };
+  }, [channel.id]);
+  const isCurrentChannel = useCallback(() => mountedChannelId.current === channel.id, [channel.id]);
+
   const contextLabel = channel.displayName || channel.name || "当前群聊";
 
   const loadLinkedFolderChildren = useCallback(async (nextLinks: ChatDriveLink[]) => {
@@ -135,41 +146,36 @@ export function ChatDrivePanel({
   }, [loadDrive]);
 
   useEffect(() => {
-    setQuery("");
-    setBindingMode(false);
-    setLargePreviewFile(null);
-  }, [channel.id]);
-
-  useEffect(() => {
     const trimmed = query.trim();
     if (!bindingMode && !trimmed) {
       setSearchLoading(false);
       setSearchResults([]);
       return undefined;
     }
-    let disposed = false;
+    const controller = new AbortController();
+    const current = () => isCurrentChannel() && !controller.signal.aborted;
     const timer = window.setTimeout(() => {
       setSearchLoading(true);
-      searchDriveRequest({ limit: 30, query: trimmed || undefined, status: "active", type: "all" })
+      searchDriveRequest({ limit: 30, query: trimmed || undefined, signal: controller.signal, status: "active", type: "all" })
         .then((response) => {
-          if (!disposed) setSearchResults(response.nodes);
+          if (current()) setSearchResults(response.nodes);
         })
         .catch((error) => {
-          if (disposed) return;
+          if (!current()) return;
           const message = error instanceof Error ? error.message : "资源搜索失败";
           setErrorMessage(message);
           notify(message);
           setSearchResults([]);
         })
         .finally(() => {
-          if (!disposed) setSearchLoading(false);
+          if (current()) setSearchLoading(false);
         });
     }, 220);
     return () => {
-      disposed = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [bindingMode, notify, query]);
+  }, [bindingMode, isCurrentChannel, notify, query]);
 
   const linkedNodeIds = useMemo(() => new Set(links.map((link) => link.node.id)), [links]);
   const defaultUploadFolder = useMemo(
@@ -278,13 +284,15 @@ export function ChatDrivePanel({
       .then(async (response) => {
         if (!response.ok) throw new Error(`Text preview failed with ${response.status}`);
         const text = await response.text();
+        if (!isCurrentChannel() || controller.signal.aborted) return;
         setTextPreviewByFileId((items) => new Map(items).set(file.id, text.slice(0, 200_000)));
       })
-      .catch((error) => {
-        if (error instanceof DOMException && error.name === "AbortError") return;
+      .catch(() => {
+        if (!isCurrentChannel() || controller.signal.aborted) return;
         setTextPreviewByFileId((items) => new Map(items).set(file.id, "预览加载失败"));
       })
       .finally(() => {
+        if (!isCurrentChannel()) return;
         setTextPreviewLoadingIds((items) => {
           const next = new Set(items);
           next.delete(file.id);
@@ -292,12 +300,13 @@ export function ChatDrivePanel({
         });
       });
     return () => controller.abort();
-  }, [selectedFile, textPreviewByFileId]);
+  }, [isCurrentChannel, selectedFile, textPreviewByFileId]);
 
   const uploadFiles = async (files: FileList | File[] | null) => {
     const nextFiles = Array.from(files ?? []).filter((file) => file.size >= 0);
-    if (nextFiles.length === 0 || !canWrite || !uploadTarget) return;
+    if (nextFiles.length === 0 || uploadDisabled || !uploadTarget) return;
     for (const file of nextFiles) {
+      if (!isCurrentChannel()) return;
       setUploadTask({ fileName: file.name, percent: null });
       setErrorMessage(null);
       try {
@@ -306,22 +315,25 @@ export function ChatDrivePanel({
           file,
           parentNodeId: uploadTarget.id,
           onProgress: (progress: ApiUploadProgress) => {
+            if (!isCurrentChannel()) return;
             setUploadTask({ fileName: file.name, percent: progress.percent });
           },
         });
+        if (!isCurrentChannel()) return;
         setSessionNodes((items) => dedupeDriveNodes([response.node, ...items]));
         setSelectedNodeId(response.node.id);
         setQuery("");
         setBindingMode(false);
-        if (response.announcementMessage) onAnnouncementMessage?.(response.announcementMessage);
+        if (response.announcementMessage?.channelId === channel.id) onAnnouncementMessage?.(response.announcementMessage);
         void loadLinkedFolderChildren(links);
       } catch (error) {
+        if (!isCurrentChannel()) return;
         const message = error instanceof Error ? error.message : "上传资源失败";
         setErrorMessage(message);
         notify(message);
         break;
       } finally {
-        setUploadTask(null);
+        if (isCurrentChannel()) setUploadTask(null);
       }
     }
     if (fileInputRef.current) fileInputRef.current.value = "";
@@ -354,10 +366,11 @@ export function ChatDrivePanel({
   };
 
   const addNodeToChannel = async (node: DriveNode) => {
-    if (!canManage || linkedNodeIds.has(node.id) || node.deletedAt) return;
+    if (!isCurrentChannel() || !canManage || linkedNodeIds.has(node.id) || node.deletedAt) return;
     setErrorMessage(null);
     try {
       const response = await addChatDriveLinkRequest({ channelId: channel.id, nodeId: node.id });
+      if (!isCurrentChannel()) return;
       setBootstrap(response.drive);
       setLinks(response.links);
       setQuery("");
@@ -366,6 +379,7 @@ export function ChatDrivePanel({
       void loadLinkedFolderChildren(response.links);
       notify("已加入频道资源");
     } catch (error) {
+      if (!isCurrentChannel()) return;
       const message = error instanceof Error ? error.message : "加入频道资源失败";
       setErrorMessage(message);
       notify(message);
@@ -373,16 +387,18 @@ export function ChatDrivePanel({
   };
 
   const removeLinkFromChannel = async (link: ChatDriveLink) => {
-    if (!canManage) return;
+    if (!isCurrentChannel() || !canManage) return;
     setErrorMessage(null);
     try {
       const response = await deleteChatDriveLinkRequest({ channelId: channel.id, linkId: link.id });
+      if (!isCurrentChannel()) return;
       setBootstrap(response.drive);
       setLinks(response.links);
       setSelectedNodeId(response.links[0]?.node.id ?? null);
       void loadLinkedFolderChildren(response.links);
       notify("已移出频道资源");
     } catch (error) {
+      if (!isCurrentChannel()) return;
       const message = error instanceof Error ? error.message : "移出频道资源失败";
       setErrorMessage(message);
       notify(message);

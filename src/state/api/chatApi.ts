@@ -7,6 +7,7 @@ import type {
   ChatChannelType,
   ChatMessage,
   ChatMessageContext,
+  ChatMessagePageCursor,
   ChatPollSelectionMode,
   ChatPollVisibility,
   ChatSearchResult,
@@ -18,17 +19,26 @@ import type {
   ProjectChatChannel,
 } from "../../types/orf";
 import { dedupeInFlightReadModel } from "../readModelCache";
-import { apiJson, uploadFormDataJson, type ApiUploadProgress } from "./httpClient";
+import { apiJson, reconciliationReadOptions, uploadFormDataJson, type ApiUploadProgress } from "./httpClient";
 
 export type ChatBootstrapResponse = ChatBootstrap;
 export type ChatUsersResponse = { status?: "ok"; users: ChatUser[] };
 export type ChatUnreadSummaryResponse = ChatUnreadSummary;
 export type ChatSyncApiResponse = ChatSyncResponse;
-export type ChatMessagesResponse = { status?: "ok"; messages: ChatMessage[] };
+export type ChatMessagesResponse = {
+  anchorFound?: boolean;
+  hasMore?: boolean;
+  messages: ChatMessage[];
+  nextBefore?: ChatMessagePageCursor | null;
+  status?: "ok";
+};
 export type ChatMessageContextResponse = { status?: "ok" } & ChatMessageContext;
 export type ChatUnreadTargetResponse = { status?: "ok"; target: ChatUnreadTarget };
 export type ChatChannelResponse = { status?: "ok"; channel: ChatChannel };
-export type ChatChannelReadStateResponse = ChatChannelResponse & { readStateVersion?: string | null };
+export type ChatChannelReadStateResponse = ChatChannelResponse & {
+  lastReadOrderKey?: string | null;
+  readStateVersion?: string | null;
+};
 export type ProjectChatChannelsResponse = { status?: "ok"; channels: ProjectChatChannel[] };
 export type ChatNullableChannelResponse = { status?: "ok"; channel: ChatChannel | null };
 export type ChatMessageResponse = { status?: "ok"; channel?: ChatChannel; message: ChatMessage };
@@ -38,11 +48,36 @@ export type ChatAttachmentUploadResponse = { status?: "ok"; attachment: ChatAtta
 export type ChatMentionableUsersResponse = { status?: "ok"; users: ChatUser[] };
 export type ChatSearchResponse = { status?: "ok"; results: ChatSearchResult[] };
 
-export async function getChatBootstrap(options: { fresh?: boolean } = {}) {
-  if (options.fresh) {
-    return apiJson<ChatBootstrapResponse>("/api/chat/bootstrap");
-  }
-  return dedupeInFlightReadModel("api:chat.bootstrap", () => apiJson<ChatBootstrapResponse>("/api/chat/bootstrap"));
+// Stamp the actual HTTP read inside both deduplication layers. Callers sharing
+// a response share its start order. Reading a cached value never renews it.
+type ChatReadResponse = ChatBootstrapResponse | ChatMessagesResponse | ChatMessageContextResponse | ChatUnreadTargetResponse;
+const readStarts = new WeakMap<ChatReadResponse, number>();
+let readSequence = 0;
+
+export function nextChatReadSequence() {
+  return ++readSequence;
+}
+
+export function chatReadStartedAt(response: ChatReadResponse) {
+  return readStarts.get(response) ?? 0;
+}
+
+export type ChatChannelReadProof = { channel: ChatChannel | null; startedAt: number };
+
+export function chatChannelReadProof(data: ChatBootstrapResponse, channelId: string): ChatChannelReadProof {
+  return { channel: data.channels.find(channel => channel.id === channelId) ?? null, startedAt: chatReadStartedAt(data) };
+}
+
+async function readChatPage<T extends ChatReadResponse>(path: string, signal?: AbortSignal) {
+  const startedAt = nextChatReadSequence();
+  const response = await apiJson<T>(path, reconciliationReadOptions(signal));
+  readStarts.set(response, startedAt);
+  return response;
+}
+
+export async function getChatBootstrap(options: { fresh?: boolean; signal?: AbortSignal } = {}) {
+  const load = () => readChatPage<ChatBootstrapResponse>("/api/chat/bootstrap", options.signal);
+  return options.fresh ? load() : dedupeInFlightReadModel("api:chat.bootstrap", load);
 }
 
 export async function getChatSync(input: {
@@ -50,55 +85,82 @@ export async function getChatSync(input: {
   limit?: number;
   permissionFingerprint?: string;
   protocolVersion: number;
+  signal?: AbortSignal;
 }) {
   const query = new URLSearchParams({ protocolVersion: String(input.protocolVersion) });
   if (input.cursor !== undefined) query.set("cursor", input.cursor);
   if (input.limit !== undefined) query.set("limit", String(input.limit));
   if (input.permissionFingerprint !== undefined) query.set("permissionFingerprint", input.permissionFingerprint);
-  return apiJson<ChatSyncApiResponse>(`/api/chat/sync?${query.toString()}`);
+  return apiJson<ChatSyncApiResponse>(`/api/chat/sync?${query.toString()}`, reconciliationReadOptions(input.signal));
 }
 
 export async function getChatUsers() {
   return dedupeInFlightReadModel("api:chat.users", () => apiJson<ChatUsersResponse>("/api/chat/users"));
 }
 
-export async function getChatMessages(input: { before?: string; channelId: string; limit?: number }) {
+export async function getChatMessages(input: {
+  before?: string;
+  beforeId?: string;
+  channelId: string;
+  limit?: number;
+  signal?: AbortSignal;
+}) {
   const query = new URLSearchParams();
   if (input.before) query.set("before", input.before);
+  if (input.beforeId) query.set("beforeId", input.beforeId);
   if (input.limit) query.set("limit", String(input.limit));
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return apiJson<ChatMessagesResponse>(`/api/chat/channels/${encodeURIComponent(input.channelId)}/messages${suffix}`);
-}
-
-export async function getChatMessage(input: { channelId: string; messageId: string }) {
-  return apiJson<{ message: ChatMessage }>(
-    `/api/chat/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}`,
+  return readChatPage<ChatMessagesResponse>(
+    `/api/chat/channels/${encodeURIComponent(input.channelId)}/messages${suffix}`,
+    input.signal,
   );
 }
 
-export async function getChatMessageContext(input: { channelId: string; limit?: number; messageId: string }) {
+export async function getChatMessage(input: { channelId: string; messageId: string; signal?: AbortSignal }) {
+  return apiJson<{ message: ChatMessage }>(
+    `/api/chat/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}`,
+    reconciliationReadOptions(input.signal),
+  );
+}
+
+export async function getChatMessageContext(input: {
+  channelId: string;
+  limit?: number;
+  messageId: string;
+  signal?: AbortSignal;
+}) {
   const query = new URLSearchParams();
   if (input.limit) query.set("limit", String(input.limit));
   const suffix = query.toString() ? `?${query.toString()}` : "";
-  return apiJson<ChatMessageContextResponse>(
+  return readChatPage<ChatMessageContextResponse>(
     `/api/chat/channels/${encodeURIComponent(input.channelId)}/messages/${encodeURIComponent(input.messageId)}/context${suffix}`,
+    input.signal,
   );
 }
 
 export async function getChatUnreadTarget(input: {
-  anchor?: { lastReadAt?: string | null; manuallyUnread: boolean } | null;
+  anchor?: {
+    lastReadAt?: string | null;
+    lastReadMessageId?: string | null;
+    lastReadOrderKey?: string | null;
+    manuallyUnread: boolean;
+  } | null;
   channelId: string;
   limit?: number;
+  signal?: AbortSignal;
   surface: "main" | "threadMention";
 }) {
   const query = new URLSearchParams({ surface: input.surface });
   if (input.limit) query.set("limit", String(input.limit));
   if (input.anchor) {
     query.set("lastReadAt", input.anchor.lastReadAt ?? "");
+    if (input.anchor.lastReadOrderKey) query.set("lastReadOrderKey", input.anchor.lastReadOrderKey);
+    if (input.anchor.lastReadMessageId) query.set("lastReadMessageId", input.anchor.lastReadMessageId);
     query.set("manuallyUnread", input.anchor.manuallyUnread ? "true" : "false");
   }
-  return apiJson<ChatUnreadTargetResponse>(
+  return readChatPage<ChatUnreadTargetResponse>(
     `/api/chat/channels/${encodeURIComponent(input.channelId)}/unread-target?${query.toString()}`,
+    input.signal,
   );
 }
 
@@ -288,8 +350,11 @@ export async function publishChatTypingRequest(channelId: string) {
   return apiJson<{ status?: "ok"; ok: true }>(`/api/chat/channels/${encodeURIComponent(channelId)}/typing`, { method: "POST" });
 }
 
-export async function getChatThread(rootMessageId: string) {
-  return apiJson<ChatThreadResponse>(`/api/chat/threads/${encodeURIComponent(rootMessageId)}`);
+export async function getChatThread(rootMessageId: string, options: { signal?: AbortSignal } = {}) {
+  return apiJson<ChatThreadResponse>(
+    `/api/chat/threads/${encodeURIComponent(rootMessageId)}`,
+    reconciliationReadOptions(options.signal),
+  );
 }
 
 export async function getChatThreads() {
@@ -337,6 +402,6 @@ export async function getSavedChatMessages() {
   return apiJson<ChatSearchResponse>("/api/chat/saved");
 }
 
-export async function getChatUnreadSummary() {
-  return apiJson<ChatUnreadSummaryResponse>("/api/chat/unread-summary");
+export async function getChatUnreadSummary(options: { signal?: AbortSignal } = {}) {
+  return apiJson<ChatUnreadSummaryResponse>("/api/chat/unread-summary", reconciliationReadOptions(options.signal));
 }

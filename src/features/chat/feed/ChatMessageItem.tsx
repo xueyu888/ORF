@@ -1,5 +1,5 @@
 import { clsx } from "clsx";
-import { Bookmark, CirclePlus, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, Link as LinkIcon, type LucideIcon, MessagesSquare, MoreHorizontal, Pin, Quote, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
+import { Bookmark, CirclePlus, CheckCheck, ChevronDown, ChevronUp, Copy, Edit3, EyeOff, FileText, FileVideo, ImageOff, Link as LinkIcon, type LucideIcon, MessagesSquare, MoreHorizontal, Pin, Quote, Reply, RotateCcw, Smile, Trash2, X } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Popover } from "../../../components/primitives/Popover";
 import { Sheet } from "../../../components/primitives/Sheet";
@@ -21,6 +21,7 @@ import { canonicalChatReactionName, isVisibleChatReactionEmoji, labelChatReactio
 import { ChatDraftEditor } from "../composer/ChatDraftEditor";
 import { ChatWebLinkTitle } from "../references/ChatWebLinkTitle";
 import { ChatPollCard } from "../polls/ChatPollCard";
+import { refreshChatAttachmentMessage } from "./chatMessageRefresh";
 import { chatMessageDisplayAuthor, chatMessageDisplayBody } from "./chatMessagePresentation";
 import { chatMessageSendStatus, draftFromStoredBody, serializeDraft, type ChatDraft, type ChatFeedbackReference } from "./chatModels";
 import type { ChatOpenThreadOptions } from "./useChatThreadState";
@@ -234,13 +235,78 @@ function CollapsibleMessageText({
   );
 }
 
-function AttachmentGrid({
-  attachments,
-  onAttachmentPreview,
+function AttachmentImage({
+  attachment,
+  message,
+  onPreview,
 }: {
-  attachments: ChatAttachment[];
-  onAttachmentPreview: ChatAttachmentPreviewHandler;
+  attachment: ChatAttachment;
+  message: ChatMessage;
+  onPreview: () => void;
 }) {
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const url = attachment.contentUrl;
+  const src = attempt ? `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}` : url;
+
+  if (failed) {
+    return (
+      <div className="orf-chat-image-attachment orf-chat-image-attachment-error" role="group" aria-label={`图片暂不可用 ${attachment.fileName}`}>
+        <div className="orf-chat-image-attachment-error-main">
+          <ImageOff className="orf-chat-image-attachment-error-icon" size={16} aria-hidden />
+          <div className="orf-chat-image-attachment-error-meta">
+            <span className="orf-chat-image-attachment-error-title">图片暂不可用</span>
+            <span className="orf-chat-image-attachment-error-name" title={attachment.fileName}>{attachment.fileName}</span>
+          </div>
+          <button
+            type="button"
+            className="orf-chat-image-attachment-retry"
+            aria-label={`重试加载图片 ${attachment.fileName}`}
+            onClick={() => {
+              setAttempt((value) => value + 1);
+              setFailed(false);
+              void refreshChatAttachmentMessage(message, { force: true }).catch(() => undefined);
+            }}
+          >
+            <RotateCcw size={13} aria-hidden />
+            <span>重试</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="orf-chat-image-attachment"
+      aria-label={attachment.fileName}
+      onClick={onPreview}
+    >
+      <img
+        src={src}
+        alt={attachment.fileName}
+        decoding="async"
+        height={imageDimension(attachment.height)}
+        loading="lazy"
+        style={attachmentImageStyle(attachment)}
+        width={imageDimension(attachment.width)}
+        onError={() => {
+          setFailed(true);
+          // Reconcile the exact message once so soft-deleted or updated attachments self-heal automatically.
+          void refreshChatAttachmentMessage(message).catch(() => undefined);
+        }}
+      />
+      <span>{attachment.fileName}</span>
+    </button>
+  );
+}
+
+function AttachmentGrid({
+  message,
+  onAttachmentPreview,
+}: Pick<ChatMessageItemProps, "message" | "onAttachmentPreview">) {
+  const { attachments } = message;
   if (attachments.length === 0) return null;
   const singleImage = attachments.length === 1 && attachments[0]?.previewKind === "image";
   const singleVideo = attachments.length === 1 && attachments[0]?.previewKind === "video";
@@ -251,18 +317,12 @@ function AttachmentGrid({
         const isVideo = attachment.previewKind === "video";
         const extension = attachment.fileName.match(/\.([a-z0-9]{1,8})$/i)?.[1];
         return isImage ? (
-          <button type="button" className="orf-chat-image-attachment" key={attachment.id} onClick={() => onAttachmentPreview(attachment, attachments)}>
-            <img
-              src={attachment.contentUrl}
-              alt={attachment.fileName}
-              decoding="async"
-              height={imageDimension(attachment.height)}
-              loading="lazy"
-              style={attachmentImageStyle(attachment)}
-              width={imageDimension(attachment.width)}
-            />
-            <span>{attachment.fileName}</span>
-          </button>
+          <AttachmentImage
+            key={`${attachment.id}:${attachment.contentUrl}`}
+            attachment={attachment}
+            message={message}
+            onPreview={() => onAttachmentPreview(attachment, attachments)}
+          />
         ) : isVideo ? (
           <figure className="orf-chat-video-attachment" key={attachment.id}>
             <video
@@ -413,11 +473,14 @@ export function ChatMessageItem({
       .map((reaction) => canonicalChatReactionName(reaction.emojiName)),
   );
 
+  const usersByIdRef = useRef(usersById);
+  usersByIdRef.current = usersById;
+
   useEffect(() => {
     if (!editing) return;
-    setEditDraft(draftFromStoredBody(message.body, usersById));
+    setEditDraft(draftFromStoredBody(message.body, usersByIdRef.current));
     setEditSaving(false);
-  }, [editing, message.body, message.id, usersById]);
+  }, [editing, message.body, message.id]);
 
   useEffect(() => {
     if (!reactionPickerSignal || !canUseServerActions || editing) return;
@@ -652,7 +715,7 @@ export function ChatMessageItem({
             {message.poll && onPollVote && onPollClose && (
               <ChatPollCard currentUserId={currentUserId} message={message} onClose={onPollClose} onVote={onPollVote} />
             )}
-            <AttachmentGrid attachments={message.attachments} onAttachmentPreview={onAttachmentPreview} />
+            <AttachmentGrid message={message} onAttachmentPreview={onAttachmentPreview} />
             {(sendStatus === "failed" || sendStatus === "unconfirmed") && (
               <div className="orf-chat-delivery-status" role="alert">
                 <span>{sendStatus === "unconfirmed" ? "发送结果未确认" : "发送失败"}</span>

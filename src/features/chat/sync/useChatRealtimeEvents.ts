@@ -1,15 +1,9 @@
 import { useEffect, useRef } from "react";
-import type { ChatRealtimeEvent } from "../../../types/realtime";
-import { subscribeChatRealtimeEvents } from "../../realtime/chatRealtimeEventBus";
+import { subscribeChatRealtimeEvents, type ChatViewEvent } from "../../realtime/chatRealtimeEventBus";
 
-export function useChatRealtimeEvents(onEvent: (event: ChatRealtimeEvent) => void) {
+export function useChatRealtimeEvents(onEvent: (event: ChatViewEvent) => void) {
   const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
 
-  useEffect(() => {
-    onEventRef.current = onEvent;
-  }, [onEvent]);
-
-  useEffect(() => {
-    return subscribeChatRealtimeEvents((event) => onEventRef.current(event));
-  }, []);
+  useEffect(() => subscribeChatRealtimeEvents((event) => onEventRef.current(event)), []);
 }

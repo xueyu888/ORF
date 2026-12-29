@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
 import { getChatMessages } from "../../../state/apiClient";
-import type { ChatMessage } from "../../../types/orf";
+import type { ChatMessage, ChatMessagePageCursor } from "../../../types/orf";
 import type { ChatFeedReadingPosition } from "./chatFeedReadingPosition";
 import { notifyChatFeedSnapshotChanged } from "./chatFeedSessionCache";
 import {
   acknowledgeConfirmedSessionMessages,
+  beginChatMessageSyncRequest,
   broadcastChatAuthoritativeMessages,
+  collectChatMessageProtectedFields,
+  filterChatMessagesUnavailableForSyncRequest,
+  finishChatMessageSyncRequest,
+  observeChatAuthoritativeMessages,
   recordChatMessageMutation,
 } from "./chatMessageSyncTracker";
 import {
@@ -34,6 +39,7 @@ export type ChatFeedContextWindow = {
   hasNewerMessages: boolean;
   hasOlderMessages: boolean;
   messages: ChatMessage[];
+  nextBefore?: ChatMessagePageCursor | null;
 };
 
 export function readingPositionFromFeedSnapshot(
@@ -53,6 +59,7 @@ export function readingPositionFromFeedSnapshot(
 type UseChatFeedMessageMutationsInput = {
   activeChannelIdRef: MutableRefObject<string | null>;
   feedCacheRef: MutableRefObject<Map<string, ChatFeedSnapshot>>;
+  isTeamCurrent: () => boolean;
   messagesRef: MutableRefObject<ChatMessage[]>;
   prefetchRequestsRef: MutableRefObject<Map<string, Promise<boolean>>>;
   setFeedChannelId: Dispatch<SetStateAction<string | null>>;
@@ -77,6 +84,7 @@ function hasConfirmedMessageById(messages: ChatMessage[], messageId: string) {
 export function useChatFeedMessageMutations({
   activeChannelIdRef,
   feedCacheRef,
+  isTeamCurrent,
   messagesRef,
   prefetchRequestsRef,
   setFeedChannelId,
@@ -120,6 +128,7 @@ export function useChatFeedMessageMutations({
         actorUserId: options.actorUserId,
         hasNewerMessages: context.hasNewerMessages,
         hasOlderMessages: context.hasOlderMessages,
+        nextBefore: context.nextBefore,
         protectedFieldsByMessageId: options.protectedFieldsByMessageId,
         windowKind,
       },
@@ -148,10 +157,11 @@ export function useChatFeedMessageMutations({
       messagesRef.current = snapshot.messages;
       if (options.syncChannelId) setFeedChannelId(channelId);
       setMessages(snapshot.messages);
+      setHasOlderMessages(snapshot.hasOlderMessages);
     }
     const notifiedActive = options.notifyMounted !== false ? notifyChatFeedSnapshotChanged(channelId) : isActive;
     return { isActive: isActive || notifiedActive, snapshot };
-  }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setMessages]);
+  }, [activeChannelIdRef, feedCacheRef, messagesRef, setFeedChannelId, setHasOlderMessages, setMessages]);
 
   const applyMessageToFeed = useCallback((message: ChatMessage, options: ChatFeedMessageApplyOptions = {}) => {
     const trackedFields = options.mutationFields?.length
@@ -208,10 +218,11 @@ export function useChatFeedMessageMutations({
       message.channelId,
       (current) => {
         const base = current ?? createFeedSnapshot();
+        const pendingMessages = upsertChannelMessage(base.pendingMessages, message);
         return {
           ...base,
-          messages: upsertChannelMessage(base.messages, message),
-          pendingMessages: upsertChannelMessage(base.pendingMessages, message),
+          messages: base.hasNewerMessages ? base.messages : upsertChannelMessage(base.messages, message),
+          pendingMessages,
         };
       },
       { syncChannelId: true },
@@ -313,6 +324,7 @@ export function useChatFeedMessageMutations({
   }, [commitFeedSnapshotUpdate]);
 
   const prefetchChannelMessages = useCallback((channelId: string) => {
+    if (!isTeamCurrent()) return Promise.resolve(false);
     if (activeChannelIdRef.current === channelId || feedCacheRef.current.has(channelId)) {
       return Promise.resolve(true);
     }
@@ -320,25 +332,49 @@ export function useChatFeedMessageMutations({
     if (existingRequest) return existingRequest;
 
     const authSession = getActiveAuthSessionSnapshot();
+    const requestSeq = beginChatMessageSyncRequest();
     const request = getChatMessages({ channelId, limit: chatMessagePageSize })
       .then((response) => {
-        if (!isAuthSessionSnapshotCurrent(authSession)) return false;
-        acknowledgeConfirmedSessionMessages(response.messages);
-        if (activeChannelIdRef.current === channelId || feedCacheRef.current.has(channelId)) {
+        if (!isAuthSessionSnapshotCurrent(authSession) || !isTeamCurrent()) return false;
+        const availableMessages = filterChatMessagesUnavailableForSyncRequest(
+          response.messages,
+          (message) => message.id,
+          requestSeq,
+        );
+        const actorUserId = authSession.userId ?? undefined;
+        acknowledgeConfirmedSessionMessages(availableMessages, requestSeq, { actorUserId });
+        if (
+          prefetchRequestsRef.current.get(channelId) !== request ||
+          activeChannelIdRef.current === channelId ||
+          feedCacheRef.current.has(channelId)
+        ) {
           return false;
         }
-        const snapshot = replaceFeedMessages(undefined, response.messages);
+        const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(availableMessages, requestSeq, {
+          actorUserId,
+          channelId,
+        });
+        observeChatAuthoritativeMessages(availableMessages, requestSeq, { actorUserId });
+        const snapshot = replaceFeedMessages(undefined, availableMessages, chatMessagePageSize, {
+          actorUserId,
+          hasOlderMessages: response.hasMore,
+          nextBefore: response.nextBefore,
+          protectedFieldsByMessageId,
+        });
         feedCacheRef.current.set(channelId, snapshot);
         return true;
       })
       .catch(() => false)
       .finally(() => {
-        prefetchRequestsRef.current.delete(channelId);
+        finishChatMessageSyncRequest(requestSeq);
+        if (prefetchRequestsRef.current.get(channelId) === request) {
+          prefetchRequestsRef.current.delete(channelId);
+        }
       });
 
     prefetchRequestsRef.current.set(channelId, request);
     return request;
-  }, [activeChannelIdRef, feedCacheRef, prefetchRequestsRef]);
+  }, [activeChannelIdRef, feedCacheRef, isTeamCurrent, prefetchRequestsRef]);
 
   return {
     applyAuthoritativeMessagesToFeed,

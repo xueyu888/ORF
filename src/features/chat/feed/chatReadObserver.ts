@@ -1,6 +1,18 @@
 import type { ChatChannel, ChatMessage } from "../../../types/orf";
 import { isChatFeedAtLatest } from "./chatFeedScroll";
-import { chatMessageSendStatus, currentMembership, type UnreadAnchor } from "./chatModels";
+import {
+  canUseManualUnreadFallback,
+  chatMessageRawOrderKey,
+  chatMessageSendStatus,
+  compareChatMessages,
+  compareChatOrderTimestamps,
+  compareChatReadPosition,
+  compareMessageAgainstSyncedBoundary,
+  currentMembership,
+  hasMessagesBeyondSyncedVisibleBoundary,
+  type ChatOrderPosition,
+  type UnreadAnchor,
+} from "./chatModels";
 
 export const chatReadReceiptCoalesceMs = 200;
 export const chatReadReceiptRetryMs = 3000;
@@ -16,7 +28,7 @@ export function doesChatMessageMentionUser(message: ChatMessage, currentUserId?:
   );
 }
 
-export type ChatReadThroughSelection = {
+export type ChatReadThroughCoverage = {
   candidate: ChatMessage;
   coveredLoadedCount: number;
   coveredLoadedMentionCount: number;
@@ -25,14 +37,22 @@ export type ChatReadThroughSelection = {
   remainingMainUnreadCount: number;
 };
 
+export type ChatReadThroughSelection = ChatReadThroughCoverage & {
+  fallbackCandidate?: ChatMessage | null;
+  fallbackSelection?: ChatReadThroughCoverage | null;
+};
+
 export type ChatReadTargetWatermark = {
   targetCreatedAt: string | null;
   targetMessageId: string | null;
+  targetOrderKey?: string | null;
 };
 
 export type OptimisticChannelReadEntry = ChatReadTargetWatermark & {
   aheadInFlightMentionCount?: number;
   aheadInFlightTargetCreatedAt?: string | null;
+  aheadInFlightTargetMessageId?: string | null;
+  aheadInFlightTargetOrderKey?: string | null;
   aheadInFlightUnreadCount?: number;
   baselineLastViewedAt: string | null;
   baselineMainMentionCount: number;
@@ -56,26 +76,47 @@ export type ChatComposerInteractionReadPlan =
       kind: "mark-message-read";
       targetCreatedAt: string;
       targetMessageId: string;
+      targetOrderKey?: string;
     };
 
 type ChatReadThroughCandidateInput = {
   container: HTMLElement | null;
   currentUserId?: string;
   hasNewerMessages?: boolean;
+  hasOlderMessages?: boolean;
   messages: ChatMessage[];
   minVisibleRatio?: number;
   unreadAnchor: UnreadAnchor | null;
   visiblePageSyncedThroughAt?: string | null;
+  visiblePageSyncedThroughMessageId?: string | null;
 };
+
+function isMessageStrictlyAfterUnreadWatermark(
+  message: ChatMessage,
+  unreadAnchor: UnreadAnchor,
+) {
+  if (message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) return false;
+  if (unreadAnchor.lastReadOrderKey || unreadAnchor.lastReadAt) {
+    const cmp = compareChatReadPosition(
+      { createdAt: message.createdAt, messageId: message.id, orderKey: message.orderKey },
+      {
+        createdAt: unreadAnchor.lastReadAt,
+        messageId: unreadAnchor.lastReadMessageId,
+        orderKey: unreadAnchor.lastReadOrderKey,
+      },
+    );
+    if (cmp <= 0) return false;
+  }
+  return true;
+}
 
 export function isChatMessageUnreadForAnchor(
   message: ChatMessage,
   unreadAnchor: UnreadAnchor | null,
   currentUserId?: string,
 ) {
-  if (!unreadAnchor || message.rootMessageId || message.deletedAt || chatMessageSendStatus(message)) return false;
-  if (unreadAnchor.lastReadAt && message.createdAt <= unreadAnchor.lastReadAt) return false;
-  return unreadAnchor.manuallyUnread || message.authorUserId !== currentUserId;
+  if (!unreadAnchor || !isMessageStrictlyAfterUnreadWatermark(message, unreadAnchor)) return false;
+  return message.authorUserId !== currentUserId;
 }
 
 export function chatMessageVisibleHeight(container: HTMLElement, messageElement: HTMLElement) {
@@ -110,26 +151,61 @@ export function isChatMessageVisibleForReadReceipt(
 function isMessageBeyondSyncedVisibleBoundary(
   message: ChatMessage,
   visiblePageSyncedThroughAt?: string | null,
+  visiblePageSyncedThroughMessageId?: string | null,
 ) {
-  if (visiblePageSyncedThroughAt === undefined || visiblePageSyncedThroughAt === null) return false;
-  return visiblePageSyncedThroughAt === "" || message.createdAt > visiblePageSyncedThroughAt;
+  const cmp = compareMessageAgainstSyncedBoundary(
+    message,
+    visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId,
+  );
+  return cmp !== null && cmp > 0;
 }
 
 export function selectChatReadThroughCandidate({
   container,
   currentUserId,
   hasNewerMessages = false,
+  hasOlderMessages = false,
   messages,
   minVisibleRatio = chatReadReceiptVisibleRatio,
   unreadAnchor,
   visiblePageSyncedThroughAt,
+  visiblePageSyncedThroughMessageId,
 }: ChatReadThroughCandidateInput): ChatReadThroughSelection | null {
   if (!container || !unreadAnchor) return null;
 
-  const hasUnverifiedTailMessages = messages.some(
-    (message) => !message.rootMessageId && !chatMessageSendStatus(message) && isMessageBeyondSyncedVisibleBoundary(message, visiblePageSyncedThroughAt),
+  const hasUnverifiedTailMessages = hasMessagesBeyondSyncedVisibleBoundary(
+    messages,
+    visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId,
   );
-  const unreadMessages = messages.filter((message) => isChatMessageUnreadForAnchor(message, unreadAnchor, currentUserId));
+  const otherUserUnreadMessages = messages.filter(
+    (message) => isMessageStrictlyAfterUnreadWatermark(message, unreadAnchor) && message.authorUserId !== currentUserId,
+  );
+  let unreadMessages = otherUserUnreadMessages;
+  if (
+    unreadMessages.length === 0 &&
+    canUseManualUnreadFallback({
+      hasNewerMessages,
+      hasOlderMessages,
+      hasUnverifiedTailMessages,
+      messages,
+      unreadAnchor,
+    })
+  ) {
+    const afterWatermark = messages.filter((message) => isMessageStrictlyAfterUnreadWatermark(message, unreadAnchor));
+    if (afterWatermark.length > 0) {
+      unreadMessages = afterWatermark;
+    } else {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const candidate = messages[index];
+        if (!candidate.rootMessageId && !candidate.deletedAt && !chatMessageSendStatus(candidate)) {
+          unreadMessages = [candidate];
+          break;
+        }
+      }
+    }
+  }
   if (unreadMessages.length === 0) return null;
 
   const elementsByMessageId = new Map<string, HTMLElement>();
@@ -140,52 +216,103 @@ export function selectChatReadThroughCandidate({
 
   const atLatest = isChatFeedAtLatest(container);
   let candidate: ChatMessage | null = null;
+  let fallbackCandidate: ChatMessage | null = null;
   for (const message of unreadMessages) {
-    if (isMessageBeyondSyncedVisibleBoundary(message, visiblePageSyncedThroughAt)) continue;
+    if (
+      isMessageBeyondSyncedVisibleBoundary(
+        message,
+        visiblePageSyncedThroughAt,
+        visiblePageSyncedThroughMessageId,
+      )
+    ) {
+      continue;
+    }
     const element = elementsByMessageId.get(message.id);
     if (!element) continue;
     if (isChatMessageVisibleForReadReceipt(container, element, { atLatest, minVisibleRatio })) {
+      if (candidate) fallbackCandidate = candidate;
       candidate = message;
     }
   }
 
   if (!candidate) return null;
 
-  let coveredLoadedCount = 0;
-  let coveredLoadedMentionCount = 0;
-  let uncoveredLoadedCount = 0;
-  let uncoveredLoadedMentionCount = 0;
-  for (const message of unreadMessages) {
-    const mentionsUser = doesChatMessageMentionUser(message, currentUserId);
-    if (message.createdAt <= candidate.createdAt) {
-      coveredLoadedCount += 1;
-      if (mentionsUser) coveredLoadedMentionCount += 1;
-    } else {
-      uncoveredLoadedCount += 1;
-      if (mentionsUser) uncoveredLoadedMentionCount += 1;
-    }
-  }
-
   const effectiveHasNewerMessages = hasNewerMessages || hasUnverifiedTailMessages;
-  const coversAllMainUnread = !effectiveHasNewerMessages && uncoveredLoadedCount === 0;
-  const remainingMainUnreadCount = coversAllMainUnread
-    ? 0
-    : !effectiveHasNewerMessages
-      ? uncoveredLoadedCount
-      : Math.max(1, Math.max(uncoveredLoadedCount, unreadAnchor.unreadCount - coveredLoadedCount));
-  const remainingMainMentionCount = coversAllMainUnread
-    ? 0
-    : !effectiveHasNewerMessages
-      ? uncoveredLoadedMentionCount
-      : Math.max(uncoveredLoadedMentionCount, unreadAnchor.mainMentionCount - coveredLoadedMentionCount);
+  const computeCoverage = (targetCandidate: ChatMessage): ChatReadThroughCoverage => {
+    let coveredLoadedCount = 0;
+    let coveredLoadedMentionCount = 0;
+    let uncoveredLoadedCount = 0;
+    let uncoveredLoadedMentionCount = 0;
+    for (const message of unreadMessages) {
+      const mentionsUser = doesChatMessageMentionUser(message, currentUserId);
+      if (compareChatMessages(message, targetCandidate) <= 0) {
+        coveredLoadedCount += 1;
+        if (mentionsUser) coveredLoadedMentionCount += 1;
+      } else {
+        uncoveredLoadedCount += 1;
+        if (mentionsUser) uncoveredLoadedMentionCount += 1;
+      }
+    }
+
+    const coversAllMainUnread = !effectiveHasNewerMessages && uncoveredLoadedCount === 0;
+    const remainingMainUnreadCount = coversAllMainUnread
+      ? 0
+      : !effectiveHasNewerMessages
+        ? uncoveredLoadedCount
+        : Math.max(1, Math.max(uncoveredLoadedCount, unreadAnchor.unreadCount - coveredLoadedCount));
+    const remainingMainMentionCount = coversAllMainUnread
+      ? 0
+      : !effectiveHasNewerMessages
+        ? uncoveredLoadedMentionCount
+        : Math.max(uncoveredLoadedMentionCount, unreadAnchor.mainMentionCount - coveredLoadedMentionCount);
+
+    return {
+      candidate: targetCandidate,
+      coveredLoadedCount,
+      coveredLoadedMentionCount,
+      coversAllMainUnread,
+      remainingMainMentionCount,
+      remainingMainUnreadCount,
+    };
+  };
+
+  const primaryCoverage = computeCoverage(candidate);
+  const fallbackSelection = fallbackCandidate ? computeCoverage(fallbackCandidate) : null;
 
   return {
-    candidate,
-    coveredLoadedCount,
-    coveredLoadedMentionCount,
-    coversAllMainUnread,
-    remainingMainMentionCount,
-    remainingMainUnreadCount,
+    ...primaryCoverage,
+    ...(fallbackCandidate ? { fallbackCandidate, fallbackSelection } : {}),
+  };
+}
+
+function memberReadPosition(member: {
+  lastReadAt?: string | null;
+  lastReadMessageId?: string | null;
+  lastReadOrderKey?: string | null;
+} | null | undefined): ChatOrderPosition | null {
+  if (!member || (!member.lastReadOrderKey && !member.lastReadAt)) return null;
+  return {
+    createdAt: member.lastReadAt,
+    messageId: member.lastReadMessageId,
+    orderKey: member.lastReadOrderKey,
+  };
+}
+
+function targetReadPosition(target: ChatReadTargetWatermark): ChatOrderPosition | null {
+  if (!target.targetOrderKey && !target.targetCreatedAt) return null;
+  return {
+    createdAt: target.targetCreatedAt,
+    messageId: target.targetMessageId,
+    orderKey: target.targetOrderKey,
+  };
+}
+
+function aheadInFlightReadPosition(entry: OptimisticChannelReadEntry): ChatOrderPosition | null {
+  if (!entry.aheadInFlightTargetOrderKey && !entry.aheadInFlightTargetCreatedAt) return null;
+  return {
+    createdAt: entry.aheadInFlightTargetCreatedAt,
+    messageId: entry.aheadInFlightTargetMessageId,
+    orderKey: entry.aheadInFlightTargetOrderKey,
   };
 }
 
@@ -203,10 +330,12 @@ export function isReadTargetNewer(
   if (previous.targetMessageId === next.targetMessageId) {
     return false;
   }
-  if (!previous.targetCreatedAt || !next.targetCreatedAt) {
+  const previousPos = targetReadPosition(previous);
+  const nextPos = targetReadPosition(next);
+  if (!previousPos || !nextPos) {
     return true;
   }
-  return next.targetCreatedAt > previous.targetCreatedAt;
+  return compareChatReadPosition(nextPos, previousPos) > 0;
 }
 
 function isPartialForwardAdvanceUnderTarget(
@@ -222,20 +351,23 @@ function isPartialForwardAdvanceUnderTarget(
     : memberLastViewedAt !== null && memberLastViewedAt > entry.baselineLastViewedAt;
   if (!versionAdvanced) return false;
 
+  const memberPos = memberReadPosition(member);
   if (entry.clearsThreads) {
     // Explicit clear-all queued behind an earlier in-flight partial read stays active when
     // that earlier read's realtime snapshot arrives before clear-all executes.
     const hasRemainingUnread = channel.unreadCount > 0 || channel.threadUnreadCount > 0;
+    const aheadPos = aheadInFlightReadPosition(entry);
     const matchesAheadPartialRead = Boolean(
-      entry.aheadInFlightTargetCreatedAt &&
-      member.lastReadAt &&
-      member.lastReadAt <= entry.aheadInFlightTargetCreatedAt,
+      aheadPos &&
+      memberPos &&
+      compareChatReadPosition(memberPos, aheadPos) <= 0,
     );
     return hasRemainingUnread && matchesAheadPartialRead;
   }
 
-  if (!entry.targetMessageId || !entry.targetCreatedAt) return false;
-  return !member.lastReadAt || member.lastReadAt < entry.targetCreatedAt;
+  const targetPos = targetReadPosition(entry);
+  if (!entry.targetMessageId || !targetPos) return false;
+  return !memberPos || compareChatReadPosition(memberPos, targetPos) < 0;
 }
 
 export function isOptimisticReadSupersededByServer(
@@ -255,10 +387,11 @@ export function isOptimisticReadSupersededByServer(
   return memberLastViewedAt !== null && memberLastViewedAt > entry.baselineLastViewedAt;
 }
 
-function advanceCursorTimestamp(current: string | null | undefined, next: string | null) {
+function advanceCursorTimestamp(current: string | null | undefined, next: string | null | undefined) {
   const normalizedCurrent = current ?? null;
-  if (!next) return normalizedCurrent;
-  if (!normalizedCurrent || next > normalizedCurrent) return next;
+  const normalizedNext = next ?? null;
+  if (!normalizedNext) return normalizedCurrent;
+  if (!normalizedCurrent || compareChatOrderTimestamps(normalizedNext, normalizedCurrent) > 0) return normalizedNext;
   return normalizedCurrent;
 }
 
@@ -279,10 +412,12 @@ function computeProjectedCountsForChannel(
       Math.max(0, entry.baselineUnreadCount - entry.remainingMainUnreadCount);
     const totalCoveredMention = entry.coveredMentionCount ??
       Math.max(0, entry.baselineMainMentionCount - entry.remainingMainMentionCount);
+    const aheadPos = aheadInFlightReadPosition(entry);
+    const memberPos = memberReadPosition(member);
     const aheadCovered = Boolean(
-      entry.aheadInFlightTargetCreatedAt &&
-      member?.lastReadAt &&
-      member.lastReadAt >= entry.aheadInFlightTargetCreatedAt,
+      aheadPos &&
+      memberPos &&
+      compareChatReadPosition(memberPos, aheadPos) >= 0,
     );
     const deductedUnread = aheadCovered
       ? (entry.aheadInFlightUnreadCount ?? 0)
@@ -323,17 +458,27 @@ export function projectChannelWithOptimisticRead(
   const threadMentionCount = entry.clearsThreads ? 0 : channel.threadMentionCount;
   const mentionCount = mainMentionCount + threadMentionCount;
 
+  const targetPos = targetReadPosition(entry);
   const members = channel.members.map((member) => {
     if (member.userId !== currentUserId) return member;
+    const memberPos = memberReadPosition(member);
     const nextLastReadAt = advanceCursorTimestamp(member.lastReadAt, entry.targetCreatedAt);
+    const nextLastReadOrderKey = advanceCursorTimestamp(
+      member.lastReadOrderKey ?? member.lastReadAt,
+      entry.targetOrderKey ?? entry.targetCreatedAt,
+    );
     const shouldUpdateMessageId = Boolean(
       entry.targetMessageId &&
-      (!member.lastReadAt || (entry.targetCreatedAt !== null && entry.targetCreatedAt >= member.lastReadAt)),
+      targetPos &&
+      (!memberPos || compareChatReadPosition(targetPos, memberPos) >= 0),
     );
     return {
       ...member,
       lastReadAt: nextLastReadAt,
       lastReadMessageId: shouldUpdateMessageId ? entry.targetMessageId : member.lastReadMessageId,
+      ...(member.lastReadOrderKey !== undefined || entry.targetOrderKey !== undefined
+        ? { lastReadOrderKey: nextLastReadOrderKey }
+        : {}),
       manuallyUnread: false,
     };
   });
@@ -370,17 +515,20 @@ export function projectUnreadAnchorWithOptimisticRead(
 ): UnreadAnchor | null {
   if (!unreadAnchor || !entry || entry.channelId !== unreadAnchor.channelId) return unreadAnchor;
 
+  const anchorPos = memberReadPosition(unreadAnchor);
+  const targetPos = targetReadPosition(entry);
+  const aheadPos = aheadInFlightReadPosition(entry);
   let unreadCount: number;
   let mainMentionCount: number;
   const isPartialForwardAnchor = Boolean(
     !entry.clearsThreads &&
     !unreadAnchor.manuallyUnread &&
     entry.targetMessageId &&
-    entry.targetCreatedAt &&
-    entry.aheadInFlightTargetCreatedAt &&
-    unreadAnchor.lastReadAt &&
-    unreadAnchor.lastReadAt >= entry.aheadInFlightTargetCreatedAt &&
-    unreadAnchor.lastReadAt < entry.targetCreatedAt,
+    targetPos &&
+    aheadPos &&
+    anchorPos &&
+    compareChatReadPosition(anchorPos, aheadPos) >= 0 &&
+    compareChatReadPosition(anchorPos, targetPos) < 0,
   );
   if (isPartialForwardAnchor) {
     const totalCoveredUnread = entry.coveredUnreadCount ??
@@ -415,15 +563,23 @@ export function projectUnreadAnchorWithOptimisticRead(
   }
 
   const nextLastReadAt = advanceCursorTimestamp(unreadAnchor.lastReadAt, entry.targetCreatedAt);
+  const nextLastReadOrderKey = advanceCursorTimestamp(
+    unreadAnchor.lastReadOrderKey ?? unreadAnchor.lastReadAt,
+    entry.targetOrderKey ?? entry.targetCreatedAt,
+  );
   const shouldUpdateMessageId = Boolean(
     entry.targetMessageId &&
-    (!unreadAnchor.lastReadAt || (entry.targetCreatedAt !== null && entry.targetCreatedAt >= unreadAnchor.lastReadAt)),
+    targetPos &&
+    (!anchorPos || compareChatReadPosition(targetPos, anchorPos) >= 0),
   );
 
   return {
     ...unreadAnchor,
     lastReadAt: nextLastReadAt,
     lastReadMessageId: shouldUpdateMessageId ? entry.targetMessageId : unreadAnchor.lastReadMessageId,
+    ...(unreadAnchor.lastReadOrderKey !== undefined || entry.targetOrderKey !== undefined
+      ? { lastReadOrderKey: nextLastReadOrderKey }
+      : {}),
     mainMentionCount,
     manuallyUnread: false,
     mentionCount,
@@ -447,13 +603,21 @@ export function resolveComposerInteractionReadPlan(input: {
   interaction: ChatComposerInteractionKind;
   messages: ChatMessage[];
   visiblePageSyncedThroughAt?: string | null;
+  visiblePageSyncedThroughMessageId?: string | null;
 }): ChatComposerInteractionReadPlan {
-  if (input.hasNewerMessages) {
+  if (input.hasNewerMessages || input.visiblePageSyncedThroughAt === null) {
     return { kind: "flush-visible" };
   }
 
   const latestMain = findLatestLoadedMainMessage(input.messages);
-  if (!latestMain || isMessageBeyondSyncedVisibleBoundary(latestMain, input.visiblePageSyncedThroughAt)) {
+  if (
+    !latestMain ||
+    isMessageBeyondSyncedVisibleBoundary(
+      latestMain,
+      input.visiblePageSyncedThroughAt,
+      input.visiblePageSyncedThroughMessageId,
+    )
+  ) {
     return { kind: "flush-visible" };
   }
 
@@ -461,5 +625,6 @@ export function resolveComposerInteractionReadPlan(input: {
     kind: "mark-message-read",
     targetCreatedAt: latestMain.createdAt,
     targetMessageId: latestMain.id,
+    ...(latestMain.orderKey ? { targetOrderKey: latestMain.orderKey } : {}),
   };
 }

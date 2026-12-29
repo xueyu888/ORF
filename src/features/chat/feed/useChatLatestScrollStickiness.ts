@@ -79,6 +79,7 @@ type UseChatLatestScrollStickinessInput<T extends HTMLElement> = {
   appAttentionState?: AppAttentionState;
   contentSelector: string;
   disabled?: boolean;
+  hasNewerMessages?: boolean;
   latestScrollKeyRef?: RefObject<unknown>;
   onAfterLayoutAnchorRestore?: () => void;
   onAfterScrollToLatest?: () => void;
@@ -91,6 +92,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   appAttentionState,
   contentSelector,
   disabled,
+  hasNewerMessages = false,
   latestScrollKeyRef,
   onAfterLayoutAnchorRestore,
   onAfterScrollToLatest,
@@ -158,8 +160,15 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
   }, [cancelLayoutToggleRestoreFrame]);
 
   useLayoutEffect(() => {
+    layoutAnchorRef.current = null;
+    previousScrollTopRef.current = 0;
+    userScrollIntentUntilRef.current = 0;
+    pendingProgrammaticScrollRef.current = null;
+    pendingLatestScrollRef.current = null;
+    clearPendingLayoutToggle();
+    cancelLatestScrollTimers();
     setScrolledAwayFromLatest(false);
-  }, [activeChannelId]);
+  }, [activeChannelId, cancelLatestScrollTimers, clearPendingLayoutToggle]);
 
   const updateLatestDistance = useCallback((element: HTMLElement) => {
     if (!activeChannelId) return;
@@ -594,7 +603,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     }
 
     const nextMode = chatFeedViewportModeAfterScroll({
-      atLatest,
+      atLatest: atLatest && !hasNewerMessages,
       currentMode: viewportModeRef.current,
       previousScrollTop,
       programmatic: source !== "user",
@@ -630,6 +639,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
     clearPendingLayoutToggle,
     clearProgrammaticClearFrame,
     clearProgrammaticClearTimer,
+    hasNewerMessages,
     scheduleProgrammaticScrollClear,
     scrollRef,
     setViewportMode,
@@ -790,7 +800,8 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
       frame = window.requestAnimationFrame(() => {
         frame = null;
         if (
-          appAttentionStateRef.current?.activelyViewed !== false &&
+          !disabled &&
+          document.visibilityState !== "hidden" &&
           viewportModeRef.current === "browsingHistory"
         ) {
           if (pendingLayoutToggleRef.current) {
@@ -806,7 +817,7 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
         }
         for (const listener of layoutListenersRef.current) listener();
         updateLatestDistance(element);
-        if (disabled || appAttentionStateRef.current?.activelyViewed === false) return;
+        if (disabled || document.visibilityState === "hidden") return;
         if (!pendingLatestScrollRef.current && viewportModeRef.current !== "followingLatest") return;
         if (runProgrammaticScroll("layout-correction", () => scrollChatFeedToLatest(element, "auto"), "auto")) {
           previousScrollTopRef.current = element.scrollTop;
@@ -821,9 +832,11 @@ export function useChatLatestScrollStickiness<T extends HTMLElement>({
         layoutAnchorRef.current = readChatFeedScrollAnchor(element);
       });
     };
+    document.addEventListener("visibilitychange", handleLayoutChanged);
     const cleanupLayoutObserver = observeChatViewportLayout(element, contentSelector, handleLayoutChanged);
     return () => {
       if (frame !== null) window.cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", handleLayoutChanged);
       cleanupLayoutObserver();
     };
   }, [cancelLatestScrollTimers, contentSelector, disabled, onAfterScrollToLatest, restorePendingLayoutToggle, runProgrammaticScroll, scrollElement, settlePendingLatestScroll, updateLatestDistance]);

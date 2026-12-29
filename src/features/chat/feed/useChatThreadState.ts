@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getActiveAuthSessionSnapshot, isAuthSessionSnapshotCurrent } from "../../../state/authSessionGuard";
-import { ApiError, getChatThread } from "../../../state/apiClient";
+import { ApiError, getChatThread, isAbortLikeError } from "../../../state/apiClient";
 import type { ChatChannel, ChatMessage, ChatThread } from "../../../types/orf";
 import {
   acknowledgeConfirmedSessionMessages,
@@ -8,18 +8,23 @@ import {
   collectChatMessageProtectedFields,
   collectProtectedThreadReplies,
   createChatMessageSyncScope,
+  filterChatMessagesUnavailableForSyncRequest,
+  isChatMessageUnavailableForSyncRequest,
   observeChatAuthoritativeMessages,
   observeChatThreadFollow,
   recordConfirmedThreadReply,
   resolveChatThreadFollowing,
   subscribeChatAuthoritativeMessages,
+  subscribeChatUnavailableMessages,
 } from "./chatMessageSyncTracker";
 import {
   type ChatFeedMessageApplyOptions,
   type ChatMessageSendError,
   allChatMessageMutationFields,
   chatMessagePendingSend,
+  compareChatMessages,
   deriveThreadRootReplySummary,
+  evictUnavailableMessagesFromThread,
   mergeConfirmedChatMessage,
   mergeThreadCandidateMessages,
   reconcileChatThread,
@@ -46,9 +51,22 @@ type UseChatThreadStateInput = {
 };
 
 export type ChatOpenThreadOptions = {
+  channelId?: string | null;
   focusComposer?: boolean;
   focusMessageId?: string | null;
   revalidate?: boolean;
+};
+
+type ThreadTarget = {
+  channelId: string | null;
+  rootMessageId: string;
+};
+
+type InFlightThreadLoad = {
+  abort: AbortController;
+  done: Promise<void>;
+  opening: boolean;
+  rootMessageId: string;
 };
 
 function chatThreadContainsMessage(thread: ChatThread, messageId: string | null | undefined) {
@@ -62,9 +80,7 @@ function syncThreadRepliesWithSessionPending(item: ChatThread): ChatThread {
   const sessionPending = (chatThreadSessionPendingReplies().get(item.rootMessage.id) ?? []).filter(
     (reply) => chatMessagePendingSend(reply) && reply.rootMessageId === item.rootMessage.id && !confirmedIds.has(reply.id),
   );
-  const nextReplies = [...confirmedReplies, ...sessionPending].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt),
-  );
+  const nextReplies = [...confirmedReplies, ...sessionPending].sort(compareChatMessages);
   const unchanged =
     nextReplies.length === item.replies.length &&
     nextReplies.every((reply, index) => reply === item.replies[index]);
@@ -131,27 +147,24 @@ export function useChatThreadState({
   const [threadLoading, setThreadLoading] = useState(false);
   const [pendingThreadTarget, setPendingThreadTarget] = useState<ChatFeedThreadTarget | null>(null);
   const isThreadPanelActiveRef = useRef(isThreadPanelActive);
-  const wasThreadPanelActiveRef = useRef(isThreadPanelActive);
-  const loadingThreadRootIdRef = useRef<string | null>(null);
+  const targetRef = useRef<ThreadTarget | null>(null);
+  const inFlightRef = useRef<InFlightThreadLoad | null>(null);
   const threadRef = useRef<ChatThread | null>(null);
   const threadRequestIdRef = useRef(0);
   const threadSyncScopeRef = useRef(createChatMessageSyncScope());
 
   isThreadPanelActiveRef.current = isThreadPanelActive;
+  threadRef.current = thread;
 
   useEffect(() => {
-    threadRef.current = thread;
-  }, [thread]);
-
-  useEffect(() => {
-    const wasActive = wasThreadPanelActiveRef.current;
-    wasThreadPanelActiveRef.current = isThreadPanelActive;
     if (
       !isThreadPanelActive &&
-      (wasActive || thread !== null || threadLoading || loadingThreadRootIdRef.current !== null)
+      (thread !== null || threadLoading || targetRef.current !== null || inFlightRef.current !== null)
     ) {
       threadRequestIdRef.current += 1;
-      loadingThreadRootIdRef.current = null;
+      inFlightRef.current?.abort.abort();
+      inFlightRef.current = null;
+      targetRef.current = null;
       threadSyncScopeRef.current.releaseAll();
       threadRef.current = null;
       setThread(null);
@@ -167,65 +180,97 @@ export function useChatThreadState({
       isThreadPanelActiveRef.current = false;
       threadRef.current = null;
       threadRequestIdRef.current += 1;
-      loadingThreadRootIdRef.current = null;
+      inFlightRef.current?.abort.abort();
+      inFlightRef.current = null;
+      targetRef.current = null;
       syncScope.releaseAll();
     };
   }, []);
 
-  const openThread = useCallback(
-    async (rootMessageId: string, options: ChatOpenThreadOptions = {}) => {
-      onActivateThreadPanel();
-      setThreadFocusMessageId(options.focusMessageId ?? null);
-      if (options.focusComposer) {
-        setThreadComposerFocusRootId(rootMessageId);
-        setThreadComposerFocusSignal((signal) => signal + 1);
-      } else {
-        setThreadComposerFocusRootId(null);
-      }
-      const currentThread = threadRef.current;
-      if (
-        !options.revalidate &&
-        isThreadPanelActiveRef.current &&
-        currentThread?.rootMessage.id === rootMessageId &&
-        chatThreadContainsMessage(currentThread, options.focusMessageId)
-      ) {
-        setThreadLoading(false);
-        return;
-      }
-      if (loadingThreadRootIdRef.current === rootMessageId) {
-        setThreadLoading(true);
-        return;
-      }
+  const loadThread = useCallback(
+    async (rootMessageId: string, options: { opening: boolean; signal?: AbortSignal }) => {
       const requestId = threadRequestIdRef.current + 1;
       threadRequestIdRef.current = requestId;
+      inFlightRef.current?.abort.abort();
       threadSyncScopeRef.current.releaseAll();
-      loadingThreadRootIdRef.current = rootMessageId;
-      setThread((item) => item?.rootMessage.id === rootMessageId ? item : null);
-      setThreadLoading(true);
+
+      const abort = new AbortController();
+      let resolveDone!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveDone = resolve;
+      });
+      const flight: InFlightThreadLoad = {
+        abort,
+        done,
+        opening: options.opening,
+        rootMessageId,
+      };
+      inFlightRef.current = flight;
+      const forwardAbort = () => abort.abort(options.signal?.reason);
+      if (options.signal) {
+        if (options.signal.aborted) abort.abort(options.signal.reason);
+        else options.signal.addEventListener("abort", forwardAbort, { once: true });
+      }
+
       const authSession = getActiveAuthSessionSnapshot();
       const requestSeq = threadSyncScopeRef.current.begin();
       try {
-        const response = await getChatThread(rootMessageId);
+        const response = await getChatThread(rootMessageId, { signal: abort.signal });
         if (!isAuthSessionSnapshotCurrent(authSession)) return;
-        const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
+        if (
+          threadRequestIdRef.current !== requestId ||
+          targetRef.current?.rootMessageId !== rootMessageId ||
+          (!options.opening && !isThreadPanelActiveRef.current)
+        ) {
+          return;
+        }
+        if (isChatMessageUnavailableForSyncRequest(response.thread.rootMessage.id, requestSeq)) {
+          targetRef.current = null;
+          threadRef.current = null;
+          setThread(null);
+          setThreadFocusMessageId(null);
+          setThreadComposerFocusRootId(null);
+          onThreadUnavailable?.();
+          return;
+        }
+        const filteredReplies = filterChatMessagesUnavailableForSyncRequest(
+          response.thread.replies,
+          (reply) => reply.id,
+          requestSeq,
+        );
+        const filteredThread = filteredReplies === response.thread.replies
+          ? response.thread
+          : {
+              ...response.thread,
+              replies: filteredReplies,
+              rootMessage: deriveThreadRootReplySummary(response.thread.rootMessage, filteredReplies),
+            };
+        const threadMessages = [filteredThread.rootMessage, ...filteredThread.replies];
         acknowledgeConfirmedSessionMessages(threadMessages, requestSeq, { actorUserId: authSession.userId ?? undefined });
-        if (threadRequestIdRef.current !== requestId) return;
-        const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
+        targetRef.current = {
+          channelId: filteredThread.rootMessage.channelId,
+          rootMessageId: filteredThread.rootMessage.id,
+        };
+        const protectedConfirmedReplies = filterChatMessagesUnavailableForSyncRequest(
+          collectProtectedThreadReplies(rootMessageId, requestSeq),
+          (reply) => reply.id,
+          requestSeq,
+        );
         const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
         const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(candidateMessages, requestSeq, {
           actorUserId: authSession.userId ?? undefined,
         });
-        const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
+        const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, filteredThread.following, requestSeq);
         observeChatAuthoritativeMessages(threadMessages, requestSeq);
-        observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
+        observeChatThreadFollow(rootMessageId, filteredThread.following, requestSeq);
         if (response.channel) {
           onChannelUpdate(response.channel);
-          void onUnreadSummaryRefresh().catch(() => undefined);
+          if (options.opening) void onUnreadSummaryRefresh().catch(() => undefined);
         }
         const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId) ?? [];
-        const confirmedThread = resolvedFollowing === response.thread.following
-          ? response.thread
-          : { ...response.thread, following: resolvedFollowing };
+        const confirmedThread = resolvedFollowing === filteredThread.following
+          ? filteredThread
+          : { ...filteredThread, following: resolvedFollowing };
         setThread((current) => reconcileChatThread(current, confirmedThread, {
           actorUserId: authSession.userId ?? undefined,
           pendingReplies,
@@ -238,6 +283,9 @@ export function useChatThreadState({
         });
       } catch (error) {
         if (!isAuthSessionSnapshotCurrent(authSession) || threadRequestIdRef.current !== requestId) return;
+        if (isAbortLikeError(error) && (abort.signal.aborted || options.signal?.aborted)) return;
+        if (!options.opening) throw error;
+        targetRef.current = null;
         setThread(null);
         setThreadFocusMessageId(null);
         setThreadComposerFocusRootId(null);
@@ -247,19 +295,63 @@ export function useChatThreadState({
           notify(error instanceof Error ? error.message : "加载线程失败");
         }
       } finally {
+        options.signal?.removeEventListener("abort", forwardAbort);
         threadSyncScopeRef.current.finish(requestSeq);
+        if (inFlightRef.current === flight) {
+          inFlightRef.current = null;
+        }
         if (isAuthSessionSnapshotCurrent(authSession) && threadRequestIdRef.current === requestId) {
-          loadingThreadRootIdRef.current = null;
           setThreadLoading(false);
         }
+        resolveDone();
       }
     },
-    [notify, onActivateThreadPanel, onChannelUpdate, onThreadUnavailable, onUnreadSummaryRefresh],
+    [notify, onChannelUpdate, onThreadUnavailable, onUnreadSummaryRefresh],
+  );
+
+  const openThread = useCallback(
+    async (rootMessageId: string, options: ChatOpenThreadOptions = {}) => {
+      onActivateThreadPanel();
+      setThreadFocusMessageId(options.focusMessageId ?? null);
+      if (options.focusComposer) {
+        setThreadComposerFocusRootId(rootMessageId);
+        setThreadComposerFocusSignal((signal) => signal + 1);
+      } else {
+        setThreadComposerFocusRootId(null);
+      }
+      const currentThread = threadRef.current;
+      const resolvedChannelId =
+        options.channelId ??
+        (targetRef.current?.rootMessageId === rootMessageId ? targetRef.current.channelId : null) ??
+        (currentThread?.rootMessage.id === rootMessageId ? currentThread.rootMessage.channelId : null);
+      if (
+        !options.revalidate &&
+        isThreadPanelActiveRef.current &&
+        currentThread?.rootMessage.id === rootMessageId &&
+        chatThreadContainsMessage(currentThread, options.focusMessageId)
+      ) {
+        targetRef.current = { channelId: resolvedChannelId, rootMessageId };
+        setThreadLoading(false);
+        return;
+      }
+      targetRef.current = { channelId: resolvedChannelId, rootMessageId };
+      if (inFlightRef.current?.opening && inFlightRef.current.rootMessageId === rootMessageId) {
+        setThreadLoading(true);
+        return;
+      }
+      setThread((item) => item?.rootMessage.id === rootMessageId ? item : null);
+      setThreadLoading(true);
+      await loadThread(rootMessageId, { opening: true });
+    },
+    [loadThread, onActivateThreadPanel],
   );
 
   useEffect(() => {
     if (!pendingThreadTarget) return;
-    void openThread(pendingThreadTarget.rootMessageId, { focusMessageId: pendingThreadTarget.focusMessageId });
+    void openThread(pendingThreadTarget.rootMessageId, {
+      channelId: pendingThreadTarget.channelId,
+      focusMessageId: pendingThreadTarget.focusMessageId,
+    });
     setPendingThreadTarget(null);
   }, [openThread, pendingThreadTarget]);
 
@@ -292,7 +384,7 @@ export function useChatThreadState({
           if (mergedReply !== existingReply) {
             replies = item.replies
               .map((reply) => (reply.id === message.id ? mergedReply : reply))
-              .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+              .sort(compareChatMessages);
           }
         } else if (!options.updateOnly) {
           replies = upsertMessage(item.replies, message).filter((reply) => reply.rootMessageId === item.rootMessage.id);
@@ -310,121 +402,141 @@ export function useChatThreadState({
     });
   }, []);
 
-  const reconcileOpenThread = useCallback(async () => {
-    if (!isThreadPanelActiveRef.current) return;
-    const rootMessageId = threadRef.current?.rootMessage.id;
-    if (!rootMessageId) return;
-    const requestId = threadRequestIdRef.current + 1;
-    threadRequestIdRef.current = requestId;
-    threadSyncScopeRef.current.releaseAll();
-    const authSession = getActiveAuthSessionSnapshot();
-    const requestSeq = threadSyncScopeRef.current.begin();
-    try {
-      const response = await getChatThread(rootMessageId);
-      if (!isAuthSessionSnapshotCurrent(authSession)) return;
-      const threadMessages = [response.thread.rootMessage, ...response.thread.replies];
-      acknowledgeConfirmedSessionMessages(threadMessages, requestSeq, { actorUserId: authSession.userId ?? undefined });
-      if (
-        !isThreadPanelActiveRef.current ||
-        threadRequestIdRef.current !== requestId ||
-        threadRef.current?.rootMessage.id !== rootMessageId
-      ) {
-        return;
-      }
-      const protectedConfirmedReplies = collectProtectedThreadReplies(rootMessageId, requestSeq);
-      const candidateMessages = mergeThreadCandidateMessages(threadMessages, protectedConfirmedReplies);
-      const { protectedFieldsByMessageId } = collectChatMessageProtectedFields(candidateMessages, requestSeq, {
-        actorUserId: authSession.userId ?? undefined,
-      });
-      const resolvedFollowing = resolveChatThreadFollowing(rootMessageId, response.thread.following, requestSeq);
-      observeChatAuthoritativeMessages(threadMessages, requestSeq);
-      observeChatThreadFollow(rootMessageId, response.thread.following, requestSeq);
-      if (response.channel) onChannelUpdate(response.channel);
-      const pendingReplies = chatThreadSessionPendingReplies().get(rootMessageId) ?? [];
-      const confirmedThread = resolvedFollowing === response.thread.following
-        ? response.thread
-        : { ...response.thread, following: resolvedFollowing };
-      setThread((current) => (
-        current?.rootMessage.id === rootMessageId
-          ? reconcileChatThread(current, confirmedThread, {
-              actorUserId: authSession.userId ?? undefined,
-              pendingReplies,
-              protectedConfirmedReplies,
-              protectedFieldsByMessageId,
-            })
-          : current
-      ));
-      broadcastChatAuthoritativeMessages(threadMessages, "thread", {
-        actorUserId: authSession.userId ?? undefined,
-        protectedFieldsByMessageId,
-      });
-    } finally {
-      threadSyncScopeRef.current.finish(requestSeq);
-      if (isAuthSessionSnapshotCurrent(authSession) && threadRequestIdRef.current === requestId) {
-        if (loadingThreadRootIdRef.current === rootMessageId) {
-          loadingThreadRootIdRef.current = null;
-        }
-        setThreadLoading(false);
-      }
-    }
-  }, [onChannelUpdate]);
-
-  useEffect(() => subscribeChatAuthoritativeMessages((
-    authoritativeMessages,
-    sourceView,
-    actorUserId,
-    mutationFields,
-    reactionEmojiName,
+  const matchesThreadTarget = useCallback((
+    channelId: string,
+    options: { fallbackChannelId?: string | null; rootMessageIds?: ReadonlySet<string> | null; rootMessageId?: string | null } = {},
   ) => {
-    if (sourceView === "thread" || authoritativeMessages.length === 0) return;
-    const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
-    if (actorUserId && sessionUserId && actorUserId !== sessionUserId) return;
-    const effectiveActorUserId = actorUserId ?? sessionUserId;
-    const effectiveFields = mutationFields ?? allChatMessageMutationFields;
-    const authoritativeById = new Map<string, ChatMessage>();
-    for (const message of authoritativeMessages) {
-      authoritativeById.set(message.id, message);
+    const target = targetRef.current;
+    if (!target) return false;
+    const effectiveChannelId = target.channelId ?? options.fallbackChannelId ?? null;
+    if (effectiveChannelId && effectiveChannelId !== channelId) return false;
+    if (options.rootMessageId && options.rootMessageId !== target.rootMessageId) return false;
+    if (options.rootMessageIds && options.rootMessageIds.size > 0 && !options.rootMessageIds.has(target.rootMessageId)) {
+      return false;
     }
-    setThread((item) => {
-      if (!item) return item;
-      const incomingRoot = authoritativeById.get(item.rootMessage.id);
-      const rootMessageBase = incomingRoot
-        ? mergeConfirmedChatMessage(
-            item.rootMessage,
-            incomingRoot,
+    return true;
+  }, []);
+
+  const reconcileOpenThread = useCallback(async (signal?: AbortSignal) => {
+    const currentFlight = inFlightRef.current;
+    if (!currentFlight?.opening) {
+      if (!isThreadPanelActiveRef.current) return;
+    }
+    const rootMessageId = targetRef.current?.rootMessageId;
+    if (!rootMessageId) return;
+    // Wait for an in-flight load of the same root, then run the trailing reconcile under the coordinator so errors remain retryable.
+    if (currentFlight && currentFlight.rootMessageId === rootMessageId) {
+      if (signal) {
+        let onAbort: (() => void) | null = null;
+        try {
+          await Promise.race([
+            currentFlight.done,
+            new Promise<void>((resolve) => {
+              if (signal.aborted) resolve();
+              else {
+                onAbort = () => resolve();
+                signal.addEventListener("abort", onAbort, { once: true });
+              }
+            }),
+          ]);
+        } finally {
+          if (onAbort) signal.removeEventListener("abort", onAbort);
+        }
+      } else {
+        await currentFlight.done;
+      }
+      if (signal?.aborted || targetRef.current?.rootMessageId !== rootMessageId) return;
+      if (!isThreadPanelActiveRef.current) return;
+    }
+    await loadThread(rootMessageId, { opening: false, signal });
+  }, [loadThread]);
+
+  useEffect(() => {
+    const unsubscribeAuthoritative = subscribeChatAuthoritativeMessages((
+      authoritativeMessages,
+      sourceView,
+      actorUserId,
+      mutationFields,
+      reactionEmojiName,
+    ) => {
+      if (sourceView === "thread" || authoritativeMessages.length === 0) return;
+      const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
+      if (actorUserId && sessionUserId && actorUserId !== sessionUserId) return;
+      const effectiveActorUserId = actorUserId ?? sessionUserId;
+      const effectiveFields = mutationFields ?? allChatMessageMutationFields;
+      const authoritativeById = new Map<string, ChatMessage>();
+      for (const message of authoritativeMessages) {
+        authoritativeById.set(message.id, message);
+      }
+      setThread((item) => {
+        if (!item) return item;
+        const incomingRoot = authoritativeById.get(item.rootMessage.id);
+        const rootMessageBase = incomingRoot
+          ? mergeConfirmedChatMessage(
+              item.rootMessage,
+              incomingRoot,
+              effectiveFields,
+              effectiveActorUserId,
+              reactionEmojiName,
+            )
+          : item.rootMessage;
+        let repliesChanged = false;
+        const nextReplies = item.replies.map((reply) => {
+          const incomingReply = authoritativeById.get(reply.id);
+          if (!incomingReply || incomingReply.rootMessageId !== item.rootMessage.id) return reply;
+          const mergedReply = mergeConfirmedChatMessage(
+            reply,
+            incomingReply,
             effectiveFields,
             effectiveActorUserId,
             reactionEmojiName,
-          )
-        : item.rootMessage;
-      let repliesChanged = false;
-      const nextReplies = item.replies.map((reply) => {
-        const incomingReply = authoritativeById.get(reply.id);
-        if (!incomingReply || incomingReply.rootMessageId !== item.rootMessage.id) return reply;
-        const mergedReply = mergeConfirmedChatMessage(
-          reply,
-          incomingReply,
-          effectiveFields,
-          effectiveActorUserId,
-          reactionEmojiName,
-        );
-        if (mergedReply !== reply) repliesChanged = true;
-        return mergedReply;
+          );
+          if (mergedReply !== reply) repliesChanged = true;
+          return mergedReply;
+        });
+        const replies = repliesChanged
+          ? nextReplies.sort(compareChatMessages)
+          : item.replies;
+        const rootMessage = rootMessageBase !== item.rootMessage || repliesChanged
+          ? deriveThreadRootReplySummary(rootMessageBase, replies)
+          : rootMessageBase;
+        if (rootMessage === item.rootMessage && replies === item.replies) return item;
+        return {
+          ...item,
+          rootMessage,
+          replies,
+        };
       });
-      const replies = repliesChanged
-        ? nextReplies.sort((left, right) => left.createdAt.localeCompare(right.createdAt))
-        : item.replies;
-      const rootMessage = rootMessageBase !== item.rootMessage || repliesChanged
-        ? deriveThreadRootReplySummary(rootMessageBase, replies)
-        : rootMessageBase;
-      if (rootMessage === item.rootMessage && replies === item.replies) return item;
-      return {
-        ...item,
-        rootMessage,
-        replies,
-      };
     });
-  }), []);
+    const unsubscribeUnavailable = subscribeChatUnavailableMessages((event) => {
+      const sessionUserId = getActiveAuthSessionSnapshot().userId ?? undefined;
+      if (event.actorUserId && sessionUserId && event.actorUserId !== sessionUserId) return;
+      removeSessionPendingReplyByIds(Array.from(event.messageIds));
+      const rootUnavailable = Boolean(
+        (targetRef.current && event.messageIds.has(targetRef.current.rootMessageId)) ||
+        (threadRef.current && event.messageIds.has(threadRef.current.rootMessage.id)),
+      );
+      if (rootUnavailable) {
+        threadRequestIdRef.current += 1;
+        inFlightRef.current?.abort.abort();
+        inFlightRef.current = null;
+        targetRef.current = null;
+        threadSyncScopeRef.current.releaseAll();
+        threadRef.current = null;
+        setThread(null);
+        setThreadFocusMessageId(null);
+        setThreadComposerFocusRootId(null);
+        setThreadLoading(false);
+        onThreadUnavailable?.();
+        return;
+      }
+      setThread((item) => evictUnavailableMessagesFromThread(item, event.messageIds).thread);
+    });
+    return () => {
+      unsubscribeAuthoritative();
+      unsubscribeUnavailable();
+    };
+  }, [onThreadUnavailable]);
 
   useEffect(() => subscribeChatThreadPendingReplies((event) => {
     const visible = Boolean(
@@ -527,6 +639,7 @@ export function useChatThreadState({
     applyThreadMessage,
     markThreadPendingMessageSendError,
     markThreadPendingMessageSending,
+    matchesThreadTarget,
     openThread,
     reconcileOpenThread,
     removeThreadPendingMessage,

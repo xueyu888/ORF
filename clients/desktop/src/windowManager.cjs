@@ -37,6 +37,64 @@ const DESKTOP_RECOVERY_CHECK_SCRIPT = `
 })()
 `;
 
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
+
+function parseSafeUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return null;
+  try {
+    return new URL(rawUrl);
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedExternalUrl(rawUrl) {
+  const parsed = parseSafeUrl(rawUrl);
+  return Boolean(parsed && ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol));
+}
+
+function openAllowedExternalUrl(rawUrl) {
+  if (!isAllowedExternalUrl(rawUrl)) return false;
+  void shell.openExternal(rawUrl);
+  return true;
+}
+
+function attachWindowNavigationGuards(targetWindow, targetClientUrl, { allowSameOriginPopouts = false, parentWindow = null } = {}) {
+  targetWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const targetUrl = parseSafeUrl(url);
+    if (!targetUrl) return { action: "deny" };
+    if (targetUrl.origin === targetClientUrl.origin) {
+      if (!allowSameOriginPopouts) {
+        return { action: "deny" };
+      }
+      if (isChatImagePopoutUrl(targetUrl)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: chatImagePopoutBrowserWindowOptions(parentWindow ?? targetWindow),
+        };
+      }
+      if (isDriveFilePreviewPopoutUrl(targetUrl)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: driveFilePreviewPopoutBrowserWindowOptions(),
+        };
+      }
+      return { action: "allow" };
+    }
+    openAllowedExternalUrl(targetUrl.toString());
+    return { action: "deny" };
+  });
+
+  targetWindow.webContents.on("will-navigate", (event, url) => {
+    const targetUrl = parseSafeUrl(url);
+    if (targetUrl && targetUrl.origin === targetClientUrl.origin) return;
+    event.preventDefault();
+    if (targetUrl) {
+      openAllowedExternalUrl(targetUrl.toString());
+    }
+  });
+}
+
 function createWindowManager(deps) {
   let activeMainWindow = null;
   let clientUrl = null;
@@ -75,29 +133,17 @@ function createWindowManager(deps) {
     activeMainWindow = mainWindow;
     recoveryStateByWebContents.set(webContentsId, createDesktopRecoveryState());
 
-    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      const targetUrl = new URL(url);
-      if (targetUrl.origin === targetClientUrl.origin) {
-        if (isChatImagePopoutUrl(targetUrl)) {
-          return {
-            action: "allow",
-            overrideBrowserWindowOptions: chatImagePopoutBrowserWindowOptions(mainWindow),
-          };
-        }
-        if (isDriveFilePreviewPopoutUrl(targetUrl)) {
-          return {
-            action: "allow",
-            overrideBrowserWindowOptions: driveFilePreviewPopoutBrowserWindowOptions(),
-          };
-        }
-        return { action: "allow" };
-      }
-      void shell.openExternal(url);
-      return { action: "deny" };
+    attachWindowNavigationGuards(mainWindow, targetClientUrl, {
+      allowSameOriginPopouts: true,
+      parentWindow: mainWindow,
     });
 
     mainWindow.webContents.on("did-create-window", (childWindow, details) => {
-      const childUrl = new URL(details.url);
+      attachWindowNavigationGuards(childWindow, targetClientUrl, {
+        allowSameOriginPopouts: false,
+      });
+      const childUrl = parseSafeUrl(details?.url);
+      if (!childUrl) return;
       if (isChatImagePopoutUrl(childUrl)) {
         centerAndRevealChatImagePopoutWindow(childWindow, mainWindow);
         return;
@@ -105,13 +151,6 @@ function createWindowManager(deps) {
       if (isDriveFilePreviewPopoutUrl(childUrl)) {
         revealDesktopWindowWhenReady(childWindow);
       }
-    });
-
-    mainWindow.webContents.on("will-navigate", (event, url) => {
-      const targetUrl = new URL(url);
-      if (targetUrl.origin === targetClientUrl.origin) return;
-      event.preventDefault();
-      void shell.openExternal(url);
     });
     registerDesktopRecoveryHandlers(mainWindow, targetClientUrl);
 
@@ -658,9 +697,11 @@ module.exports = {
   desktopWindowBackgroundColor,
   desktopWindowState,
   driveFilePreviewPopoutBrowserWindowOptions,
+  isAllowedExternalUrl,
   isClientWindowUrl,
   isTrustedDesktopIpcSender,
   normalizeDesktopWorkbenchZoomLevel,
+  parseSafeUrl,
   readDesktopSettings,
   revealDesktopWindow,
   revealDesktopWindowWhenReady,

@@ -5,13 +5,25 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   computeChatFeedScrollTopForAnchor,
+  isChatFeedAnchorAtBottom,
   resolveChatFeedAnchorForLayoutToggle,
   resolveChatFeedProtectedMessageIdForAnchor,
   resolveChatFeedScrolledAwayFromLatest,
   resolveChatFeedViewportModeAfterLayoutToggle,
   restoreChatFeedScrollAnchor,
 } from "../src/features/chat/feed/chatFeedScroll";
-import { createFeedSnapshot, reconcileFeedLatestWindow } from "../src/features/chat/feed/chatModels";
+import {
+  chatFeedSessionSnapshots,
+  clearChatFeedSessionCache,
+  invalidateChatFeedPreviews,
+} from "../src/features/chat/feed/chatFeedSessionCache";
+import {
+  createFeedSnapshot,
+  mergePositionedFeedTail,
+  reconcileFeedLatestWindow,
+  replaceFeedMessages,
+  resolveChatFeedPositionSettleTail,
+} from "../src/features/chat/feed/chatModels";
 import { selectChatReadThroughCandidate } from "../src/features/chat/feed/chatReadObserver";
 import {
   chatLayoutBlockAttribute,
@@ -627,4 +639,293 @@ test("chat layout toggles opt into viewport anchor preservation and keep viewpor
   assert.match(pollCardSource, new RegExp(`${chatLayoutToggleAttribute}="collapse"`));
   // All viewportModeRef writes must go through setViewportMode (single writer).
   assert.equal(stickinessSource.match(/viewportModeRef\.current\s*=(?!=)/g)?.length, 1);
+});
+
+test("resolveChatFeedPositionSettleTail restores followingLatest when a live tail arrives during bottom-aligned unread settle", () => {
+  const mkTimestamp = (index: number) => new Date(Date.UTC(2026, 6, 11, 0, 0, index)).toISOString();
+  const baseMessages = Array.from({ length: 12 }, (_, i) => makeMessage(`msg-${i + 1}`, mkTimestamp(i + 1)));
+  const unreadWindow = replaceFeedMessages(undefined, baseMessages, 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    windowKind: "unread",
+  });
+  const followUp = makeMessage("msg-13", mkTimestamp(13));
+  // Live SSE reconciliation arrives during the 240ms settle window while pendingPositioning is active.
+  const deferredDuringSettle = reconcileFeedLatestWindow(unreadWindow, [...baseMessages, followUp], 80, {
+    hasOlderMessages: false,
+    preserveVisibleWindow: true,
+  });
+  assert.equal(deferredDuringSettle.mergedIntoVisibleWindow, false);
+  assert.equal(deferredDuringSettle.snapshot.hasNewerMessages, true);
+  assert.equal(deferredDuringSettle.snapshot.latestWindowMessages.at(-1)?.id, "msg-13");
+
+  // 1. Scenario 3c immediate-0ms: single-screen unread started at live tail, settled at strict bottom -> merge and follow latest.
+  const immediateFollow = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: deferredDuringSettle.snapshot,
+  });
+  assert.equal(immediateFollow.outcome, "followed");
+  assert.equal(immediateFollow.shouldFollowLatest, true);
+  assert.equal(immediateFollow.snapshot?.hasNewerMessages, false);
+  assert.equal(immediateFollow.snapshot?.messages.at(-1)?.id, "msg-13");
+
+  // 2. Multi-screen unread (not at bottom) -> merge tail quietly but keep browsingHistory anchored.
+  const multiScreen = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: false,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: deferredDuringSettle.snapshot,
+  });
+  assert.equal(multiScreen.outcome, "merged");
+  assert.equal(multiScreen.shouldFollowLatest, false);
+  assert.equal(multiScreen.snapshot?.messages.at(-1)?.id, "msg-13");
+
+  // 3. User scrolled up during the 240ms settle window -> interrupted positioning must never jump to latest.
+  const interrupted = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: true,
+    protectedMessageId: "msg-8",
+    snapshot: deferredDuringSettle.snapshot,
+  });
+  assert.equal(interrupted.outcome, "merged");
+  assert.equal(interrupted.shouldFollowLatest, false);
+
+  // 4. Historical context deep-link (started with hasNewerMessages=true -> allowFollowMergedTail=false)
+  //    clamped to bottom of its partial window must keep its anchor instead of jumping to the newer tail.
+  const historicalDeepLink = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: false,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: deferredDuringSettle.snapshot,
+  });
+  assert.equal(historicalDeepLink.outcome, "merged");
+  assert.equal(historicalDeepLink.shouldFollowLatest, false);
+
+  // 5. Disjoint tail (e.g. >80 messages arrived during settle) cannot merge -> preserve gap and never follow latest.
+  const disjointTail = Array.from({ length: 80 }, (_, i) => makeMessage(`msg-${i + 50}`, mkTimestamp(i + 50)));
+  const deferredDisjoint = reconcileFeedLatestWindow(unreadWindow, disjointTail, 80, {
+    hasOlderMessages: true,
+    preserveVisibleWindow: true,
+  });
+  const disjointSettle = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: deferredDisjoint.snapshot,
+  });
+  assert.equal(disjointSettle.outcome, "none");
+  assert.equal(disjointSettle.shouldFollowLatest, false);
+  assert.equal(disjointSettle.snapshot?.hasNewerMessages, true);
+
+  // 6. Edit/reaction on existing tail message during settle also restores followingLatest cleanly.
+  const editedTail = baseMessages.map((item) => (
+    item.id === "msg-12" ? { ...item, body: "edited", editedAt: mkTimestamp(14), updatedAt: mkTimestamp(14) } : item
+  ));
+  const deferredEdit = reconcileFeedLatestWindow(unreadWindow, editedTail, 80, {
+    hasOlderMessages: false,
+    preserveVisibleWindow: true,
+  });
+  const editSettle = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: deferredEdit.snapshot,
+  });
+  assert.equal(editSettle.outcome, "followed");
+  assert.equal(editSettle.shouldFollowLatest, true);
+
+  // 7. P1-1: Two consecutive realtime events spanning the 240ms settle window (2nd event clears syncedAt)
+  //    must NOT promote stale tail without syncedAt, and MUST return outcome="deferred" so the next
+  //    authoritative tail reconcile re-evaluates bottom-follow cleanly.
+  const invalidatedDuringSettle = { ...deferredDuringSettle.snapshot, syncedAt: undefined };
+  const deferredForSecondEvent = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: invalidatedDuringSettle,
+  });
+  assert.equal(deferredForSecondEvent.outcome, "deferred");
+  assert.equal(deferredForSecondEvent.shouldFollowLatest, false);
+  assert.equal(deferredForSecondEvent.snapshot?.hasNewerMessages, true);
+  // User interruption or non-bottom or historical deep-link never defers bottom-follow.
+  assert.equal(
+    resolveChatFeedPositionSettleTail({
+      allowFollowMergedTail: true,
+      atBottom: true,
+      interrupted: true,
+      protectedMessageId: "msg-8",
+      snapshot: invalidatedDuringSettle,
+    }).outcome,
+    "none",
+  );
+  assert.equal(
+    resolveChatFeedPositionSettleTail({
+      allowFollowMergedTail: false,
+      atBottom: true,
+      interrupted: false,
+      protectedMessageId: "msg-8",
+      snapshot: invalidatedDuringSettle,
+    }).outcome,
+    "none",
+  );
+
+  // 8. P1-2: Late authoritative context arriving behind an already verified full-page latest tail
+  //    preserves latestPageSyncedMessageAt/Id so follow-up merge stays promotable without losing newer messages.
+  const verifiedLatestWithFollowUp = replaceFeedMessages(undefined, [...baseMessages, followUp], 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    windowKind: "latest",
+  });
+  const lateContextBehindVerifiedTail = replaceFeedMessages(verifiedLatestWithFollowUp, baseMessages, 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    windowKind: "context",
+  });
+  assert.equal(lateContextBehindVerifiedTail.hasNewerMessages, true);
+  assert.equal(lateContextBehindVerifiedTail.latestWindowMessages.at(-1)?.id, "msg-13");
+  assert.equal(lateContextBehindVerifiedTail.latestPageSyncedMessageId, "msg-13");
+  const settledAfterLateContext = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-8",
+    snapshot: lateContextBehindVerifiedTail,
+  });
+  assert.equal(settledAfterLateContext.outcome, "followed");
+  assert.equal(settledAfterLateContext.shouldFollowLatest, true);
+  assert.equal(settledAfterLateContext.snapshot?.messages.at(-1)?.id, "msg-13");
+  assert.equal(settledAfterLateContext.snapshot?.hasNewerMessages, false);
+
+  // Source wiring invariants for P1-1 deferred follow-latest and P1-2 silent preview restore revision binding.
+  const feedStateSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedState.ts", import.meta.url), "utf8");
+  const anchorControllerSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedAnchorController.ts", import.meta.url), "utf8");
+  assert.match(feedStateSource, /pendingDeferredFollowLatestRef/);
+  assert.match(feedStateSource, /awaitingAuthoritativeRestoreOpen/);
+  assert.match(feedStateSource, /isPreview: true,\s*viewportRevision: openStartViewport\.revision/);
+  assert.match(anchorControllerSource, /if \(options\.isPreview && !interrupted\) return false;/);
+
+  // 9. R14 P1-1: Silent preview restore at strict bottom on live tail still restores followingLatest
+  //    even when the authoritative context response ALREADY includes the new message (001-007).
+  const createAnchorDom = (scrollTop: number, scrollHeight: number, clientHeight: number, rowTops: Record<string, number>) => {
+    const rows = Object.entries(rowTops).map(([id, top]) => ({
+      dataset: { chatMessageId: id },
+      getBoundingClientRect: () => ({ top: top - scrollTop }),
+    }));
+    return {
+      clientHeight,
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelector: (selector: string) => {
+        const match = /data-chat-message-id="([^"]+)"/.exec(selector);
+        return match ? (rows.find((row) => row.dataset.chatMessageId === match[1]) ?? null) : null;
+      },
+      querySelectorAll: () => rows,
+      scrollHeight,
+      scrollTop,
+    } as unknown as HTMLElement;
+  };
+  assert.equal(
+    isChatFeedAnchorAtBottom(
+      createAnchorDom(0, 1000, 600, { "msg-1": 0, "msg-6": 400 }),
+      { messageId: "msg-6", offsetTop: 0 },
+      1,
+    ),
+    true,
+  );
+  assert.equal(
+    isChatFeedAnchorAtBottom(
+      createAnchorDom(0, 1000, 600, { "msg-1": 0, "msg-6": 400 }),
+      { messageId: "msg-1", offsetTop: 0 },
+      1,
+    ),
+    false,
+  );
+  const contextIncludingFollowUp = replaceFeedMessages(
+    deferredDuringSettle.snapshot,
+    [...baseMessages, followUp],
+    80,
+    { hasNewerMessages: false, hasOlderMessages: false, windowKind: "context" },
+  );
+  assert.equal(contextIncludingFollowUp.latestWindowMessages.length, 0);
+  assert.equal(contextIncludingFollowUp.hasNewerMessages, false);
+  const settledFromPreReplaceBottom = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-12",
+    snapshot: contextIncludingFollowUp,
+  });
+  assert.equal(settledFromPreReplaceBottom.outcome, "none");
+  assert.equal(settledFromPreReplaceBottom.shouldFollowLatest, true);
+
+  // 10. R14 P1-2: Stale context response returning after delete invalidation must NEVER re-authorize
+  //     the invalidated deferred background tail (latestWindowSynced stays false until a fresh reconcile).
+  clearChatFeedSessionCache();
+  chatFeedSessionSnapshots().set("ch-r14-p1-2", deferredDuringSettle.snapshot);
+  invalidateChatFeedPreviews(["ch-r14-p1-2"]);
+  const invalidatedSnapshot = chatFeedSessionSnapshots().get("ch-r14-p1-2")!;
+  assert.equal(invalidatedSnapshot.syncedAt, undefined);
+  assert.equal(invalidatedSnapshot.latestWindowSynced, false);
+
+  const olderContextAfterInvalidation = replaceFeedMessages(invalidatedSnapshot, baseMessages, 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    windowKind: "context",
+  });
+  assert.ok(olderContextAfterInvalidation.syncedAt);
+  assert.equal(olderContextAfterInvalidation.latestWindowSynced, false);
+  assert.equal(olderContextAfterInvalidation.latestWindowMessages.at(-1)?.id, "msg-13");
+  assert.equal(mergePositionedFeedTail(olderContextAfterInvalidation), olderContextAfterInvalidation);
+  const deferredInvalidatedTail = resolveChatFeedPositionSettleTail({
+    allowFollowMergedTail: true,
+    atBottom: true,
+    interrupted: false,
+    protectedMessageId: "msg-12",
+    snapshot: olderContextAfterInvalidation,
+  });
+  assert.equal(deferredInvalidatedTail.outcome, "deferred");
+  assert.equal(deferredInvalidatedTail.shouldFollowLatest, false);
+  // Even a second stale context must not resurrect latestWindowSynced.
+  const secondOlderContext = replaceFeedMessages(olderContextAfterInvalidation, baseMessages, 80, {
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    windowKind: "context",
+  });
+  assert.equal(secondOlderContext.latestWindowSynced, false);
+  assert.equal(mergePositionedFeedTail(secondOlderContext), secondOlderContext);
+  // Only a subsequent authoritative latest reconcile (e.g. confirming msg-13 deleted) restores promotability.
+  const deletedFollowUp: ChatMessage = {
+    ...followUp,
+    body: "",
+    deletedAt: mkTimestamp(14),
+    updatedAt: mkTimestamp(14),
+  };
+  const authoritativeReconcile = reconcileFeedLatestWindow(secondOlderContext, [...baseMessages, deletedFollowUp], 80, {
+    hasOlderMessages: false,
+    preserveVisibleWindow: false,
+  });
+  assert.equal(authoritativeReconcile.mergedIntoVisibleWindow, true);
+  assert.equal(authoritativeReconcile.snapshot.messages.at(-1)?.deletedAt, mkTimestamp(14));
+  clearChatFeedSessionCache();
+
+  // 11. R14 P1-3 & P2-1 invariants: cold-start unread upgrade preserves user scroll-up anchor,
+  //     and evicted unread positioning target settles immediately instead of waiting 10s.
+  assert.match(feedStateSource, /previewPositionedAtLiveBottom/);
+  assert.match(feedStateSource, /userBrowsedDuringUnreadLoad/);
+  assert.match(feedStateSource, /viewportRevision: openStartViewport\.revision/);
+  assert.match(anchorControllerSource, /!messages\.some\(\(message\) => message\.id === targetMessageId\)/);
+});
+
+test("image attachment filename caption CSS does not bleed padding into the error card", () => {
+  const css = readFileSync(new URL("../src/styles/pages/chat.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /(?:^|\n)\.orf-chat-image-attachment span\b/);
+  assert.match(css, /button\.orf-chat-image-attachment > span \{\s*padding: 6px 8px;\s*font-size: var\(--orf-text-xs\);\s*\}/);
 });

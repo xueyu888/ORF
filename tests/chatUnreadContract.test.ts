@@ -35,10 +35,13 @@ import {
   canLoadLatestFeedWindow,
   chatMessagePendingSend,
   chatUnreadControlKind,
+  compareChatReadPosition,
+  createFeedSnapshot,
   createPendingChatMessage,
   hasMainFeedUnread,
   hasUnverifiedConfirmedTail,
   mergeConfirmedChatMessage,
+  mergePositionedFeedTail,
   prependOlderFeedMessages,
   promoteReconciledLatestWindow,
   reconcileChatSearchResults,
@@ -60,6 +63,7 @@ import {
   chatReadReceiptRetryMs,
   chatReadReceiptVisibleRatio,
   doesChatMessageMentionUser,
+  isChatMessageUnreadForAnchor,
   isChatMessageVisibleForReadReceipt,
   isOptimisticReadSupersededByServer,
   isReadTargetNewer,
@@ -76,8 +80,18 @@ import {
   resetSessionChatReadReceiptController,
   type ReadReceiptClock,
 } from "../src/features/chat/feed/chatReadReceiptController";
+import {
+  refreshChatAttachmentMessage,
+  refreshChatMessage,
+  refreshChatMessageForReadRecovery,
+} from "../src/features/chat/feed/chatMessageRefresh";
 import { clearChatFeedSessionCache } from "../src/features/chat/feed/chatFeedSessionCache";
 import {
+  clearTabChatSyncCursors,
+  setActiveChatSyncTeamId,
+} from "../src/features/chat/sync/chatSyncCursor";
+import {
+  restoreChatFeedScrollAnchor,
   scrollChatFeedToMessage,
   scrollChatFeedToUnread,
 } from "../src/features/chat/feed/chatFeedScroll";
@@ -86,7 +100,7 @@ import {
   isAuthSessionSnapshotCurrent,
   setActiveAuthSessionUser,
 } from "../src/state/authSessionGuard";
-import { ApiError, getChatUnreadTarget } from "../src/state/apiClient";
+import { ApiError, getChatUnreadTarget, nextChatReadSequence } from "../src/state/apiClient";
 import { chatMessageTargetPath } from "../src/domain/chatNavigation";
 import type { ChatChannel, ChatMessage, ChatUser } from "../src/types/orf";
 
@@ -392,7 +406,7 @@ test("message deep links revalidate cached feed and consume thread route intents
   assert.match(feedStateSource, /validatedRequestedMessageKeyRef/);
   assert.match(feedStateSource, /openIntent\.kind === "message"/);
   assert.doesNotMatch(feedStateSource, /cachedHasRequestedMessage/);
-  assert.match(feedStateSource, /getChatMessageContext\(\{ channelId: activeChannelId, messageId: requestedMessageId, limit: chatMessagePageSize \}\)/);
+  assert.match(feedStateSource, /getChatMessageContext\(\{ channelId: activeChannelId, messageId: requestedMessageId, limit: chatMessagePageSize, signal \}\)/);
   assert.match(feedStateSource, /messagesLoading\s+\|\|\s+!messages\.some/);
   assert.match(threadStateSource, /revalidate\?: boolean/);
   assert.match(threadStateSource, /!options\.revalidate &&\s+isThreadPanelActiveRef\.current &&\s+currentThread\?\.rootMessage\.id === rootMessageId/);
@@ -946,12 +960,27 @@ test("read target watermark comparison is strictly monotonic and treats channel-
     ),
     true,
   );
+  // Tuple (orderKey ?? createdAt, id) comparison strictly advances across equal-timestamp/equal-ms messages.
   assert.equal(
     isReadTargetNewer(
       { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
       { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2b" },
     ),
+    true,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2b" },
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2" },
+    ),
     false,
+  );
+  assert.equal(
+    isReadTargetNewer(
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2b", targetOrderKey: "2026-07-11T00:02:00.000100Z" },
+      { targetCreatedAt: "2026-07-11T00:02:00.000Z", targetMessageId: "m-2a", targetOrderKey: "2026-07-11T00:02:00.000200Z" },
+    ),
+    true,
   );
   assert.equal(
     isReadTargetNewer(
@@ -3063,7 +3092,7 @@ test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejec
     markChannelRead: async () => ({ channel: base }),
     onManualUnreadConfirmed: (ch) => confirmed2.push(ch),
     onManualUnreadFailed: (_channelId, err) => failures2.push(err),
-    onReconcileChannel: async () => confirmedV5,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: confirmedV5 }),
     setChannelUnread: async () => {
       throw new Error("timeout");
     },
@@ -3082,7 +3111,7 @@ test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejec
     isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
     markChannelRead: async () => ({ channel: base }),
     onManualUnreadFailed: (_channelId, err) => failures3.push(err),
-    onReconcileChannel: async () => base,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: base }),
     setChannelUnread: async () => {
       throw new Error("timeout");
     },
@@ -3103,7 +3132,7 @@ test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejec
     onManualUnreadFailed: (_channelId, err) => failures4.push(err),
     onReconcileChannel: async () => {
       reconcileCalls4 += 1;
-      return base;
+      return { startedAt: nextChatReadSequence(), channel: base };
     },
     setChannelUnread: async () => {
       throw new ApiError(404, "/api/chat/channels/channel-1/unread", "Not found");
@@ -3123,7 +3152,7 @@ test("markUnread HTTP failure respects realtime confirmation, definite 4xx rejec
     isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
     markChannelRead: async () => ({ channel: base }),
     onManualUnreadFailed: (_channelId, err) => failures5.push(err),
-    onReconcileChannel: async () => null,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: null }),
     setChannelUnread: async () => {
       throw new Error("offline");
     },
@@ -3259,7 +3288,7 @@ test("causal intent adjudication preserves post-V7 user actions, blocks pre-V17 
       reads3.push(input);
       return { channel: channel({ unreadCount: 0 }) };
     },
-    onReconcileChannel: async () => reconcileDef3.promise,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: await reconcileDef3.promise }),
     setChannelUnread: async () => unreadDef3.promise,
   });
   c3.onChannelOpen("channel-1", base);
@@ -3287,7 +3316,7 @@ test("causal intent adjudication preserves post-V7 user actions, blocks pre-V17 
       reads4.push(input);
       return { channel: channel({ unreadCount: 0 }) };
     },
-    onReconcileChannel: async () => reconcileDef4.promise,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: await reconcileDef4.promise }),
     setChannelUnread: async () => unreadDef4.promise,
   });
   c4.onChannelOpen("channel-1", base);
@@ -3379,7 +3408,7 @@ test("unverified claimed manual unread blocks passive auto-sampling and overlapp
       reads1.push(input);
       return { channel: base };
     },
-    onReconcileChannel: async () => reconcileDef1.promise,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: await reconcileDef1.promise }),
     setChannelUnread: async () => unreadDef1.promise,
   });
   c1.onChannelOpen("channel-1", base);
@@ -3542,7 +3571,7 @@ test("superseded markUnread still reconciles uncertain transport/5xx failures be
     },
     onReconcileChannel: async () => {
       reconcileCallsA += 1;
-      return phoneV17;
+      return { startedAt: nextChatReadSequence(), channel: phoneV17 };
     },
     setChannelUnread: async () => unreadDefA.promise,
   });
@@ -3571,7 +3600,7 @@ test("superseded markUnread still reconciles uncertain transport/5xx failures be
     },
     onReconcileChannel: async () => {
       reconcileCallsB += 1;
-      return phoneV17;
+      return { startedAt: nextChatReadSequence(), channel: phoneV17 };
     },
     setChannelUnread: async () => unreadDefB.promise,
   });
@@ -3607,7 +3636,7 @@ test("superseded markUnread still reconciles uncertain transport/5xx failures be
     },
     onReconcileChannel: async () => {
       reconcileCallsC += 1;
-      return base;
+      return { startedAt: nextChatReadSequence(), channel: base };
     },
     setChannelUnread: async () => unreadDefC.promise,
   });
@@ -3636,7 +3665,7 @@ test("superseded markUnread still reconciles uncertain transport/5xx failures be
     },
     onReconcileChannel: async () => {
       reconcileCallsD += 1;
-      return phoneV17;
+      return { startedAt: nextChatReadSequence(), channel: phoneV17 };
     },
     setChannelUnread: async () => unreadDefD.promise,
   });
@@ -3699,7 +3728,7 @@ test("failed or unavailable reconciliation after uncertain markUnread failure co
     },
     onReconcileChannel: async () => {
       reconcileCallsA1 += 1;
-      return null;
+      return { startedAt: nextChatReadSequence(), channel: null };
     },
     setChannelUnread: async () => unreadDefA1.promise,
   });
@@ -3762,12 +3791,12 @@ test("failed or unavailable reconciliation after uncertain markUnread failure co
     },
     onReconcileChannel: async () => {
       fallbackReconcileB += 1;
-      return phoneV17;
+      return { startedAt: nextChatReadSequence(), channel: phoneV17 };
     },
     setChannelUnread: async () => unreadDefB.promise,
   });
   const unsubB = cB.subscribe({
-    onReconcileChannel: async () => base,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: base }),
   });
   cB.onChannelOpen("channel-1", base);
   const pB = cB.markUnread("channel-1");
@@ -3795,7 +3824,7 @@ test("failed or unavailable reconciliation after uncertain markUnread failure co
     },
     onReconcileChannel: async () => {
       reconcileCallsC += 1;
-      return phoneV17;
+      return { startedAt: nextChatReadSequence(), channel: phoneV17 };
     },
     setChannelUnread: async () => unreadDefC.promise,
   });
@@ -3822,7 +3851,7 @@ test("failed or unavailable reconciliation after uncertain markUnread failure co
       readsC2.push(input);
       return { channel: base };
     },
-    onReconcileChannel: async () => ownV15,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: ownV15 }),
     setChannelUnread: async () => unreadDefC2.promise,
   });
   cC2.onChannelOpen("channel-1", base);
@@ -3876,7 +3905,7 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
     },
     onReconcileChannel: async () => {
       reconcileCalls1 += 1;
-      return externalV17;
+      return { startedAt: nextChatReadSequence(), channel: externalV17 };
     },
     setChannelUnread: async () => unreadDef1.promise,
   });
@@ -3952,7 +3981,7 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
       reads2a.push(input);
       return { channel: base };
     },
-    onReconcileChannel: async () => externalV17,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: externalV17 }),
     setChannelUnread: async () => unreadDef2a.promise,
   });
   c2a.onChannelOpen("channel-1", base);
@@ -3987,7 +4016,7 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
       reads2b.push(input);
       return { channel: base };
     },
-    onReconcileChannel: async () => null,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: null }),
     setChannelUnread: async () => unreadDef2b.promise,
   });
   c2b.onChannelOpen("channel-1", base);
@@ -4021,7 +4050,7 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
       reads2c.push(input);
       return { channel: base };
     },
-    onReconcileChannel: async () => externalV17,
+    onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: externalV17 }),
     setChannelUnread: async () => unreadDef2c.promise,
   });
   c2c.onChannelOpen("channel-1", base);
@@ -4058,7 +4087,7 @@ test("definite 404 adjudicates external V17, in-flight pending send tokens are r
     },
     onReconcileChannel: async () => {
       reconcileCalls3 += 1;
-      return externalV17;
+      return { startedAt: nextChatReadSequence(), channel: externalV17 };
     },
     setChannelUnread: async () => unreadDef3.promise,
   });
@@ -5811,6 +5840,9 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(anchorControllerSource, /resolvePendingIntentViewportRevision/);
   assert.match(anchorControllerSource, /if \(pendingUnreadScrollRef\.current !== pendingUnreadScroll\) return false/);
   assert.match(anchorControllerSource, /if \(pendingMessageScrollRef\.current !== pendingMessageScroll\) return false/);
+  assert.match(anchorControllerSource, /forgetChatFeedAnchor/);
+  assert.match(anchorControllerSource, /settlePosition/);
+  assert.doesNotMatch(anchorControllerSource, /inactiveViewportModeRef|attentionRestoreRevision/);
   assert.match(readObserverSource, /isFeedPositioningBlocking/);
   assert.match(readObserverSource, /!feedWindowReadyRef\.current/);
   assert.match(readObserverSource, /onReconcileChannel/);
@@ -5820,28 +5852,31 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.doesNotMatch(readObserverSource, /manualUnreadAutoReadSuppressedRef/);
   assert.doesNotMatch(readObserverSource, /chatReadReceiptStableMs/);
   assert.match(sessionCacheSource, /registerChatSessionResetHandler/);
+  assert.match(sessionCacheSource, /invalidateChatFeedPreviews/);
   assert.match(feedStateSource, /flushPendingReadReceipt\(channelId\)/);
   assert.match(feedStateSource, /feedWindowLoadIdRef/);
+  assert.match(feedStateSource, /windowAbortControllerRef/);
   assert.match(feedStateSource, /loadedChannelWindowIdRef/);
   assert.match(feedStateSource, /const feedWindowReady = Boolean/);
   assert.match(feedStateSource, /claimFeedWindowOwnership/);
   assert.match(feedStateSource, /grantWindowReadEligibility/);
   assert.match(feedStateSource, /canGrantLatestWindowReadEligibility/);
   assert.match(feedStateSource, /hasExpiredLatestIntent/);
-  assert.match(feedStateSource, /restoreReadingPosition\(fallbackPosition, \{ grantReadEligibility: unreadTargetMissing \}\)/);
-  assert.match(feedStateSource, /loadLatestFallback\(\{ grantReadEligibility: unreadTargetMissing \}\)/);
+  assert.match(feedStateSource, /restoreReadingPosition\(fallbackPosition, \{[\s\S]*?grantReadEligibility: unreadTargetMissing/);
+  assert.match(feedStateSource, /loadLatestFallback\(\{[\s\S]*?grantReadEligibility: unreadTargetMissing/);
   assert.match(feedStateSource, /if \(!isAuthSessionSnapshotCurrent\(authSession\) \|\| isStale\(\) \|\| messagesRef\.current\[0\]\?\.id !== oldestMessage\.id\) return;/);
   assert.match(feedStateSource, /if \(loadedChannelWindowIdRef\.current === windowOwnerKey\(channelId\)\) \{\s+loadedChannelWindowIdRef\.current = null;\s+\}/);
   assert.match(feedStateSource, /standardWindowLoadRef/);
-  assert.match(feedStateSource, /const loadId = claimFeedWindowOwnership\(\);\s+standardWindowLoadRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
+  assert.match(feedStateSource, /const loadId = claimFeedWindowOwnership\(\);\s+const signal = windowAbortControllerRef\.current\?\.signal;\s+standardWindowLoadRef\.current = null;\s+setFollowingLatest\(false\);/);
   assert.match(feedStateSource, /mainWindowLoadId = claimFeedWindowOwnership\(\)/);
   assert.match(feedStateSource, /if \(mainWindowLoadId !== null && feedWindowLoadIdRef\.current !== mainWindowLoadId\) return;/);
+  assert.match(feedStateSource, /prepareChannelForMainSend/);
   assert.match(readObserverSource, /const derivedServerUnreadAnchor = useMemo/);
   assert.doesNotMatch(composerSource, /onFocusCapture|onPointerDownCapture/);
   assert.match(composerSource, /onEditorInteract=\{!disabled && !rootMessageId \? onInteract : undefined\}/);
   assert.match(richTextSource, /suppressEditorInteractFocusRef/);
   assert.match(richTextSource, /focusTextareaProgrammatically/);
-  assert.match(actionsSource, /handleCreatePoll[\s\S]+onMainMessageSendStart\?\.\(channelId, \{ showsOverlay: false \}\)[\s\S]+onMainMessageSent\?\.\(channelId, response\.message, sendToken, response\.channel\)/);
+  assert.match(actionsSource, /handleCreatePoll[\s\S]+prepareChannelForMainSend\?\.\(channelId\)[\s\S]+onMainMessageSendStart\?\.\(channelId, \{ showsOverlay: false \}\)[\s\S]+onMainMessageSent\?\.\(channelId, response\.message, sendToken, response\.channel\)/);
   assert.match(actionsSource, /submitPendingChatMessage[\s\S]+onMainMessageSendStart\?\.\(originChannelId, \{ sendId: pendingMessage\.id \}\)/);
   assert.match(chatPageSource, /projectChannelsWithOptimisticRead/);
   assert.match(chatPageSource, /markChannelReadOnComposerFocus/);
@@ -5861,6 +5896,7 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(stickinessSource, /addEventListener\("pointermove"/);
   assert.match(stickinessSource, /addEventListener\("scrollend"/);
   assert.match(stickinessSource, /latestScrollFrameRef\.current === null &&\s+isChatFeedAtLatest\(element\)/);
+  assert.match(stickinessSource, /document\.visibilityState !== "hidden"/);
   assert.match(feedStateSource, /const targetInCurrentFeed = messagesRef\.current\.some/);
   assert.match(feedStateSource, /captureFeedViewportOwnership/);
   assert.match(feedStateSource, /isFeedViewportOwnershipCurrent/);
@@ -5870,23 +5906,26 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.doesNotMatch(actionsSource, /channelVisitIdRef/);
   const mutationsSource = readFileSync(new URL("../src/features/chat/feed/useChatFeedMessageMutations.ts", import.meta.url), "utf8");
   assert.match(feedStateSource, /hasPendingMainPositioning/);
-  assert.match(feedStateSource, /clearPendingPositioningForUserLatest/);
+  assert.match(feedStateSource, /const clearPendingPositioning =[\s\S]*?pendingMessageScrollRef\.current = null;\s+pendingReadingPositionScrollRef\.current = null;\s+pendingUnreadScrollRef\.current = null;/);
+  assert.match(feedStateSource, /const claimFeedWindowOwnership =[\s\S]*?clearPendingPositioning\(options\);\s+pendingLatestWindowRef\.current = null;/);
   assert.match(feedStateSource, /preserveVisibleWindow: pendingPositioning/);
-  assert.match(feedStateSource, /type LatestViewportMode = "background" \| "postSend" \| "explicitUser"/);
+  assert.match(feedStateSource, /type LatestWindowIntent =[\s\S]*?"explicitUser"[\s\S]*?intent: "postSend"; requiredMessageId: string/);
   assert.match(feedStateSource, /selectFresherLatestMessages/);
   assert.match(feedStateSource, /acknowledgeChannelServerMessages/);
   assert.match(feedStateSource, /acknowledgeConfirmedSessionMessages/);
   assert.match(feedStateSource, /clearCachedPromotableLatestTail/);
-  assert.match(feedStateSource, /hasUnreadyDeepLink/);
+  assert.match(feedStateSource, /if \(channelId && \(!hasLoadedWindow \|\| messagesLoadingRef\.current\)\)/);
   assert.match(actionsSource, /isAuthSessionSnapshotCurrent\(authSession\)/);
   assert.match(mutationsSource, /const stillPending = current\.pendingMessages\.some/);
-  assert.match(mutationsSource, /if \(activeChannelIdRef\.current === channelId \|\| feedCacheRef\.current\.has\(channelId\)\)/);
+  assert.match(mutationsSource, /prefetchRequestsRef\.current\.get\(channelId\) !== request/);
   const feedComponentSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageFeed.tsx", import.meta.url), "utf8");
   const mainColumnSource = readFileSync(new URL("../src/features/chat/channels/ChatMainColumn.tsx", import.meta.url), "utf8");
   assert.match(feedStateSource, /canLoadLatest: displayedCanLoadLatest/);
-  assert.match(feedStateSource, /const loadLatestWindowForOpen =[\s\S]*?replaceFeedMessages\([^}]*requireTailVerification: true/);
-  assert.match(feedStateSource, /const reconciliation = commitLatest[\s\S]*?replaceFeedMessages\([^}]*requireTailVerification: explicitUserLatest/);
-  assert.match(feedStateSource, /displayedHasNewerMessages \|\|\s+activeFeedSnapshot\?\.unverifiedTailNeedsRecovery \|\|\s+\(!displayedMessagesLoading && !feedWindowReady\) \|\|\s+scrolledAwayFromLatest/);
+  assert.match(feedStateSource, /fetchLatestWindow\(channelId, browsed \? "background" : \{ intent: grantReadEligibility \? "open" : "preview" \}\)/);
+  assert.match(feedStateSource, /mode !== "background"[\s\S]*?pendingLatestWindowRef\.current = \{ \.\.\.mode, behavior, ownership, requestSeq \}/);
+  assert.match(feedStateSource, /availableLatestMessages\.some\(m => m.id === pending.requiredMessageId && !m.deletedAt\)/);
+  assert.match(feedStateSource, /const reconciliation = commitLatest[\s\S]*?replaceFeedMessages\([^}]*requireTailVerification: Boolean\(takeover\)/);
+  assert.match(feedStateSource, /displayedHasNewerMessages \|\|\s+activeFeedSnapshot\?\.unverifiedTailNeedsRecovery \|\|\s+\(!displayedWindowValidating && !feedWindowReady\) \|\|\s+scrolledAwayFromLatest/);
   assert.match(feedStateSource, /hasNewerMessages \|\| windowNotReady \|\| canLoadLatestFeedWindow\(snapshot\)/);
   assert.match(feedStateSource, /observeChatAuthoritativeMessages/);
   assert.match(feedStateSource, /collectChatMessageProtectedFields/);
@@ -5899,9 +5938,13 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(mutationsSource, /options\.source !== "sync"/);
   const serverMessagesSource = readFileSync(new URL("../server/modules/chat/messages.ts", import.meta.url), "utf8");
   const serverChatRoutesSource = readFileSync(new URL("../server/routes/chatRoutes.ts", import.meta.url), "utf8");
+  const viewportLayoutSource = readFileSync(new URL("../src/features/chat/feed/chatViewportLayout.ts", import.meta.url), "utf8");
+  const messageItemSource = readFileSync(new URL("../src/features/chat/feed/ChatMessageItem.tsx", import.meta.url), "utf8");
   assert.match(serverMessagesSource, /export async function getChatMessage\(/);
   assert.match(serverChatRoutesSource, /app\.get\("\/api\/chat\/channels\/:channelId\/messages\/:messageId"/);
   assert.match(controllerSource, /error\.status !== 408/);
+  assert.match(viewportLayoutSource, /resizeObserver\?\.observe\(element\)/);
+  assert.match(messageItemSource, /refreshChatAttachmentMessage/);
   const threadStateSource = readFileSync(new URL("../src/features/chat/feed/useChatThreadState.ts", import.meta.url), "utf8");
   const panelStateSource = readFileSync(new URL("../src/features/chat/channels/useChatPanelState.ts", import.meta.url), "utf8");
   const trackerSource = readFileSync(new URL("../src/features/chat/feed/chatMessageSyncTracker.ts", import.meta.url), "utf8");
@@ -5909,8 +5952,21 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.match(chatPageSource, /const chatMobileView = !activeChannel \? "list" : activePanel \? "panel" : "channel";/);
   assert.match(chatPageSource, /if \(\(!activeChannel \|\| routeSystemConversationId\) && activePanel\)/);
   assert.match(chatPageSource, /const visibleThread = isThreadPanelActive \? thread : null;/);
-  assert.match(chatPageSource, /if \(scope\.thread && visibleThread && payload\.channelId === visibleThread\.rootMessage\.channelId\)/);
+  assert.match(chatPageSource, /scope\.thread &&\s+!\(payload\.eventType === "message\.created" && !payload\.rootMessageId\) &&\s+matchesThreadTarget\(/);
   assert.match(threadStateSource, /if \(!isThreadPanelActiveRef\.current\) return;/);
+  assert.match(threadStateSource, /currentFlight\.done/);
+  assert.match(threadStateSource, /await loadThread\(rootMessageId, \{ opening: false, signal \}\)/);
+  assert.match(feedStateSource, /const hasAuthoritativeWindow =\s+loadedChannelWindowIdRef\.current === windowOwnerKey\(channelId\) &&\s+!messagesLoadingRef\.current;/);
+  assert.match(feedStateSource, /!effectiveContext\.messages\.some\(\(message\) => message\.id === postFetchAnchor!\.messageId\)/);
+  assert.match(feedStateSource, /previewStartViewport: restoreOptions\.previewStartViewport/);
+  assert.match(feedStateSource, /publishChatUnavailableMessages\(channelId, unavailableIds/);
+  assert.match(feedStateSource, /!availableMessages\.some\(\(message\) => message\.id === response\.targetMessageId\)/);
+  assert.match(feedStateSource, /!availableUnreadMessages\.some\(\(message\) => message\.id === unreadContext\.targetMessageId\)/);
+  assert.match(feedStateSource, /!availableContextMessages\.some\(\(message\) => message\.id === context\.targetMessageId\)/);
+  assert.match(
+    feedStateSource,
+    /!availableContextMessages\.some\(\(message\) => message\.id === context\.targetMessageId\)[\s\S]*if \(requestedMessageIdRef\.current\) \{\s*onRequestedMessageConsumed\(\);\s*\}\s*startStandardChannelOpenRef\.current\(channelToRecover, \{ resetReadObserver: false \}\);/,
+  );
   assert.match(threadStateSource, /chatThreadSessionPendingReplies/);
   assert.doesNotMatch(threadStateSource, /subscribeChatAuthoritativeMessages[\s\S]*const openThread = threadRef\.current/);
   assert.match(panelStateSource, /const collectionKind = collectionKindRef\.current;/);
@@ -5919,12 +5975,3307 @@ test("anchor controller, deep-link ownership/recovery, editor programmatic focus
   assert.doesNotMatch(panelStateSource, /reconcilePinnedCollection|reconcileSavedCollection|reconcileCollectionMessage/);
   assert.doesNotMatch(actionsSource, /reconcilePinnedCollection|reconcileSavedCollection/);
   assert.match(actionsSource, /const executeFieldMutation = useCallback/);
-  assert.match(mutationsSource, /acknowledgeConfirmedSessionMessages\(response\.messages\)/);
+  assert.match(mutationsSource, /acknowledgeConfirmedSessionMessages\(availableMessages, requestSeq, \{ actorUserId \}\)/);
   assert.match(panelStateSource, /collectRetainedCollectionIds/);
   assert.doesNotMatch(panelStateSource, /isFieldUnconfirmed: hasPendingChatFieldCollectionRetention/);
   assert.match(threadStateSource, /subscribeChatThreadPendingReplies/);
   assert.match(feedStateSource, /subscribeChatFeedSnapshotChanges/);
   assert.match(trackerSource, /acknowledgeConfirmedSessionMessages/);
   assert.match(trackerSource, /beginChatFieldMutation/);
+  assert.match(trackerSource, /publishChatMessageRefresh/);
   assert.doesNotMatch(trackerSource, /confirmedSelfAckWasReactionOnly|trackedAuthoritativeByMessageId/);
+});
+
+test("equal-millisecond microsecond read-through observer never marks off-screen messages read and keeps lossless nextBefore across top-trim", () => {
+  const msgA = message({
+    authorUserId: "user-other",
+    createdAt: "2026-07-11T00:05:00.123Z",
+    id: "m-a",
+    orderKey: "2026-07-11T00:05:00.123100Z",
+  });
+  const msgB = message({
+    authorUserId: "user-other",
+    createdAt: "2026-07-11T00:05:00.123Z",
+    id: "m-b",
+    orderKey: "2026-07-11T00:05:00.123200Z",
+  });
+  const anchor = {
+    channelId: "channel-1",
+    lastReadAt: "2026-07-11T00:04:00.000Z",
+    lastReadMessageId: "m-0",
+    lastReadOrderKey: "2026-07-11T00:04:00.000000Z",
+    mainMentionCount: 0,
+    manuallyUnread: false,
+    mentionCount: 0,
+    threadMentionCount: 0,
+    threadUnreadCount: 0,
+    unreadCount: 2,
+  };
+
+  // msgA is visible in the viewport; msgB shares the exact same ms createdAt but is off-screen below.
+  const rowA = {
+    dataset: { chatMessageId: msgA.id },
+    getBoundingClientRect: () => ({ bottom: 120, height: 60, top: 60 }),
+  };
+  const rowB = {
+    dataset: { chatMessageId: msgB.id },
+    getBoundingClientRect: () => ({ bottom: 560, height: 60, top: 500 }),
+  };
+  const container = {
+    clientHeight: 300,
+    getBoundingClientRect: () => ({ bottom: 300, height: 300, top: 0 }),
+    querySelectorAll: () => [rowA, rowB],
+    scrollHeight: 600,
+    scrollTop: 0,
+  } as unknown as HTMLElement;
+
+  const selection = selectChatReadThroughCandidate({
+    container,
+    currentUserId,
+    hasNewerMessages: false,
+    messages: [msgA, msgB],
+    unreadAnchor: anchor,
+    visiblePageSyncedThroughAt: "2026-07-11T00:05:00.123200Z",
+  });
+  assert.equal(selection?.candidate.id, msgA.id);
+  assert.equal(selection?.coveredLoadedCount, 1);
+  assert.equal(selection?.remainingMainUnreadCount, 1);
+  assert.equal(selection?.coversAllMainUnread, false);
+
+  // After advancing cursor to msgA's exact microsecond orderKey + id, msgA is read while msgB remains unread.
+  const advancedAnchor = {
+    ...anchor,
+    lastReadAt: msgA.createdAt,
+    lastReadMessageId: msgA.id,
+    lastReadOrderKey: msgA.orderKey,
+    unreadCount: 1,
+  };
+  assert.equal(isChatMessageUnreadForAnchor(msgA, advancedAnchor, currentUserId), false);
+  assert.equal(isChatMessageUnreadForAnchor(msgB, advancedAnchor, currentUserId), true);
+
+  // Lossless nextBefore updates on replace, top-trim, and anchorFound:false with hasMore:true.
+  const initialWindow = Array.from({ length: 315 }, (_, index) => message({
+    createdAt: `2026-07-11T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`,
+    id: `m-${String(index).padStart(4, "0")}`,
+    orderKey: `2026-07-11T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000${String(index).padStart(3, "0")}Z`,
+  }));
+  const baseSnapshot = replaceFeedMessages(undefined, initialWindow, 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: initialWindow[0]!.orderKey!, messageId: initialWindow[0]!.id },
+  });
+  assert.deepEqual(baseSnapshot.nextBefore, {
+    createdAt: initialWindow[0]!.orderKey!,
+    messageId: initialWindow[0]!.id,
+  });
+
+  // Merging 20 newer messages triggers top-trim (335 -> 320), invalidating old nextBefore to new index 0 (m-0015).
+  const newerBatch = [
+    initialWindow[314]!,
+    ...Array.from({ length: 20 }, (_, offset) => {
+      const idx = 315 + offset;
+      return message({
+        createdAt: `2026-07-11T00:${String(Math.floor(idx / 60)).padStart(2, "0")}:${String(idx % 60).padStart(2, "0")}.000Z`,
+        id: `m-${String(idx).padStart(4, "0")}`,
+        orderKey: `2026-07-11T00:${String(Math.floor(idx / 60)).padStart(2, "0")}:${String(idx % 60).padStart(2, "0")}.000${String(idx).padStart(3, "0")}Z`,
+      });
+    }),
+  ];
+  const reconciled = reconcileFeedLatestWindow(baseSnapshot, newerBatch, 80);
+  assert.equal(reconciled.mergedIntoVisibleWindow, true);
+  assert.equal(reconciled.snapshot.messages.length, 320);
+  assert.equal(reconciled.snapshot.messages[0]?.id, "m-0015");
+  assert.deepEqual(reconciled.snapshot.nextBefore, {
+    createdAt: initialWindow[15]!.orderKey!,
+    messageId: "m-0015",
+  });
+
+  // When server signals anchorFound: false with hasMore: true and empty messages, hasOlderMessages stays true.
+  const preserved = prependOlderFeedMessages(reconciled.snapshot, [], 80, {
+    anchorFound: false,
+    hasOlderMessages: true,
+    nextBefore: null,
+  });
+  assert.equal(preserved.hasOlderMessages, true);
+  assert.deepEqual(preserved.nextBefore, reconciled.snapshot.nextBefore);
+});
+
+test("out-of-order latest pages preserve atomic pagination metadata and never truncate message 1 or leave stale nextBefore", () => {
+  const all = Array.from({ length: 150 }, (_, idx) => {
+    const n = idx + 1;
+    const min = Math.floor(idx / 60);
+    const sec = idx % 60;
+    const ts = `2026-07-11T00:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.000Z`;
+    return message({
+      createdAt: ts,
+      id: `m-${String(n).padStart(4, "0")}`,
+      orderKey: `2026-07-11T00:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.000000Z`,
+    });
+  });
+
+  // Request B (2..81, hasMore=true, nextBefore=m-0002) returns first.
+  const pageB = all.slice(1, 81);
+  const snapAfterB = replaceFeedMessages(undefined, pageB, 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: pageB[0]!.orderKey!, messageId: pageB[0]!.id },
+    requireTailVerification: true,
+  });
+  assert.equal(snapAfterB.hasOlderMessages, true);
+  assert.equal(snapAfterB.nextBefore?.messageId, "m-0002");
+
+  // Stale Request A (1..80, hasMore=false, nextBefore=null) arrives late.
+  const pageA = all.slice(0, 80);
+  const selection = selectFresherLatestMessages(snapAfterB, pageA, {
+    incomingHasOlderMessages: false,
+    incomingNextBefore: null,
+    pageSize: 80,
+  });
+  assert.equal(selection.messages[0]?.id, "m-0002");
+  assert.equal(selection.messages[selection.messages.length - 1]?.id, "m-0081");
+  assert.equal(selection.hasOlderMessages, true);
+  assert.equal(selection.nextBefore?.messageId, "m-0002");
+  assert.equal(selection.syncedPageThroughMessageId, "m-0081");
+
+  const snapAfterLateA = replaceFeedMessages(snapAfterB, selection.messages, 80, {
+    hasOlderMessages: selection.hasOlderMessages,
+    latestPageSyncedMessageAt: selection.syncedPageThroughAt,
+    latestPageSyncedMessageId: selection.syncedPageThroughMessageId,
+    nextBefore: selection.nextBefore,
+    requireTailVerification: true,
+    versionIndex: selection.versionIndex,
+  });
+  assert.equal(snapAfterLateA.hasOlderMessages, true);
+  assert.equal(snapAfterLateA.nextBefore?.messageId, "m-0002");
+
+  // Merging older-reaching page (021..100) into 071..150 refreshes nextBefore from m-0071 to m-0021.
+  const window71To150 = replaceFeedMessages(undefined, all.slice(70, 150), 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: all[70]!.orderKey!, messageId: "m-0071" },
+  });
+  const mergedOlder = reconcileFeedLatestWindow(window71To150, all.slice(20, 100), 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: all[20]!.orderKey!, messageId: "m-0021" },
+  });
+  assert.equal(mergedOlder.mergedIntoVisibleWindow, true);
+  assert.equal(mergedOlder.snapshot.messages[0]?.id, "m-0021");
+  assert.equal(mergedOlder.snapshot.hasOlderMessages, true);
+  assert.equal(mergedOlder.snapshot.nextBefore?.messageId, "m-0021");
+
+  // Merging 001..080 (hasOlder=false) with 002..081 (hasOlder=true) keeps hasOlder=false since m-0001 is already present.
+  const window1To80 = replaceFeedMessages(undefined, pageA, 80, {
+    hasOlderMessages: false,
+    nextBefore: null,
+  });
+  const mergedFromStart = reconcileFeedLatestWindow(window1To80, pageB, 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: pageB[0]!.orderKey!, messageId: "m-0002" },
+  });
+  assert.equal(mergedFromStart.mergedIntoVisibleWindow, true);
+  assert.equal(mergedFromStart.snapshot.messages[0]?.id, "m-0001");
+  assert.equal(mergedFromStart.snapshot.hasOlderMessages, false);
+  assert.equal(mergedFromStart.snapshot.nextBefore, null);
+
+  // Staged background latest tail preserves its own hasOlderMessages/nextBefore across promoteReconciledLatestWindow.
+  const contextOld = createFeedSnapshot({
+    hasNewerMessages: true,
+    hasOlderMessages: false,
+    messages: [all[0]!],
+    visiblePageSyncedThroughAt: all[0]!.orderKey!,
+    visiblePageSyncedThroughMessageId: all[0]!.id,
+    windowKind: "context",
+  });
+  const staged = reconcileFeedLatestWindow(contextOld, pageB, 80, {
+    hasOlderMessages: true,
+    nextBefore: { createdAt: pageB[0]!.orderKey!, messageId: "m-0002" },
+  });
+  assert.equal(staged.mergedIntoVisibleWindow, false);
+  const promoted = promoteReconciledLatestWindow(staged.snapshot);
+  assert.equal(promoted?.messages[0]?.id, "m-0002");
+  assert.equal(promoted?.hasOlderMessages, true);
+  assert.equal(promoted?.nextBefore?.messageId, "m-0002");
+});
+
+test("tuple verified tail boundary blocks same-microsecond unverified single message C from bypassing missing B and preserves legacy (T, null) watermark", () => {
+  const sameTs = "2026-07-11T00:05:00.123Z";
+  const sameOrderKey = "2026-07-11T00:05:00.123456Z";
+  const msgA = message({ authorUserId: "user-other", createdAt: sameTs, id: "m-a", orderKey: sameOrderKey });
+  const msgC = message({ authorUserId: "user-other", createdAt: sameTs, id: "m-c", orderKey: sameOrderKey });
+  const msgD = message({ authorUserId: "user-other", createdAt: "2026-07-11T00:05:01.000Z", id: "m-d", orderKey: "2026-07-11T00:05:01.000000Z" });
+
+  // Full window confirmed only through m-a; single confirmed msgC arrives while msgB is missing.
+  const baseSnap = replaceFeedMessages(undefined, [msgA], 80, {
+    hasOlderMessages: false,
+    latestPageSyncedMessageAt: sameOrderKey,
+    latestPageSyncedMessageId: msgA.id,
+    requireTailVerification: true,
+  });
+  const withUnverifiedC = applyFeedMessage(baseSnap, msgC)!;
+  assert.equal(withUnverifiedC.visiblePageSyncedThroughAt, sameOrderKey);
+  assert.equal(withUnverifiedC.visiblePageSyncedThroughMessageId, msgA.id);
+  assert.equal(hasUnverifiedConfirmedTail(withUnverifiedC), true);
+  assert.equal(canLoadLatestFeedWindow(withUnverifiedC), true);
+
+  // Composer quick-read MUST NOT mark unverified msgC read.
+  const composerPlan = resolveComposerInteractionReadPlan({
+    hasNewerMessages: false,
+    messages: withUnverifiedC.messages,
+    visiblePageSyncedThroughAt: withUnverifiedC.visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId: withUnverifiedC.visiblePageSyncedThroughMessageId,
+  });
+  assert.deepEqual(composerPlan, { kind: "flush-visible" });
+
+  // Visible read-through observer skips unverified msgC and does NOT claim coversAllMainUnread.
+  const anchor = {
+    channelId: "channel-1",
+    lastReadAt: "2026-07-11T00:04:00.000Z",
+    lastReadMessageId: "m-0",
+    lastReadOrderKey: "2026-07-11T00:04:00.000000Z",
+    mainMentionCount: 0,
+    manuallyUnread: false,
+    mentionCount: 0,
+    threadMentionCount: 0,
+    threadUnreadCount: 0,
+    unreadCount: 3,
+  };
+  const container = {
+    clientHeight: 400,
+    getBoundingClientRect: () => ({ bottom: 400, height: 400, top: 0 }),
+    querySelectorAll: () => [
+      { dataset: { chatMessageId: msgA.id }, getBoundingClientRect: () => ({ bottom: 100, height: 60, top: 40 }) },
+      { dataset: { chatMessageId: msgC.id }, getBoundingClientRect: () => ({ bottom: 180, height: 60, top: 120 }) },
+    ],
+    scrollHeight: 400,
+    scrollTop: 0,
+  } as unknown as HTMLElement;
+  const selection = selectChatReadThroughCandidate({
+    container,
+    currentUserId,
+    hasNewerMessages: false,
+    messages: withUnverifiedC.messages,
+    unreadAnchor: anchor,
+    visiblePageSyncedThroughAt: withUnverifiedC.visiblePageSyncedThroughAt,
+    visiblePageSyncedThroughMessageId: withUnverifiedC.visiblePageSyncedThroughMessageId,
+  });
+  assert.equal(selection?.candidate.id, msgA.id);
+  assert.equal(selection?.coversAllMainUnread, false);
+  assert.equal(selection?.remainingMainUnreadCount, 2);
+
+  // Latest-window overlap check MUST NOT treat unverified msgC as overlap with [msgC, msgD].
+  const overlapAttempt = reconcileFeedLatestWindow(withUnverifiedC, [msgC, msgD], 2);
+  assert.equal(overlapAttempt.mergedIntoVisibleWindow, false);
+
+  // Legacy (T, null) watermark represents (T, +Infinity) and MUST NOT be narrowed to (T, "m-a").
+  assert.equal(
+    compareChatReadPosition(
+      { createdAt: sameTs, messageId: msgA.id, orderKey: sameOrderKey },
+      { createdAt: sameTs, messageId: null, orderKey: sameOrderKey },
+    ),
+    -1,
+  );
+  const baseChannel = channel({ unreadCount: 1 });
+  const legacyChannel = {
+    ...baseChannel,
+    members: baseChannel.members.map((member) => (
+      member.userId === currentUserId
+        ? {
+            ...member,
+            lastReadAt: sameTs,
+            lastReadMessageId: null,
+            lastReadOrderKey: sameOrderKey,
+          }
+        : member
+    )),
+  };
+  const legacyEntry: OptimisticChannelReadEntry = {
+    channelId: legacyChannel.id,
+    clearedMentionCount: 0,
+    coveredCount: 1,
+    hasExplicitMessageTarget: true,
+    includeThreads: false,
+    kind: "read",
+    readStateVersion: legacyChannel.members[0]!.lastViewedAt,
+    targetCreatedAt: sameTs,
+    targetMessageId: msgA.id,
+    targetOrderKey: sameOrderKey,
+  };
+  const projectedChannel = projectChannelWithOptimisticRead(legacyChannel, legacyEntry, currentUserId);
+  assert.equal(projectedChannel.members.find((m) => m.userId === currentUserId)?.lastReadMessageId, null);
+  const projectedAnchor = projectUnreadAnchorWithOptimisticRead(
+    buildUnreadAnchor(legacyChannel, currentUserId),
+    legacyEntry,
+  );
+  assert.equal(projectedAnchor?.lastReadMessageId, null);
+});
+
+test("silent restore scroll-up beyond context radius retains user anchor after re-fetching around scrolled anchor", () => {
+  const all = Array.from({ length: 240 }, (_, idx) => {
+    const n = idx + 1;
+    const min = Math.floor(idx / 60);
+    const sec = idx % 60;
+    const ts = `2026-07-11T00:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.000Z`;
+    return message({ createdAt: ts, id: `m-${String(n).padStart(3, "0")}` });
+  });
+  const oldContext = all.slice(100, 179); // 101..179 around initial anchor m-140
+  const scrolledAnchor = { messageId: "m-070", offsetTop: 24 };
+  assert.equal(oldContext.some((item) => item.id === scrolledAnchor.messageId), false);
+
+  // Re-fetching context around scrolled anchor m-070 yields 31..109 which preserves m-070 and restores pixel offset.
+  const userAnchorContext = all.slice(30, 109);
+  const nextSnapshot = replaceFeedMessages(undefined, userAnchorContext, 80, {
+    hasNewerMessages: true,
+    hasOlderMessages: true,
+    windowKind: "context",
+  });
+  assert.equal(nextSnapshot.messages.some((item) => item.id === scrolledAnchor.messageId), true);
+  let restoredTop: number | null = null;
+  const fakeRow = {
+    dataset: { chatMessageId: scrolledAnchor.messageId },
+    getBoundingClientRect: () => ({ bottom: 260, top: 200 }),
+  };
+  const fakeContainer = {
+    scrollHeight: 3_000,
+    scrollTop: 100,
+    style: { scrollBehavior: "" },
+    getBoundingClientRect: () => ({ bottom: 500, top: 20 }),
+    querySelectorAll: () => [fakeRow],
+    scrollTo: (options: ScrollToOptions) => {
+      restoredTop = Number(options.top ?? 0);
+      fakeContainer.scrollTop = restoredTop;
+    },
+  } as unknown as HTMLElement;
+  assert.equal(restoreChatFeedScrollAnchor(fakeContainer, scrolledAnchor), true);
+  assert.equal(restoredTop, 256);
+
+  // P2-2: continuous scroll-up (140 -> 70 -> 20) keeps following until returned context contains m-020.
+  const secondScrolledAnchor = { messageId: "m-020", offsetTop: 18 };
+  assert.equal(userAnchorContext.some((item) => item.id === secondScrolledAnchor.messageId), false);
+  const thirdContext = all.slice(0, 59); // 1..59 around m-020
+  assert.equal(thirdContext.some((item) => item.id === secondScrolledAnchor.messageId), true);
+});
+
+test("frontend manual-unread candidate priority matches production server projection and background latest-window trim updates pagination cursor", () => {
+  // Verify exact server buildChannels() projection formula: manuallyUnread && rawUnread === 0 => unreadCount: 1.
+  const sharedServerSource = readFileSync(new URL("../server/modules/chat/shared.ts", import.meta.url), "utf8");
+  assert.match(sharedServerSource, /unreadCount: currentMember\?\.manuallyUnread && unreadCount === 0 \? 1 : unreadCount/);
+  const buildServerManualUnreadChannel = (rawOtherUserUnread: number, lastRead: ChatMessage) => channel({
+    members: channel().members.map((member) => (
+      member.userId === currentUserId
+        ? {
+            ...member,
+            lastReadAt: lastRead.createdAt,
+            lastReadMessageId: lastRead.id,
+            lastReadOrderKey: lastRead.orderKey,
+            manuallyUnread: true,
+          }
+        : member
+    )),
+    unreadCount: rawOtherUserUnread === 0 ? 1 : rawOtherUserUnread,
+  });
+
+  const m1Read = message({ authorUserId, createdAt: "2026-07-11T00:01:00.000Z", id: "m-1", orderKey: "2026-07-11T00:01:00.000000Z" });
+  const m2Own = message({ authorUserId: currentUserId, createdAt: "2026-07-11T00:02:00.000Z", id: "m-2", orderKey: "2026-07-11T00:02:00.000000Z" });
+  const m3Other = message({ authorUserId, createdAt: "2026-07-11T00:03:00.000Z", id: "m-3", orderKey: "2026-07-11T00:03:00.000000Z" });
+
+  // Case 1 (State Y): B (own) precedes C (other-user unread) with production manuallyUnread=true, unreadCount=1 -> MUST pick C.
+  const anchorWithOtherUnread = buildUnreadAnchor(buildServerManualUnreadChannel(1, m1Read), currentUserId)!;
+  assert.equal(anchorWithOtherUnread.unreadCount, 1);
+  assert.equal(anchorWithOtherUnread.manuallyUnread, true);
+  const jumpTarget = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read, m2Own, m3Other],
+    unreadAnchor: anchorWithOtherUnread,
+  });
+  assert.equal(jumpTarget?.messageId, m3Other.id);
+  assert.equal(jumpTarget?.dividerIndex, 2);
+  assert.equal(isChatMessageUnreadForAnchor(m2Own, anchorWithOtherUnread, currentUserId), false);
+  assert.equal(isChatMessageUnreadForAnchor(m3Other, anchorWithOtherUnread, currentUserId), true);
+
+  // Read-through observer also prioritizes C over B when only B is visible (must NOT pick B!).
+  const containerOnlyBVisible = {
+    clientHeight: 200,
+    getBoundingClientRect: () => ({ bottom: 200, height: 200, top: 0 }),
+    querySelectorAll: () => [
+      { dataset: { chatMessageId: m1Read.id }, getBoundingClientRect: () => ({ bottom: 50, height: 50, top: 0 }) },
+      { dataset: { chatMessageId: m2Own.id }, getBoundingClientRect: () => ({ bottom: 120, height: 60, top: 60 }) },
+      { dataset: { chatMessageId: m3Other.id }, getBoundingClientRect: () => ({ bottom: 400, height: 60, top: 340 }) },
+    ],
+    scrollHeight: 450,
+    scrollTop: 0,
+  } as unknown as HTMLElement;
+  assert.equal(
+    selectChatReadThroughCandidate({
+      container: containerOnlyBVisible,
+      currentUserId,
+      hasNewerMessages: false,
+      hasOlderMessages: false,
+      messages: [m1Read, m2Own, m3Other],
+      unreadAnchor: anchorWithOtherUnread,
+      visiblePageSyncedThroughAt: m3Other.orderKey,
+      visiblePageSyncedThroughMessageId: m3Other.id,
+    }),
+    null,
+  );
+
+  // Case 2 (State X, real production projection: rawOtherUnread=0 -> server returns unreadCount: 1, manuallyUnread: true):
+  const anchorManualOwnOnly = buildUnreadAnchor(buildServerManualUnreadChannel(0, m1Read), currentUserId)!;
+  assert.equal(anchorManualOwnOnly.unreadCount, 1);
+  assert.equal(anchorManualOwnOnly.manuallyUnread, true);
+
+  // - Incomplete newer window (hasNewerMessages=true): cannot rule out off-screen C -> MUST defer to server & skip read-through.
+  const incompleteNewerJump = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: true,
+    hasOlderMessages: false,
+    messages: [m1Read, m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+  });
+  assert.equal(incompleteNewerJump?.jumpTarget.contextRequired, true);
+  assert.equal(incompleteNewerJump?.messageId, null);
+  assert.equal(
+    selectChatReadThroughCandidate({
+      container: containerOnlyBVisible,
+      currentUserId,
+      hasNewerMessages: true,
+      hasOlderMessages: false,
+      messages: [m1Read, m2Own],
+      unreadAnchor: anchorManualOwnOnly,
+      visiblePageSyncedThroughAt: m2Own.orderKey,
+      visiblePageSyncedThroughMessageId: m2Own.id,
+    }),
+    null,
+  );
+
+  // - Incomplete older window (hasOlderMessages=true with first loaded strictly after watermark): MUST defer to server & skip read-through.
+  const incompleteOlderJump = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: true,
+    messages: [m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+  });
+  assert.equal(incompleteOlderJump?.jumpTarget.contextRequired, true);
+  assert.equal(
+    selectChatReadThroughCandidate({
+      container: containerOnlyBVisible,
+      currentUserId,
+      hasNewerMessages: false,
+      hasOlderMessages: true,
+      messages: [m2Own],
+      unreadAnchor: anchorManualOwnOnly,
+      visiblePageSyncedThroughAt: m2Own.orderKey,
+      visiblePageSyncedThroughMessageId: m2Own.id,
+    }),
+    null,
+  );
+
+  // - Unverified tail (visiblePageSyncedThroughAt before m2Own, e.g. single confirmed own message B while C may be missing):
+  //   BOTH resolveUnreadJumpTarget AND selectChatReadThroughCandidate MUST reject local fallback and defer to server!
+  const unverifiedJumpByFlag = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    hasUnverifiedTailMessages: true,
+    messages: [m1Read, m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+  });
+  assert.equal(unverifiedJumpByFlag?.jumpTarget.contextRequired, true);
+  assert.equal(unverifiedJumpByFlag?.messageId, null);
+  const unverifiedJumpByBoundary = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read, m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+    visiblePageSyncedThroughAt: m1Read.orderKey,
+    visiblePageSyncedThroughMessageId: m1Read.id,
+  });
+  assert.equal(unverifiedJumpByBoundary?.jumpTarget.contextRequired, true);
+  assert.equal(unverifiedJumpByBoundary?.messageId, null);
+  assert.equal(
+    selectChatReadThroughCandidate({
+      container: containerOnlyBVisible,
+      currentUserId,
+      hasNewerMessages: false,
+      hasOlderMessages: false,
+      messages: [m1Read, m2Own],
+      unreadAnchor: anchorManualOwnOnly,
+      visiblePageSyncedThroughAt: m1Read.orderKey,
+      visiblePageSyncedThroughMessageId: m1Read.id,
+    }),
+    null,
+  );
+
+  // - Complete verified window: zero other-user messages proves realUnread===0 -> falls back to own message B (server rank 0)
+  //   for BOTH divider/jump AND visible read-through!
+  const completeOwnFallback = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read, m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+  });
+  assert.equal(completeOwnFallback?.messageId, m2Own.id);
+  assert.equal(completeOwnFallback?.dividerIndex, 1);
+  const readThroughOwn = selectChatReadThroughCandidate({
+    container: containerOnlyBVisible,
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read, m2Own],
+    unreadAnchor: anchorManualOwnOnly,
+    visiblePageSyncedThroughAt: m2Own.orderKey,
+    visiblePageSyncedThroughMessageId: m2Own.id,
+  });
+  assert.equal(readThroughOwn?.candidate.id, m2Own.id);
+  assert.equal(readThroughOwn?.coversAllMainUnread, true);
+
+  // - Complete verified window with nothing after watermark -> falls back to latest visible message (server rank 1).
+  const latestFallback = resolveUnreadJumpTarget({
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read],
+    unreadAnchor: anchorManualOwnOnly,
+  });
+  assert.equal(latestFallback?.messageId, m1Read.id);
+  assert.equal(latestFallback?.dividerIndex, 0);
+  const readThroughLatest = selectChatReadThroughCandidate({
+    container: containerOnlyBVisible,
+    currentUserId,
+    hasNewerMessages: false,
+    hasOlderMessages: false,
+    messages: [m1Read],
+    unreadAnchor: anchorManualOwnOnly,
+    visiblePageSyncedThroughAt: m1Read.orderKey,
+    visiblePageSyncedThroughMessageId: m1Read.id,
+  });
+  assert.equal(readThroughLatest?.candidate.id, m1Read.id);
+  assert.equal(readThroughLatest?.coversAllMainUnread, true);
+
+  // Verifier micro-fix: trimming a full 320-message background latestWindowMessages updates latestWindowHasOlderMessages & latestWindowNextBefore.
+  const fullTail = Array.from({ length: 320 }, (_, idx) => {
+    const min = Math.floor(idx / 60);
+    const sec = idx % 60;
+    const ts = `2026-07-11T01:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.000Z`;
+    return message({
+      createdAt: ts,
+      id: `tail-${String(idx).padStart(4, "0")}`,
+      orderKey: `2026-07-11T01:${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}.000000Z`,
+    });
+  });
+  const historicalWithFullTail = createFeedSnapshot({
+    hasNewerMessages: true,
+    latestPageSyncedMessageAt: fullTail[319]!.orderKey!,
+    latestPageSyncedMessageId: fullTail[319]!.id,
+    latestWindowHasOlderMessages: false,
+    latestWindowMessages: fullTail,
+    latestWindowNextBefore: null,
+    messages: [m1Read],
+    windowKind: "context",
+  });
+  const extraLive = message({
+    createdAt: "2026-07-11T02:00:00.000Z",
+    id: "tail-0320",
+    orderKey: "2026-07-11T02:00:00.000000Z",
+  });
+  const afterTrim = applyFeedMessage(historicalWithFullTail, extraLive)!;
+  assert.equal(afterTrim.latestWindowMessages.length, 320);
+  assert.equal(afterTrim.latestWindowMessages[0]?.id, "tail-0001");
+  assert.equal(afterTrim.latestWindowHasOlderMessages, true);
+  assert.equal(afterTrim.latestWindowNextBefore?.messageId, "tail-0001");
+});
+
+test("targeted PATCH /read 404 suppresses infinite retry loops, triggers bounded single-message recovery, and preserves predecessor progress on leave", async () => {
+  setActiveAuthSessionUser(currentUserId);
+
+  const mkTarget = (
+    id: string,
+    createdAt: string,
+    remainingMainUnreadCount: number,
+    clearsAllMainUnread = remainingMainUnreadCount === 0,
+  ) => ({
+    baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+    baselineMainMentionCount: 0,
+    baselineUnreadCount: 2,
+    channelId: "channel-1",
+    clearsAllMainUnread,
+    clearsThreads: false,
+    remainingMainMentionCount: 0,
+    remainingMainUnreadCount,
+    targetCreatedAt: createdAt,
+    targetMessageId: id,
+  });
+
+  // 1. P1-3: Missed message.deleted SSE -> PATCH 003 gets 404 -> bounded refresh confirms deletion ->
+  //    never repeats PATCH 003 even when active DOM keeps re-sampling or summary-only channel snapshots arrive.
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const refreshCalls: string[] = [];
+    let message003Deleted = false;
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") {
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        }
+        return {
+          channel: channel({
+            id: channelId,
+            members: channel().members.map((member) => member.userId === currentUserId
+              ? { ...member, lastReadAt: "2026-07-11T00:02:00.000Z", lastReadMessageId: input.messageId ?? null, lastViewedAt: "2026-07-11T00:04:00.000Z", manuallyUnread: false }
+              : member),
+            unreadCount: 0,
+          }),
+        };
+      },
+      onRefreshMissingTarget: async (_channelId, messageId) => {
+        refreshCalls.push(messageId);
+        message003Deleted = true;
+        return "deleted";
+      },
+      onRetryReady: () => {
+        // Simulate active page re-sampling DOM after refresh marks 003 deleted.
+        const target = message003Deleted
+          ? mkTarget("m-002", "2026-07-11T00:02:00.000Z", 0, true)
+          : mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true);
+        controller.commitReadTarget(target, { immediate: true });
+      },
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+
+    // Even if summary-only channel snapshot arrives or caller tries re-committing m-003, m-003 is never retried.
+    controller.reconcileServerChannel(channel({ unreadCount: 1 }));
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await advanceBy(18_000);
+    await flushMicrotasks();
+
+    assert.deepEqual(refreshCalls, ["m-003"]);
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+  }
+
+  // 2. P1-3 (refresh fails with 500): bounded to at most 1 retry of GET refresh, ZERO infinite PATCH 003 loop.
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const refreshCalls: string[] = [];
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+      },
+      onReadCycleSettled: () => {
+        // Active DOM still sees stale undeleted m-003 and tries to re-commit it.
+        controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+      },
+      onRefreshMissingTarget: async (_channelId, messageId) => {
+        refreshCalls.push(messageId);
+        return "failed";
+      },
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    await advanceBy(18_000);
+    await flushMicrotasks();
+
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+    assert.equal(refreshCalls.length, 2); // initial attempt + 1 bounded retry
+  }
+
+  // 3. P1-3 (higher valid target m-004 queued while m-003 404s): m-004 is preserved and executed cleanly.
+  {
+    const { clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const firstRead = createDeferred<{ channel: ChatChannel }>();
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") return firstRead.promise;
+        return {
+          channel: channel({
+            id: channelId,
+            members: channel().members.map((member) => member.userId === currentUserId
+              ? { ...member, lastReadAt: "2026-07-11T00:04:00.000Z", lastReadMessageId: "m-004", lastViewedAt: "2026-07-11T00:05:00.000Z", manuallyUnread: false }
+              : member),
+            unreadCount: 0,
+          }),
+        };
+      },
+      onRefreshMissingTarget: async () => "deleted",
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 1, false), { immediate: true });
+    await flushMicrotasks();
+    controller.commitReadTarget(mkTarget("m-004", "2026-07-11T00:04:00.000Z", 0, true), { immediate: true });
+    firstRead.reject(new ApiError(404, "/api/chat/channels/channel-1/read", "Not found"));
+    await flushMicrotasks();
+
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-004" }]);
+  }
+
+  // 4. P1-3 (channel inaccessible / 403 forbidden): opens circuit without cascading 404s or blanket full-channel read.
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Channel not found");
+      },
+      onRefreshMissingTarget: async () => "forbidden",
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    controller.commitReadTarget(mkTarget("m-001", "2026-07-11T00:01:00.000Z", 2, false), { immediate: true });
+    await advanceBy(10_000);
+    await flushMicrotasks();
+
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+  }
+
+  // 5. P2-1: m-002 observed in coalesce window -> m-003 preempts -> m-003 returns 404 -> user leaves channel
+  //    (dispose/unmount before backoff) -> m-002 is still submitted cleanly without re-reading DOM!
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const read003 = createDeferred<{ channel: ChatChannel }>();
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") return read003.promise;
+        return {
+          channel: channel({
+            id: channelId,
+            members: channel().members.map((member) => member.userId === currentUserId
+              ? { ...member, lastReadAt: "2026-07-11T00:02:00.000Z", lastReadMessageId: "m-002", lastViewedAt: "2026-07-11T00:05:00.000Z", manuallyUnread: false }
+              : member),
+            unreadCount: 0,
+          }),
+        };
+      },
+      onRefreshMissingTarget: async () => "deleted",
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    // Observe m-002 in coalesce window, then m-003 preempts before 200ms elapses.
+    controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    await advanceBy(50);
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+
+    // User leaves channel before m-003 fails with 404.
+    controller.dispose();
+    read003.reject(new ApiError(404, "/api/chat/channels/channel-1/read", "Not found"));
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+  }
+
+  // 5b. P2-1: user leaves channel while single-message refresh is still in flight -> resolves "deleted" and recovers m-002.
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const refreshed003 = createDeferred<"deleted">();
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") {
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        }
+        return { channel: channel({ id: channelId, unreadCount: 0 }) };
+      },
+      onRefreshMissingTarget: async () => refreshed003.promise,
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    controller.dispose();
+    refreshed003.resolve("deleted");
+    await flushMicrotasks();
+    await advanceBy(10_000);
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+  }
+
+  // 6. P2-1 safety: external manual unread or account switch revokes saved predecessor m-002.
+  {
+    const { clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const read003 = createDeferred<{ channel: ChatChannel }>();
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (_channelId, input) => {
+        readCalls.push(input);
+        return read003.promise;
+      },
+      onRefreshMissingTarget: async () => "deleted",
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    // External device manually marks channel unread -> bumps epoch & revokes m-002 fallback.
+    controller.reconcileServerChannel(
+      channel({
+        members: channel().members.map((member) => member.userId === currentUserId
+          ? { ...member, lastReadAt: "2026-07-11T00:00:00.000Z", lastViewedAt: "2026-07-11T00:10:00.000Z", manuallyUnread: true }
+          : member),
+        unreadCount: 2,
+      }),
+    );
+    read003.reject(new ApiError(404, "/api/chat/channels/channel-1/read", "Not found"));
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+  }
+});
+
+test("Round 14 P1-4, P1-5, P1-6, P2-2, and P2-3 behavioral regressions: per-target refresh budget, post-404 freshness, cross-team isolation, exact fallback mention counts, and channel accessibility probe", async (t) => {
+  clearChatFeedSessionCache();
+  setActiveAuthSessionUser(currentUserId);
+  clearTabChatSyncCursors();
+
+  const mkTarget = (
+    id: string,
+    createdAt: string,
+    remainingMainUnreadCount: number,
+    clearsAllMainUnread = remainingMainUnreadCount === 0,
+  ) => ({
+    baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+    baselineMainMentionCount: 0,
+    baselineUnreadCount: 2,
+    channelId: "channel-1",
+    clearsAllMainUnread,
+    clearsThreads: false,
+    remainingMainMentionCount: 0,
+    remainingMainUnreadCount,
+    targetCreatedAt: createdAt,
+    targetMessageId: id,
+  });
+
+  // 1. R14 P1-4: Two 500s on the SAME single-message refresh exhaust ONLY that target's budget
+  //    without tripping the channel-level circuit, so subsequent valid message m-004 executes cleanly.
+  {
+    const { advanceBy, clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const refreshCalls: string[] = [];
+
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") {
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        }
+        return {
+          channel: channel({
+            id: channelId,
+            members: channel().members.map((member) => member.userId === currentUserId
+              ? { ...member, lastReadAt: "2026-07-11T00:04:00.000Z", lastReadMessageId: input.messageId ?? null, lastViewedAt: "2026-07-11T00:05:00.000Z", manuallyUnread: false }
+              : member),
+            unreadCount: 0,
+          }),
+        };
+      },
+      onRefreshMissingTarget: async (_channelId, messageId) => {
+        refreshCalls.push(messageId);
+        return "failed";
+      },
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    await advanceBy(10_000);
+    await flushMicrotasks();
+    assert.deepEqual(refreshCalls, ["m-003", "m-003"]);
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+
+    // m-003 stays suppressed, while new valid m-004 executes immediately!
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    controller.commitReadTarget(mkTarget("m-004", "2026-07-11T00:04:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-004" }]);
+    controller.destroyForSessionEnd();
+  }
+
+  // 2. R14 P1-5: Pre-404 in-flight image GET cannot satisfy post-404 read recovery; a fresh post-404 GET runs
+  //    and recovers m-002; and a contradictory fresh "active" GET still preserves predecessor m-002 without looping m-003.
+  {
+    clearChatFeedSessionCache();
+    setActiveAuthSessionUser(currentUserId);
+    const firstImageGet = createDeferred<Response>();
+    const secondRecoveryGet = createDeferred<Response>();
+    let fetchCalls = 0;
+    const fetchMock = t.mock.method(globalThis, "fetch", async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) return firstImageGet.promise;
+      return secondRecoveryGet.promise;
+    });
+
+    const { clock } = createFakeClock();
+    const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const controller = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCalls.push(input);
+        if (input.messageId === "m-003") {
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        }
+        return { channel: channel({ id: channelId, unreadCount: 0 }) };
+      },
+      onRefreshMissingTarget: refreshChatMessageForReadRecovery,
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+
+    // 120ms: image self-heal GET 003 starts before deletion.
+    const imagePromise = refreshChatAttachmentMessage({ channelId: "channel-1", id: "m-003" });
+    assert.equal(fetchCalls, 1);
+
+    // 130ms/162ms: m-002 observed, m-003 returns 404 -> recovery MUST start a fresh GET #2.
+    controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    assert.equal(fetchCalls, 2);
+
+    // Pre-404 GET #1 resolves stale active; post-404 GET #2 resolves deleted -> m-002 is submitted cleanly!
+    firstImageGet.resolve(
+      new Response(JSON.stringify({ message: message({ id: "m-003", createdAt: "2026-07-11T00:03:00.000Z" }) }), {
+        headers: { "Content-Type": "application/json" },
+        status: 200,
+      }),
+    );
+    secondRecoveryGet.resolve(
+      new Response(JSON.stringify({
+        message: message({
+          deletedAt: "2026-07-11T00:03:10.000Z",
+          id: "m-003",
+          createdAt: "2026-07-11T00:03:00.000Z",
+          updatedAt: "2026-07-11T00:03:10.000Z",
+        }),
+      }), {
+        headers: { "Content-Type": "application/json" },
+        status: 200,
+      }),
+    );
+    await imagePromise;
+    await flushMicrotasks();
+    await flushMicrotasks();
+    assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+    controller.destroyForSessionEnd();
+    fetchMock.mock.restore();
+
+    // Contradictory fresh "active" response still keeps m-003 suppressed and promotes predecessor m-002.
+    const readCallsContradictory: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+    const controller2 = new ChatReadReceiptController({
+      clock,
+      getAuthSession: getActiveAuthSessionSnapshot,
+      isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+      markChannelRead: async (channelId, input) => {
+        readCallsContradictory.push(input);
+        if (input.messageId === "m-003") {
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        }
+        return { channel: channel({ id: channelId, unreadCount: 0 }) };
+      },
+      onRefreshMissingTarget: async () => "active",
+      setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+    });
+    controller2.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+    controller2.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    controller2.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+    await flushMicrotasks();
+    assert.deepEqual(readCallsContradictory, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+    controller2.destroyForSessionEnd();
+  }
+
+  // 3. R14 P1-6: Same-account cross-team switch (A -> B and A -> B -> A) revokes fallback read targets,
+  //    refresh timers, and in-flight refreshes while preserving cold-start null -> A discovery.
+  {
+    clearChatFeedSessionCache();
+    setActiveAuthSessionUser(currentUserId);
+    setActiveChatSyncTeamId(currentUserId, "team-a");
+
+    // 3a. Team A -> B cancels pending refresh timer & revokes predecessor m-002.
+    {
+      const { advanceBy, clock } = createFakeClock();
+      const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+      const refreshCalls: string[] = [];
+      const refreshDeferred = createDeferred<"deleted">();
+      const controller = new ChatReadReceiptController({
+        clock,
+        getAuthSession: getActiveAuthSessionSnapshot,
+        isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+        markChannelRead: async (channelId, input) => {
+          readCalls.push(input);
+          if (input.messageId === "m-003") {
+            throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+          }
+          return { channel: channel({ id: channelId, unreadCount: 0 }) };
+        },
+        onRefreshMissingTarget: async (_channelId, messageId) => {
+          refreshCalls.push(messageId);
+          return refreshDeferred.promise;
+        },
+        setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+      });
+
+      controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+      controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+      await flushMicrotasks();
+      assert.deepEqual(refreshCalls, ["m-003"]);
+
+      // Switch same account from team-a -> team-b (and even back team-b -> team-a!): old epoch 0 is revoked.
+      setActiveChatSyncTeamId(currentUserId, "team-b");
+      setActiveChatSyncTeamId(currentUserId, "team-a");
+      refreshDeferred.resolve("deleted");
+      await flushMicrotasks();
+      await advanceBy(10_000);
+      await flushMicrotasks();
+      assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+      controller.destroyForSessionEnd();
+    }
+
+    // 3b. In-flight refreshChatMessage across team switch A -> B resolves "skipped" without mutating state.
+    {
+      clearChatFeedSessionCache();
+      setActiveAuthSessionUser(currentUserId);
+      setActiveChatSyncTeamId(currentUserId, "team-a");
+      const lateGet = createDeferred<Response>();
+      const fetchMock = t.mock.method(globalThis, "fetch", async () => lateGet.promise);
+      const refreshPromise = refreshChatMessage({ channelId: "channel-1", id: "m-team-a" }, { force: true });
+      setActiveChatSyncTeamId(currentUserId, "team-b");
+      lateGet.resolve(
+        new Response(JSON.stringify({ message: message({ id: "m-team-a", createdAt: "2026-07-11T00:03:00.000Z" }) }), {
+          headers: { "Content-Type": "application/json" },
+          status: 200,
+        }),
+      );
+      assert.equal(await refreshPromise, "skipped");
+      fetchMock.mock.restore();
+    }
+
+    // 3c. Cold-start null -> team-a preserves valid in-flight predecessor recovery.
+    {
+      clearChatFeedSessionCache();
+      setActiveAuthSessionUser(currentUserId);
+      clearTabChatSyncCursors();
+      const { clock } = createFakeClock();
+      const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+      const refreshDeferred = createDeferred<"deleted">();
+      const controller = new ChatReadReceiptController({
+        clock,
+        getAuthSession: getActiveAuthSessionSnapshot,
+        isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+        markChannelRead: async (channelId, input) => {
+          readCalls.push(input);
+          if (input.messageId === "m-003") {
+            throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+          }
+          return { channel: channel({ id: channelId, unreadCount: 0 }) };
+        },
+        onRefreshMissingTarget: async () => refreshDeferred.promise,
+        setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+      });
+
+      controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+      controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+      await flushMicrotasks();
+      setActiveChatSyncTeamId(currentUserId, "team-a");
+      refreshDeferred.resolve("deleted");
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+      controller.destroyForSessionEnd();
+    }
+  }
+
+  // 4. R14 P2-2: Predecessor fallback computes exact mention coverage (no phantom mention badge when m-002 has mention and m-003 does not).
+  {
+    const m002Mention = message({
+      authorUserId,
+      body: `请看 [@我](orf-user:${currentUserId})`,
+      createdAt: "2026-07-11T00:02:00.000Z",
+      id: "m-002",
+    });
+    const m003Plain = message({
+      authorUserId,
+      body: "普通后续消息",
+      createdAt: "2026-07-11T00:03:00.000Z",
+      id: "m-003",
+    });
+    const makeContainer = (ids: string[]) => ({
+      clientHeight: 400,
+      getBoundingClientRect: () => ({ bottom: 400, height: 400, top: 0 }),
+      querySelectorAll: () => ids.map((id, idx) => ({
+        dataset: { chatMessageId: id },
+        getBoundingClientRect: () => ({ bottom: (idx + 1) * 80, height: 80, top: idx * 80 }),
+      })),
+      scrollHeight: 400,
+      scrollTop: 0,
+    } as unknown as HTMLElement);
+    const anchor = {
+      channelId: "channel-1",
+      lastReadAt: "2026-07-11T00:01:00.000Z",
+      lastReadMessageId: "m-001",
+      mainMentionCount: 1,
+      manuallyUnread: false,
+      mentionCount: 1,
+      threadMentionCount: 0,
+      threadUnreadCount: 0,
+      unreadCount: 2,
+    };
+
+    const selectionMentionIn002 = selectChatReadThroughCandidate({
+      container: makeContainer(["m-002", "m-003"]),
+      currentUserId,
+      hasNewerMessages: false,
+      messages: [m002Mention, m003Plain],
+      unreadAnchor: anchor,
+    });
+    assert.equal(selectionMentionIn002?.candidate.id, "m-003");
+    assert.equal(selectionMentionIn002?.fallbackSelection?.candidate.id, "m-002");
+    assert.equal(selectionMentionIn002?.fallbackSelection?.coveredLoadedMentionCount, 1);
+    assert.equal(selectionMentionIn002?.fallbackSelection?.remainingMainMentionCount, 0);
+    assert.equal(selectionMentionIn002?.fallbackSelection?.coveredLoadedCount, 1);
+    assert.equal(selectionMentionIn002?.fallbackSelection?.remainingMainUnreadCount, 1);
+
+    // Reverse case: m-002 has NO mention, m-003 HAS mention -> fallback leaves remainingMainMentionCount = 1.
+    const m002Plain = message({ authorUserId, body: "普通消息", createdAt: "2026-07-11T00:02:00.000Z", id: "m-002" });
+    const m003Mention = message({ authorUserId, body: `[@我](orf-user:${currentUserId})`, createdAt: "2026-07-11T00:03:00.000Z", id: "m-003" });
+    const selectionMentionIn003 = selectChatReadThroughCandidate({
+      container: makeContainer(["m-002", "m-003"]),
+      currentUserId,
+      hasNewerMessages: false,
+      messages: [m002Plain, m003Mention],
+      unreadAnchor: anchor,
+    });
+    assert.equal(selectionMentionIn003?.fallbackSelection?.coveredLoadedMentionCount, 0);
+    assert.equal(selectionMentionIn003?.fallbackSelection?.remainingMainMentionCount, 1);
+  }
+
+  // 5. R14 P2-3: Ambiguous GET -> 404 ("unavailable") probes channel accessibility first:
+  //    inaccessible channel opens circuit immediately with ZERO m-002 probes; readable channel promotes m-002.
+  {
+    clearChatFeedSessionCache();
+    setActiveAuthSessionUser(currentUserId);
+    clearTabChatSyncCursors();
+
+    // 5a. Inaccessible channel (reconciler returns null) -> zero fallback PATCH m-002.
+    {
+      const { clock } = createFakeClock();
+      const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+      let reconcileCalls = 0;
+      const controller = new ChatReadReceiptController({
+        clock,
+        getAuthSession: getActiveAuthSessionSnapshot,
+        isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+        markChannelRead: async (channelId, input) => {
+          readCalls.push(input);
+          throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+        },
+        onReconcileChannel: async () => {
+          reconcileCalls += 1;
+          return { startedAt: nextChatReadSequence(), channel: null };
+        },
+        onRefreshMissingTarget: async () => "unavailable",
+        setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+      });
+
+      controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+      controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.equal(reconcileCalls, 1);
+      assert.deepEqual(readCalls, [{ messageId: "m-003" }]);
+      controller.destroyForSessionEnd();
+    }
+
+    // 5b. Readable channel (reconciler returns channel) -> promotes m-002 cleanly.
+    {
+      const { clock } = createFakeClock();
+      const readCalls: Array<{ includeThreads?: boolean; messageId?: string }> = [];
+      const controller = new ChatReadReceiptController({
+        clock,
+        getAuthSession: getActiveAuthSessionSnapshot,
+        isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+        markChannelRead: async (channelId, input) => {
+          readCalls.push(input);
+          if (input.messageId === "m-003") {
+            throw new ApiError(404, `/api/chat/channels/${channelId}/read`, "Not found");
+          }
+          return { channel: channel({ id: channelId, unreadCount: 0 }) };
+        },
+        onReconcileChannel: async () => ({ startedAt: nextChatReadSequence(), channel: channel({ unreadCount: 1 }) }),
+        onRefreshMissingTarget: async () => "unavailable",
+        setChannelUnread: async ({ channelId }) => ({ channel: channel({ id: channelId, unreadCount: 2 }) }),
+      });
+
+      controller.commitReadTarget(mkTarget("m-002", "2026-07-11T00:02:00.000Z", 1, false), { immediate: false });
+      controller.commitReadTarget(mkTarget("m-003", "2026-07-11T00:03:00.000Z", 0, true), { immediate: true });
+      await flushMicrotasks();
+      await flushMicrotasks();
+      assert.deepEqual(readCalls, [{ messageId: "m-003" }, { messageId: "m-002" }]);
+      controller.destroyForSessionEnd();
+    }
+  }
+
+  clearChatFeedSessionCache();
+  clearTabChatSyncCursors();
+});
+
+test("channel probe gates re-sampling, predecessor promotion and queued reads through unmount and bounded retries", async (t) => {
+  setActiveAuthSessionUser(currentUserId);
+  const target = (id: number) => ({
+    baselineLastViewedAt: "2026-07-11T00:00:00.000Z",
+    baselineMainMentionCount: 0,
+    baselineUnreadCount: 4,
+    channelId: "channel-1",
+    clearsAllMainUnread: id >= 5,
+    clearsThreads: false,
+    remainingMainMentionCount: 0,
+    remainingMainUnreadCount: Math.max(0, 5 - id),
+    targetCreatedAt: `2026-07-11T00:0${id}:00.000Z`,
+    targetMessageId: `00${id}`,
+  });
+  for (const scenario of ["forbidden", "missing", "retry-success", "retry-exhausted", "queued-higher", "stale proof", "equal proof"] as const) {
+    await t.test(scenario, async () => {
+      const { clock, advanceBy } = createFakeClock();
+      const firstProbe = createDeferred<ChatChannel | null>();
+      const before404 = nextChatReadSequence();
+      const firstPatch = createDeferred<{ channel: ChatChannel }>();
+      const reads: string[] = [];
+      const evictions: string[] = [];
+      let probes = 0;
+      const readable = channel({ unreadCount: 3 });
+      const controller = new ChatReadReceiptController({
+        clock,
+        getAuthSession: getActiveAuthSessionSnapshot,
+        isAuthSessionCurrent: isAuthSessionSnapshotCurrent,
+        markChannelRead: async (_, { messageId }) => {
+          reads.push(messageId!);
+          if (messageId === "005") return firstPatch.promise;
+          return { channel: channel() };
+        },
+        onRefreshMissingTarget: async (channelId, messageId) => {
+          assert.equal(controller.isAutomaticReadBlocked(channelId), true);
+          evictions.push(messageId);
+          // Eviction can synchronously notify the observer, before the channel GET starts.
+          controller.commitReadTarget(target(4), { immediate: true });
+          return "unavailable";
+        },
+        onReconcileChannel: async () => {
+          if (++probes === 1) {
+            const startedAt = scenario === "stale proof" ? before404
+              : scenario === "equal proof" ? before404 + 1 : nextChatReadSequence();
+            return { startedAt, channel: await firstProbe.promise };
+          }
+          if (scenario === "retry-exhausted") throw new TypeError("network unavailable");
+          return { startedAt: nextChatReadSequence(), channel: readable };
+        },
+        setChannelUnread: async () => ({ channel: channel() }),
+      });
+      const unsubscribe = controller.subscribe({});
+      controller.onChannelOpen("channel-1", readable);
+      controller.commitReadTarget(target(5), { fallbackTarget: target(4), immediate: true });
+      if (scenario === "queued-higher") controller.commitReadTarget(target(6), { immediate: true });
+      firstPatch.reject(new ApiError(404, "/read", "not found"));
+      await flushMicrotasks(15);
+      for (const id of [4, 3, 2]) {
+        controller.commitReadTarget(target(id), { immediate: true });
+        controller.flushChannel("channel-1");
+      }
+      controller.onChannelOpen("channel-1", readable);
+      await advanceBy(1100);
+      assert.deepEqual(reads, ["005"]);
+      assert.deepEqual(evictions, ["005"]);
+      assert.equal(probes, 1);
+      assert.equal(controller.getOptimisticEntries().size, 0);
+      unsubscribe();
+      controller.dispose();
+      if (scenario === "stale proof" || scenario === "equal proof") firstProbe.resolve(readable);
+      else if (scenario === "missing") firstProbe.resolve(null);
+      else if (scenario === "forbidden") firstProbe.reject(new ApiError(403, "/bootstrap", "forbidden"));
+      else firstProbe.reject(new ApiError(503, "/bootstrap", "try later"));
+      await flushMicrotasks(15);
+      await advanceBy(chatReadReceiptRetryMs - 1);
+      assert.equal(probes, 1);
+      assert.deepEqual(reads, ["005"]);
+      await advanceBy(1);
+      await flushMicrotasks(15);
+      await advanceBy(30_000);
+      if (scenario === "missing" || scenario === "forbidden") {
+        controller.commitReadTarget(target(4), { immediate: true });
+        assert.equal(probes, 1);
+        assert.deepEqual(reads, ["005"]);
+      } else {
+        assert.equal(probes, 2);
+        if (scenario === "retry-exhausted") {
+          controller.reconcileServerChannel(readable);
+          controller.reconcileServerChannels([{ ...readable, lastMessageAt: target(5).targetCreatedAt }]);
+          controller.commitReadTarget(target(4), { immediate: true });
+          assert.deepEqual(reads, ["005"]);
+          const advanced = channel({ unreadCount: 3, lastMessageAt: target(6).targetCreatedAt });
+          controller.reconcileServerChannel(advanced);
+          assert.deepEqual(reads, ["005"]);
+          controller.confirmAuthoritativeChannelReadable(advanced.id, nextChatReadSequence(), advanced);
+        }
+        assert.deepEqual(reads, ["005", scenario === "queued-higher" ? "006" : "004"]);
+      }
+      assert.deepEqual(evictions, ["005"]);
+      controller.destroyForSessionEnd();
+    });
+  }
+});
+
+declare const window: Window & {
+  chat: {
+    bootstrap: ReturnType<typeof import("../src/features/chat/channels/useChatBootstrapState").useChatBootstrapState>;
+    feed: ReturnType<typeof import("../src/features/chat/feed/useChatFeedState").useChatFeedState>;
+    requests: Array<{ path: string; target?: string; resolve: (response: Response) => void }>;
+    notices: unknown[];
+    start(pageReconcile?: boolean): void;
+    arrive(previous: ChatMessage, latest: ChatMessage): void;
+    requestedMessageId: string | null;
+    send(kind: "send" | "retry" | "poll"): void;
+    refresh(messageId: string, options?: Parameters<typeof refreshChatMessage>[1]): void;
+    lastRefresh: ReturnType<typeof refreshChatMessage>;
+    openRelatedViews(): void;
+    panel: ReturnType<typeof import("../src/features/chat/channels/useChatPanelState").useChatPanelState>;
+    thread: ReturnType<typeof import("../src/features/chat/feed/useChatThreadState").useChatThreadState>;
+    refreshedIds: string[];
+    consumed: number;
+    invalidateOnly(): void;
+    startOldBootstrap(layer: "api" | "model"): void;
+    team(id: string): void;
+    reauthenticate(): void;
+    open(unreadCount: number, viewed?: boolean, epoch?: number, id?: string, requestedMessageId?: string): void;
+    leave(): void;
+    blocked(): boolean;
+    drive(id: string): void;
+    seed(messages: ChatMessage[], anchor?: string): void;
+    snapshot(): ReturnType<typeof createFeedSnapshot> | undefined;
+    affected(): string[];
+    invalidate(messageId?: string): void;
+  };
+};
+
+// Run the production hooks and keyed panel under React DOM. Only transport and the login context
+// are replaced. Keep the browser bundle in memory and every request local to the test page.
+test("chat window and drive ownership survive late responses in React", async (t) => {
+  const { build } = await import("esbuild");
+  const { chromium } = await import("@playwright/test");
+  const { outputFiles } = await build({
+    bundle: true,
+    minify: true,
+    write: false,
+    format: "iife",
+    jsx: "automatic",
+    loader: { ".css": "empty" },
+    define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}", __ORF_CLIENT_VERSION__: JSON.stringify("test") },
+    plugins: [{
+      name: "drive-test-login",
+      setup(build) {
+        build.onResolve({ filter: /state\/contexts$/ }, ({ importer }) =>
+          importer.endsWith("/ChatDrivePanel.tsx") ? { namespace: "test", path: "login" } : undefined);
+        build.onLoad({ filter: /^login$/, namespace: "test" }, () => ({ contents: "export const useAuthSession = () => ({ authUserId: 'reader' })" }));
+      },
+    }],
+    stdin: {
+      loader: "jsx",
+      resolveDir: process.cwd(),
+      contents: `
+        import { createRoot } from "react-dom/client";
+        import { MemoryRouter } from "react-router-dom";
+        import { setActiveAuthSessionUser } from "./src/state/authSessionGuard";
+        import { setActiveChatSyncTeamId } from "./src/features/chat/sync/chatSyncCursor";
+        import { getChatBootstrap } from "./src/state/apiClient";
+        import { invalidateChatBootstrap } from "./src/state/readModelQueries";
+        import { useChatMessageActions } from "./src/features/chat/feed/useChatMessageActions";
+        import { useChatFeedState } from "./src/features/chat/feed/useChatFeedState";
+        import { useChatThreadState } from "./src/features/chat/feed/useChatThreadState";
+        import { useChatPanelState } from "./src/features/chat/channels/useChatPanelState";
+        import { subscribeChatAuthoritativeMessages } from "./src/features/chat/feed/chatMessageSyncTracker";
+        import { refreshChatMessage } from "./src/features/chat/feed/chatMessageRefresh";
+        import { getSessionChatReadReceiptController } from "./src/features/chat/feed/chatReadReceiptController";
+        import { useChatBootstrapState } from "./src/features/chat/channels/useChatBootstrapState";
+        import { ChatRightPanel } from "./src/features/chat/channels/ChatRightPanel";
+        import { createReconciliationCoordinator } from "./src/features/realtime/realtimeRecoveryModel";
+        import { replaceFeedMessages } from "./src/features/chat/feed/chatModels";
+        import { chatFeedSessionSnapshots, invalidateChatFeedPreviews, recordChatFeedAffectedMessages,
+          peekChatFeedAffectedMessages } from "./src/features/chat/feed/chatFeedSessionCache";
+        const root = createRoot(document.getElementById("root"));
+        const user = ${JSON.stringify(currentUserId)};
+        const channel = ${JSON.stringify(channel())};
+        setActiveAuthSessionUser(user);
+        const noop = () => {};
+        const notices = [];
+        const notify = value => notices.push(value);
+        const requests = [];
+        window.fetch = (url, init) => new Promise(resolve => requests.push({
+          path: url.split("?")[0], target: url.endsWith("/read") && JSON.parse(init.body).messageId, resolve,
+        }));
+        const coordinator = createReconciliationCoordinator({
+          onStateChange: noop, reconcile: (_, signal) => feed.reconcileLatestMessagesPreservingPosition(signal),
+        });
+        let feed, actions;
+        function Feed({ activeChannel, viewed, epoch, requestedMessageId = null, onReconcileChannel }) {
+          window.chat.requestedMessageId = requestedMessageId;
+          feed = useChatFeedState({
+            onReconcileChannel,
+            activeChannel, channels: activeChannel ? [activeChannel] : [], currentUserId: user, bootstrapSwitchEpoch: epoch,
+            appAttentionState: { activelyViewed: viewed, visible: true, focused: true },
+            requestedMessageId, notify, onChannelUpdate: noop, onUnreadSummaryRefresh: async () => {},
+            onRequestedMessageLocated: notify, onRequestedMessageConsumed: expectedId => {
+              if (expectedId && expectedId !== requestedMessageId) throw new Error("wrong deep link");
+              window.chat.consumed++;
+              if (requestedMessageId) window.chat.open(activeChannel.unreadCount, viewed, epoch, activeChannel.id);
+            },
+            onRequestedMessageUnavailable: () => notify("missing"),
+          });
+          actions = useChatMessageActions({
+            ...feed, activeChannel, channels: activeChannel ? [activeChannel] : [], currentUser: { id: user },
+            notify, applyChannel: noop, applyMessage: feed.applyMessageToFeed, resolveThreadPendingMessage: noop,
+            markThreadPendingMessageSending: noop, markThreadPendingMessageSendError: noop,
+            onMainMessageSendStart: feed.beginMainMessageSendRead, onMainMessageSent: feed.completeMainMessageSendRead,
+            onMainMessageSendFailed: feed.failMainMessageSendRead,
+          });
+          return <div ref={feed.messageScrollRef} onScroll={feed.handleMessageScroll} style={{ height: 300, overflow: "auto" }}>
+            <div className="orf-chat-message-list">{feed.messages.map(m =>
+              <div key={m.id} data-chat-message-id={m.id} style={{height: feed.messages.length >= 60 ? 42 : 34}}>{m.id}</div>)}</div>
+          </div>;
+        }
+        function Bootstrap({ pageReconcile }) {
+          const state = useChatBootstrapState({ currentUserId: user, readModelInvalidations: [], notify });
+          window.chat.bootstrap = state;
+          return <Feed activeChannel={state.channels[0] ?? null} viewed={true} epoch={state.bootstrap?.switchEpoch}
+            onReconcileChannel={pageReconcile ? state.reconcileChannelFromBootstrap : undefined}/>;
+        }
+        function RelatedViews() {
+          window.chat.panel = useChatPanelState({ activeChannelId: channel.id, currentUserId: user, notify });
+          window.chat.thread = useChatThreadState({ isThreadPanelActive: true, notify,
+            onActivateThreadPanel: noop, onChannelUpdate: noop, onUnreadSummaryRefresh: async () => {} });
+          return null;
+        }
+        window.chat = {
+          start: pageReconcile => root.render(<Bootstrap pageReconcile={pageReconcile}/>),
+          arrive(previous, latest) {
+            const members = channel.members.map(m => m.userId !== user ? m : {
+              ...m, lastReadAt: previous.createdAt, lastReadMessageId: previous.id, lastViewedAt: previous.createdAt,
+            });
+            root.render(<Feed activeChannel={{...channel, members, lastMessageAt: latest.createdAt, unreadCount: 1}}
+              viewed={true} epoch={0} requestedMessageId={this.requestedMessageId}/>);
+          },
+          requests, notices, consumed: 0,
+          refresh(id, options) { this.lastRefresh = refreshChatMessage({ channelId: channel.id, id }, options); },
+          refreshedIds: [],
+          openRelatedViews() {
+            subscribeChatAuthoritativeMessages((messages, source) => {
+              if (source === "refresh") this.refreshedIds.push(...messages.map(m => m.id));
+            });
+            root.render(<RelatedViews/>);
+          },
+          invalidateOnly: () => invalidateChatFeedPreviews([channel.id]),
+          startOldBootstrap(layer) {
+            invalidateChatBootstrap();
+            if (layer === "api") void getChatBootstrap();
+            else void this.bootstrap.refreshBootstrap(false);
+          },
+          send(kind) {
+            if (kind === "retry") actions.handleRetryPendingMessage(this.snapshot().pendingMessages[0]);
+            else if (kind === "poll") void actions.handleCreatePoll({ question: "Q", options: ["A", "B"] }).catch(error => notify(error.message));
+            else return actions.handleSendMessage({ channelId: channel.id, attachments: [], draft: { text: "post", mentions: [] } });
+          },
+          team: id => setActiveChatSyncTeamId(user, id),
+          reauthenticate() { setActiveAuthSessionUser(null); setActiveAuthSessionUser(user); },
+          open: (unreadCount, viewed = true, epoch = 0, id = channel.id, requestedMessageId) =>
+            root.render(<Feed activeChannel={{...channel, id, unreadCount}} viewed={viewed} epoch={epoch} requestedMessageId={requestedMessageId}/>),
+          leave: () => root.render(null),
+          blocked: () => getSessionChatReadReceiptController().isAutomaticReadBlocked(channel.id),
+          drive: id => root.render(<MemoryRouter><ChatRightPanel activePanel="files" canManage canWrite
+            channel={{...channel, id, displayName: id}} notify={notify} onAnnouncementMessage={notify}/></MemoryRouter>),
+          seed: (messages, anchor) => chatFeedSessionSnapshots().set(channel.id, {
+            ...replaceFeedMessages(undefined, messages), scrollAnchor: anchor ? { messageId: anchor, offsetTop: 0 } : null,
+          }),
+          snapshot: () => chatFeedSessionSnapshots().get(channel.id),
+          affected: () => peekChatFeedAffectedMessages(channel.id),
+          invalidate(messageId = "007") {
+            invalidateChatFeedPreviews([channel.id]);
+            recordChatFeedAffectedMessages(channel.id, [messageId]);
+            coordinator.request({ epoch: 1, reason: "realtime-event" });
+          },
+          get feed() { return feed; },
+        };
+      `,
+    },
+  });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const rows = Array.from({ length: 7 }, (_, index) => message({
+    id: `00${index + 1}`, createdAt: `2026-07-11T00:0${index + 1}:00.000Z`,
+  }));
+  const unread = (messages: ChatMessage[]) => ({
+    target: { kind: "main", context: { messages, hasNewerMessages: false, hasOlderMessages: false, targetMessageId: messages[0].id } },
+  });
+  const mount = async (sub: typeof t, width = 1280) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    sub.after(() => page.close());
+    page.setDefaultTimeout(5000);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    sub.after(() => assert.deepEqual(errors, []));
+    await page.route("**/*", (route) => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+    await page.goto("https://chat.test/");
+    await page.evaluate(outputFiles[0].text);
+    for (const name of ["tokens", "foundation", "material", "controls", "primitives", "overlays", "pages/chat"]) {
+      await page.addStyleTag({ path: `src/styles/${name}.css` });
+    }
+    const reply = async (index: number, path: string, body: unknown, status = 200) => {
+      await page.waitForFunction(i => !!window.chat.requests[i], index);
+      const actual = await page.evaluate(({ index, body, status }) => {
+        const request = window.chat.requests[index];
+        request.resolve(Response.json(body, { status }));
+        return request.path;
+      }, { index, body, status });
+      assert.ok(actual.endsWith(path), actual);
+    };
+    const settle = () => page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const reads = () => page.evaluate(() => window.chat.requests.flatMap(r => r.target || []));
+    return { page, reply, reads, settle };
+  };
+
+  const context = (messages: ChatMessage[], targetMessageId: string, hasNewerMessages = false) => ({
+    messages, targetMessageId, hasNewerMessages, hasOlderMessages: false,
+  });
+  const liveRows = rows.slice(0, 6);
+  const afterDeletion = [...liveRows, { ...rows[6], deletedAt: rows[6].createdAt }];
+  for (const kind of ["unread", "silent restore", "deep link", "jump"] as const) {
+    await t.test(`invalidated ${kind} confirms the same position without resurrecting 007`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      const isUnread = kind === "unread" || kind === "jump";
+      const path = isUnread ? "/unread-target" : "/messages/003/context";
+      const response = (items: ChatMessage[]) => isUnread ? unread(items) : context(items, "003");
+      let index = 0;
+      if (kind === "jump") {
+        await page.evaluate(() => window.chat.open(1, false));
+        await reply(index++, "/unread-target", unread(liveRows));
+        await page.waitForFunction(() => !window.chat.feed.messagesLoading);
+        await page.evaluate(() => { void window.chat.feed.jumpToUnread({ surface: "main", contextRequired: true }); });
+      } else {
+        if (kind === "silent restore") await page.evaluate(items => window.chat.seed(items, "003"), liveRows);
+        await page.evaluate(kind => window.chat.open(kind === "unread" ? 7 : 0, true, 0, "channel-1",
+          kind === "deep link" ? "003" : undefined), kind);
+      }
+      await page.waitForFunction(i => !!window.chat.requests[i], index);
+      await page.evaluate(() => window.chat.invalidate());
+      await page.waitForFunction(i => !!window.chat.requests[i], index + 1);
+      await reply(index, path, response(rows));
+      await page.waitForFunction(i => !!window.chat.requests[i], index + 2);
+      await settle();
+      assert.deepEqual(await page.evaluate(() => [
+        window.chat.feed.messages.some(m => m.id === "007"), !!window.chat.snapshot()?.syncedAt,
+      ]), [false, false]);
+      assert.deepEqual(await reads(), []);
+      const fresh = liveRows.map(item => ({ ...item, body: "fresh" }));
+      await reply(index + 2, path, response(fresh));
+      await page.waitForFunction(() => window.chat.feed.messages[0]?.body === "fresh" && !!window.chat.snapshot()?.syncedAt);
+      assert.equal(await page.evaluate(() => window.chat.snapshot()?.windowKind), isUnread ? "unread" : "context");
+      if (kind === "unread") await page.waitForFunction(() => window.chat.requests.some(r => r.target === "006"));
+      if (kind === "deep link") await page.waitForFunction(() => window.chat.notices.includes("003"));
+      await reply(index + 1, "/messages", { messages: afterDeletion, hasMore: false });
+      await settle();
+      assert.ok(!(await reads()).includes("007"));
+      assert.equal(await page.evaluate(() => window.chat.feed.messages.some(m => m.id === "007" && !m.deletedAt)), false);
+    });
+  }
+
+  await t.test("a new link supersedes the retry of an invalidated unread context", async (sub) => {
+    const { page, reply, settle } = await mount(sub);
+    await page.evaluate(() => window.chat.open(1, false));
+    await page.waitForFunction(() => !!window.chat.requests[0]);
+    await page.evaluate(() => window.chat.invalidate());
+    await page.waitForFunction(() => !!window.chat.requests[1]);
+    await reply(0, "/unread-target", unread(rows));
+    await page.waitForFunction(() => !!window.chat.requests[2]);
+    await page.evaluate(() => window.chat.open(1, false, 0, "channel-1", "003"));
+    await reply(3, "/messages/003/context", context(liveRows, "003"));
+    await reply(2, "/unread-target", unread(rows));
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.snapshot()?.windowKind, window.chat.feed.messages.at(-1)?.id]), ["context", "006"]);
+  });
+
+  await t.test("a second invalidation drops the retry without spinning or restoring the stale window", async (sub) => {
+    const { page, reply, reads, settle } = await mount(sub);
+    await page.evaluate(() => window.chat.open(7));
+    await page.waitForFunction(() => !!window.chat.requests[0]);
+    await page.evaluate(() => window.chat.invalidate());
+    await page.waitForFunction(() => !!window.chat.requests[1]);
+    await reply(0, "/unread-target", unread(rows));
+    await page.waitForFunction(() => !!window.chat.requests[2]);
+    await page.evaluate(() => window.chat.invalidate());
+    await reply(2, "/unread-target", unread(rows));
+    await page.waitForFunction(() => !window.chat.feed.messagesLoading);
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.requests.length, !!window.chat.snapshot()?.syncedAt,
+      window.chat.feed.messages.length]), [3, false, 0]);
+    assert.deepEqual(await reads(), []);
+    // Invalidate the queued reconciliation itself without scheduling another one.
+    await reply(1, "/messages", { messages: rows });
+    await page.waitForFunction(() => !!window.chat.requests[3]);
+    await page.evaluate(() => window.chat.invalidateOnly());
+    await reply(3, "/messages", { messages: rows });
+    await reply(4, "/messages", { messages: liveRows, hasMore: false });
+    await page.waitForFunction(() => window.chat.requests[5]?.target === "006");
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.requests.length), 6);
+    assert.deepEqual(await reads(), ["006"]);
+  });
+
+  for (const kind of ["deep link", "unread", "silent restore", "jump"] as const) {
+    for (const count of [2, 3]) for (const early of [false, true]) {
+      await t.test(`${kind} after ${count} invalidations / latest ${early ? "before" : "after"} exhaustion`, async (sub) => {
+        const { page, reply, reads, settle } = await mount(sub, count === 3 ? 390 : 1280);
+        const byUnread = kind === "unread" || kind === "jump";
+        const path = byUnread ? "/unread-target" : "/messages/003/context";
+        const stale = byUnread ? unread(rows) : context(rows, "003");
+        const start = kind === "jump" ? 1 : 0;
+        if (kind === "jump") {
+          await page.evaluate(() => window.chat.open(1, false));
+          await reply(0, "/unread-target", unread(liveRows));
+          await page.waitForFunction(() => !window.chat.feed.messagesLoading);
+          await page.evaluate(() => { void window.chat.feed.jumpToUnread({ surface: "main", contextRequired: true }); });
+        } else {
+          if (kind === "silent restore") await page.evaluate(items => window.chat.seed(items, "003"), liveRows);
+          await page.evaluate(kind => window.chat.open(kind === "unread" ? 7 : 0, false, 0, "channel-1",
+            kind === "deep link" ? "003" : undefined), kind);
+        }
+        await page.waitForFunction(i => !!window.chat.requests[i], start);
+        await page.evaluate(() => window.chat.invalidate());
+        await reply(start, path, stale);
+        await page.waitForFunction(i => !!window.chat.requests[i], start + 2);
+        await page.evaluate(count => {
+          window.chat.invalidate("006");
+          if (count === 3) window.chat.invalidate("005");
+        }, count);
+        await reply(start + 1, "/messages", { messages: rows });
+        await page.waitForFunction(i => !!window.chat.requests[i], start + 3);
+        const fresh = afterDeletion.map(m => ({ ...m, body: "authoritative" }));
+        const latest = () => reply(start + 3, "/messages", { messages: fresh, hasMore: false });
+        if (early) {
+          await latest();
+          await page.waitForFunction(() => !!window.chat.snapshot()?.syncedAt);
+        }
+        await reply(start + 2, path, stale);
+        await settle();
+        if (!early) {
+          assert.equal(await page.evaluate(() => !!window.chat.snapshot()?.syncedAt), false);
+          await latest();
+        }
+        await settle();
+        assert.deepEqual(await page.evaluate(() => [
+          window.chat.snapshot()?.windowKind, window.chat.feed.messages[0]?.body,
+          window.chat.feed.messages.some(m => m.id === "007" && !m.deletedAt),
+          window.chat.feed.messagesLoading, window.chat.feed.canLoadLatest,
+          window.chat.consumed, window.chat.notices, window.chat.requests.length,
+        ]), ["latest", "authoritative", false, false, false, kind === "deep link" ? 1 : 0, [], start + 4]);
+        assert.deepEqual(await reads(), []);
+      });
+    }
+  }
+
+  for (const failure of ["none", "unread", "latest"] as const) {
+    await t.test(`exhaustion without reconciliation fetches one page / failure ${failure}`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      let i = 0;
+      if (failure === "unread") {
+        await page.evaluate(items => { window.chat.seed(items, "003"); window.chat.open(7); }, liveRows);
+        await reply(i++, "/unread-target", {}, 500);
+      } else {
+        await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "003"));
+      }
+      for (let n = 0; n < 2; n++) {
+        await page.waitForFunction(index => !!window.chat.requests[index], i);
+        await page.evaluate(() => window.chat.invalidateOnly());
+        await reply(i++, "/messages/003/context", context(rows, "003"));
+      }
+      await reply(i++, "/messages", { messages: liveRows }, failure === "latest" ? 500 : 200);
+      await settle();
+      assert.equal(await page.evaluate(() => window.chat.feed.messages.length), failure === "latest" ? 0 : 6);
+      assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), failure !== "none");
+      if (failure !== "none") {
+        await page.evaluate(() => window.chat.feed.markChannelReadOnComposerFocus());
+        assert.deepEqual(await reads(), []);
+      }
+      assert.equal(await page.evaluate(() => window.chat.requests.filter(r => !r.target).length), i);
+    });
+  }
+
+  for (const newerFirst of [false, true]) {
+    for (const status of [404, 410, 500]) {
+      await t.test(`unread ${status} fallback with ${newerFirst ? "fresh" : "stale"} GET first keeps the correct read permission`, async (sub) => {
+        const { page, reply, reads, settle } = await mount(sub);
+        await page.evaluate(() => window.chat.open(7));
+        await reply(0, "/unread-target", {}, status);
+        await page.waitForFunction(() => !!window.chat.requests[1]);
+        await page.evaluate(() => window.chat.invalidate());
+        await page.waitForFunction(() => !!window.chat.requests[2]);
+        const stale = () => reply(1, "/messages", { messages: liveRows, hasMore: false });
+        if (!newerFirst) await stale();
+        await reply(2, "/messages", { messages: rows, hasMore: false });
+        await page.waitForFunction(() => window.chat.feed.messages.length === 7 && !window.chat.feed.messagesLoading);
+        if (newerFirst) await stale();
+        await settle();
+        await page.evaluate(() => window.chat.feed.markChannelReadOnComposerFocus());
+        if (status !== 500) await page.waitForFunction(() => window.chat.requests.some(r => r.target === "007"));
+        assert.deepEqual(await reads(), status === 500 ? [] : ["007"]);
+        assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), status === 500);
+        assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "007");
+      });
+    }
+  }
+
+  const sequence = Array.from({ length: 201 }, (_, index) => message({
+    id: String(index + 1).padStart(3, "0"), createdAt: new Date(Date.UTC(2026, 6, 11, 0, index + 1)).toISOString(),
+  }));
+  const first60 = sequence.slice(0, 60);
+  const mount60 = async (sub: typeof t, from: "history" | "latest", viewed = false, width = from === "history" ? 1280 : 390) => {
+    const view = await mount(sub, width);
+    const { page, reply, settle } = view;
+    await page.evaluate(({ from, items, viewed }) => {
+      if (from === "history") window.chat.seed(items, "030");
+      window.chat.open(0, viewed);
+    }, { from, items: first60, viewed });
+    if (from === "history") await reply(0, "/messages/030/context", context(first60, "030", true));
+    else await reply(0, "/messages", { messages: first60, hasMore: false });
+    await page.waitForFunction(() => !window.chat.feed.messagesLoading && window.chat.feed.messages.length === 60);
+    await settle();
+    await page.evaluate(from => {
+      const element = window.chat.feed.messageScrollRef.current!;
+      if (from === "history") element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1002 }));
+      element.scrollTop = 2220;
+    }, from);
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollTop), 2220);
+    return view;
+  };
+  const scrollUp = async ({ page, settle }: Awaited<ReturnType<typeof mount>>) => {
+    await page.evaluate(() => {
+      const element = window.chat.feed.messageScrollRef.current!;
+      const scrolled = new Promise<void>(resolve => element.addEventListener("scroll", () => resolve(), { once: true }));
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1320 }));
+      element.scrollTop = 900;
+      return scrolled;
+    });
+    await settle();
+  };
+
+  const followAndFocus = async ({ page, settle }: Awaited<ReturnType<typeof mount>>, items: ChatMessage[]) => {
+    await page.evaluate(items => {
+      window.chat.arrive(items.at(-2)!, items.at(-1)!);
+      const element = window.chat.feed.messageScrollRef.current!;
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: 4000 }));
+      element.scrollTop = element.scrollHeight;
+    }, items);
+    await settle();
+    await page.evaluate(() => window.chat.feed.markChannelReadOnComposerFocus());
+    await settle();
+  };
+
+  for (const scenario of ["single", "retry", "exhausted", "anchor only", "failure"] as const) {
+    await t.test(`silent 040 restore verifies the user's live anchor at 900 / ${scenario}`, async (sub) => {
+      const view = await mount(sub, scenario === "single" ? 1280 : 390);
+      const { page, reply, reads, settle } = view;
+      await page.evaluate(items => { window.chat.seed(items, "040"); window.chat.open(0); }, first60);
+      await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+      await settle();
+      const stale = context(first60.map(m => ({ ...m, body: "obsolete" })), "040");
+      const top = () => page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollTop);
+      const verifyPage = (i: number) => reply(i, "/messages", { messages: first60, hasMore: false });
+      const duringRetry = scenario === "retry" || scenario === "exhausted";
+      const hasPage = scenario !== "anchor only" && scenario !== "failure";
+      if (hasPage) await page.evaluate(() => window.chat.invalidate("040"));
+      if (scenario === "anchor only") await page.evaluate(() => window.chat.invalidateOnly());
+      if (duringRetry) {
+        await reply(0, "/messages/040/context", stale);
+        await page.waitForFunction(() => !!window.chat.requests[2]);
+      }
+      await scrollUp(view);
+      assert.equal(await top(), 900);
+      if (duringRetry) await page.evaluate(() => window.chat.invalidate("041"));
+      await reply(duringRetry ? 2 : 0, "/messages/040/context", stale, scenario === "failure" ? 500 : 200);
+      const anchorIndex = duringRetry ? 3 : hasPage ? 2 : 1;
+      await page.waitForFunction(i => !!window.chat.requests[i], anchorIndex);
+      await settle();
+      assert.equal(await top(), 900);
+      assert.deepEqual(await reads(), []);
+      assert.equal(await page.evaluate(() => window.chat.feed.messages.some(m => m.body === "obsolete")), false);
+      let next = anchorIndex + 1;
+      if (scenario === "failure") {
+        await verifyPage(1);
+      } else {
+        const anchor = await page.evaluate(i => window.chat.requests[i].path.split("/").at(-2)!, anchorIndex);
+        assert.ok(["022", "023"].includes(anchor), anchor);
+        const answerAnchor = () => reply(anchorIndex, "/messages/" + anchor + "/context", context(first60, anchor));
+        if (scenario === "exhausted") {
+          await page.evaluate(() => window.chat.invalidate("042"));
+          await answerAnchor();
+        }
+        if (hasPage) await verifyPage(1);
+        if (duringRetry) await verifyPage(next++);
+        if (scenario === "anchor only") await answerAnchor();
+      }
+      await settle();
+      assert.equal(await top(), 900);
+      assert.equal(await page.evaluate(() => window.chat.requests.length), next);
+      const visible = sequence.slice(0, 61);
+      await page.evaluate(() => window.chat.invalidate("061"));
+      await reply(next, "/messages", { messages: visible, hasMore: false });
+      await settle();
+      assert.equal(await top(), 900);
+      assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "061");
+      await followAndFocus(view, visible);
+      if (scenario !== "failure") await page.waitForFunction(() => window.chat.requests.at(-1)?.target === "061");
+      assert.deepEqual(await reads(), scenario === "failure" ? [] : ["061"]);
+      assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), scenario === "failure");
+      // The live page alone must suffice even while the additional anchor GET is outstanding.
+      if (scenario === "single" || scenario === "retry") {
+        const path = await page.evaluate(i => window.chat.requests[i].path, anchorIndex);
+        await reply(anchorIndex, path, context(first60, path.split("/").at(-2)!));
+        await settle();
+        assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "061");
+      }
+    });
+  }
+
+  await t.test("overlap outside the current reading anchor cannot authorize a cached preview", async (sub) => {
+    const view = await mount(sub, 390);
+    const { page, reply, reads, settle } = view;
+    await page.evaluate(items => { window.chat.seed(items, "040"); window.chat.open(0); }, first60);
+    await page.waitForFunction(() => window.chat.feed.messages.length === 60);
+    await settle();
+    await page.evaluate(() => window.chat.invalidate("040"));
+    await scrollUp(view);
+    await reply(0, "/messages/040/context", context(first60, "040"));
+    await page.waitForFunction(() => !!window.chat.requests[2]);
+    await reply(1, "/messages", { messages: sequence.slice(30, 61), hasMore: true });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.feed.messageScrollRef.current!.scrollTop,
+      window.chat.feed.messages.at(-1)?.id]), [900, "061"]);
+    await page.evaluate(items => window.chat.arrive(items[59], items[60]), sequence.slice(0, 61));
+    await settle();
+    await page.evaluate(() => window.chat.feed.markChannelReadOnComposerFocus());
+    assert.deepEqual(await reads(), []);
+    const anchor = await page.evaluate(() => window.chat.requests[2].path.split("/").at(-2)!);
+    await reply(2, "/messages/" + anchor + "/context", context(sequence.slice(0, 61), anchor));
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollTop), 900);
+    await followAndFocus(view, sequence.slice(0, 61));
+    await page.waitForFunction(() => window.chat.requests.at(-1)?.target === "061");
+    assert.deepEqual(await reads(), ["061"]);
+  });
+
+  for (const stop of ["failure", "scroll"] as const) {
+    await t.test(`post-send ${stop} retires the URL without granting preview eligibility`, async (sub) => {
+      const view = await mount(sub);
+      const { page, reply, reads, settle } = view;
+      await page.evaluate(items => {
+        window.chat.seed(items, "040");
+        window.chat.open(0, true, 0, "channel-1", "030");
+      }, first60);
+      await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+      await page.evaluate(() => window.chat.send("send"));
+      await reply(1, "/messages", { channel: channel(), message: { ...sequence[70], authorUserId: currentUserId } });
+      await page.waitForFunction(() => !!window.chat.requests[2]);
+      if (stop === "scroll") await scrollUp(view);
+      await reply(2, "/messages", {}, 500);
+      await reply(0, "/messages/030/context", context(first60, "030", true));
+      await settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.requests.length, window.chat.feed.canLoadLatest]), [null, 1, 3, true]);
+      await followAndFocus(view, first60);
+      assert.deepEqual(await reads(), []);
+    });
+  }
+
+  const mainSends = ["send", "retry", "poll"] as const;
+  const beginHistorySend = async (
+    sub: typeof t, kind: typeof mainSends[number], { linked = true, top = 2220 } = {},
+  ) => {
+    const view = await mount60(sub, "history", true, linked ? 1280 : 390);
+    const { page, reply, settle } = view;
+    if (kind === "retry") {
+      await page.evaluate(() => window.chat.send("send"));
+      await reply(1, "/messages", {}, 400);
+      await settle();
+    }
+    if (top === 900) await scrollUp(view);
+    const link = kind === "retry" ? 2 : 1;
+    if (linked) {
+      await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "030"));
+      await page.waitForFunction(i => window.chat.feed.messagesLoading && !!window.chat.requests[i], link);
+    }
+    const postIndex = linked ? link + 1 : link;
+    await page.evaluate(kind => window.chat.send(kind), kind);
+    await page.waitForFunction(i => !!window.chat.requests[i], postIndex);
+    assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.feed.messageScrollRef.current!.scrollTop]), [linked ? "030" : null, 0, top]);
+    const post = { ...sequence[70], authorUserId: currentUserId };
+    const through71 = [...sequence.slice(0, 70), post];
+    const finishPost = (status = 200) => reply(postIndex, kind === "poll" ? "/polls" : "/messages",
+      status === 200 ? { message: post, channel: channel() } : {}, status);
+    const staleLink = () => linked && reply(link, "/messages/030/context", context(first60, "030", true));
+    return { ...view, link, postIndex, through71, finishPost, staleLink };
+  };
+
+  const verifyReadAtTail = async (view: Awaited<ReturnType<typeof mount>>, messages: ChatMessage[]) => {
+    const target = messages.at(-1)!.id;
+    await followAndFocus(view, messages);
+    await view.page.waitForFunction(id => window.chat.requests.at(-1)?.target === id, target);
+    assert.deepEqual(await view.reads(), [target]);
+  };
+
+  const checkRecoveryTo72 = async (
+    view: Awaited<ReturnType<typeof beginHistorySend>>, index: number, top: number, confirmed = view.through71,
+  ) => {
+    const { page, reply, reads, settle } = view;
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.feed.messageScrollRef.current!.scrollTop, window.chat.requests.length]), [null, 1, top, index]);
+    assert.deepEqual(await reads(), []);
+    // 072 arrives after the local send attempt, including any retained failed placeholder.
+    const createdAt = new Date(Math.max(Date.now(), Date.parse(sequence[71].createdAt))).toISOString();
+    const through72 = [...confirmed, { ...sequence[71], createdAt }];
+    await page.evaluate(() => window.chat.invalidate("072"));
+    await reply(index, "/messages", { messages: through72, hasMore: false });
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "072");
+    assert.equal(await page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollTop), top);
+    await verifyReadAtTail(view, through72);
+  };
+
+  for (const kind of mainSends) for (const stop of ["scroll", 400, 503] as const) {
+    await t.test(`POST ${kind} / ${stop} releases 030 before any latest GET and can read 072`, async (sub) => {
+      const view = await beginHistorySend(sub, kind);
+      if (stop === "scroll") {
+        await scrollUp(view);
+        assert.deepEqual(await view.page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+          window.chat.feed.messageScrollRef.current!.scrollTop]), [null, 1, 900]);
+      }
+      await view.finishPost(stop === "scroll" ? 200 : stop);
+      await view.staleLink();
+      if (stop === "scroll") await checkRecoveryTo72(view, view.link + 2, 900);
+      else await checkRecoveryTo72(view, view.link + 2, 2220, sequence.slice(0, 70));
+    });
+  }
+
+  for (const next of ["035", "035 and late success", "035 after scroll", "channel", "team", "login", "another send"] as const) {
+    await t.test(`old POST cannot consume the link owned by ${next}`, async (sub) => {
+      const view = await beginHistorySend(sub, "poll");
+      const { page, settle, reply, finishPost, staleLink, link } = view;
+      if (next === "035 after scroll") await scrollUp(view);
+      const consumed = next === "035 after scroll" ? 1 : 0;
+      const expected = next.startsWith("035") ? "035" : "030";
+      await page.evaluate(({ next, expected }) => {
+        if (next === "another send") return window.chat.send("send");
+        if (next === "login") return window.chat.reauthenticate();
+        if (next === "team") { window.chat.team("A"); window.chat.team("B"); }
+        window.chat.open(0, true, next === "team" ? 1 : 0, next === "channel" ? "channel-B" : "channel-1", expected);
+      }, { next, expected });
+      if (next !== "login") await page.waitForFunction(i => !!window.chat.requests[i], link + 2);
+      await finishPost(next === "035 and late success" ? 200 : 400);
+      await staleLink();
+      await settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.requests.length]), [expected, consumed, next === "login" ? link + 2 : link + 3]);
+      if (expected === "035") {
+        await reply(link + 2, "/messages/035/context", context(first60, "035", true));
+        await page.waitForFunction(() => window.chat.notices.includes("035"));
+        assert.equal(await page.evaluate(() => window.chat.consumed), consumed + 1);
+      } else if (next === "another send") {
+        await reply(link + 2, "/messages", {}, 400);
+        await settle();
+        assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), [null, 1]);
+      }
+    });
+  }
+
+  for (const [kind, action] of [
+    ["send", "scroll"], ["send", "failure"], ["send", "new link and failure"],
+    ["send", "new link and stale success"], ["retry", "failure"], ["poll", "scroll"],
+  ] as const) {
+    await t.test(`post-send cleanup owns only the preempted 030 link / ${kind}, ${action}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind);
+      const { page, reply, settle, link, through71, finishPost, staleLink } = view;
+      await finishPost();
+      await page.waitForFunction(i => !!window.chat.requests[i], link + 2);
+      assert.equal(await page.evaluate(() => window.chat.requestedMessageId), "030");
+      if (action.startsWith("new link")) {
+        await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "035"));
+        await page.waitForFunction(i => !!window.chat.requests[i], link + 3);
+      } else if (action === "scroll") {
+        await scrollUp(view);
+        assert.equal(await page.evaluate(() => window.chat.requestedMessageId), null);
+      }
+      await staleLink();
+      await reply(link + 2, "/messages", { messages: through71, hasMore: false }, action.endsWith("failure") ? 500 : 200);
+      await settle();
+      if (action.startsWith("new link")) {
+        assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+          window.chat.feed.messagesLoading]), ["035", 0, true]);
+        await reply(link + 3, "/messages/035/context", context(first60, "035", true));
+        await page.waitForFunction(() => window.chat.notices.includes("035"));
+        assert.equal(await page.evaluate(() => window.chat.consumed), 1);
+        return;
+      }
+      await checkRecoveryTo72(view, link + 3, action === "scroll" ? 900 : 2220);
+    });
+  }
+
+  const deleted71 = [...sequence.slice(0, 70), { ...sequence[70], authorUserId: currentUserId,
+    deletedAt: sequence[71].createdAt, body: "" }];
+  const assertTail = async (
+    { page, settle, reads }: Awaited<ReturnType<typeof mount>>, visible: string, staged: string | null, top = 900,
+  ) => {
+    await settle();
+    assert.deepEqual(await page.evaluate(() => {
+      const { feed, snapshot } = window.chat;
+      const element = feed.messageScrollRef.current!;
+      const anchor = Array.from(element.querySelectorAll("[data-chat-message-id]")).find(row =>
+        row.getBoundingClientRect().bottom > element.getBoundingClientRect().top);
+      return [feed.messages.at(-1)?.id, snapshot()?.latestWindowMessages.at(-1)?.id ?? null,
+        feed.hasNewerMessages, element.scrollTop, anchor?.getAttribute("data-chat-message-id")];
+    }), [visible, staged, !!staged, top, top === 900 ? "022" : "053"]);
+    assert.deepEqual(await reads(), []);
+  };
+
+  for (const kind of mainSends) for (const linked of [true, false]) {
+    for (const stop of ["POST 400", "scroll"] as const) {
+      await t.test(`staged 072 settles on ${stop} / ${kind}, link=${linked}`, async (sub) => {
+        const top = stop === "scroll" ? 2220 : 900;
+        const view = await beginHistorySend(sub, kind, { linked, top });
+        const { page, reply, finishPost, postIndex, staleLink } = view;
+        const createdAt = new Date(Math.max(Date.now(), Date.parse(sequence[71].createdAt))).toISOString();
+        const tail = [...sequence.slice(0, 70), { ...sequence[71], createdAt }];
+        await page.evaluate(() => window.chat.invalidate("072"));
+        await reply(postIndex + 1, "/messages", { messages: tail, hasMore: false });
+        await assertTail(view, "060", "072", top);
+        if (stop === "scroll") await scrollUp(view);
+        else await finishPost(400);
+        await assertTail(view, "072", null);
+        assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]),
+          [null, Number(linked)]);
+        if (stop === "scroll") await finishPost();
+        await staleLink();
+        await assertTail(view, "072", null);
+        assert.equal(await page.evaluate(() => window.chat.requests.length), postIndex + 2);
+        await verifyReadAtTail(view, tail);
+      });
+    }
+
+    await t.test(`deleted 071 releases the same page and later reconciliations / ${kind}, link=${linked}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind, { linked, top: 900 });
+      const { page, reply, finishPost, postIndex, staleLink } = view;
+      await finishPost();
+      await reply(postIndex + 1, "/messages", { messages: deleted71, hasMore: false });
+      await assertTail(view, "071", null);
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.feed.messages.at(-1)?.deletedAt]), [null, Number(linked), deleted71.at(-1)!.deletedAt]);
+      await staleLink();
+      const tail = [...deleted71];
+      let nextRequest = postIndex + 2;
+      for (const next of sequence.slice(71, 73)) {
+        tail.push(next);
+        await page.evaluate(id => window.chat.invalidate(id), next.id);
+        await reply(nextRequest++, "/messages", { messages: tail, hasMore: false });
+        await assertTail(view, next.id, null);
+      }
+      await verifyReadAtTail(view, tail);
+    });
+  }
+
+  for (const stop of ["GET 500", "scroll", "old deletion"] as const) {
+    await t.test(`a page started before postSend must wait for ${stop}`, async (sub) => {
+      const top = stop === "scroll" ? 2220 : 900;
+      const view = await beginHistorySend(sub, "poll", { top });
+      const { page, reply, postIndex, through71 } = view;
+      await page.evaluate(() => window.chat.invalidate("072"));
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+      await view.finishPost();
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 2);
+      const tail = [...(stop === "old deletion" ? deleted71 : through71), sequence[71]];
+      await reply(postIndex + 1, "/messages", { messages: tail, hasMore: false });
+      await assertTail(view, "060", "072", top);
+      assert.equal(await page.evaluate(() => window.chat.requestedMessageId), "030");
+      if (stop === "scroll") {
+        await scrollUp(view);
+        await assertTail(view, "072", null);
+      }
+      // An older request can record the deletion, but only this newer page can settle the send.
+      await reply(postIndex + 2, "/messages", { messages: [...through71, sequence[71]], hasMore: false },
+        stop === "old deletion" ? 200 : 500);
+      await assertTail(view, "072", null);
+      if (stop === "old deletion") {
+        assert.equal(await page.evaluate(() => window.chat.feed.messages.find(m => m.id === "071")?.deletedAt),
+          deleted71.at(-1)!.deletedAt);
+      }
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), [null, 1]);
+      await verifyReadAtTail(view, tail);
+    });
+  }
+
+  await t.test("settling a staged page after a failed poll does not authorize a cold preview", async (sub) => {
+    const view = await mount(sub, 390);
+    const { page, reply, settle, reads } = view;
+    await page.evaluate(items => { window.chat.seed(items, "040"); window.chat.open(0); }, first60);
+    await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+    await settle();
+    await scrollUp(view);
+    await page.evaluate(() => window.chat.send("poll"));
+    await page.evaluate(() => window.chat.invalidate("072"));
+    const tail = sequence.slice(0, 72);
+    await reply(2, "/messages", { messages: tail, hasMore: false });
+    await assertTail(view, "060", "072");
+    await reply(1, "/polls", {}, 400);
+    await reply(0, "/messages/040/context", context(first60, "040"));
+    await assertTail(view, "072", null);
+    await followAndFocus(view, tail);
+    assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), true);
+    assert.deepEqual(await reads(), []);
+  });
+
+  await t.test("a disjoint staged page cannot cross the gap on send cancellation", async (sub) => {
+    const view = await beginHistorySend(sub, "send", { top: 900 });
+    const { page, reply, postIndex } = view;
+    await page.evaluate(() => window.chat.invalidate("201"));
+    await reply(postIndex + 1, "/messages", { messages: sequence.slice(-80), hasMore: true });
+    await assertTail(view, "060", "201");
+    const path = await page.evaluate(i => window.chat.requests[i].path, postIndex + 2);
+    const anchor = path.split("/").at(-2)!;
+    assert.ok(["022", "023"].includes(anchor));
+    await reply(postIndex + 2, "/messages/" + anchor + "/context", context(first60, anchor, true));
+    await view.finishPost(400);
+    await assertTail(view, "060", "201");
+    assert.equal(await page.evaluate(() => window.chat.requestedMessageId), null);
+    await followAndFocus(view, sequence);
+    assert.deepEqual(await view.reads(), []);
+  });
+
+  for (const status of [403, 404, 410]) {
+    await t.test(`single-message ${status} filters 071 and cancels its pending takeover`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      const { page, reply, postIndex, through71 } = view;
+      await view.finishPost();
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+      await page.evaluate(() => window.chat.refresh("071"));
+      await reply(postIndex + 2, "/messages/071", {}, status);
+      await page.waitForFunction(() => !window.chat.snapshot()?.latestWindowMessages.some(m => m.id === "071"));
+      await reply(postIndex + 1, "/messages", { messages: [...through71, sequence[71]], hasMore: false });
+      await assertTail(view, "072", null);
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.feed.messages.some(m => m.id === "071")]), [null, 1, false]);
+      await verifyReadAtTail(view, [...sequence.slice(0, 70), sequence[71]]);
+    });
+  }
+
+  const missing71 = [...sequence.slice(0, 70), sequence[71]];
+  type SendView = Awaited<ReturnType<typeof beginHistorySend>>;
+  const stageMissing71 = async (view: SendView, index: number, messages = missing71) => {
+    await view.reply(index, "/messages", { messages, hasMore: messages[0].id !== "001" });
+    await assertTail(view, "060", "072");
+    assert.deepEqual(await view.page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), ["030", 0]);
+  };
+  const answer71 = (view: SendView, index: number, proof: 403 | 404 | 410 | "deleted") =>
+    proof === "deleted"
+      ? view.reply(index, "/messages/071", { message: deleted71.at(-1) })
+      : view.reply(index, "/messages/071", {}, proof);
+  const verifyReleased71 = async (view: SendView, next: number, deleted: boolean) => {
+    const { page, reply } = view;
+    await assertTail(view, "072", null);
+    assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.feed.messages.find(m => m.id === "071")?.deletedAt, window.chat.requests.length]),
+      [null, 1, deleted ? deleted71.at(-1)!.deletedAt : undefined, next]);
+    const tail = [...missing71, sequence[72]];
+    await page.evaluate(() => window.chat.invalidate("073"));
+    await reply(next, "/messages", { messages: tail, hasMore: false });
+    await assertTail(view, "073", null);
+    await verifyReadAtTail(view, tail);
+  };
+
+  for (const kind of mainSends) for (const proof of [403, 404, 410, "deleted"] as const) {
+    await t.test(`reconciliation stages 072 before verifying 071 / ${kind}, ${proof}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind, { top: 900 });
+      const { page, reply, postIndex } = view;
+      await view.finishPost();
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+      await page.evaluate(() => window.chat.invalidate("071"));
+      await reply(postIndex + 1, "/messages", { messages: view.through71, hasMore: false });
+      await stageMissing71(view, postIndex + 2);
+      // The same reconciliation must recheck the affected target even when it is outside 001–060.
+      await answer71(view, postIndex + 3, proof);
+      await page.waitForFunction(() => !window.chat.affected().includes("071"));
+      if (proof === 403) assert.equal(await page.evaluate(() => window.chat.snapshot()?.syncedAt), undefined);
+      await verifyReleased71(view, postIndex + 4, proof === "deleted");
+    });
+  }
+
+  for (const proof of [403, 404, 410, "deleted"] as const) {
+    await t.test(`independent refresh confirms ${proof} after the postSend page omitted 071`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      await view.finishPost();
+      await stageMissing71(view, view.postIndex + 1);
+      await view.page.evaluate(() => window.chat.refresh("071"));
+      await answer71(view, view.postIndex + 2, proof);
+      await verifyReleased71(view, view.postIndex + 3, proof === "deleted");
+    });
+  }
+
+  await t.test("reconciliation around the live anchor can confirm the 071 deletion", async (sub) => {
+    const view = await beginHistorySend(sub, "poll", { top: 900 });
+    const { page, reply, postIndex } = view;
+    await view.finishPost();
+    await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+    await page.evaluate(() => window.chat.invalidate("071"));
+    await stageMissing71(view, postIndex + 2, missing71.slice(30));
+    const anchor = await page.evaluate(i => window.chat.requests[i].path.split("/").at(-2)!, postIndex + 3);
+    assert.ok(["022", "023"].includes(anchor));
+    await reply(postIndex + 3, "/messages/" + anchor + "/context", context(deleted71, anchor));
+    await reply(postIndex + 1, "/messages", { messages: view.through71, hasMore: false });
+    await verifyReleased71(view, postIndex + 4, true);
+  });
+
+  for (const proof of [404, "deleted"] as const) {
+    await t.test(`late single-message ${proof} for 071 leaves the newer 035 link intact`, async (sub) => {
+      const view = await beginHistorySend(sub, "retry", { top: 900 });
+      const { page, reply, postIndex } = view;
+      await view.finishPost();
+      await stageMissing71(view, postIndex + 1);
+      await page.evaluate(() => window.chat.refresh("071"));
+      await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "035"));
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 3);
+      await answer71(view, postIndex + 2, proof);
+      await assertTail(view, "060", "072");
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.feed.messagesLoading]), ["035", 0, true]);
+      await reply(postIndex + 3, "/messages/035/context", context(first60, "035", true));
+      await page.waitForFunction(() => window.chat.notices.includes("035"));
+      assert.equal(await page.evaluate(() => window.chat.consumed), 1);
+    });
+
+    await t.test(`pre-postSend request returning ${proof} cannot settle the later send`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      const { page, reply, postIndex, through71, settle } = view;
+      await page.evaluate(() => window.chat.refresh("071"));
+      await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+      await view.finishPost();
+      await stageMissing71(view, postIndex + 2);
+      await answer71(view, postIndex + 1, proof);
+      await assertTail(view, "060", "072");
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), ["030", 0]);
+      await page.evaluate(() => window.chat.invalidate("071"));
+      const confirmed = proof === "deleted" ? deleted71 : through71;
+      await reply(postIndex + 3, "/messages", { messages: [...confirmed, sequence[71]], hasMore: false });
+      await settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.feed.messageScrollRef.current!.scrollTop]), [null, 1, proof === "deleted" ? 900 : 72 * 42 - 300]);
+      if (proof === "deleted") await assertTail(view, "072", null);
+    });
+  }
+
+  const evictBeforePostPage = async (view: SendView, status: 403 | 404 | 410, oldRequests = 1) => {
+    const { page, postIndex, through71 } = view;
+    await page.evaluate(count => {
+      for (let i = 0; i < count; i++) window.chat.refresh("071", { requireFreshAfterCall: true });
+    }, oldRequests);
+    const firstPage = postIndex + oldRequests + 1;
+    await page.waitForFunction(i => !!window.chat.requests[i - 1], firstPage);
+    await view.finishPost();
+    await page.waitForFunction(i => !!window.chat.requests[i], firstPage);
+    await answer71(view, postIndex + 1, status);
+    await view.settle();
+    return { firstPage, latest: { messages: [...through71, sequence[71]], hasMore: false } };
+  };
+  const assertFiltered71 = async (view: SendView, count: number) => {
+    await assertTail(view, "060", "072");
+    assert.deepEqual(await view.page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.snapshot()?.latestWindowMessages.some(m => m.id === "071"), window.chat.requests.length]),
+      ["030", 0, false, count]);
+  };
+  const assertFollowing72 = async (view: SendView, count: number) => {
+    await view.settle();
+    assert.deepEqual(await view.page.evaluate(() => {
+      const { feed, consumed, requestedMessageId, requests } = window.chat;
+      const element = feed.messageScrollRef.current!;
+      return [requestedMessageId, consumed, requests.length, feed.messages.slice(-2).map(m => m.id),
+        feed.canLoadLatest, element.scrollHeight - element.scrollTop - element.clientHeight];
+    }), [null, 1, count, ["071", "072"], false, 0]);
+  };
+
+  for (const kind of mainSends) for (const status of [403, 404, 410] as const) {
+    await t.test(`old ${status} filters 071 before the postSend page / quiet ${kind}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind, { top: 900 });
+      const { firstPage, latest } = await evictBeforePostPage(view, status);
+      await view.reply(firstPage, "/messages", latest);
+      await assertFiltered71(view, firstPage + 2);
+      await view.reply(firstPage + 1, "/messages", latest);
+      await assertFollowing72(view, firstPage + 2);
+    });
+  }
+
+  for (const order of ["missing", "already reconciling"] as const) {
+    await t.test(`old eviction does not trigger an extra page / ${order}`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      const { firstPage, latest } = await evictBeforePostPage(view, 404);
+      if (order === "already reconciling") {
+        await view.page.evaluate(() => { void window.chat.feed.reconcileLatestMessagesPreservingPosition(); });
+        await view.reply(firstPage, "/messages", latest);
+        await assertFiltered71(view, firstPage + 2);
+      } else {
+        await stageMissing71(view, firstPage);
+        assert.equal(await view.page.evaluate(() => window.chat.requests.length), firstPage + 1);
+        await view.page.evaluate(() => window.chat.invalidate("072"));
+      }
+      await view.reply(firstPage + 1, "/messages", latest);
+      await assertFollowing72(view, firstPage + 2);
+    });
+  }
+
+  for (const proof of [403, 404, 410, "deleted"] as const) {
+    await t.test(`postSend ${proof} started before the filtered page retry still cancels 071`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      const { page, reply } = view;
+      const { firstPage, latest } = await evictBeforePostPage(view, 404);
+      await page.evaluate(() => window.chat.refresh("071", { force: true }));
+      await reply(firstPage, "/messages", latest);
+      await assertFiltered71(view, firstPage + 3);
+      await answer71(view, firstPage + 1, proof);
+      await assertTail(view, "072", null);
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), [null, 1]);
+      await reply(firstPage + 2, "/messages", latest);
+      await assertTail(view, "072", null);
+      assert.equal(await page.evaluate(() => window.chat.feed.messages.some(m => m.id === "071" && !m.deletedAt)), false);
+    });
+  }
+
+  await t.test("two old evictions of 071 allow only one background retry", async (sub) => {
+    const view = await beginHistorySend(sub, "poll", { top: 900 });
+    const { firstPage, latest } = await evictBeforePostPage(view, 403, 2);
+    await view.reply(firstPage, "/messages", latest);
+    await assertFiltered71(view, firstPage + 2);
+    await answer71(view, firstPage - 1, 410);
+    await view.reply(firstPage + 1, "/messages", latest);
+    await assertFiltered71(view, firstPage + 2);
+    await view.page.evaluate(() => window.chat.invalidate("072"));
+    await view.reply(firstPage + 2, "/messages", latest);
+    await assertFollowing72(view, firstPage + 3);
+  });
+
+  for (const stage of ["first page", "retry"] as const) {
+    await t.test(`035 replaces postSend during the filtered ${stage}`, async (sub) => {
+      const view = await beginHistorySend(sub, "retry", { top: 900 });
+      const { page, reply } = view;
+      const { firstPage, latest } = await evictBeforePostPage(view, 404);
+      if (stage === "retry") await reply(firstPage, "/messages", latest);
+      const current = firstPage + Number(stage === "retry");
+      await page.waitForFunction(i => !!window.chat.requests[i], current);
+      await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "035"));
+      await page.waitForFunction(i => !!window.chat.requests[i], current + 1);
+      await reply(current, "/messages", latest);
+      await view.settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.requests.length, window.chat.feed.messageScrollRef.current!.scrollTop]), ["035", 0, current + 2, 900]);
+      await reply(current + 1, "/messages/035/context", context(first60, "035", true));
+      await page.waitForFunction(() => window.chat.notices.includes("035"));
+    });
+  }
+
+  await t.test("a failed retry of the filtered page releases only the interrupted 030", async (sub) => {
+    const view = await beginHistorySend(sub, "send", { top: 900 });
+    const { firstPage, latest } = await evictBeforePostPage(view, 410);
+    await view.reply(firstPage, "/messages", latest);
+    await view.reply(firstPage + 1, "/messages", {}, 500);
+    await assertTail(view, "072", null);
+    assert.deepEqual(await view.page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.requests.length]), [null, 1, firstPage + 2]);
+  });
+
+  const deletedPage = { messages: [...deleted71, sequence[71]], hasMore: false };
+  const assertFilteredDeletion = async (view: SendView, requestCount: number) => {
+    await view.page.clock.fastForward(20_000);
+    await assertTail(view, "072", null);
+    assert.deepEqual(await view.page.evaluate(() => {
+      const { feed, snapshot, consumed, requestedMessageId, requests } = window.chat;
+      return [requestedMessageId, consumed, requests.length, !!snapshot()?.syncedAt,
+        feed.messages.some(m => m.id === "071"), !!document.querySelector('[data-chat-message-id="071"]')];
+    }), [null, 1, requestCount, true, false, false]);
+    await verifyReadAtTail(view, missing71);
+    assert.equal(await view.page.evaluate(() => window.chat.requests.length), requestCount + 1);
+  };
+
+  const filteredPageIndex = async (view: SendView, status: 403 | 404 | 410, retry: boolean) => {
+    const { firstPage, latest } = await evictBeforePostPage(view, status, retry ? 2 : 1);
+    if (!retry) return firstPage;
+    await view.reply(firstPage, "/messages", latest);
+    await assertFiltered71(view, firstPage + 2);
+    await answer71(view, firstPage - 1, status);
+    return firstPage + 1;
+  };
+  const filteredLookupIndex = async (view: SendView, source: "single" | "affected" | "anchor") => {
+    const { page, postIndex } = view;
+    await page.evaluate(() => window.chat.refresh("071"));
+    await view.finishPost();
+    await stageMissing71(view, postIndex + 2);
+    let index = postIndex + 3;
+    if (source === "single") {
+      await page.evaluate(() => window.chat.refresh("071", { requireFreshAfterCall: true }));
+    } else {
+      await page.evaluate(() => window.chat.invalidate("071"));
+      await stageMissing71(view, index++, source === "anchor" ? missing71.slice(30) : missing71);
+    }
+    await page.waitForFunction(i => !!window.chat.requests[i], index);
+    await answer71(view, postIndex + 1, 404);
+    await assertFiltered71(view, index + 1);
+    return index;
+  };
+
+  for (const kind of mainSends) for (const status of [403, 404, 410] as const) for (const retry of [false, true]) {
+    await t.test(`filtered 071 deletion settles the ${retry ? "retry" : "first page"} / ${kind}, ${status}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind, { top: 900 });
+      await view.page.clock.install();
+      const index = await filteredPageIndex(view, status, retry);
+      await view.reply(index, "/messages", deletedPage);
+      await assertFilteredDeletion(view, index + 1);
+    });
+  }
+
+  for (const kind of mainSends) for (const source of ["single", "affected", "anchor"] as const) {
+    await t.test(`filtered 071 deletion releases the staged 072 / ${kind}, ${source}`, async (sub) => {
+      const view = await beginHistorySend(sub, kind, { top: 900 });
+      const { page, reply } = view;
+      await page.clock.install();
+      const index = await filteredLookupIndex(view, source);
+      if (source === "anchor") {
+        const anchor = await page.evaluate(i => window.chat.requests[i].path.split("/").at(-2)!, index);
+        assert.ok(["022", "023"].includes(anchor));
+        await reply(index, "/messages/" + anchor + "/context", context(deleted71, anchor));
+      } else {
+        await answer71(view, index, "deleted");
+      }
+      if (source === "single") {
+        assert.equal(await page.evaluate(() => window.chat.lastRefresh), "unavailable");
+        await page.evaluate(() => window.chat.refresh("071"));
+        assert.equal(await page.evaluate(() => window.chat.lastRefresh), "skipped");
+      }
+      await assertFilteredDeletion(view, index + 1);
+    });
+  }
+
+  await t.test("filtered 071 deletion from a pre-send lookup cannot consume 030", async (sub) => {
+    const view = await beginHistorySend(sub, "poll", { top: 900 });
+    const { firstPage } = await evictBeforePostPage(view, 404, 2);
+    await stageMissing71(view, firstPage);
+    await answer71(view, firstPage - 1, "deleted");
+    await assertFiltered71(view, firstPage + 1);
+    await view.page.evaluate(() => window.chat.invalidate("071"));
+    await view.reply(firstPage + 1, "/messages", deletedPage);
+    await assertTail(view, "072", null);
+    assert.equal(await view.page.evaluate(() => window.chat.consumed), 1);
+  });
+
+  for (const reason of ["active", "wrong channel", "team switch", "login"] as const) {
+    await t.test(`filtered 071 deletion needs a matching, current response / ${reason}`, async (sub) => {
+      const view = await beginHistorySend(sub, "send", { top: 900 });
+      const { page, reply } = view;
+      const index = await filteredLookupIndex(view, "single");
+      if (reason === "team switch") await page.evaluate(() => { window.chat.team("A"); window.chat.team("B"); });
+      if (reason === "login") await page.evaluate(() => window.chat.reauthenticate());
+      const item = reason === "active" ? view.through71.at(-1) :
+        reason === "wrong channel" ? { ...deleted71.at(-1), channelId: "other" } : deleted71.at(-1);
+      await reply(index, "/messages/071", { message: item });
+      assert.equal(await page.evaluate(() => window.chat.lastRefresh),
+        reason === "active" || reason === "wrong channel" ? "unavailable" : "skipped");
+      await view.settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), ["030", 0]);
+      assert.deepEqual(await view.reads(), []);
+    });
+  }
+
+  for (const source of ["page", "retry", "single"] as const) {
+    await t.test(`filtered 071 deletion respects a newer 035 link / ${source}`, async (sub) => {
+      const view = await beginHistorySend(sub, "retry", { top: 900 });
+      const { page, reply } = view;
+      const index = source === "single" ? await filteredLookupIndex(view, source)
+        : await filteredPageIndex(view, 404, source === "retry");
+      await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "035"));
+      await page.waitForFunction(i => !!window.chat.requests[i], index + 1);
+      if (source === "single") await answer71(view, index, "deleted");
+      else await reply(index, "/messages", deletedPage);
+      await view.settle();
+      assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+        window.chat.feed.messageScrollRef.current!.scrollTop, window.chat.requests.length]), ["035", 0, 900, index + 2]);
+      await reply(index + 1, "/messages/035/context", context(first60, "035", true));
+      await page.waitForFunction(() => window.chat.notices.includes("035"));
+    });
+  }
+
+  await t.test("filtered 071 deletion never broadcasts a row to thread, search or saved views", async (sub) => {
+    const view = await mount(sub, 390);
+    const { page, reply, settle } = view;
+    await page.evaluate(() => window.chat.openRelatedViews());
+    await page.waitForFunction(() => !!window.chat.panel && !!window.chat.thread);
+    await settle();
+    await page.evaluate(() => {
+      void window.chat.thread.openThread("071");
+      void window.chat.panel.searchMessages({ query: "071" });
+      void window.chat.panel.loadSavedMessages();
+    });
+    const item = { ...sequence[70], savedByCurrentUser: true };
+    const results = [{ message: item, channel: channel() }];
+    await reply(0, "/threads/071", { thread: { rootMessage: item, replies: [], following: true } });
+    await reply(1, "/search", { results });
+    await reply(2, "/saved", { results });
+    await page.waitForFunction(() => window.chat.thread.thread?.rootMessage.id === "071" &&
+      window.chat.panel.searchResults.length === 1 && window.chat.panel.collectionResults.length === 1);
+    await page.evaluate(() => {
+      window.chat.refresh("071");
+      window.chat.refresh("071", { requireFreshAfterCall: true });
+    });
+    await answer71(view, 3, 404);
+    await page.waitForFunction(() => !window.chat.thread.thread && !window.chat.panel.searchResults.length &&
+      !window.chat.panel.collectionResults.length);
+    await answer71(view, 4, "deleted");
+    assert.equal(await page.evaluate(() => window.chat.lastRefresh), "unavailable");
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.refreshedIds, window.chat.thread.thread,
+      window.chat.panel.searchResults, window.chat.panel.collectionResults]), [[], null, [], []]);
+  });
+
+  await t.test("a missing 071 waits for page confirmation without consuming 030", async (sub) => {
+    const view = await beginHistorySend(sub, "send", { top: 900 });
+    const { page, reply, postIndex, through71, settle } = view;
+    await view.finishPost();
+    await reply(postIndex + 1, "/messages", { messages: [...sequence.slice(0, 70), sequence[71]], hasMore: false });
+    await assertTail(view, "060", "072");
+    assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed]), ["030", 0]);
+    await page.evaluate(() => window.chat.invalidate("072"));
+    await reply(postIndex + 2, "/messages", { messages: [...through71, sequence[71]], hasMore: false });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => {
+      const element = window.chat.feed.messageScrollRef.current!;
+      return [window.chat.requestedMessageId, window.chat.consumed, window.chat.feed.messages.at(-1)?.id,
+        element.scrollHeight - element.scrollTop - element.clientHeight];
+    }), [null, 1, "072", 0]);
+  });
+
+  await t.test("deletion of 071 cannot cancel the newer 035 positioning", async (sub) => {
+    const view = await beginHistorySend(sub, "retry", { top: 900 });
+    const { page, reply, postIndex, settle } = view;
+    await view.finishPost();
+    await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 1);
+    await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "035"));
+    await page.waitForFunction(i => !!window.chat.requests[i], postIndex + 2);
+    await page.evaluate(() => window.chat.invalidate("071"));
+    await reply(postIndex + 3, "/messages", { messages: deleted71, hasMore: false });
+    await reply(postIndex + 1, "/messages", { messages: deleted71, hasMore: false });
+    await settle();
+    assert.deepEqual(await page.evaluate(() => [window.chat.requestedMessageId, window.chat.consumed,
+      window.chat.feed.messagesLoading, window.chat.feed.messageScrollRef.current!.scrollTop]), ["035", 0, true, 900]);
+    const position = context(first60, "035", true);
+    await reply(postIndex + 2, "/messages/035/context", position);
+    await reply(postIndex + 4, "/messages/035/context", position);
+    await page.waitForFunction(() => window.chat.notices.includes("035"));
+    assert.equal(await page.evaluate(() => window.chat.consumed), 1);
+  });
+
+  const posted61 = { ...sequence[60], authorUserId: currentUserId };
+  const through61 = [...first60, posted61];
+  await t.test("a cold latest preview cannot auto-follow optimistic layout growth before confirmation", async (sub) => {
+    const { page, settle, reply, reads } = await mount(sub, 390);
+    await page.evaluate(items => { window.chat.seed(items); window.chat.open(0); }, first60);
+    await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+    await settle();
+    await page.evaluate(() => { window.chat.feed.messageScrollRef.current!.scrollTop = 2220; });
+    await settle();
+    const position = () => page.evaluate(() => [window.chat.feed.messageScrollRef.current!.scrollTop,
+      window.chat.feed.captureFeedViewportOwnership("channel-1").viewportRevision]);
+    const before = await position();
+    assert.equal(before[0], 2220);
+    await page.evaluate(() => window.chat.send("send"));
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.feed.messages.length), 61);
+    assert.deepEqual(await position(), before);
+    await reply(1, "/messages", { message: posted61, channel: channel() });
+    await page.waitForFunction(() => !!window.chat.requests[2]);
+    await settle();
+    assert.deepEqual(await position(), before);
+    await reply(2, "/messages", {}, 500);
+    await reply(0, "/messages", { messages: first60, hasMore: false });
+    await settle();
+    assert.deepEqual(await position(), before);
+    assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), true);
+    assert.deepEqual(await reads(), []);
+  });
+
+  const assertFollowing61 = async ({ page, settle }: Awaited<ReturnType<typeof mount>>) => {
+    await settle();
+    assert.deepEqual(await page.evaluate(() => {
+      const element = window.chat.feed.messageScrollRef.current!;
+      return [window.chat.feed.messages.at(-1)?.id, element.scrollTop, element.scrollHeight - element.clientHeight,
+        window.chat.feed.canLoadLatest, window.chat.requestedMessageId];
+    }), ["061", 2262, 2262, false, null]);
+  };
+
+  for (const source of ["link", "preview"] as const) for (const kind of mainSends) {
+    for (const status of [500, 200] as const) {
+      await t.test(`${source} at 900 holds position through ${kind} until page confirms 061 / ${status}`, async (sub) => {
+        const preview = source === "preview";
+        const view = preview ? await mount(sub) : await mount60(sub, "latest", true);
+        const { page, reply, settle, reads } = view;
+        if (preview) {
+          await page.evaluate(items => { window.chat.seed(items, "040"); window.chat.open(0); }, first60);
+          await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+          await settle();
+        }
+        if (kind === "retry") {
+          await page.evaluate(() => window.chat.send("send"));
+          await reply(1, "/messages", {}, 400);
+          await settle();
+        }
+        await scrollUp(view);
+        const post = (preview ? 1 : 2) + Number(kind === "retry");
+        if (!preview) {
+          await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "030"));
+          await page.waitForFunction(i => window.chat.feed.messagesLoading && !!window.chat.requests[i], post - 1);
+        }
+        // Every change to the viewport mode increments the revision, even before the next layout.
+        const revision = await page.evaluate(() => window.chat.feed.captureFeedViewportOwnership("channel-1").viewportRevision);
+        const assertHeld = async (expectedLink: string | null) => {
+          await settle();
+          assert.deepEqual(await page.evaluate(() => [
+            window.chat.feed.captureFeedViewportOwnership("channel-1").viewportRevision,
+            window.chat.feed.messageScrollRef.current!.scrollTop, window.chat.feed.hasNewerMessages,
+            window.chat.requestedMessageId,
+          ]), [revision, 900, false, expectedLink]);
+          assert.deepEqual(await reads(), []);
+        };
+        await page.evaluate(kind => window.chat.send(kind), kind);
+        await page.waitForFunction(i => !!window.chat.requests[i], post);
+        await assertHeld(preview ? null : "030");
+        await reply(post, kind === "poll" ? "/polls" : "/messages", { message: posted61, channel: channel() });
+        await page.waitForFunction(i => !!window.chat.requests[i] && window.chat.feed.messages.at(-1)?.id === "061", post + 1);
+        await reply(preview ? 0 : post - 1, preview ? "/messages/040/context" : "/messages/030/context", context(first60, preview ? "040" : "030"));
+        await assertHeld(preview ? null : "030");
+        assert.equal(await page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollHeight), 61 * 42);
+        await reply(post + 1, "/messages", { messages: through61, hasMore: false }, status);
+        if (status === 200) await assertFollowing61(view);
+        else await assertHeld(null);
+        assert.equal(await page.evaluate(() => window.chat.consumed), preview ? 0 : 1);
+        if (preview) {
+          const next = [...through61, sequence[61]];
+          await page.evaluate(() => window.chat.invalidate("062"));
+          await reply(post + 2, "/messages", { messages: next, hasMore: false });
+          await settle();
+          await followAndFocus(view, next);
+          if (status === 200) await page.waitForFunction(() => window.chat.requests.at(-1)?.target === "062");
+          assert.deepEqual(await reads(), status === 200 ? ["062"] : []);
+          assert.equal(await page.evaluate(() => window.chat.feed.canLoadLatest), status === 500);
+        }
+      });
+    }
+  }
+
+  for (const kind of mainSends) {
+    await t.test(`confirmed tail follows ${kind} without an extra GET`, async (sub) => {
+      const view = await mount60(sub, "latest", true);
+      const { page, reply, settle } = view;
+      let post = 1;
+      if (kind === "retry") {
+        await page.evaluate(() => window.chat.send("send"));
+        await reply(post++, "/messages", {}, 400);
+        await settle();
+      }
+      await page.evaluate(kind => window.chat.send(kind), kind);
+      if (kind === "send") {
+        await settle();
+        assert.deepEqual(await page.evaluate(() => {
+          const element = window.chat.feed.messageScrollRef.current!;
+          return [window.chat.feed.messages.length, element.scrollHeight - element.clientHeight - element.scrollTop];
+        }), [61, 0]);
+      }
+      await reply(post, kind === "poll" ? "/polls" : "/messages", { message: posted61, channel: channel() });
+      await assertFollowing61(view);
+      assert.equal(await page.evaluate(() => window.chat.requests.length), post + 1);
+    });
+  }
+
+  for (const from of ["history", "latest"] as const) for (const kind of ["link", "jump"] as const) {
+    for (const retry of [false, true]) {
+      await t.test(`user takes ${from} viewport during ${kind} ${retry ? "retry" : "first request"}`, async (sub) => {
+        const view = await mount60(sub, from, true);
+        const { page, reply, reads, settle } = view;
+        await page.evaluate(kind => {
+          if (kind === "link") window.chat.open(0, true, 0, "channel-1", "150");
+          else void window.chat.feed.jumpToUnread({ surface: "main", contextRequired: true });
+        }, kind);
+        const target = context(sequence.slice(110, 150), "150");
+        const respond = (i: number) => kind === "link"
+          ? reply(i, "/messages/150/context", target)
+          : reply(i, "/unread-target", { target: { kind: "main", context: target } });
+        await page.waitForFunction(() => window.chat.feed.messagesLoading && !!window.chat.requests[1]);
+        if (retry) {
+          await page.evaluate(() => window.chat.invalidateOnly());
+          await respond(1);
+          await page.waitForFunction(() => !!window.chat.requests[2]);
+        }
+        await scrollUp(view);
+        assert.equal(await page.evaluate(() => window.chat.feed.messagesLoading), false);
+        await respond(retry ? 2 : 1);
+        await page.evaluate(() => window.chat.open(0, true));
+        await settle();
+        assert.deepEqual(await page.evaluate(() => [
+          window.chat.feed.messages.at(-1)?.id, window.chat.feed.messageScrollRef.current!.scrollTop,
+          window.chat.feed.canLoadLatest, window.chat.consumed, window.chat.notices,
+        ]), ["060", 900, true, kind === "link" ? 1 : 0, []]);
+        assert.ok(!(await reads()).includes("150"));
+      });
+    }
+  }
+
+  await t.test("silent restore keeps the new reading anchor when the first response misses it", async (sub) => {
+    const view = await mount(sub, 390);
+    const { page, reply, settle } = view;
+    await page.evaluate(items => { window.chat.seed(items, "060"); window.chat.open(0, true); }, first60);
+    await page.waitForFunction(() => !!window.chat.requests[0] && window.chat.feed.messages.length === 60);
+    await settle();
+    await scrollUp(view);
+    await reply(0, "/messages/060/context", context(first60.slice(-10), "060"));
+    await page.waitForFunction(() => !!window.chat.requests[1]);
+    const anchor = await page.evaluate(() => window.chat.requests[1].path.split("/").at(-2)!);
+    assert.ok(["022", "023"].includes(anchor), anchor);
+    await reply(1, "/messages/" + anchor + "/context", context(first60, anchor, true));
+    await settle();
+    assert.equal(await page.evaluate(() => window.chat.feed.messageScrollRef.current!.scrollTop), 900);
+  });
+
+  const sent = { ...sequence[200], authorUserId: currentUserId };
+  const concurrent = { ...sent, id: "202", authorUserId, createdAt: "2026-07-11T03:22:00.000Z" };
+  const afterSend = { messages: [...sequence.slice(122, 200), sent, concurrent], hasMore: true };
+  for (const kind of ["send", "retry", "poll"] as const) {
+    const orders = kind === "send"
+      ? ["stale first", "fresh first", "scroll", "missing", "URL", "send failure", "page failure"]
+      : ["stale first", "fresh first"];
+    for (const order of orders) {
+      await t.test(`post-send takeover from 060 / ${kind}, ${order}`, async (sub) => {
+        const view = await mount60(sub, "history", true);
+        const { page, reply, settle, reads } = view;
+        let i = 1;
+        if (order === "URL") {
+          await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "030"));
+          // Send while the deep link is unresolved. Successful positioning would consume it itself.
+          await page.waitForFunction(() => window.chat.feed.messagesLoading && !!window.chat.requests[1]);
+          i++;
+        }
+        if (kind === "retry") {
+          await page.evaluate(() => window.chat.send("send"));
+          await reply(i++, "/messages", {}, 400);
+          await settle();
+          assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "060");
+        }
+        await page.evaluate(kind => window.chat.send(kind), kind);
+        await reply(i++, kind === "poll" ? "/polls" : "/messages", { message: sent, channel: channel() },
+          order === "send failure" ? 400 : 200);
+        if (order === "send failure" || order === "page failure") {
+          if (order === "page failure") await reply(i++, "/messages", {}, 500);
+          await settle();
+          assert.deepEqual(await page.evaluate(() => [window.chat.requests.length, window.chat.feed.messages.at(-1)?.id,
+            window.chat.feed.hasNewerMessages]), [i, "060", true]);
+          assert.deepEqual(await reads(), []);
+          return;
+        }
+        await page.waitForFunction(index => !!window.chat.requests[index], i);
+        if (order === "missing") {
+          await reply(i++, "/messages", { messages: sequence.slice(120, 200), hasMore: true });
+          await settle();
+          assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "060");
+        }
+        await page.evaluate(() => window.chat.invalidate("202"));
+        const latest = order === "missing" ? i : i + 1;
+        await page.waitForFunction(index => !!window.chat.requests[index], latest);
+        const stale = () => reply(i, "/messages", { messages: [...sequence.slice(121, 200), sent], hasMore: true });
+        if (order === "stale first" || order === "scroll") await stale();
+        if (order === "scroll") await scrollUp(view);
+        if (order === "URL") {
+          await reply(1, "/messages/030/context", context(first60, "030", true));
+          await stale();
+          await settle();
+          assert.equal(await page.evaluate(() => window.chat.consumed), 0);
+        }
+        await reply(latest, "/messages", afterSend);
+        if (order === "fresh first") await stale();
+        await settle();
+        if (order === "URL") assert.equal(await page.evaluate(() => window.chat.consumed), 1);
+        if (order === "scroll") {
+          assert.deepEqual(await page.evaluate(() => [window.chat.feed.messages.at(-1)?.id,
+            window.chat.feed.messageScrollRef.current!.scrollTop, window.chat.feed.hasNewerMessages]), ["060", 900, true]);
+        } else {
+          assert.deepEqual(await page.evaluate(() => {
+            const element = window.chat.feed.messageScrollRef.current!;
+            return [window.chat.feed.messages.slice(-2).map(m => m.id), window.chat.feed.canLoadLatest,
+              window.chat.snapshot()?.windowKind, element.scrollTop + element.clientHeight >= element.scrollHeight - 1];
+          }), [["201", "202"], false, "latest", true]);
+        }
+      });
+    }
+  }
+
+  const history = context(sequence.slice(0, 41), "021", true);
+  const newest = { messages: sequence.slice(-80), hasMore: true };
+  for (const action of ["fresh first", "stale first", "scroll", "other channel", "other team", "new link", "unread jump"] as const) {
+    await t.test(`back to latest from 041 with concurrent 201 creation / ${action}`, async (sub) => {
+      const { page, reply, settle } = await mount(sub);
+      await page.evaluate(items => { window.chat.seed(items, "021"); window.chat.open(0); }, history.messages);
+      await reply(0, "/messages/021/context", history);
+      await page.waitForFunction(() => window.chat.feed.hasNewerMessages && window.chat.feed.messages.at(-1)?.id === "041");
+      await settle();
+      await page.evaluate(() => window.chat.feed.loadLatestOrScroll());
+      await page.waitForFunction(() => !!window.chat.requests[1]);
+      await page.evaluate(() => window.chat.invalidate("201"));
+      await page.waitForFunction(() => !!window.chat.requests[2]);
+      const stale = () => reply(1, "/messages", { messages: sequence.slice(-81, -1), hasMore: true });
+      if (action === "scroll") {
+        await page.evaluate(() => {
+          const element = window.chat.feed.messageScrollRef.current!;
+          element.dispatchEvent(new WheelEvent("wheel", { deltaY: -200 }));
+          element.scrollTop -= 200;
+        });
+        await settle();
+      } else if (action === "other channel") {
+        await page.evaluate(() => window.chat.open(0, true, 0, "channel-B"));
+        await reply(3, "/channel-B/messages", { messages: [], hasMore: false });
+      } else if (action === "other team") {
+        await page.evaluate(() => { window.chat.team("A"); window.chat.team("B"); window.chat.open(0); });
+        await page.waitForFunction(() => window.chat.feed.messages.length === 0);
+      } else if (action === "new link") {
+        await page.evaluate(() => window.chat.open(0, true, 0, "channel-1", "012"));
+        await reply(3, "/messages/012/context", context(sequence.slice(0, 20), "012", true));
+      } else if (action === "unread jump") {
+        await page.evaluate(() => { void window.chat.feed.jumpToUnread({ contextRequired: true, surface: "main" }); });
+        await reply(3, "/unread-target", { target: { kind: "main", context: context(sequence.slice(0, 20), "012", true) } });
+      }
+      if (action === "stale first") await stale();
+      await reply(2, "/messages", newest);
+      if (action !== "stale first") await stale();
+      await settle();
+      if (action === "fresh first" || action === "stale first") {
+        await page.waitForFunction(() => {
+          const element = window.chat.feed.messageScrollRef.current!;
+          return !window.chat.feed.canLoadLatest && element.scrollTop + element.clientHeight >= element.scrollHeight - 1;
+        });
+        assert.deepEqual(await page.evaluate(() => [window.chat.snapshot()?.windowKind, window.chat.feed.messages.at(-1)?.id]), ["latest", "201"]);
+      } else {
+        const expected = action === "scroll" ? "041" : action === "other channel" || action === "other team" ? undefined : "020";
+        assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), expected);
+      }
+    });
+  }
+
+  for (const mode of ["open", "silent preview", "explicit latest", "unread reconciliation"]) {
+    await t.test(`new invalidation wins over ${mode} and trailing GET still commits`, async (sub) => {
+      const { page, reply } = await mount(sub);
+      const fromUnread = mode === "unread reconciliation";
+      const initial = rows.slice(0, 6);
+      if (mode === "silent preview") await page.evaluate(items => window.chat.seed(items), initial);
+      await page.evaluate(count => window.chat.open(count, false), fromUnread ? 6 : 0);
+      await page.waitForFunction(() => window.chat.requests.length === 1);
+      let index = 0;
+      if (fromUnread || mode === "explicit latest") {
+        await reply(index++, fromUnread ? "/unread-target" : "/messages", fromUnread ? unread(initial) : { messages: initial });
+        await page.waitForFunction(() => !window.chat.feed.messagesLoading && window.chat.feed.messages.length === 6);
+        await page.evaluate(fromUnread => {
+          if (fromUnread) window.chat.invalidate();
+          else void window.chat.feed.loadLatestMessages("auto", { explicitUserLatest: true });
+        }, fromUnread);
+      }
+      await page.evaluate(() => window.chat.invalidate());
+      await reply(index++, "/messages", { messages: rows, hasMore: false });
+      await page.waitForFunction(i => !!window.chat.requests[i] && !window.chat.feed.messagesLoading, index);
+      const stale = await page.evaluate(() => {
+        const snapshot = window.chat.snapshot();
+        return [!!snapshot?.syncedAt, !!snapshot?.latestWindowSynced, window.chat.feed.messages.some(m => m.id === "007"), window.chat.affected()];
+      });
+      assert.deepEqual(stale, [false, false, false, ["007"]]);
+      if (fromUnread) {
+        await page.evaluate(() => window.chat.open(7));
+        await page.waitForFunction(() => window.chat.requests.some(request => request.target));
+        assert.deepEqual(await page.evaluate(() => window.chat.requests.flatMap(r => r.target || [])), ["006"]);
+      }
+      await reply(index, "/messages", { messages: [...initial, { ...rows[6], deletedAt: rows[6].createdAt }], hasMore: false });
+      await page.waitForFunction(() => !!window.chat.snapshot()?.syncedAt && !window.chat.affected().length);
+      assert.equal(await page.evaluate(() => window.chat.requests.filter(r => !r.target).length), index + 1);
+    });
+  }
+
+  await t.test("a faster trailing page takes over the cold open before the invalidated GET returns", async (sub) => {
+    const { page, reply } = await mount(sub);
+    await page.evaluate(() => window.chat.open(0));
+    await page.waitForFunction(() => !!window.chat.requests[0]);
+    await page.evaluate(() => window.chat.invalidate());
+    await reply(1, "/messages", { messages: rows.slice(0, 6), hasMore: false });
+    await page.waitForFunction(() => !!window.chat.snapshot()?.syncedAt);
+    await reply(0, "/messages", { messages: rows, hasMore: false });
+    await page.waitForFunction(() => !window.chat.feed.messagesLoading);
+    assert.equal(await page.evaluate(() => window.chat.feed.messages.at(-1)?.id), "006");
+  });
+
+  await t.test("bootstrap holds back A channels until team B confirms its own list", async (sub) => {
+    const { page, reply } = await mount(sub);
+    await page.evaluate(() => window.chat.start());
+    await reply(0, "/bootstrap", { teamId: "A", users: [], permissions: {}, channels: [channel({ unreadCount: 3 })] });
+    await page.waitForFunction(() => !!window.chat.requests[1]);
+    await page.evaluate(() => {
+      window.chat.team("B");
+      void window.chat.bootstrap.refreshBootstrap(true);
+    });
+    await page.waitForFunction(() => window.chat.bootstrap.loading && !window.chat.bootstrap.channels.length);
+    await reply(1, "/unread-target", unread(rows.slice(0, 3)));
+    await reply(2, "/bootstrap", { teamId: "B", users: [], permissions: {}, channels: [channel({ id: "channel-B" })] });
+    await reply(3, "/channel-B/messages", { messages: [], hasMore: false });
+    assert.deepEqual(await page.evaluate(() => window.chat.bootstrap.channels.map(c => c.id)), ["channel-B"]);
+  });
+
+  for (const late of [false, true]) {
+    await t.test(`old team cannot re-sample or commit an unread window (late=${late})`, async (sub) => {
+      const { page, reply } = await mount(sub);
+      await page.evaluate(() => window.chat.open(3));
+      await page.waitForFunction(() => window.chat.requests.length === 1);
+      await page.evaluate(() => window.chat.team("A"));
+      if (!late) {
+        await reply(0, "/unread-target", unread(rows.slice(0, 3)));
+        await page.waitForFunction(() => window.chat.requests[1]?.target === "003");
+      }
+      await page.evaluate(() => {
+        window.chat.team("B");
+        window.chat.feed.markChannelReadOnComposerFocus();
+        void window.chat.feed.reconcileLatestMessagesPreservingPosition();
+        window.chat.open(3);
+        window.dispatchEvent(new Event("resize"));
+      });
+      if (late) await reply(0, "/unread-target", unread(rows.slice(0, 3)));
+      else await reply(1, "/read", {}, 404);
+      await page.waitForFunction(() => !window.chat.feed.messagesLoading && !window.chat.feed.messages.length);
+      assert.equal(await page.evaluate(() => window.chat.requests.length), late ? 1 : 2);
+      await page.evaluate(() => window.chat.open(1, true, 1, "channel-B"));
+      await reply(late ? 1 : 2, "/channel-B/unread-target", unread([{ ...rows[0], channelId: "channel-B" }]));
+      await page.waitForFunction(() => window.chat.requests.at(-1)?.target === "001");
+      assert.equal(await page.evaluate(() => window.chat.requests.at(-1)?.path), "/api/chat/channels/channel-B/read");
+    });
+  }
+
+  await t.test("four visible unread messages cannot cascade while one slow channel probe is outstanding", async (sub) => {
+    const { page, reply } = await mount(sub);
+    await page.evaluate(() => window.chat.open(4));
+    await reply(0, "/unread-target", unread(rows.slice(1, 5)));
+    await reply(1, "/read", {}, 404);
+    await reply(2, "/messages/005", {}, 404);
+    await page.waitForFunction(() => window.chat.requests[3]?.path === "/api/chat/bootstrap");
+    await page.waitForFunction(() => window.chat.feed.messages.length === 3);
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await page.waitForTimeout(1100);
+    assert.deepEqual(await page.evaluate(() => window.chat.feed.messages.map(m => m.id)), ["002", "003", "004"]);
+    assert.equal(await page.evaluate(() => window.chat.requests.length), 4);
+    await reply(3, "/bootstrap", { channels: [] });
+    await page.evaluate(() => window.chat.feed.markChannelReadOnComposerFocus());
+    assert.equal(await page.evaluate(() => window.chat.requests.length), 4);
+  });
+
+  for (const proof of ["missing", "forbidden", "readable", "retry exhausted"] as const) {
+    await t.test(`404 page probe bypasses the command menu's pre-404 bootstrap / ${proof}`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      const base = new Date("2026-07-11T12:00:00.000Z");
+      await page.clock.install({ time: base });
+      const data = { teamId: "A", users: [], permissions: {}, channels: [channel({ unreadCount: 4 })] };
+      await page.evaluate(() => window.chat.start(true));
+      await reply(0, "/bootstrap", data);
+      await reply(1, "/unread-target", unread(rows.slice(1, 5)));
+      await page.waitForFunction(() => window.chat.requests[2]?.target === "005");
+      await page.clock.pauseAt(new Date(base.getTime() + 60_000));
+      await page.clock.runFor(70);
+      await page.evaluate(() => window.chat.startOldBootstrap("api"));
+      await page.clock.runFor(22);
+      await reply(2, "/read", {}, 404);
+      await reply(4, "/messages/005", {}, 404);
+      await page.clock.runFor(98);
+      assert.deepEqual(await page.evaluate(() => window.chat.requests.slice(3).map(r => r.path)), [
+        "/api/chat/bootstrap", "/api/chat/channels/channel-1/messages/005", "/api/chat/bootstrap",
+      ]);
+      await reply(3, "/bootstrap", data);
+      await page.clock.runFor(100);
+      assert.equal(await page.evaluate(() => window.chat.blocked()), true);
+      assert.deepEqual(await reads(), ["005"]);
+      if (proof === "retry exhausted") {
+        await reply(5, "/bootstrap", {}, 503);
+        await page.clock.runFor(chatReadReceiptRetryMs);
+        await reply(6, "/bootstrap", {}, 503);
+      } else {
+        await reply(5, "/bootstrap", proof === "missing" ? { ...data, channels: [] } : data,
+          proof === "forbidden" ? 403 : 200);
+      }
+      await page.clock.runFor(12_000);
+      await page.clock.resume();
+      await settle();
+      assert.deepEqual(await reads(), proof === "readable" ? ["005", "004"] : ["005"]);
+      assert.equal(await page.evaluate(() => window.chat.blocked()), proof !== "readable");
+      if (proof === "retry exhausted") {
+        assert.equal(await page.evaluate(() => window.chat.requests.length), 7);
+        await page.evaluate(() => { void window.chat.bootstrap.refreshBootstrap(true); });
+        await reply(7, "/bootstrap", data);
+        await page.waitForFunction(() => window.chat.requests[8]?.target === "004");
+        assert.deepEqual(await reads(), ["005", "004"]);
+      }
+    });
+  }
+
+  for (const layer of ["model", "api"] as const) {
+    await t.test(`old page and shared ${layer} bootstrap cannot release a later unverified channel`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      const base = new Date("2026-07-11T12:00:00.000Z");
+      await page.clock.install({ time: base });
+      const data = { teamId: "A", users: [], permissions: {}, channels: [channel({ unreadCount: 4 })] };
+      const pageData = { messages: rows.slice(1, 4), hasMore: false };
+      await page.evaluate(() => window.chat.start());
+      await reply(0, "/bootstrap", data);
+      await reply(1, "/unread-target", unread(rows.slice(1, 5)));
+      await page.waitForFunction(() => window.chat.requests[2]?.target === "005");
+      await page.clock.pauseAt(new Date(base.getTime() + 60_000));
+      await page.clock.runFor(70);
+      await page.evaluate(layer => {
+        void window.chat.feed.reconcileLatestMessagesPreservingPosition();
+        window.chat.startOldBootstrap(layer);
+      }, layer);
+      await page.clock.runFor(22);
+      await reply(2, "/read", {}, 404);
+      await reply(5, "/messages/005", {}, 404);
+      await reply(6, "/bootstrap", {}, 503);
+      await page.evaluate(() => { void window.chat.feed.reconcileLatestMessagesPreservingPosition(); });
+      await page.clock.runFor(chatReadReceiptRetryMs);
+      await reply(8, "/bootstrap", {}, 503);
+      await page.clock.runFor(4000 - 92 - chatReadReceiptRetryMs);
+      await page.evaluate(() => { void window.chat.bootstrap.refreshBootstrap(false); });
+      assert.equal(await page.evaluate(() => window.chat.requests.length), 9);
+      // The subscriber joined after the freeze. Both old responses and the one started
+      // during the probe still precede the final access failure.
+      await reply(3, "/messages", pageData);
+      await reply(4, "/bootstrap", data);
+      await reply(7, "/messages", pageData);
+      await page.clock.runFor(1000);
+      await page.clock.resume();
+      await settle();
+      assert.equal(await page.evaluate(() => window.chat.blocked()), true);
+      assert.deepEqual(await reads(), ["005"]);
+      assert.equal(await page.evaluate(() => window.chat.requests.length), 9);
+      if (layer === "model") {
+        await page.evaluate(() => { void window.chat.bootstrap.refreshBootstrap(true); });
+        await reply(9, "/bootstrap", data);
+      } else {
+        await page.evaluate(() => { void window.chat.feed.reconcileLatestMessagesPreservingPosition(); });
+        await reply(9, "/messages", pageData);
+      }
+      await page.waitForFunction(() => !window.chat.blocked() && window.chat.requests[10]?.target === "004");
+      assert.deepEqual(await reads(), ["005", "004"]);
+    });
+  }
+
+  for (const proof of ["bootstrap", "latest", "reopen"] as const) {
+    await t.test(`two 503 probes keep cached channels blocked until a fresh ${proof} confirms access`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      await page.clock.install();
+      const data = { teamId: "A", users: [], permissions: {}, channels: [channel({ unreadCount: 4 })] };
+      await page.evaluate(() => window.chat.start());
+      await reply(0, "/bootstrap", data);
+      await reply(1, "/unread-target", unread(rows.slice(1, 5)));
+      await reply(2, "/read", {}, 404);
+      await reply(3, "/messages/005", {}, 404);
+      await reply(4, "/bootstrap", {}, 503);
+      await settle();
+      await page.clock.fastForward(chatReadReceiptRetryMs + 1);
+      await reply(5, "/bootstrap", {}, 503);
+      await settle();
+      await page.clock.fastForward(12_000);
+      await page.evaluate(async () => {
+        await window.chat.bootstrap.refreshBootstrap(false);
+        window.chat.feed.markChannelReadOnComposerFocus();
+      });
+      await settle();
+      assert.equal(await page.evaluate(() => window.chat.blocked()), true);
+      assert.deepEqual(await reads(), ["005"]);
+      assert.equal(await page.evaluate(() => window.chat.requests.length), 6);
+
+      if (proof === "bootstrap") {
+        await page.evaluate(() => { void window.chat.bootstrap.refreshBootstrap(true); });
+        await reply(6, "/bootstrap", data);
+      } else if (proof === "latest") {
+        await page.evaluate(() => { void window.chat.feed.reconcileLatestMessagesPreservingPosition(); });
+        await reply(6, "/messages", { messages: rows.slice(1, 4), hasMore: false });
+      } else {
+        await page.evaluate(() => window.chat.leave());
+        await page.waitForFunction(() => !document.querySelector(".orf-chat-message-list"));
+        await page.evaluate(() => window.chat.start());
+        await page.waitForFunction(() => !!window.chat.requests[6]);
+        assert.equal(await page.evaluate(() => window.chat.blocked()), true);
+        assert.deepEqual(await reads(), ["005"]);
+        await reply(6, "/unread-target", unread(rows.slice(1, 4)));
+      }
+      await page.waitForFunction(() => !window.chat.blocked() && window.chat.requests.some(r => r.target === "004"));
+      assert.deepEqual(await reads(), ["005", "004"]);
+    });
+  }
+
+  for (const state of ["visible", "same message", "unmounted", "other channel", "other team", "inactive"] as const) {
+    await t.test(`exhausted single-message lookup resamples only the active view / ${state}`, async (sub) => {
+      const { page, reply, reads, settle } = await mount(sub);
+      await page.clock.install();
+      await page.evaluate(() => { window.chat.team("A"); window.chat.open(3); });
+      await reply(0, "/unread-target", unread(rows.slice(0, 3)));
+      await reply(1, "/read", {}, 404);
+      await reply(2, "/messages/003", {}, 500);
+      await settle();
+      if (state !== "same message") {
+        await page.evaluate(() => window.chat.invalidate("004"));
+        const updated = [...rows.slice(0, 2), { ...rows[2], deletedAt: rows[2].createdAt }, rows[3]];
+        await reply(3, "/messages", { messages: updated, hasMore: false });
+        await page.waitForFunction(() => !!document.querySelector('[data-chat-message-id="004"]'));
+      }
+      await settle();
+      assert.equal(await page.evaluate(() => window.chat.blocked()), true);
+      assert.deepEqual(await reads(), ["003"]);
+      if (state === "unmounted") await page.evaluate(() => window.chat.leave());
+      if (state === "other channel") {
+        await page.evaluate(() => window.chat.open(0, true, 0, "channel-B"));
+        await reply(4, "/channel-B/messages", { messages: [], hasMore: false });
+        await page.waitForFunction(() => !window.chat.feed.messagesLoading);
+        // B's normal opening scroll reads its own anchor on three consecutive frames.
+        await page.clock.runFor(100);
+      }
+      if (state === "other team") await page.evaluate(() => window.chat.team("B"));
+      if (state === "inactive") await page.evaluate(() => window.chat.open(3, false));
+      await settle();
+      // Count actual visibility scans, including any access to the old detached DOM.
+      await page.evaluate(() => {
+        const query = Element.prototype.querySelectorAll;
+        Element.prototype.querySelectorAll = function(this: Element, selector: string) {
+          if (selector === "[data-chat-message-id]") window.chat.notices.push("sample");
+          return query.call(this, selector);
+        } as typeof query;
+      });
+      const retry = await page.evaluate(() => window.chat.requests.length);
+      await page.clock.fastForward(chatReadReceiptRetryMs + 1);
+      if (state !== "other team") {
+        await reply(retry, "/messages/003", {}, 500);
+        await page.waitForFunction(() => !window.chat.blocked());
+      }
+      await settle();
+      if (state === "visible") {
+        await page.waitForFunction(() => window.chat.requests.some(r => r.target === "004"));
+      }
+      await page.clock.fastForward(20_000);
+      await settle();
+      assert.deepEqual(await reads(), state === "visible" ? ["003", "004"] : ["003"]);
+      assert.equal(await page.evaluate(() => window.chat.requests.filter(r => r.path.endsWith("/messages/003")).length),
+        state === "other team" ? 1 : 2);
+      if (state !== "visible" && state !== "same message") {
+        assert.equal(await page.evaluate(() => window.chat.notices.includes("sample")), false);
+      }
+    });
+  }
+
+  for (const width of [1280, 390]) {
+    await t.test(`late drive unlink and upload cannot affect the next channel at ${width}px`, async (sub) => {
+      const { page, reply } = await mount(sub, width);
+      const folder = (id: string) => ({ id, name: id, type: "folder" });
+      const drive = (id: string) => ({ drive: { root: folder("root") }, links: [{ id, node: folder(id), isDefaultUploadTarget: true }] });
+      const uploads: string[] = [];
+      const pendingUpload = createDeferred<void>();
+      await page.route("**/drive/upload", async route => {
+        const request = route.request();
+        const parent = request.postDataBuffer()?.toString().match(/name="parentNodeId"\r\n\r\n([^\r]+)/)?.[1];
+        uploads.push(request.url().split("/").at(-3) + "/" + parent);
+        if (uploads.length === 1) await pendingUpload.promise;
+        await route.fulfill({ json: { node: folder("new"), announcementMessage: { channelId: "A" } } });
+      });
+      await page.evaluate(() => window.chat.drive("A"));
+      await reply(0, "/A/drive", drive("folder-A"));
+      await reply(1, "/folder-A/children", { children: [] });
+      const file = { name: "doc.txt", mimeType: "text/plain", buffer: Buffer.from("ok") };
+      const input = page.locator('input[type="file"]');
+      const uploadStarted = page.waitForRequest("**/A/drive/upload");
+      await input.setInputFiles([file, { ...file, name: "second.txt" }]);
+      await uploadStarted;
+      await page.getByRole("button", { name: "更多资源操作" }).click();
+      await page.getByRole("menuitem", { name: "移出频道" }).click();
+      await page.waitForFunction(() => !!window.chat.requests[2]);
+      await page.evaluate(() => window.chat.drive("B"));
+      await page.waitForFunction(() => !!window.chat.requests[3]);
+      assert.doesNotMatch(await page.locator(".orf-chat-resource-panel").innerText(), /folder-A/);
+      await reply(3, "/B/drive", drive("folder-B"));
+      await reply(4, "/folder-B/children", { children: [] });
+      await reply(2, "/A/drive/links/folder-A", drive("folder-A2"));
+      const completed = page.waitForResponse("**/A/drive/upload");
+      pendingUpload.resolve();
+      await completed;
+      await input.setInputFiles(file);
+      await page.waitForFunction(() => document.querySelector(".orf-chat-resource-panel")?.textContent.includes("new"));
+      assert.match(await page.locator(".orf-chat-resource-topline").innerText(), /folder-B/);
+      assert.deepEqual(uploads, ["A/folder-A", "B/folder-B"]);
+      assert.deepEqual(await page.evaluate(() => window.chat.notices), []);
+      await page.evaluate(() => window.chat.drive("A"));
+      await page.waitForFunction(() => document.querySelector(".orf-chat-resource-topline strong")?.getAttribute("title") === "A");
+      assert.doesNotMatch(await page.locator(".orf-chat-resource-panel").innerText(), /new|folder-B/);
+    });
+  }
 });

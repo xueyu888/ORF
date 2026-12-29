@@ -112,6 +112,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
             attachmentMaxBytes={props.attachmentMaxBytes}
             canDeleteAnyMessage={props.canDeleteAnyMessage}
             canPin={props.canManage}
+            canWrite={props.canWrite}
             currentUserId={props.currentUserId}
             draftClearSignal={props.draftClearSignal}
             editingMessageId={props.editingMessageId}
@@ -198,6 +199,7 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       )}
       {props.activePanel === "files" && (
         <ChatDrivePanel
+          key={props.channel.id}
           canManage={props.canManage}
           canWrite={props.canWrite}
           channel={props.channel}
