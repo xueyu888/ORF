@@ -124,6 +124,37 @@ async function visibleEventSequences(actor: ChatActor, rows: RawChatSyncEventRow
   return new Set(visibleRows.map((row) => row.seq));
 }
 
+export function maxChatSyncCursor(left: string | null | undefined, right: string): string {
+  if (!left) return right;
+  return BigInt(left) >= BigInt(right) ? left : right;
+}
+
+export function resolveChatSyncBoundsFallback(input: {
+  bounds: { latestSeq: string | null; oldestSeq: string | null };
+  cursor?: string;
+  expectedPermissionFingerprint: string;
+  permissionFingerprint?: string;
+  protocolVersion?: number;
+}): { nextCursor: string; reason: ChatSyncFallbackReason } | null {
+  const latestCursor = input.bounds.latestSeq ?? "0";
+  if (input.protocolVersion !== undefined && input.protocolVersion !== CHAT_SYNC_PROTOCOL_VERSION) {
+    return { nextCursor: latestCursor, reason: "protocol_mismatch" };
+  }
+  if (input.cursor === undefined) {
+    return { nextCursor: latestCursor, reason: "cursor_missing" };
+  }
+  if (input.permissionFingerprint !== input.expectedPermissionFingerprint) {
+    return { nextCursor: latestCursor, reason: "permission_changed" };
+  }
+  if (BigInt(input.cursor) > BigInt(latestCursor)) {
+    return { nextCursor: latestCursor, reason: "cursor_gap" };
+  }
+  if (input.bounds.oldestSeq && BigInt(input.cursor) < BigInt(input.bounds.oldestSeq)) {
+    return { nextCursor: latestCursor, reason: "cursor_expired" };
+  }
+  return null;
+}
+
 export async function getChatSync(input: {
   actor: ChatActor;
   cursor?: string;
@@ -136,71 +167,73 @@ export async function getChatSync(input: {
   const { rows: boundsRows } = await pool.query<ChatSyncBounds>(
     `
       SELECT
-        max(seq)::text AS latest_seq,
-        min(seq)::text AS oldest_seq
-      FROM chat_sync_events
-      WHERE team_id = $1
+        max(event.seq)::text AS latest_seq,
+        min(event.seq)::text AS oldest_seq
+      FROM chat_sync_events event
+      WHERE event.team_id = $1
     `,
     [teamId],
   );
   const bounds = boundsRows[0] ?? { latest_seq: null, oldest_seq: null };
-  const latestCursor = bounds.latest_seq ?? input.cursor ?? "0";
+  const fallback = resolveChatSyncBoundsFallback({
+    bounds: { latestSeq: bounds.latest_seq, oldestSeq: bounds.oldest_seq },
+    cursor: input.cursor,
+    expectedPermissionFingerprint: permissionFingerprint,
+    permissionFingerprint: input.permissionFingerprint,
+    protocolVersion: input.protocolVersion,
+  });
+  if (fallback) {
+    return fullResponse(teamId, fallback.nextCursor, permissionFingerprint, fallback.reason);
+  }
+  const cursor = input.cursor!;
 
-  if (input.protocolVersion !== undefined && input.protocolVersion !== CHAT_SYNC_PROTOCOL_VERSION) {
-    return fullResponse(teamId, latestCursor, permissionFingerprint, "protocol_mismatch");
-  }
-  if (input.cursor === undefined) return fullResponse(teamId, latestCursor, permissionFingerprint, "cursor_missing");
-  if (input.permissionFingerprint !== permissionFingerprint) {
-    return fullResponse(teamId, latestCursor, permissionFingerprint, "permission_changed");
-  }
-  if (bounds.latest_seq && BigInt(input.cursor) > BigInt(bounds.latest_seq)) {
-    return fullResponse(teamId, bounds.latest_seq, permissionFingerprint, "cursor_gap");
-  }
-  if (bounds.oldest_seq && BigInt(input.cursor) < BigInt(bounds.oldest_seq)) {
-    return fullResponse(teamId, bounds.latest_seq ?? latestCursor, permissionFingerprint, "cursor_expired");
-  }
-
-  const { rows: windowRows } = await pool.query<{ seq: string }>(
+  const { rows: overflowRows } = await pool.query<{ exists_after_limit: number }>(
     `
-      SELECT seq::text AS seq
-      FROM chat_sync_events
-      WHERE team_id = $1 AND seq > $2::bigint
-      ORDER BY seq ASC
-      LIMIT $3
+      SELECT 1 AS exists_after_limit
+      FROM chat_sync_events event
+      WHERE event.team_id = $1 AND event.seq > $2::bigint
+      ORDER BY event.seq ASC
+      OFFSET $3
+      LIMIT 1
     `,
-    [teamId, input.cursor, CHAT_SYNC_MAX_INCREMENTAL_EVENTS + 1],
+    [teamId, cursor, CHAT_SYNC_MAX_INCREMENTAL_EVENTS],
   );
-  if (windowRows.length > CHAT_SYNC_MAX_INCREMENTAL_EVENTS) {
-    return fullResponse(teamId, bounds.latest_seq ?? latestCursor, permissionFingerprint, "event_window_too_large");
+  if (overflowRows.length > 0) {
+    return fullResponse(teamId, bounds.latest_seq ?? cursor, permissionFingerprint, "event_window_too_large");
   }
 
   const { rows } = await pool.query<RawChatSyncEventRow>(
     `
       SELECT
-        seq::text AS seq,
-        event_type,
-        object_type,
-        object_id,
-        channel_id,
-        actor_user_id,
-        occurred_at,
-        metadata_json
-      FROM chat_sync_events
-      WHERE team_id = $1 AND seq > $2::bigint
-      ORDER BY seq ASC
+        event.seq::text AS seq,
+        event.event_type,
+        event.object_type,
+        event.object_id,
+        event.channel_id,
+        event.actor_user_id,
+        event.occurred_at,
+        event.metadata_json
+      FROM chat_sync_events event
+      WHERE event.team_id = $1 AND event.seq > $2::bigint
+      ORDER BY event.seq ASC
       LIMIT $3
     `,
-    [teamId, input.cursor, input.limit + 1],
+    [teamId, cursor, input.limit + 1],
   );
   const hasMore = rows.length > input.limit;
   const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-  const nextCursor = pageRows.at(-1)?.seq ?? input.cursor;
+  const nextCursor = pageRows.at(-1)?.seq ?? cursor;
 
   const actorMembershipChanged = pageRows.some((row) =>
     row.event_type === "channel.member.changed" && row.object_id === input.actor.id,
   );
   if (actorMembershipChanged) {
-    return fullResponse(teamId, bounds.latest_seq ?? nextCursor, permissionFingerprint, "permission_changed");
+    return fullResponse(
+      teamId,
+      maxChatSyncCursor(bounds.latest_seq, nextCursor),
+      permissionFingerprint,
+      "permission_changed",
+    );
   }
 
   const visibleSequences = await visibleEventSequences(input.actor, pageRows);

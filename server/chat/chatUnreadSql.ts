@@ -56,13 +56,182 @@ export function unreadSystemNotificationProjectionSql(messageSql: string, input:
   )`;
 }
 
+export function effectiveLastReadAtSql(memberAlias: string, anchorAlias: string) {
+  return `CASE
+    WHEN ${anchorAlias}.id IS NOT NULL
+      AND ${memberAlias}.last_read_at IS NOT NULL
+      AND date_trunc('milliseconds', ${anchorAlias}.created_at) = ${memberAlias}.last_read_at
+      AND ${anchorAlias}.created_at > ${memberAlias}.last_read_at
+    THEN ${anchorAlias}.created_at
+    ELSE ${memberAlias}.last_read_at
+  END`;
+}
+
+export function effectiveAnchorLastReadAtSql(input: {
+  channelIdSql: string;
+  lastReadAtSql: string;
+  lastReadMessageIdSql: string;
+}) {
+  return `COALESCE(
+    (
+      SELECT read_anchor.created_at
+      FROM chat_messages read_anchor
+      WHERE read_anchor.id = ${input.lastReadMessageIdSql}
+        AND read_anchor.channel_id = ${input.channelIdSql}
+        AND read_anchor.root_message_id IS NULL
+        AND ${input.lastReadAtSql} IS NOT NULL
+        AND date_trunc('milliseconds', read_anchor.created_at) = ${input.lastReadAtSql}
+        AND read_anchor.created_at > ${input.lastReadAtSql}
+      LIMIT 1
+    ),
+    ${input.lastReadAtSql}
+  )`;
+}
+
+export function readWatermarkAdvancesSql(input: {
+  currentLastReadAtSql: string;
+  currentLastReadMessageIdSql: string;
+  incomingLastReadAtSql: string;
+  incomingLastReadMessageIdSql: string;
+}) {
+  return `(
+    ${input.currentLastReadAtSql} IS NULL
+    OR ${input.currentLastReadAtSql} < ${input.incomingLastReadAtSql}
+    OR (
+      ${input.currentLastReadAtSql} = ${input.incomingLastReadAtSql}
+      AND ${input.currentLastReadMessageIdSql} IS NOT NULL
+      AND (
+        ${input.incomingLastReadMessageIdSql} IS NULL
+        OR ${input.currentLastReadMessageIdSql} < ${input.incomingLastReadMessageIdSql}
+      )
+    )
+  )`;
+}
+
+export function readWatermarkCoversSql(input: {
+  currentLastReadAtSql: string;
+  currentLastReadMessageIdSql: string;
+  incomingLastReadAtSql: string;
+  incomingLastReadMessageIdSql: string;
+}) {
+  return `(
+    ${input.currentLastReadAtSql} IS NULL
+    OR ${input.currentLastReadAtSql} < ${input.incomingLastReadAtSql}
+    OR (
+      ${input.currentLastReadAtSql} = ${input.incomingLastReadAtSql}
+      AND (
+        ${input.incomingLastReadMessageIdSql} IS NULL
+        OR (
+          ${input.currentLastReadMessageIdSql} IS NOT NULL
+          AND ${input.currentLastReadMessageIdSql} <= ${input.incomingLastReadMessageIdSql}
+        )
+      )
+    )
+  )`;
+}
+
+export function afterReadWatermarkSql(input: {
+  lastReadAtSql: string;
+  lastReadMessageIdSql: string;
+  messageSql: string;
+}) {
+  return `(
+    ${input.lastReadAtSql} IS NULL
+    OR (
+      ${input.lastReadMessageIdSql} IS NOT NULL
+      AND (${input.messageSql}.created_at, ${input.messageSql}.id) > (${input.lastReadAtSql}, ${input.lastReadMessageIdSql})
+    )
+    OR (
+      ${input.lastReadMessageIdSql} IS NULL
+      AND ${input.messageSql}.created_at > ${input.lastReadAtSql}
+    )
+  )`;
+}
+
+export function atOrBeforeReadWatermarkSql(input: {
+  messageSql: string;
+  readThroughAtSql: string;
+  readThroughMessageIdSql: string;
+}) {
+  return `(
+    (
+      ${input.readThroughMessageIdSql} IS NOT NULL
+      AND (${input.messageSql}.created_at, ${input.messageSql}.id) <= (${input.readThroughAtSql}, ${input.readThroughMessageIdSql})
+    )
+    OR (
+      ${input.readThroughMessageIdSql} IS NULL
+      AND ${input.messageSql}.created_at <= ${input.readThroughAtSql}
+    )
+  )`;
+}
+
+export function manualUnreadMainTargetCandidateSql(input: {
+  actorNamePatternParam: string;
+  channelIdSql: string;
+  lastReadAtSql: string;
+  lastReadMessageIdSql: string;
+  teamIdParam: string;
+  userIdParam: string;
+  viewerEmailsParam: string;
+}) {
+  const visibleSql = visibleSystemNotificationMessageSql({
+    actorNamePatternParam: input.actorNamePatternParam,
+    messageSql: "m",
+    recipientUserIdParam: input.userIdParam,
+    viewerEmailsParam: input.viewerEmailsParam,
+  });
+  return `
+    SELECT candidate.id, candidate.created_at, candidate.source
+    FROM (
+      SELECT
+        m.id,
+        m.created_at,
+        m.source,
+        0 AS candidate_rank,
+        row_number() OVER (ORDER BY m.created_at ASC, m.id ASC) AS row_rank
+      FROM chat_messages m
+      WHERE m.team_id = ${input.teamIdParam}
+        AND m.channel_id = ${input.channelIdSql}
+        AND m.root_message_id IS NULL
+        AND m.deleted_at IS NULL
+        AND ${visibleSql}
+        AND NULLIF(m.system_metadata->>'notificationEventId', '') IS NULL
+        AND ${afterReadWatermarkSql({
+          lastReadAtSql: input.lastReadAtSql,
+          lastReadMessageIdSql: input.lastReadMessageIdSql,
+          messageSql: "m",
+        })}
+      UNION ALL
+      SELECT
+        m.id,
+        m.created_at,
+        m.source,
+        1 AS candidate_rank,
+        row_number() OVER (ORDER BY m.created_at DESC, m.id DESC) AS row_rank
+      FROM chat_messages m
+      WHERE m.team_id = ${input.teamIdParam}
+        AND m.channel_id = ${input.channelIdSql}
+        AND m.root_message_id IS NULL
+        AND m.deleted_at IS NULL
+        AND ${visibleSql}
+    ) candidate
+    WHERE candidate.row_rank = 1
+    ORDER BY candidate.candidate_rank ASC
+    LIMIT 1
+  `;
+}
+
 function unreadMainMessageSql(messageSql: string, input: ChatUnreadMessageFactsSqlInput) {
   const eventIdSql = notificationProjectionEventIdSql(messageSql);
   return `(
     ${unreadSystemNotificationProjectionSql(messageSql, input)}
     OR (
       ${eventIdSql} IS NULL
-      AND (cm.last_read_at IS NULL OR ${messageSql}.created_at > cm.last_read_at)
+      AND ${afterReadWatermarkSql({
+        lastReadAtSql: effectiveLastReadAtSql("cm", "read_anchor"),
+        lastReadMessageIdSql: "cm.last_read_message_id",
+        messageSql,
+      })}
     )
   )`;
 }
@@ -100,6 +269,10 @@ export function chatUnreadMessageFactsSql(input: ChatUnreadMessageFactsSqlInput)
     ) m
     INNER JOIN chat_channel_members cm
       ON cm.channel_id = m.channel_id AND cm.user_id = ${input.userIdParam}
+    LEFT JOIN chat_messages read_anchor
+      ON read_anchor.id = cm.last_read_message_id
+     AND read_anchor.channel_id = cm.channel_id
+     AND read_anchor.root_message_id IS NULL
     INNER JOIN ${input.channelRelation} dc ON dc.id = m.channel_id
     LEFT JOIN chat_thread_follows f
       ON f.root_message_id = m.root_message_id AND f.user_id = ${input.userIdParam}

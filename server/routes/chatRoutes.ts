@@ -13,9 +13,11 @@ import { webLinkTitleUrlLimit } from "@orf/contracts/domain/chatWebLinkTitle";
 import { markChatChannelRead, setChatChannelUnread } from "../modules/notifications/chatReadCoordinator";
 import {
   byteRangeSelectionFromRequest,
+  formatContentDispositionHeader,
   sendByteRangeNotSatisfiable,
   sendRangedContent,
 } from "../http/rangedContentResponse";
+import { CHAT_ATTACHMENT_CONTENT_SECURITY_POLICY } from "../modules/chat/attachments";
 import { getRolePermissionKeysForScope } from "../repositories/permissionRepository";
 import {
   addChatChannelMembers,
@@ -62,7 +64,12 @@ const threadParamsSchema = z.object({ rootMessageId: z.string().min(1) });
 const attachmentParamsSchema = z.object({ attachmentId: z.string().min(1) });
 
 const listMessagesQuerySchema = z.object({
-  before: z.string().optional(),
+  before: z.string()
+    .trim()
+    .min(1)
+    .refine((value) => !Number.isNaN(Date.parse(value)), "Invalid before")
+    .optional(),
+  beforeId: z.string().trim().min(1).optional(),
   limit: z.coerce.number().int().positive().max(100).optional(),
 });
 
@@ -74,6 +81,10 @@ const unreadTargetQuerySchema = messageContextQuerySchema.extend({
   lastReadAt: z.string()
     .refine((value) => value.trim() === "" || !Number.isNaN(Date.parse(value)), "Invalid lastReadAt")
     .optional(),
+  lastReadOrderKey: z.string()
+    .refine((value) => value.trim() === "" || !Number.isNaN(Date.parse(value)), "Invalid lastReadOrderKey")
+    .optional(),
+  lastReadMessageId: z.string().trim().optional(),
   manuallyUnread: z.enum(["true", "false"]).optional(),
   surface: z.enum(["main", "threadMention"]),
 });
@@ -298,8 +309,15 @@ export function registerChatRoutes(app: FastifyInstance) {
     if (!actor) return reply;
     const params = channelIdParamsSchema.parse(request.params);
     const query = unreadTargetQuerySchema.parse(request.query);
-    const anchor = query.lastReadAt === undefined && query.manuallyUnread === undefined ? undefined : {
-      lastReadAt: query.lastReadAt?.trim() ? query.lastReadAt : null,
+    const hasAnchor =
+      query.lastReadAt !== undefined
+      || query.lastReadOrderKey !== undefined
+      || query.lastReadMessageId !== undefined
+      || query.manuallyUnread !== undefined;
+    const anchor = !hasAnchor ? undefined : {
+      lastReadAt: query.lastReadAt?.trim() ? query.lastReadAt.trim() : null,
+      lastReadOrderKey: query.lastReadOrderKey?.trim() ? query.lastReadOrderKey.trim() : null,
+      lastReadMessageId: query.lastReadMessageId?.trim() ? query.lastReadMessageId.trim() : null,
       manuallyUnread: query.manuallyUnread === "true",
     };
     return sendOutcome(reply, await getChatUnreadTarget({
@@ -489,7 +507,7 @@ export function registerChatRoutes(app: FastifyInstance) {
     const actor = await chatActorFromRequest(request, reply);
     if (!actor) return reply;
     const params = messageParamsSchema.extend({ emojiName: z.string().min(1) }).parse(request.params);
-    return sendOutcome(reply, await setChatReaction({ ...params, emojiName: decodeURIComponent(params.emojiName), reacting: false }, actor));
+    return sendOutcome(reply, await setChatReaction({ ...params, reacting: false }, actor));
   });
 
   app.patch("/api/chat/channels/:channelId/messages/:messageId/pin", async (request, reply) => {
@@ -545,18 +563,27 @@ export function registerChatRoutes(app: FastifyInstance) {
     const outcome = await getChatAttachmentContent(params.attachmentId, actor, {
       byteRange: byteRangeSelectionFromRequest(request),
     });
-    if (outcome.status === "notFound") return reply.code(404).send({ error: "Chat attachment not found" });
-    if (outcome.status === "forbidden") return reply.code(403).send({ error: "Forbidden" });
+    if (outcome.status === "notFound") {
+      reply.header("Cache-Control", "private, no-store");
+      return reply.code(404).send({ error: "Chat attachment not found" });
+    }
+    if (outcome.status === "forbidden") {
+      reply.header("Cache-Control", "private, no-store");
+      return reply.code(403).send({ error: "Forbidden" });
+    }
     if (outcome.status === "rangeNotSatisfiable") {
       return sendByteRangeNotSatisfiable(reply, outcome.totalContentLength);
     }
     return sendRangedContent(reply, {
       body: outcome.body,
       cacheControl: outcome.isDraft ? "private, no-store" : "private, max-age=60",
+      contentDisposition: formatContentDispositionHeader(outcome.contentDisposition, outcome.fileName),
       contentLength: outcome.contentLength,
+      contentSecurityPolicy: CHAT_ATTACHMENT_CONTENT_SECURITY_POLICY,
       contentType: outcome.contentType,
       range: outcome.range,
       totalContentLength: outcome.totalContentLength,
+      xContentTypeOptions: "nosniff",
     });
   });
 }

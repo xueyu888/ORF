@@ -218,11 +218,16 @@ async function lockMutablePoll(
        AND message.team_id = $1
        AND message.channel_id = $2
        AND message.deleted_at IS NULL
+      INNER JOIN chat_channels c
+        ON c.id = message.channel_id
+       AND c.team_id = message.team_id
+       AND c.archived_at IS NULL
       INNER JOIN chat_channel_members membership
         ON membership.channel_id = message.channel_id
        AND membership.user_id = $4
       WHERE poll.message_id = $3
       FOR UPDATE OF poll
+      FOR SHARE OF c
     `,
     [input.teamId, input.channelId, input.messageId, input.actorUserId],
   );

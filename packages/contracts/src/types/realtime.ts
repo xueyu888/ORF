@@ -1,5 +1,9 @@
 import type { AppNotification, ChatUnreadTargetReason, NotificationKind, WorkLogReminderState } from "./orf";
 
+export const REALTIME_HEARTBEAT_EVENT = "heartbeat" as const;
+export const REALTIME_HEARTBEAT_INTERVAL_MS = 25_000;
+export const REALTIME_RETRY_MS = 3_000;
+
 export type RealtimeEventKind =
   | "notification.created"
   | "system.broadcast"

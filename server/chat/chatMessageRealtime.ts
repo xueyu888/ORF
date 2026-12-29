@@ -105,15 +105,13 @@ export function publishChatMessageMutationRealtime(input: {
   rootMessageId?: string | null;
   teamId: string;
 }) {
-  for (const recipientUserId of new Set(input.recipientUserIds)) {
-    publishRealtimeChatEvent(input.teamId, [recipientUserId], {
-      actorUserId: input.actorUserId,
-      channelId: input.channelId,
-      createdAt: input.eventCreatedAt,
-      eventType: input.eventType,
-      id: input.eventId,
-      messageId: input.messageId,
-      rootMessageId: input.rootMessageId ?? null,
-    });
-  }
+  publishRealtimeChatEvent(input.teamId, Array.from(new Set(input.recipientUserIds)), {
+    actorUserId: input.actorUserId,
+    channelId: input.channelId,
+    createdAt: input.eventCreatedAt,
+    eventType: input.eventType,
+    id: input.eventId,
+    messageId: input.messageId,
+    rootMessageId: input.rootMessageId ?? null,
+  });
 }

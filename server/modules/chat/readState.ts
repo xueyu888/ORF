@@ -3,10 +3,20 @@ import { chatMessageTargetPath } from "@orf/contracts/domain/chatNavigation";
 import type {
   ChatMessageContext,
   ChatThread,
+  ChatUnreadAnchor,
   ChatUnreadSummary,
   ChatUnreadTarget,
 } from "@orf/contracts/types/orf";
-import { chatUnreadMessageFactsSql, unreadSystemNotificationProjectionSql } from "../../chat/chatUnreadSql";
+import {
+  afterReadWatermarkSql,
+  chatUnreadMessageFactsSql,
+  effectiveAnchorLastReadAtSql,
+  effectiveLastReadAtSql,
+  manualUnreadMainTargetCandidateSql,
+  readWatermarkAdvancesSql,
+  readWatermarkCoversSql,
+  unreadSystemNotificationProjectionSql,
+} from "../../chat/chatUnreadSql";
 import { pool } from "../../db/client";
 import {
   e2eNotificationActorNameSqlPattern,
@@ -26,6 +36,7 @@ import {
   getRawMessage,
   getReadableChannelMember,
   hasReadableChannel,
+  pgUtcOrderKeySql,
   preparePublicChannels,
   visibleChatMessageSql,
 } from "./shared";
@@ -210,19 +221,26 @@ export async function getChatUnreadSummary(actor: ChatActor): Promise<ChatUnread
             ELSE 'normal'
           END AS reason
         FROM displayable_channels dc
+        INNER JOIN chat_channel_members manual_member
+          ON manual_member.channel_id = dc.id AND manual_member.user_id = $2
+        LEFT JOIN chat_messages manual_read_anchor
+          ON manual_read_anchor.id = manual_member.last_read_message_id
+         AND manual_read_anchor.channel_id = manual_member.channel_id
+         AND manual_read_anchor.root_message_id IS NULL
         INNER JOIN LATERAL (
-          SELECT m.id, m.created_at, m.source
-          FROM chat_messages m
-          WHERE m.channel_id = dc.id
-            AND m.root_message_id IS NULL
-            AND m.deleted_at IS NULL
-            AND ${visibleChatMessageSql("m", "$2", "$5", "$6")}
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
+          ${manualUnreadMainTargetCandidateSql({
+            actorNamePatternParam: "$5",
+            channelIdSql: "dc.id",
+            lastReadAtSql: effectiveLastReadAtSql("manual_member", "manual_read_anchor"),
+            lastReadMessageIdSql: "manual_member.last_read_message_id",
+            teamIdParam: "$1",
+            userIdParam: "$2",
+            viewerEmailsParam: "$6",
+          })}
         ) latest ON true
         WHERE dc.manually_unread
           AND NOT EXISTS (
-            SELECT 1 FROM unread_message_facts unread WHERE unread.channel_id = dc.id
+            SELECT 1 FROM unread_message_facts unread WHERE unread.channel_id = dc.id AND unread.is_main
           )
       ),
       next_unread_target AS (
@@ -324,15 +342,26 @@ export async function getChatUnreadSummary(actor: ChatActor): Promise<ChatUnread
 }
 
 async function getChatMainUnreadContext(
-  input: { anchor?: { lastReadAt?: string | null; manuallyUnread: boolean }; channelId: string; limit?: number },
+  input: { anchor?: ChatUnreadAnchor; channelId: string; limit?: number },
   actor: ChatActor,
 ): Promise<Outcome<ChatMessageContext>> {
   if (!actor.canRead) return { status: "forbidden" };
   const member = await getReadableChannelMember(actor, input.channelId);
   if (!member) return { status: "notFound" };
 
-  const lastReadAt = input.anchor ? input.anchor.lastReadAt ?? null : member.lastReadAt ?? null;
+  const teamId = storageTeamId(actor);
+  const lastReadAt = input.anchor
+    ? input.anchor.lastReadOrderKey ?? input.anchor.lastReadAt ?? null
+    : member.lastReadOrderKey ?? member.lastReadAt ?? null;
+  const lastReadMessageId = input.anchor
+    ? input.anchor.lastReadMessageId ?? null
+    : member.lastReadMessageId ?? null;
   const manuallyUnread = input.anchor ? input.anchor.manuallyUnread : Boolean(member.manuallyUnread);
+  const effectiveAnchorAtSql = effectiveAnchorLastReadAtSql({
+    channelIdSql: "$2",
+    lastReadAtSql: "$3::timestamptz",
+    lastReadMessageIdSql: "$4::text",
+  });
   const { rows } = await pool.query<{ id: string }>(
     `
       SELECT m.id
@@ -346,24 +375,53 @@ async function getChatMainUnreadContext(
           ${unreadSystemNotificationProjectionSql("m", { userIdParam: "$5" })}
           OR (
             NULLIF(m.system_metadata->>'notificationEventId', '') IS NULL
-            AND ($3::timestamptz IS NULL OR m.created_at > $3::timestamptz)
-            AND ($4::boolean = true OR m.author_user_id <> $5::uuid)
+            AND m.author_user_id <> $5::uuid
+            AND ${afterReadWatermarkSql({
+              lastReadAtSql: effectiveAnchorAtSql,
+              lastReadMessageIdSql: "$4::text",
+              messageSql: "m",
+            })}
           )
         )
       ORDER BY m.created_at ASC, m.id ASC
       LIMIT 1
     `,
     [
-      storageTeamId(actor),
+      teamId,
       input.channelId,
       lastReadAt,
-      manuallyUnread,
+      lastReadMessageId,
       actor.id,
       e2eNotificationActorNameSqlPattern(),
       normalizedE2eNotificationViewerEmails(),
     ],
   );
-  const targetMessageId = rows[0]?.id;
+  let targetMessageId = rows[0]?.id;
+  if (!targetMessageId && manuallyUnread) {
+    // Share the exact manual-unread candidate query used by getChatUnreadSummary
+    // (earliest visible non-projection main message after watermark, then latest visible root).
+    const fallback = await pool.query<{ id: string }>(
+      manualUnreadMainTargetCandidateSql({
+        actorNamePatternParam: "$6",
+        channelIdSql: "$2",
+        lastReadAtSql: effectiveAnchorAtSql,
+        lastReadMessageIdSql: "$4::text",
+        teamIdParam: "$1",
+        userIdParam: "$5",
+        viewerEmailsParam: "$7",
+      }),
+      [
+        teamId,
+        input.channelId,
+        lastReadAt,
+        lastReadMessageId,
+        actor.id,
+        e2eNotificationActorNameSqlPattern(),
+        normalizedE2eNotificationViewerEmails(),
+      ],
+    );
+    targetMessageId = fallback.rows[0]?.id;
+  }
   if (!targetMessageId) return { status: "notFound" };
   return getChatMessageContext({ channelId: input.channelId, limit: input.limit, messageId: targetMessageId }, actor);
 }
@@ -408,7 +466,7 @@ async function findFirstUnreadThreadMention(channelId: string, actor: ChatActor)
 
 export async function getChatUnreadTarget(
   input: {
-    anchor?: { lastReadAt?: string | null; manuallyUnread: boolean };
+    anchor?: ChatUnreadAnchor;
     channelId: string;
     limit?: number;
     surface: "main" | "threadMention";
@@ -444,12 +502,19 @@ function monotonicMemberViewedAtSql(paramRef: string) {
 
 export type ChatChannelReadStateAdvance = {
   channelId: string;
+  lastReadMessageId: string | null;
+  lastReadOrderKey: string | null;
   readAt: string;
   readStateVersion: string;
   readThroughAt: Date | string;
+  readThroughMessageId: string | null;
   teamId: string;
   userId: string;
 };
+
+function isoOrderKeyMicros(isoString: string) {
+  return isoString.replace(/(\.\d{3})Z$/, "$1000Z");
+}
 
 export async function advanceChatChannelReadState(
   client: PoolClient,
@@ -458,61 +523,107 @@ export async function advanceChatChannelReadState(
   options: { includeThreads?: boolean; messageId?: string | null } = {},
 ): Promise<Outcome<ChatChannelReadStateAdvance>> {
   if (!actor.canRead) return { status: "forbidden" };
-  if (!(await hasReadableChannel(actor, channelId))) return { status: "notFound" };
+  if (!(await hasReadableChannel(actor, channelId, client))) return { status: "notFound" };
   const readAt = nowIso();
   const teamId = storageTeamId(actor);
   const targetMessageResult = options.messageId
-    ? await client.query<{ created_at: Date | string; id: string }>(
+    ? await client.query<{ created_at: Date | string; id: string; order_key: string }>(
       `
-        SELECT id, created_at
-        FROM chat_messages
-        WHERE team_id = $1
-          AND channel_id = $2
-          AND id = $3
-          AND root_message_id IS NULL
-          AND deleted_at IS NULL
+        SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+        FROM chat_messages m
+        WHERE m.team_id = $1
+          AND m.channel_id = $2
+          AND m.id = $3
+          AND m.root_message_id IS NULL
+          AND m.deleted_at IS NULL
+          AND ${visibleChatMessageSql("m", "$4", "$5", "$6")}
         LIMIT 1
       `,
-      [teamId, channelId, options.messageId],
+      [
+        teamId,
+        channelId,
+        options.messageId,
+        actor.id,
+        e2eNotificationActorNameSqlPattern(),
+        normalizedE2eNotificationViewerEmails(),
+      ],
     )
-    : await client.query<{ created_at: Date | string; id: string }>(
+    : await client.query<{ created_at: Date | string; id: string; order_key: string }>(
       `
-        SELECT id, created_at
-        FROM chat_messages
-        WHERE team_id = $1
-          AND channel_id = $2
-          AND root_message_id IS NULL
-          AND deleted_at IS NULL
-        ORDER BY created_at DESC
+        SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+        FROM chat_messages m
+        WHERE m.team_id = $1
+          AND m.channel_id = $2
+          AND m.root_message_id IS NULL
+          AND m.deleted_at IS NULL
+          AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT 1
       `,
-      [teamId, channelId],
+      [
+        teamId,
+        channelId,
+        actor.id,
+        e2eNotificationActorNameSqlPattern(),
+        normalizedE2eNotificationViewerEmails(),
+      ],
     );
   const targetMessage = targetMessageResult.rows[0] ?? null;
   if (options.messageId && !targetMessage) {
     return { status: "notFound" };
   }
-  const lastReadAt = options.messageId && targetMessage ? targetMessage.created_at : readAt;
+  const latestMessageOrderKey = targetMessage?.order_key ?? iso(targetMessage?.created_at);
+  const readAtOrderKey = isoOrderKeyMicros(readAt);
+  const fullReadUsesLatestMessage = !options.messageId
+    && Boolean(latestMessageOrderKey)
+    && latestMessageOrderKey! > readAtOrderKey;
+  const lastReadAt = options.messageId && targetMessage
+    ? latestMessageOrderKey ?? targetMessage.created_at
+    : fullReadUsesLatestMessage
+      ? latestMessageOrderKey!
+      : readAt;
   const lastReadMessageId = targetMessage?.id ?? null;
-  const memberUpdateResult = await client.query<{ last_viewed_at: Date | string | null }>(
+  const readThroughMessageId = options.messageId || fullReadUsesLatestMessage ? lastReadMessageId : null;
+  const currentEffectiveLastReadAtSql = effectiveAnchorLastReadAtSql({
+    channelIdSql: "chat_channel_members.channel_id",
+    lastReadAtSql: "chat_channel_members.last_read_at",
+    lastReadMessageIdSql: "chat_channel_members.last_read_message_id",
+  });
+  const incomingWatermarkAdvancesSql = readWatermarkAdvancesSql({
+    currentLastReadAtSql: currentEffectiveLastReadAtSql,
+    currentLastReadMessageIdSql: "chat_channel_members.last_read_message_id",
+    incomingLastReadAtSql: "$4::timestamptz",
+    incomingLastReadMessageIdSql: "$5::text",
+  });
+  const incomingWatermarkCoversSql = readWatermarkCoversSql({
+    currentLastReadAtSql: currentEffectiveLastReadAtSql,
+    currentLastReadMessageIdSql: "chat_channel_members.last_read_message_id",
+    incomingLastReadAtSql: "$4::timestamptz",
+    incomingLastReadMessageIdSql: "$5::text",
+  });
+  const memberUpdateResult = await client.query<{
+    last_read_message_id: string | null;
+    last_read_order_key: string | null;
+    last_viewed_at: Date | string | null;
+  }>(
     `
       UPDATE chat_channel_members
       SET
         last_viewed_at = ${monotonicMemberViewedAtSql("$3")},
         last_read_at = CASE
-          WHEN last_read_at IS NULL OR last_read_at < $4::timestamptz THEN $4
-          ELSE last_read_at
+          WHEN ${incomingWatermarkAdvancesSql} THEN $4::timestamptz
+          ELSE ${currentEffectiveLastReadAtSql}
         END,
         last_read_message_id = CASE
-          WHEN last_read_at IS NULL OR last_read_at < $4::timestamptz THEN $5
+          WHEN ${incomingWatermarkAdvancesSql} THEN $5::text
           ELSE last_read_message_id
         END,
         manually_unread = CASE
-          WHEN last_read_at IS NULL OR last_read_at <= $4::timestamptz THEN false
+          WHEN ${incomingWatermarkCoversSql} THEN false
           ELSE manually_unread
         END
       WHERE channel_id = $1 AND user_id = $2
-      RETURNING last_viewed_at
+      RETURNING last_viewed_at, ${pgUtcOrderKeySql("last_read_at")} AS last_read_order_key, last_read_message_id
     `,
     [channelId, actor.id, readAt, lastReadAt, lastReadMessageId],
   );
@@ -524,7 +635,8 @@ export async function advanceChatChannelReadState(
     await client.query(
       `
         UPDATE chat_thread_follows f
-        SET last_viewed_at = $3, updated_at = $3
+        SET last_viewed_at = GREATEST(f.last_viewed_at, $3::timestamptz),
+            updated_at = GREATEST(f.updated_at, $3::timestamptz)
         FROM chat_messages root
         WHERE f.root_message_id = root.id
           AND f.user_id = $2
@@ -554,7 +666,9 @@ export async function advanceChatChannelReadState(
           AND ${visibleChatMessageSql("m", "$2", "$7", "$8")}
           AND ${visibleChatMessageSql("root", "$2", "$7", "$8")}
         ON CONFLICT (root_message_id, user_id)
-        DO UPDATE SET last_viewed_at = EXCLUDED.last_viewed_at, updated_at = EXCLUDED.updated_at
+        DO UPDATE SET
+          last_viewed_at = GREATEST(chat_thread_follows.last_viewed_at, EXCLUDED.last_viewed_at),
+          updated_at = GREATEST(chat_thread_follows.updated_at, EXCLUDED.updated_at)
       `,
       [
         channelId,
@@ -570,9 +684,12 @@ export async function advanceChatChannelReadState(
   }
   return ok({
     channelId,
+    lastReadMessageId: memberUpdateResult.rows[0]?.last_read_message_id ?? null,
+    lastReadOrderKey: memberUpdateResult.rows[0]?.last_read_order_key ?? null,
     readAt,
     readStateVersion,
     readThroughAt: lastReadAt,
+    readThroughMessageId,
     teamId,
     userId: actor.id,
   });
@@ -580,6 +697,7 @@ export async function advanceChatChannelReadState(
 
 export type ChatChannelUnreadStateChange = {
   channelId: string;
+  lastReadOrderKey: string | null;
   readStateVersion: string | null;
   targetMessageId: string | null;
   teamId: string;
@@ -592,30 +710,41 @@ export async function setChatChannelUnreadState(
   actor: ChatActor,
 ): Promise<Outcome<ChatChannelUnreadStateChange>> {
   if (!actor.canRead) return { status: "forbidden" };
-  if (!(await hasReadableChannel(actor, input.channelId))) return { status: "notFound" };
+  if (!(await hasReadableChannel(actor, input.channelId, client))) return { status: "notFound" };
   const readStateUpdatedAt = nowIso();
   const teamId = storageTeamId(actor);
 
   if (input.messageId) {
-    const message = await getRawMessage(actor, input.messageId);
+    const message = await getRawMessage(actor, input.messageId, client);
     if (!message || message.channel_id !== input.channelId || message.deleted_at) return { status: "notFound" };
-    const rootMessage = message.root_message_id ? await getRawMessage(actor, message.root_message_id) : message;
-    if (!rootMessage || rootMessage.channel_id !== input.channelId || rootMessage.root_message_id !== null) return { status: "notFound" };
-    const { rows } = await client.query<{ created_at: Date | string; id: string }>(
+    const rootMessage = message.root_message_id ? await getRawMessage(actor, message.root_message_id, client) : message;
+    if (!rootMessage || rootMessage.channel_id !== input.channelId || rootMessage.root_message_id !== null || rootMessage.deleted_at) {
+      return { status: "notFound" };
+    }
+    const { rows } = await client.query<{ created_at: Date | string; id: string; order_key: string }>(
       `
-        SELECT id, created_at
-        FROM chat_messages
-        WHERE team_id = $1
-          AND channel_id = $2
-          AND root_message_id IS NULL
-          AND deleted_at IS NULL
-          AND created_at < $3
-        ORDER BY created_at DESC
+        SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+        FROM chat_messages m
+        WHERE m.team_id = $1
+          AND m.channel_id = $2
+          AND m.root_message_id IS NULL
+          AND m.deleted_at IS NULL
+          AND ${visibleChatMessageSql("m", "$5", "$6", "$7")}
+          AND (m.created_at, m.id) < ($3::timestamptz, $4)
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT 1
       `,
-      [teamId, input.channelId, rootMessage.created_at],
+      [
+        teamId,
+        input.channelId,
+        rootMessage.order_key ?? iso(rootMessage.created_at),
+        rootMessage.id,
+        actor.id,
+        e2eNotificationActorNameSqlPattern(),
+        normalizedE2eNotificationViewerEmails(),
+      ],
     );
-    const updateResult = await client.query<{ last_viewed_at: Date | string | null }>(
+    const updateResult = await client.query<{ last_read_order_key: string | null; last_viewed_at: Date | string | null }>(
       `
         UPDATE chat_channel_members
         SET
@@ -624,9 +753,9 @@ export async function setChatChannelUnreadState(
           manually_unread = true,
           last_viewed_at = ${monotonicMemberViewedAtSql("$5")}
         WHERE channel_id = $1 AND user_id = $2
-        RETURNING last_viewed_at
+        RETURNING last_viewed_at, ${pgUtcOrderKeySql("last_read_at")} AS last_read_order_key
       `,
-      [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
+      [input.channelId, actor.id, rows[0]?.order_key ?? rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
     );
     const readStateVersion = iso(updateResult.rows[0]?.last_viewed_at);
     if (!readStateVersion) {
@@ -634,6 +763,7 @@ export async function setChatChannelUnreadState(
     }
     return ok({
       channelId: input.channelId,
+      lastReadOrderKey: updateResult.rows[0]?.last_read_order_key ?? null,
       readStateVersion,
       targetMessageId: rootMessage.id,
       teamId,
@@ -641,44 +771,61 @@ export async function setChatChannelUnreadState(
     });
   }
 
-  const { rows: latestRows } = await client.query<{ created_at: Date | string; id: string }>(
+  const { rows: latestRows } = await client.query<{ created_at: Date | string; id: string; order_key: string }>(
     `
-      SELECT id, created_at
-      FROM chat_messages
-      WHERE team_id = $1
-        AND channel_id = $2
-        AND root_message_id IS NULL
-        AND deleted_at IS NULL
-      ORDER BY created_at DESC
+      SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+      FROM chat_messages m
+      WHERE m.team_id = $1
+        AND m.channel_id = $2
+        AND m.root_message_id IS NULL
+        AND m.deleted_at IS NULL
+        AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
+      ORDER BY m.created_at DESC, m.id DESC
       LIMIT 1
     `,
-    [teamId, input.channelId],
+    [
+      teamId,
+      input.channelId,
+      actor.id,
+      e2eNotificationActorNameSqlPattern(),
+      normalizedE2eNotificationViewerEmails(),
+    ],
   );
   const latestRootMessage = latestRows[0];
   if (!latestRootMessage) {
     return ok({
       channelId: input.channelId,
+      lastReadOrderKey: null,
       readStateVersion: null,
       targetMessageId: null,
       teamId,
       userId: actor.id,
     });
   }
-  const { rows } = await client.query<{ created_at: Date | string; id: string }>(
+  const { rows } = await client.query<{ created_at: Date | string; id: string; order_key: string }>(
     `
-      SELECT id, created_at
-      FROM chat_messages
-      WHERE team_id = $1
-        AND channel_id = $2
-        AND root_message_id IS NULL
-        AND deleted_at IS NULL
-        AND created_at < $3
-      ORDER BY created_at DESC
+      SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+      FROM chat_messages m
+      WHERE m.team_id = $1
+        AND m.channel_id = $2
+        AND m.root_message_id IS NULL
+        AND m.deleted_at IS NULL
+        AND ${visibleChatMessageSql("m", "$5", "$6", "$7")}
+        AND (m.created_at, m.id) < ($3::timestamptz, $4)
+      ORDER BY m.created_at DESC, m.id DESC
       LIMIT 1
     `,
-    [teamId, input.channelId, latestRootMessage.created_at],
+    [
+      teamId,
+      input.channelId,
+      latestRootMessage.order_key ?? iso(latestRootMessage.created_at),
+      latestRootMessage.id,
+      actor.id,
+      e2eNotificationActorNameSqlPattern(),
+      normalizedE2eNotificationViewerEmails(),
+    ],
   );
-  const updateResult = await client.query<{ last_viewed_at: Date | string | null }>(
+  const updateResult = await client.query<{ last_read_order_key: string | null; last_viewed_at: Date | string | null }>(
     `
       UPDATE chat_channel_members
       SET
@@ -687,9 +834,9 @@ export async function setChatChannelUnreadState(
         manually_unread = true,
         last_viewed_at = ${monotonicMemberViewedAtSql("$5")}
       WHERE channel_id = $1 AND user_id = $2
-      RETURNING last_viewed_at
+      RETURNING last_viewed_at, ${pgUtcOrderKeySql("last_read_at")} AS last_read_order_key
     `,
-    [input.channelId, actor.id, rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
+    [input.channelId, actor.id, rows[0]?.order_key ?? rows[0]?.created_at ?? null, rows[0]?.id ?? null, readStateUpdatedAt],
   );
   const readStateVersion = iso(updateResult.rows[0]?.last_viewed_at);
   if (!readStateVersion) {
@@ -697,6 +844,7 @@ export async function setChatChannelUnreadState(
   }
   return ok({
     channelId: input.channelId,
+    lastReadOrderKey: updateResult.rows[0]?.last_read_order_key ?? null,
     readStateVersion,
     targetMessageId: latestRootMessage.id,
     teamId,

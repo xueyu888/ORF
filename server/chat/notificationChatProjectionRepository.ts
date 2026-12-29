@@ -7,6 +7,7 @@ import {
   normalizedE2eNotificationViewerEmails,
   visibleSystemNotificationMessageSql,
 } from "../notifications/notificationIsolationPolicy";
+import { atOrBeforeReadWatermarkSql } from "./chatUnreadSql";
 import { sendChatMessage } from "../repositories/chatRepository";
 import { makeId, nowIso, stableConversationName, type ChatActor } from "../repositories/chatRepositoryModel";
 import { runtimeScope } from "../repositories/runtimeScope";
@@ -370,7 +371,13 @@ export async function sendNotificationChatProjectionMessage(input: {
 
 export async function listReadNotificationProjectionEventIds(
   client: PoolClient,
-  input: { actor: ChatActor; channelId: string; readThroughAt: Date | string; teamId: string },
+  input: {
+    actor: ChatActor;
+    channelId: string;
+    readThroughAt: Date | string;
+    readThroughMessageId?: string | null;
+    teamId: string;
+  },
 ) {
   const { rows } = await client.query<{ event_id: string }>(
     `
@@ -381,7 +388,11 @@ export async function listReadNotificationProjectionEventIds(
         AND m.source = 'system'
         AND m.root_message_id IS NULL
         AND m.deleted_at IS NULL
-        AND m.created_at <= $3::timestamptz
+        AND ${atOrBeforeReadWatermarkSql({
+          messageSql: "m",
+          readThroughAtSql: "$3::timestamptz",
+          readThroughMessageIdSql: "$7::text",
+        })}
         AND NULLIF(m.system_metadata->>'notificationEventId', '') IS NOT NULL
         AND ${visibleSystemNotificationMessageSql({
           actorNamePatternParam: "$4",
@@ -397,6 +408,7 @@ export async function listReadNotificationProjectionEventIds(
       e2eNotificationActorNameSqlPattern(),
       input.actor.id,
       normalizedE2eNotificationViewerEmails(),
+      input.readThroughMessageId ?? null,
     ],
   );
   return rows.map((row) => row.event_id);

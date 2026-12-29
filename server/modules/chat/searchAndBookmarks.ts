@@ -30,6 +30,7 @@ import {
   getVisibleChannel,
   hasReadableChannel,
   listVisibleChannelRows,
+  pgUtcOrderKeySql,
   preparePublicChannels,
   visibleChatMessageSql,
 } from "./shared";
@@ -126,7 +127,8 @@ export async function listPinnedChatMessages(
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
       FROM chat_message_pins p
       INNER JOIN chat_messages m ON m.id = p.message_id
       INNER JOIN users u ON u.id = m.author_user_id
@@ -134,7 +136,7 @@ export async function listPinnedChatMessages(
         AND m.team_id = $2
         AND m.deleted_at IS NULL
         AND ${visibleChatMessageSql("m", "$3", "$4", "$5")}
-      ORDER BY p.pinned_at DESC
+      ORDER BY p.pinned_at DESC, m.id DESC
       LIMIT 100
     `,
     [
@@ -157,7 +159,8 @@ export async function listSavedChatMessages(actor: ChatActor): Promise<Outcome<{
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by,
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by,
              c.id AS channel_id_for_channel
       FROM chat_message_saves s
       INNER JOIN chat_messages m ON m.id = s.message_id
@@ -165,10 +168,11 @@ export async function listSavedChatMessages(actor: ChatActor): Promise<Outcome<{
       INNER JOIN chat_channel_members cm ON cm.channel_id = c.id AND cm.user_id = $2
       INNER JOIN users u ON u.id = m.author_user_id
       WHERE m.team_id = $1
+        AND s.user_id = $2::uuid
         AND m.deleted_at IS NULL
         AND c.archived_at IS NULL
         AND ${visibleChatMessageSql("m", "$2", "$3", "$4")}
-      ORDER BY s.saved_at DESC
+      ORDER BY s.saved_at DESC, m.id DESC
       LIMIT 100
     `,
     [teamId, actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
@@ -274,7 +278,8 @@ export async function searchChatMessages(
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by,
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by,
              c.type AS channel_type, c.name AS channel_name, c.integration_provider AS channel_integration_provider, c.system_kind AS channel_system_kind,
              c.system_recipient_user_id AS channel_system_recipient_user_id, c.display_name AS channel_display_name, c.purpose AS channel_purpose,
              c.project_id AS channel_project_id, p.name AS channel_project_name, c.header AS channel_header, c.created_by AS channel_created_by, c.created_at AS channel_created_at,
@@ -289,7 +294,7 @@ export async function searchChatMessages(
         AND c.archived_at IS NULL
         AND ${visibilityClause}
         ${searchClause}
-      ORDER BY m.created_at DESC
+      ORDER BY m.created_at DESC, m.id DESC
       LIMIT 50
     `,
     params,
@@ -308,6 +313,7 @@ export async function searchChatMessages(
     source: row.source,
     system_metadata: row.system_metadata,
     created_at: row.created_at,
+    order_key: row.order_key,
     updated_at: row.updated_at,
     edited_at: row.edited_at,
     deleted_at: row.deleted_at,

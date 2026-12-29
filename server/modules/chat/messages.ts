@@ -9,6 +9,7 @@ import type {
   ChatChannelType,
   ChatMessage,
   ChatMessageContext,
+  ChatMessagePageCursor,
   ChatMessageSource,
   ChatMessageSystemMetadata,
   ChatPollSelectionMode,
@@ -64,6 +65,7 @@ import {
   getSentMessageById,
   getVisibleChannel,
   hasReadableChannel,
+  pgUtcOrderKeySql,
   preparePublicChannels,
   readVisibleChannel,
   visibleChatMessageSql,
@@ -236,46 +238,151 @@ export async function deliverChatPushDelivery(claim: ChatPushDeliveryClaim): Pro
   });
 }
 
-export async function listChatMessages(
-  input: { before?: string; channelId: string; limit?: number },
+export function buildChatMessagePageCursor(
+  hasOlder: boolean,
+  oldestRow: Pick<MessageRow, "created_at" | "id" | "order_key"> | undefined,
+): ChatMessagePageCursor | null {
+  if (!hasOlder || !oldestRow) return null;
+  const createdAt = oldestRow.order_key ?? iso(oldestRow.created_at);
+  return createdAt ? { createdAt, messageId: oldestRow.id } : null;
+}
+
+export function buildChatMessageBeforePagination(
+  input: {
+    anchor?: { createdAt: string; id: string } | null;
+    before?: string;
+    beforeId?: string;
+  },
+  startParamIndex: number,
+): { anchorFound?: boolean; clause: string; missingAnchorOnly?: boolean; params: unknown[] } {
+  if (input.beforeId) {
+    if (input.anchor) {
+      return {
+        anchorFound: true,
+        clause: `AND (m.created_at, m.id) < ($${startParamIndex}::timestamptz, $${startParamIndex + 1})`,
+        params: [input.anchor.createdAt, input.anchor.id],
+      };
+    }
+    if (input.before) {
+      return {
+        anchorFound: false,
+        clause: `AND (m.created_at, m.id) < ($${startParamIndex}::timestamptz, $${startParamIndex + 1})`,
+        params: [input.before, input.beforeId],
+      };
+    }
+    return {
+      anchorFound: false,
+      clause: "",
+      missingAnchorOnly: true,
+      params: [],
+    };
+  }
+  if (input.before) {
+    return {
+      clause: `AND m.created_at < $${startParamIndex}::timestamptz`,
+      params: [input.before],
+    };
+  }
+  return { clause: "", params: [] };
+}
+
+async function resolveVisibleRootMessageAnchor(
   actor: ChatActor,
-): Promise<Outcome<{ messages: ChatMessage[] }>> {
+  input: { channelId: string; messageId: string },
+): Promise<{ createdAt: string; id: string } | null> {
+  const { rows } = await pool.query<{ created_at: Date | string; id: string; order_key: string }>(
+    `
+      SELECT m.id, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key
+      FROM chat_messages m
+      WHERE m.id = $1
+        AND m.team_id = $2
+        AND m.channel_id = $3
+        AND m.root_message_id IS NULL
+        AND ${visibleChatMessageSql("m", "$4", "$5", "$6")}
+      LIMIT 1
+    `,
+    [
+      input.messageId,
+      storageTeamId(actor),
+      input.channelId,
+      actor.id,
+      e2eNotificationActorNameSqlPattern(),
+      normalizedE2eNotificationViewerEmails(),
+    ],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const createdAt = row.order_key ?? iso(row.created_at);
+  return createdAt ? { createdAt, id: row.id } : null;
+}
+
+export async function listChatMessages(
+  input: { before?: string; beforeId?: string; channelId: string; limit?: number },
+  actor: ChatActor,
+): Promise<Outcome<{
+  anchorFound?: boolean;
+  hasMore: boolean;
+  messages: ChatMessage[];
+  nextBefore: ChatMessagePageCursor | null;
+}>> {
   if (!actor.canRead) return { status: "forbidden" };
   if (!(await hasReadableChannel(actor, input.channelId))) return { status: "notFound" };
 
   const limit = Math.max(1, Math.min(100, input.limit ?? 60));
+  const anchor = input.beforeId
+    ? await resolveVisibleRootMessageAnchor(actor, { channelId: input.channelId, messageId: input.beforeId })
+    : undefined;
   const params: unknown[] = [
     storageTeamId(actor),
     input.channelId,
-    limit,
+    limit + 1,
     actor.id,
     e2eNotificationActorNameSqlPattern(),
     normalizedE2eNotificationViewerEmails(),
   ];
-  const beforeClause = input.before ? "AND m.created_at < $7" : "";
-  if (input.before) params.push(input.before);
+  const beforePagination = buildChatMessageBeforePagination(
+    { anchor, before: input.before, beforeId: input.beforeId },
+    params.length + 1,
+  );
+  if (beforePagination.missingAnchorOnly) {
+    return ok({
+      anchorFound: false,
+      hasMore: true,
+      messages: [],
+      nextBefore: null,
+    });
+  }
+  params.push(...beforePagination.params);
   const { rows } = await pool.query<MessageRow>(
     `
       SELECT *
       FROM (
         SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
                u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-               m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+               m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+               m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
         FROM chat_messages m
         INNER JOIN users u ON u.id = m.author_user_id
         WHERE m.team_id = $1
           AND m.channel_id = $2
           AND m.root_message_id IS NULL
           AND ${visibleChatMessageSql("m", "$4", "$5", "$6")}
-          ${beforeClause}
-        ORDER BY m.created_at DESC
+          ${beforePagination.clause}
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT $3
       ) ordered_messages
-      ORDER BY created_at ASC
+      ORDER BY created_at ASC, id ASC
     `,
     params,
   );
-  return ok({ messages: await buildMessages(rows, actor) });
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(rows.length - limit) : rows;
+  return ok({
+    ...(beforePagination.anchorFound !== undefined ? { anchorFound: beforePagination.anchorFound } : {}),
+    hasMore,
+    messages: await buildMessages(pageRows, actor),
+    nextBefore: buildChatMessagePageCursor(hasMore, pageRows[0]),
+  });
 }
 
 export async function getChatMessageContext(
@@ -297,7 +404,8 @@ export async function getChatMessageContext(
   const contextMessageSql = `
     SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
            u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-           m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+           m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+           m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
     FROM chat_messages m
     INNER JOIN users u ON u.id = m.author_user_id
     WHERE m.team_id = $1
@@ -344,11 +452,13 @@ export async function getChatMessageContext(
   if (!targetRow) return { status: "notFound" };
   const beforeRows = rows.filter((row) => row.context_side === "before");
   const afterRows = rows.filter((row) => row.context_side === "after");
+  const hasOlderMessages = beforeRows.length > radius;
   const contextRows = [...beforeRows.slice(-radius), targetRow, ...afterRows.slice(0, radius)];
   return ok({
     hasNewerMessages: afterRows.length > radius,
-    hasOlderMessages: beforeRows.length > radius,
+    hasOlderMessages,
     messages: await buildMessages(contextRows, actor),
+    nextBefore: buildChatMessagePageCursor(hasOlderMessages, contextRows[0]),
     targetMessageId: rootMessageId,
   });
 }
@@ -416,14 +526,24 @@ export async function getChatThread(
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
       FROM chat_messages m
       INNER JOIN users u ON u.id = m.author_user_id
       WHERE m.team_id = $1
-        AND (m.id = $2 OR m.root_message_id = $2)
-      ORDER BY m.created_at ASC
+        AND m.channel_id = $2
+        AND (m.id = $3 OR m.root_message_id = $3)
+        AND ${visibleChatMessageSql("m", "$4", "$5", "$6")}
+      ORDER BY m.created_at ASC, m.id ASC
     `,
-    [storageTeamId(actor), rootMessageId],
+    [
+      storageTeamId(actor),
+      root.channel_id,
+      rootMessageId,
+      actor.id,
+      e2eNotificationActorNameSqlPattern(),
+      normalizedE2eNotificationViewerEmails(),
+    ],
   );
   const messages = await buildMessages(rows, actor);
   const rootMessage = messages.find((message) => message.id === rootMessageId);
@@ -558,7 +678,8 @@ export async function listChatThreads(actor: ChatActor): Promise<Outcome<{ threa
       SELECT root.id, root.channel_id, root.author_user_id, u.name AS author_name,
              u.avatar_object_key AS author_avatar_object_key, u.avatar_updated_at AS author_avatar_updated_at,
              root.body, root.root_message_id, root.parent_message_id,
-             root.source, root.system_metadata, root.created_at, root.updated_at, root.edited_at, root.deleted_at, root.deleted_by,
+             root.source, root.system_metadata, root.created_at, ${pgUtcOrderKeySql("root.created_at")} AS order_key,
+             root.updated_at, root.edited_at, root.deleted_at, root.deleted_by,
              c.type AS channel_type, c.name AS channel_name, c.integration_provider AS channel_integration_provider, c.system_kind AS channel_system_kind,
              c.system_recipient_user_id AS channel_system_recipient_user_id, c.display_name AS channel_display_name,
              c.project_id AS channel_project_id, p.name AS channel_project_name, c.purpose AS channel_purpose, c.header AS channel_header, c.created_by AS channel_created_by,
@@ -597,7 +718,8 @@ export async function listChatThreads(actor: ChatActor): Promise<Outcome<{ threa
             AND ${visibleChatMessageSql("reply", "$2", "$5", "$6")}
         )
       ORDER BY COALESCE(unread.count, 0) > 0 DESC,
-               COALESCE(latest_reply.last_reply_at, root.created_at) DESC
+               COALESCE(latest_reply.last_reply_at, root.created_at) DESC,
+               root.id DESC
       LIMIT 100
     `,
     [
@@ -623,6 +745,7 @@ export async function listChatThreads(actor: ChatActor): Promise<Outcome<{ threa
     source: row.source,
     system_metadata: row.system_metadata,
     created_at: row.created_at,
+    order_key: row.order_key,
     updated_at: row.updated_at,
     edited_at: row.edited_at,
     deleted_at: row.deleted_at,
@@ -836,7 +959,9 @@ export async function sendChatMessage(
   if (txResult.created) {
     // Online wakeups are best effort. The committed message and push outbox
     // own delivery; a response replay must not broadcast or enqueue twice.
-    void publishChatMessageCreatedRealtime({ ...txResult.response, teamId }).catch(() => undefined);
+    void publishChatMessageCreatedRealtime({ ...txResult.response, teamId }).catch((error) => {
+      console.error("[chat] Failed to publish message.created realtime event", error);
+    });
     wakeChatPushDeliveryWorker();
   }
   return ok(txResult.response);
@@ -856,6 +981,7 @@ export async function updateChatMessage(
   if (message.source === "system") return { status: "forbidden" };
   if (message.author_user_id !== actor.id) return { status: "forbidden" };
 
+  const teamId = storageTeamId(actor);
   const now = nowIso();
   const threadMentionRecipientIds = message.root_message_id
     ? resolveThreadMentionRecipientIds({
@@ -864,28 +990,40 @@ export async function updateChatMessage(
         channelMemberUserIds: channel.members.map((member) => member.userId),
       })
     : [];
-  await withPgTransaction(async (client) => {
-    await client.query("UPDATE chat_messages SET body = $3, updated_at = $4, edited_at = $4 WHERE id = $1 AND channel_id = $2", [
-      input.messageId,
-      input.channelId,
-      body,
-      now,
-    ]);
+  const edited = await withPgTransaction(async (client, controls) => {
+    const result = await client.query<{ id: string }>(
+      `
+        UPDATE chat_messages
+        SET body = $3, updated_at = $4, edited_at = $4
+        WHERE id = $1
+          AND channel_id = $2
+          AND team_id = $5
+          AND deleted_at IS NULL
+        RETURNING id
+      `,
+      [input.messageId, input.channelId, body, now, teamId],
+    );
+    if (result.rowCount !== 1) {
+      controls.rollback();
+      return false;
+    }
     await followMentionedThreadRecipients(client, {
       channelId: input.channelId,
       mentionedUserIds: threadMentionRecipientIds,
       rootMessageId: message.root_message_id,
       updatedAt: now,
     });
+    return true;
   });
+  if (!edited) return { status: "notFound" };
 
   const updated = await getMessageById(actor, input.messageId);
   const updatedChannel = await getVisibleChannel(actor, input.channelId);
   if (!updated || !updatedChannel) return { status: "notFound" };
-  const recipients = await getChannelRecipientIds(storageTeamId(actor), input.channelId);
+  const recipients = await getChannelRecipientIds(teamId, input.channelId);
   publishChatMessageMutationRealtime({
     eventType: "message.updated",
-    teamId: storageTeamId(actor),
+    teamId,
     channelId: input.channelId,
     actorUserId: actor.id,
     messageId: input.messageId,
@@ -908,19 +1046,27 @@ export async function deleteChatMessage(
   const mayManage = await canManageChannel(actor, input.channelId);
   if (message.author_user_id !== actor.id && !mayManage) return { status: "forbidden" };
 
-  await pool.query("UPDATE chat_messages SET deleted_at = $3, deleted_by = $4, updated_at = $3 WHERE id = $1 AND channel_id = $2", [
-    input.messageId,
-    input.channelId,
-    nowIso(),
-    actor.id,
-  ]);
+  const teamId = storageTeamId(actor);
+  const deletion = await pool.query<{ id: string }>(
+    `
+      UPDATE chat_messages
+      SET deleted_at = $3, deleted_by = $4, updated_at = $3
+      WHERE id = $1
+        AND channel_id = $2
+        AND team_id = $5
+        AND deleted_at IS NULL
+      RETURNING id
+    `,
+    [input.messageId, input.channelId, nowIso(), actor.id, teamId],
+  );
+  if (deletion.rowCount !== 1) return { status: "notFound" };
   const updated = await getMessageById(actor, input.messageId);
   const updatedChannel = await getVisibleChannel(actor, input.channelId);
   if (!updated || !updatedChannel) return { status: "notFound" };
-  const recipients = await getChannelRecipientIds(storageTeamId(actor), input.channelId);
+  const recipients = await getChannelRecipientIds(teamId, input.channelId);
   publishChatMessageMutationRealtime({
     eventType: "message.deleted",
-    teamId: storageTeamId(actor),
+    teamId,
     channelId: input.channelId,
     actorUserId: actor.id,
     messageId: input.messageId,

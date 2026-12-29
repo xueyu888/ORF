@@ -20,6 +20,7 @@ import {
 
 type ReadChangeReceipt = {
   channelId: string;
+  lastReadOrderKey: string | null;
   readStateVersion: string | null;
   teamId: string;
   userId: string;
@@ -27,6 +28,7 @@ type ReadChangeReceipt = {
 
 type ChatChannelReadStateResult = {
   channel: ChatChannel;
+  lastReadOrderKey?: string | null;
   readStateVersion: string | null;
 };
 
@@ -41,11 +43,15 @@ function publishChatReadChanged(input: { actorUserId: string; channelId: string;
 }
 
 function publishNotificationReadChanged(input: { actorUserId: string; teamId: string }) {
-  publishRealtimeReadModelInvalidation(input.teamId, {
-    actorUserId: input.actorUserId,
-    models: ["notifications"],
-    reason: "notification.changed",
-  });
+  publishRealtimeReadModelInvalidation(
+    input.teamId,
+    {
+      actorUserId: input.actorUserId,
+      models: ["notifications"],
+      reason: "notification.changed",
+    },
+    input.actorUserId,
+  );
 }
 
 export async function markChatChannelRead(
@@ -66,6 +72,7 @@ export async function markChatChannelRead(
       actor,
       channelId: chatRead.channelId,
       readThroughAt: chatRead.readThroughAt,
+      readThroughMessageId: chatRead.readThroughMessageId,
       teamId: chatRead.teamId,
     });
     const notificationReadCount = await markNotificationReceiptsReadByEventIds(client, {
@@ -77,6 +84,7 @@ export async function markChatChannelRead(
     return {
       changed: {
         channelId: chatRead.channelId,
+        lastReadOrderKey: chatRead.lastReadOrderKey,
         readStateVersion: chatRead.readStateVersion,
         teamId: chatRead.teamId,
         userId: chatRead.userId,
@@ -103,6 +111,7 @@ export async function markChatChannelRead(
   return {
     status: "ok",
     channel: updated,
+    lastReadOrderKey: txResult.changed.lastReadOrderKey,
     readStateVersion: txResult.changed.readStateVersion,
   };
 }
@@ -139,6 +148,7 @@ export async function setChatChannelUnread(
     return {
       changed: {
         channelId: chatUnread.channelId,
+        lastReadOrderKey: chatUnread.lastReadOrderKey,
         readStateVersion: chatUnread.readStateVersion,
         teamId: chatUnread.teamId,
         userId: chatUnread.userId,
@@ -167,6 +177,7 @@ export async function setChatChannelUnread(
   return {
     status: "ok",
     channel: updated,
+    lastReadOrderKey: txResult.changed?.lastReadOrderKey ?? null,
     readStateVersion: txResult.changed?.readStateVersion ?? null,
   };
 }

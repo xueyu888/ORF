@@ -580,7 +580,15 @@ export interface ChatChannelMember {
   joinedAt: string;
   lastViewedAt?: string | null;
   lastReadAt?: string | null;
+  lastReadOrderKey?: string | null;
   lastReadMessageId?: string | null;
+}
+
+export interface ChatUnreadAnchor {
+  lastReadAt?: string | null;
+  lastReadOrderKey?: string | null;
+  lastReadMessageId?: string | null;
+  manuallyUnread: boolean;
 }
 
 export interface ChatChannel {
@@ -687,6 +695,7 @@ export interface ChatMessage {
   rootMessageId?: string | null;
   parentMessageId?: string | null;
   createdAt: string;
+  orderKey?: string;
   updatedAt: string;
   editedAt?: string | null;
   deletedAt?: string | null;
@@ -721,10 +730,16 @@ export interface ChatSearchResult {
   message: ChatMessage;
 }
 
+export interface ChatMessagePageCursor {
+  createdAt: string;
+  messageId: string;
+}
+
 export interface ChatMessageContext {
   hasNewerMessages: boolean;
   hasOlderMessages: boolean;
   messages: ChatMessage[];
+  nextBefore?: ChatMessagePageCursor | null;
   targetMessageId: string;
 }
 

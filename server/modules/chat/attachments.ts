@@ -35,6 +35,22 @@ import {
 } from "../../repositories/chatRepositoryModel";
 import { getVisibleChannel, hasReadableChannel, visibleChatMessageSql } from "./shared";
 
+export const CHAT_ATTACHMENT_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
+
+const SAFE_INLINE_CHAT_ATTACHMENT_MIME_TYPES = new Set([
+  "image/avif",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+export function chatAttachmentContentDisposition(contentType: string): "inline" | "attachment" {
+  return SAFE_INLINE_CHAT_ATTACHMENT_MIME_TYPES.has(normalizeMimeType(contentType))
+    ? "inline"
+    : "attachment";
+}
+
 function chatAttachmentContentType(
   row: Pick<AttachmentRow, "file_name" | "mime_type">,
   storedContentType?: string | null,
@@ -133,8 +149,10 @@ export async function getChatAttachmentContent(
   | {
       status: "ok";
       body: Readable;
+      contentDisposition: "attachment" | "inline";
       contentLength?: number;
       contentType: string;
+      fileName: string;
       isDraft: boolean;
       range?: ResolvedByteRange;
       totalContentLength: number;
@@ -183,11 +201,14 @@ export async function getChatAttachmentContent(
   const range = byteRange.status === "satisfiable" ? byteRange.range : undefined;
   const stored = await objectStorage.getObject(row.object_key, { byteRange: range });
   if (!stored) return { status: "notFound" };
+  const contentType = chatAttachmentContentType(row, stored.contentType);
   return {
     status: "ok",
     body: stored.body,
+    contentDisposition: chatAttachmentContentDisposition(contentType),
     contentLength: range ? byteRangeContentLength(range) : stored.contentLength ?? totalContentLength,
-    contentType: chatAttachmentContentType(row, stored.contentType),
+    contentType,
+    fileName: row.file_name,
     isDraft,
     range,
     totalContentLength,

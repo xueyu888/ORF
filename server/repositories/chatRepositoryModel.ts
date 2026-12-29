@@ -71,6 +71,7 @@ export type ChannelMemberRow = {
   joined_at: Date | string;
   last_read_at: Date | string | null;
   last_read_message_id: string | null;
+  last_read_order_key?: string | null;
   last_viewed_at: Date | string | null;
   manually_unread: boolean;
   muted: boolean;
@@ -90,6 +91,7 @@ export type MessageRow = {
   deleted_by: string | null;
   edited_at: Date | string | null;
   id: string;
+  order_key?: string | null;
   parent_message_id: string | null;
   root_message_id: string | null;
   source: ChatMessageSource;
@@ -258,6 +260,7 @@ export function toChannelMember(row: ChannelMemberRow): ChatChannelMember {
     joinedAt: iso(row.joined_at) ?? nowIso(),
     lastViewedAt: iso(row.last_viewed_at),
     lastReadAt: iso(row.last_read_at),
+    lastReadOrderKey: row.last_read_order_key ?? iso(row.last_read_at),
     lastReadMessageId: row.last_read_message_id,
   };
 }
@@ -305,10 +308,11 @@ export function resolveThreadMentionRecipientIds(input: {
   return Array.from(mentionedIds);
 }
 
-export function chatThreadReadThroughAt(messages: readonly { createdAt: string }[]) {
-  return messages.reduce<string | null>((latest, message) => (
-    !latest || message.createdAt > latest ? message.createdAt : latest
-  ), null);
+export function chatThreadReadThroughAt(messages: readonly { createdAt: string; orderKey?: string }[]) {
+  return messages.reduce<string | null>((latest, message) => {
+    const candidate = message.orderKey ?? message.createdAt;
+    return !latest || candidate > latest ? candidate : latest;
+  }, null);
 }
 
 export function previewText(body: string) {

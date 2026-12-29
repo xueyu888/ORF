@@ -1,14 +1,14 @@
 import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { BlockList } from "node:net";
+import { BlockList, isIP } from "node:net";
 import iconv from "iconv-lite";
 import { parseWebTitleUrl, webLinkTitleTimeoutMs, type ChatWebLinkTitle } from "@orf/contracts/domain/chatWebLinkTitle";
 
 const maxHtmlBytes = 512 * 1024;
 const maxRedirects = 3;
 
-const blockedAddresses = new BlockList();
+const blockedIpv4Addresses = new BlockList();
 for (const [network, prefix] of [
   ["0.0.0.0", 8],
   ["10.0.0.0", 8],
@@ -25,39 +25,57 @@ for (const [network, prefix] of [
   ["224.0.0.0", 4],
   ["240.0.0.0", 4],
 ] as const) {
-  blockedAddresses.addSubnet(network, prefix, "ipv4");
+  blockedIpv4Addresses.addSubnet(network, prefix, "ipv4");
 }
+// Keep IPv6 rules in a separate BlockList: Node's BlockList maps IPv4 checks onto
+// ::ffff:0:0/96, so combining both families would block every public IPv4 address.
+const blockedIpv6Addresses = new BlockList();
 for (const [network, prefix] of [
-  ["::", 128],
-  ["::1", 128],
+  ["::", 96],
+  ["::ffff:0:0", 96],
+  ["::ffff:0:0:0", 96],
+  ["64:ff9b::", 96],
   ["64:ff9b:1::", 48],
   ["100::", 64],
+  ["2001::", 32],
   ["2001:db8::", 32],
+  ["2002::", 16],
   ["fc00::", 7],
   ["fe80::", 10],
+  ["fec0::", 10],
   ["ff00::", 8],
 ] as const) {
-  blockedAddresses.addSubnet(network, prefix, "ipv6");
+  blockedIpv6Addresses.addSubnet(network, prefix, "ipv6");
+}
+
+export function isBlockedWebLinkAddress(address: string, family: number) {
+  if (family === 4) return blockedIpv4Addresses.check(address, "ipv4");
+  if (family === 6) return blockedIpv6Addresses.check(address, "ipv6");
+  return true;
 }
 
 type PageResponse =
   | { kind: "html"; body: Buffer; contentType: string }
   | { kind: "redirect"; location: string };
 
+function normalizeLookupHostname(hostname: string) {
+  return hostname.startsWith("[") && hostname.endsWith("]")
+    ? hostname.slice(1, -1)
+    : hostname;
+}
+
 async function publicAddressFor(hostname: string, signal: AbortSignal) {
   signal.throwIfAborted();
+  const lookupHost = normalizeLookupHostname(hostname);
   const addresses = await Promise.race([
-    lookup(hostname, { all: true, verbatim: true }),
+    lookup(lookupHost, { all: true, verbatim: true }),
     new Promise<never>((_, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     }),
   ]);
   if (
     addresses.length === 0 ||
-    addresses.some(({ address, family }) => (
-      (family === 6 && address.toLowerCase().startsWith("::ffff:")) ||
-      blockedAddresses.check(address, family === 4 ? "ipv4" : "ipv6")
-    ))
+    addresses.some(({ address, family }) => isBlockedWebLinkAddress(address, family))
   ) {
     throw new Error("Web title URL does not resolve to a public address");
   }
@@ -67,6 +85,7 @@ async function publicAddressFor(hostname: string, signal: AbortSignal) {
 async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse> {
   const address = await publicAddressFor(url.hostname, signal);
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
+  const serverNameCandidate = normalizeLookupHostname(url.hostname);
 
   return new Promise((resolve, reject) => {
     const outgoing = request({
@@ -81,7 +100,7 @@ async function requestPage(url: URL, signal: AbortSignal): Promise<PageResponse>
       method: "GET",
       path: `${url.pathname}${url.search}`,
       port: url.port || (url.protocol === "https:" ? 443 : 80),
-      servername: url.protocol === "https:" ? url.hostname : undefined,
+      servername: url.protocol === "https:" && isIP(serverNameCandidate) === 0 ? serverNameCandidate : undefined,
       signal,
     }, (response) => {
       const statusCode = response.statusCode ?? 0;

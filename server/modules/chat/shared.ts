@@ -10,7 +10,7 @@ import type {
 } from "@orf/contracts/types/orf";
 import { archivedChatNotification } from "../notifications/eventModel";
 import { loadChatPolls } from "../../chat/chatPollRepository";
-import { chatUnreadMessageFactsSql } from "../../chat/chatUnreadSql";
+import { chatUnreadMessageFactsSql, effectiveLastReadAtSql } from "../../chat/chatUnreadSql";
 import { pool } from "../../db/client";
 import { readQueryBatch, type DatabaseReadClient } from "../../db/queryBatch";
 import {
@@ -52,6 +52,10 @@ type AcknowledgementRecipientRow = {
   requested_by_user_id: string;
   user_id: string;
 };
+
+export function pgUtcOrderKeySql(columnSql: string) {
+  return `to_char(${columnSql} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+}
 
 export function visibleChatMessageSql(
   messageSql: string,
@@ -245,9 +249,15 @@ export async function loadMembers(channelIds: string[], client: DatabaseReadClie
   const { rows } = await client.query<ChannelMemberRow>(
     `
       SELECT m.channel_id, m.user_id, m.role, m.favorite, m.muted, m.manually_unread,
-             m.last_viewed_at, m.last_read_at, m.last_read_message_id, m.joined_at
+             m.last_viewed_at, ${effectiveLastReadAtSql("m", "read_anchor")} AS last_read_at,
+             ${pgUtcOrderKeySql(effectiveLastReadAtSql("m", "read_anchor"))} AS last_read_order_key,
+             m.last_read_message_id, m.joined_at
       FROM chat_channel_members m
       INNER JOIN chat_channels c ON c.id = m.channel_id
+      LEFT JOIN chat_messages read_anchor
+        ON read_anchor.id = m.last_read_message_id
+       AND read_anchor.channel_id = m.channel_id
+       AND read_anchor.root_message_id IS NULL
       LEFT JOIN team_members tm ON tm.team_id = c.team_id AND tm.user_id = m.user_id
       LEFT JOIN users u ON u.id = m.user_id
       WHERE m.channel_id = ANY($1::text[])
@@ -308,7 +318,7 @@ async function loadChannelReadModel(channelIds: string[], actor: ChatActor, clie
         WHERE m.channel_id = ANY($1::text[])
           AND m.deleted_at IS NULL
           AND ${visibleChatMessageSql("m", "$2", "$3", "$4")}
-        ORDER BY channel_id, created_at DESC
+        ORDER BY channel_id, created_at DESC, id DESC
       `,
       [channelIds, actor.id, e2eNotificationActorNameSqlPattern(), normalizedE2eNotificationViewerEmails()],
     ),
@@ -453,8 +463,12 @@ export async function getVisibleChannel(actor: ChatActor, channelId: string): Pr
   return readVisibleChannel(actor, channelId, pool);
 }
 
-export async function hasReadableChannel(actor: ChatActor, channelId: string) {
-  const { rows } = await pool.query<{ id: string }>(
+export async function hasReadableChannel(
+  actor: ChatActor,
+  channelId: string,
+  client: DatabaseReadClient = pool,
+) {
+  const { rows } = await client.query<{ id: string }>(
     `
       WITH readable_channel AS (
         SELECT
@@ -486,9 +500,16 @@ export async function hasReadableChannel(actor: ChatActor, channelId: string) {
 export async function getChannelMember(channelId: string, userId: string) {
   const { rows } = await pool.query<ChannelMemberRow>(
     `
-      SELECT channel_id, user_id, role, favorite, muted, manually_unread, last_viewed_at, last_read_at, last_read_message_id, joined_at
-      FROM chat_channel_members
-      WHERE channel_id = $1 AND user_id = $2
+      SELECT m.channel_id, m.user_id, m.role, m.favorite, m.muted, m.manually_unread, m.last_viewed_at,
+             ${effectiveLastReadAtSql("m", "read_anchor")} AS last_read_at,
+             ${pgUtcOrderKeySql(effectiveLastReadAtSql("m", "read_anchor"))} AS last_read_order_key,
+             m.last_read_message_id, m.joined_at
+      FROM chat_channel_members m
+      LEFT JOIN chat_messages read_anchor
+        ON read_anchor.id = m.last_read_message_id
+       AND read_anchor.channel_id = m.channel_id
+       AND read_anchor.root_message_id IS NULL
+      WHERE m.channel_id = $1 AND m.user_id = $2
       LIMIT 1
     `,
     [channelId, userId],
@@ -528,7 +549,7 @@ async function loadAttachments(messageIds: string[], client: DatabaseReadClient 
       SELECT id, message_id, object_key, file_name, mime_type, file_size, width, height, created_at
       FROM chat_attachments
       WHERE message_id = ANY($1::text[])
-      ORDER BY created_at ASC
+      ORDER BY created_at ASC, id ASC
     `,
     [messageIds],
   );
@@ -718,6 +739,7 @@ export async function buildMessages(
       rootMessageId: row.root_message_id,
       parentMessageId: row.parent_message_id,
       createdAt: iso(row.created_at) ?? nowIso(),
+      orderKey: row.order_key ?? iso(row.created_at) ?? nowIso(),
       updatedAt: iso(row.updated_at) ?? nowIso(),
       editedAt: iso(row.edited_at),
       deletedAt: iso(row.deleted_at),
@@ -741,7 +763,8 @@ export async function getRawMessage(actor: ChatActor, messageId: string, client:
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
       FROM chat_messages m
       INNER JOIN users u ON u.id = m.author_user_id
       WHERE m.team_id = $1
@@ -772,7 +795,8 @@ export async function getSentMessageById(
     `
       SELECT m.id, m.channel_id, m.author_user_id, u.name AS author_name, u.avatar_object_key AS author_avatar_object_key,
              u.avatar_updated_at AS author_avatar_updated_at, m.body, m.root_message_id, m.parent_message_id,
-             m.source, m.system_metadata, m.created_at, m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
+             m.source, m.system_metadata, m.created_at, ${pgUtcOrderKeySql("m.created_at")} AS order_key,
+             m.updated_at, m.edited_at, m.deleted_at, m.deleted_by
       FROM chat_messages m
       INNER JOIN users u ON u.id = m.author_user_id
       WHERE m.team_id = $1 AND m.channel_id = $2 AND m.id = $3 AND m.author_user_id = $4
