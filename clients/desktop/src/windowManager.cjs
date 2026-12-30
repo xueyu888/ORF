@@ -1,6 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { app, BrowserWindow, powerMonitor, screen, shell } = require("electron");
+const { app, BrowserWindow, nativeTheme, powerMonitor, screen, shell } = require("electron");
 const { isSafeDesktopTargetPath } = require("./toastService.cjs");
 
 const DESKTOP_PRELOAD_PATH = path.resolve(__dirname, "..", "preload.cjs");
@@ -13,6 +13,10 @@ const DESKTOP_RECOVERY_MAX_AUTOMATIC_RELOADS = 2;
 const DESKTOP_WINDOW_BACKGROUND_COLORS = Object.freeze({
   dark: "#0e1115",
   light: "#e9edee",
+});
+const DESKTOP_WINDOW_BORDER_COLORS = Object.freeze({
+  dark: "#26292e",
+  light: "#cfd5d9",
 });
 const DESKTOP_MAIN_WINDOW_SIZE = Object.freeze({
   height: 900,
@@ -118,12 +122,13 @@ function createWindowManager(deps) {
    * @param {{ show?: boolean }} [options]
    */
   function createMainWindow(targetClientUrl, options = {}) {
+    const appearanceMode = syncDesktopNativeTheme();
     const mainWindow = new BrowserWindow({
       ...DESKTOP_MAIN_WINDOW_SIZE,
       title: "ORF",
       icon: deps.createTaskbarIcon("normal", false),
       frame: false,
-      backgroundColor: desktopWindowBackgroundColor(),
+      ...desktopWindowAppearanceOptions(appearanceMode),
       autoHideMenuBar: true,
       show: false,
       webPreferences: desktopBrowserWindowWebPreferences(),
@@ -464,7 +469,7 @@ function isDriveFilePreviewPopoutUrl(url) {
 function chatImagePopoutBrowserWindowOptions(parentWindow) {
   return {
     autoHideMenuBar: true,
-    backgroundColor: desktopWindowBackgroundColor(),
+    ...desktopWindowAppearanceOptions(),
     frame: false,
     minHeight: CHAT_IMAGE_POPOUT_MINIMUM_SIZE.height,
     minWidth: CHAT_IMAGE_POPOUT_MINIMUM_SIZE.width,
@@ -524,7 +529,7 @@ function clampWindowDimension(value, minimum, available) {
 function driveFilePreviewPopoutBrowserWindowOptions() {
   return {
     autoHideMenuBar: true,
-    backgroundColor: desktopWindowBackgroundColor(),
+    ...desktopWindowAppearanceOptions(),
     frame: false,
     height: 820,
     minHeight: 640,
@@ -575,15 +580,45 @@ function desktopWindowBackgroundColor(appearanceMode = readDesktopSettings().app
   return DESKTOP_WINDOW_BACKGROUND_COLORS[normalizedMode];
 }
 
+function desktopWindowBorderColor(appearanceMode = readDesktopSettings().appearanceMode) {
+  const normalizedMode = normalizeDesktopAppearanceMode(appearanceMode) ?? "light";
+  return DESKTOP_WINDOW_BORDER_COLORS[normalizedMode];
+}
+
+function desktopWindowAppearanceOptions(appearanceMode = readDesktopSettings().appearanceMode) {
+  const normalizedMode = normalizeDesktopAppearanceMode(appearanceMode) ?? "light";
+  const options = {
+    backgroundColor: DESKTOP_WINDOW_BACKGROUND_COLORS[normalizedMode],
+  };
+  if (process.platform === "win32") {
+    options.accentColor = DESKTOP_WINDOW_BORDER_COLORS[normalizedMode];
+  }
+  return options;
+}
+
+function syncDesktopNativeTheme(appearanceMode = readDesktopSettings().appearanceMode) {
+  const normalizedMode = normalizeDesktopAppearanceMode(appearanceMode) ?? "light";
+  if (nativeTheme && typeof nativeTheme === "object") {
+    nativeTheme.themeSource = normalizedMode;
+  }
+  return normalizedMode;
+}
+
 function setDesktopAppearanceMode(input) {
   const appearanceMode = normalizeDesktopAppearanceMode(input?.appearanceMode);
   if (!appearanceMode) return { status: "error", reason: "invalid_appearance_mode" };
   updateDesktopSettings({ appearanceMode });
+  syncDesktopNativeTheme(appearanceMode);
   const backgroundColor = desktopWindowBackgroundColor(appearanceMode);
+  const borderColor = desktopWindowBorderColor(appearanceMode);
   for (const desktopWindow of BrowserWindow.getAllWindows()) {
-    if (!desktopWindow.isDestroyed()) desktopWindow.setBackgroundColor(backgroundColor);
+    if (desktopWindow.isDestroyed()) continue;
+    desktopWindow.setBackgroundColor(backgroundColor);
+    if (process.platform === "win32" && typeof desktopWindow.setAccentColor === "function") {
+      desktopWindow.setAccentColor(borderColor);
+    }
   }
-  return { status: "success", data: { appearanceMode, backgroundColor } };
+  return { status: "success", data: { appearanceMode, backgroundColor, borderColor } };
 }
 
 function createDesktopRecoveryState() {
@@ -694,7 +729,9 @@ function escapeHtmlAttribute(value) {
 module.exports = {
   createWindowManager,
   desktopSystemIdleSnapshot,
+  desktopWindowAppearanceOptions,
   desktopWindowBackgroundColor,
+  desktopWindowBorderColor,
   desktopWindowState,
   driveFilePreviewPopoutBrowserWindowOptions,
   isAllowedExternalUrl,
@@ -706,5 +743,6 @@ module.exports = {
   revealDesktopWindow,
   revealDesktopWindowWhenReady,
   setDesktopAppearanceMode,
+  syncDesktopNativeTheme,
   updateDesktopSettings,
 };
