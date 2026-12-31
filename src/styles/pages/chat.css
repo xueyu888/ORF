@@ -19,6 +19,8 @@
   min-width: 0;
   height: 100%;
   overflow: hidden;
+  /* One continuous surface keeps fractional-scale grid edges off the wallpaper. */
+  background: var(--orf-surface-panel);
   font-variant-numeric: tabular-nums;
 }
 
@@ -521,7 +523,6 @@
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto auto;
-  background: var(--orf-surface-panel);
   overflow: hidden;
 }
 
@@ -2445,7 +2446,6 @@ button.orf-chat-image-attachment > span {
   min-height: 0;
   grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-  background: var(--orf-surface-panel);
   color: var(--orf-text-secondary);
 }
 
@@ -4085,7 +4085,7 @@ button.orf-chat-image-attachment > span {
     width: 100%;
     border: 0;
     box-shadow: none;
-    background: var(--orf-surface-panel);
+    background: transparent;
   }
 
   .orf-chat-sidebar-header,
